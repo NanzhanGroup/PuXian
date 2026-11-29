@@ -349,6 +349,7 @@ examples/m43_webapp/index.px src=4f52030515a33b98 dep=e613d76348cba877 rc=0 out=
 examples/m43_webapp/main.px src=249f5160fe444e1f dep=28626b3646386f56 rc=0 out=f149ecd9061a2fe8e6e561c49d38f12b err=e3b0c44298fc1c14
 examples/m43_webapp/middleware.px src=9342b770ec11aa2d dep=35724e914df82c14 rc=0 out=98f7c345601719ae93973d06c9e36291 err=e3b0c44298fc1c14
 examples/m43_webapp/post_login.px src=042f41686942da9f dep=cce64f79db657922 rc=0 out=b4ff0e7e609c33abedbf3ec4e53b291a err=e3b0c44298fc1c14
+examples/m451_img5/surface.px src=81adad581d21c085 dep=9586b8d0be54d314 rc=0 out=914c26127c0ec8bab615412c57cb6c8f err=e3b0c44298fc1c14
 examples/m45_pkgdemo/local_helper.px src=be7c14a12d94f951 dep=0f5d71544f113b95 rc=0 out=add2f6dcdf7ed18daca068691da34b75 err=e3b0c44298fc1c14
 examples/m58_hwmond/collect.px src=eaeca76c00659539 dep=5f87dd16bf786d58 rc=0 out=f119135f8dfdfdc71063dfd809f12a7d err=e3b0c44298fc1c14
 examples/m58_hwmond/main.px src=60474f36b57eca28 dep=938ba3d1b0a04d0e rc=0 out=9a99af45f9f1da83e316f0614c95397f err=e3b0c44298fc1c14

@@ -60,6 +60,25 @@ img_round(pixels,w,h,radius)          四角 4×4 超采样 alpha 遮罩，**纯
 其它门  gate_registry 13/0 · gate_timeouts 48/0（331 门全部有基线行）· m412 自测 23/23
 ```
 
+### ④-bis 链 r1 判红收口（两门 · 都是 M451 产品改动的连带面，非产品缺陷）
+
+```
+m209_gcroot_rules   旧规则对照期望 10 → 11（−> 11 条在册）
+  病象  ③ 段判红：旧规则对照候选 11（期望 10）· 未标记 0
+  病根  M451 新增 bi_img_rotate（runtime/runtime_image.c:393）与在册的 bi_img_decode
+        同形状（px_root_push_keep(d) + px_dict_set 三件 + px_root_pop）⇒ 旧规则下必然多一条候选；
+        verify.sh 的对照计数没跟着产品侧一起改（M213 定的「对照计数必须随修复改」规矩）
+  修法  verify.sh ③ 期望 10→11 + 注释写清「其余四内建无 dict_set 站点」的逐条核对；
+        段题「候选 = 10」同步改 11。复核：22 通过 / 0 失败（--neg-skip）· ③ 实跑候选 11 未标记 0
+m250_onnx_tensor   覆盖面台账「未覆盖 14 ≠ 基线 9」
+  病象  [1] 覆盖面实跑 rc=1：已覆盖 406（96.7%）· 未覆盖 14
+  病根  本门对拍语料在 selfhost/assets/m451_img5_test.px，而台账消费面只扫 examples/ + registry/
+        ⇒ 5 个新 native（img_crop/flip/rotate/blend/round）明明测了却被记成「未覆盖」
+        （M250 覆盖边界段自己写过的口径：语料若运行期生成/放在装置里，必须另提交一份 .px 冒烟）
+  修法  新增 examples/m451_img5/surface.px（5 内建合法侧最小冒烟 · 6 行输出 · 可手工 ./bootstrap/pxi 跑）
+        ⇒ 已覆盖 411（97.9%）· 未覆盖 9 与基线一致 · rc=0；全量负控 A/B/C 仍全绿、源码逐字节还原
+```
+
 ### ⑤ 发布动作（机械段）
 
 ```

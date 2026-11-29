@@ -1,0 +1,48 @@
+# ============================================================
+# M451 · 图像五内建「合法侧最小冒烟」（**提交入库** · 两个用途）
+# ------------------------------------------------------------
+# ① 可手工跑：`./bootstrap/pxi examples/m451_img5/surface.px`
+# ② ⭐ **让 `selfhost/check_native_coverage.py` 的语料面看得见这 5 个 native**。
+#    本门的对拍语料在 `selfhost/assets/m451_img5_test.px`，而台账的消费面
+#    **只扫 examples/ + registry/ 的 `.px`**（不含 selfhost/ —— 门脚本是装置、不是语料）。
+#    ⇒ 不提交本文件，台账会把本门明明已覆盖的 5 个 native 记成「未覆盖」
+#      （M451 r1 实测就栽在这里：判据③ 新增未覆盖 5 个 ⇒ m250 门判红）。
+#    这是「语料放在 selfhost/assets」时的通用约定：**装置里有一份，examples/ 也要有一份可见的 .px**。
+#
+# 合法侧真值（3×2 RGBA，每像素 4 通道，按行主序）：
+#   p = [A B C / D E F]，A=(10,20,30,255) … F=(160,170,180,255)
+#   crop(p,3,2,1,0,2,2) → [B C / E F]（16 字节）
+#   flip(p,3,2,"h")     → [C B A / F E D]
+#   rotate(p,3,2,90)    → 宽高互换（6×4 → 40 字节），T1 像素 = D
+#   blend(p,3,2,ov,1,1,0,0) with ov 全不透明 → 覆盖 (0,0)
+#   round(p,3,2,1)      → 同尺寸 24 字节（半径 1 的圆角 alpha）
+# ============================================================
+def mk(vals):
+    var b = bytes_zeros(len(vals))
+    var i = 0
+    for v in vals:
+        b = bytes_set(b, i, v)
+        i += 1
+    return b
+
+def run():
+    let p = mk([10, 20, 30, 255,   40, 50, 60, 255,   70, 80, 90, 255,
+                100, 110, 120, 255, 130, 140, 150, 255, 160, 170, 180, 255])
+    print("img5_smoke p_len=" + str(bytes_len(p)))
+
+    let c = img_crop(p, 3, 2, 0, 0, 3, 2)
+    print("img5_smoke crop_len=" + str(bytes_len(c)) + " same=" + str(c == p))
+
+    let fh = img_flip(p, 3, 2, "h")
+    print("img5_smoke flip_h_len=" + str(bytes_len(fh)))
+
+    let r90 = img_rotate(p, 3, 2, 90)
+    print("img5_smoke rotate90_w=" + str(r90["w"]) + " h=" + str(r90["h"]) + " px_len=" + str(bytes_len(r90["pixels"])))
+
+    let ov = mk([9, 9, 9, 255])
+    let bl = img_blend(p, 3, 2, ov, 1, 1, 0, 0)
+    print("img5_smoke blend_len=" + str(bytes_len(bl)))
+
+    let rn = img_round(p, 3, 2, 1)
+    print("img5_smoke round_len=" + str(bytes_len(rn)))
+run()

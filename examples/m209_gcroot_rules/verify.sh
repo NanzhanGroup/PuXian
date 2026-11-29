@@ -163,7 +163,7 @@ else
     bad "规模锚点失败：登记站点 ${KEEPS:-?} < $MIN_KEEPS"
 fi
 
-step "③ 静态：旧规则对照（--trigger-set legacy --grow）候选 = 10 且全部带「旧规则」标记"
+step "③ 静态：旧规则对照（--trigger-set legacy --grow）候选 = 11 且全部带「旧规则」标记"
 # ⚠️ M212：对照**必须显式指定 legacy 触发点集合**——否则会跑成「派生触发点 + 旧规则」
 #   的混合体（实测出 13 条、其中 2 条无标记），对照就不可复现了。
 #   「旧规则对照」的语义 = **M208 的整套规则**（手抄触发点集合 + push/dict_set 当触发点）。
@@ -185,10 +185,15 @@ UNTAG=$(sed -n '2p' "$W/grow.chk" | awk '{print $2}')
 #   是一条候选，而 M213 把该函数与 `bi_session_set` **对称化**（补 `px_root_push()` +
 #   逐个 `PX_KEEP` + 出口 `px_root_pop()`）⇒ 它不再是候选。**这类「对照计数」必须
 #   跟着产品侧修复一起改**，否则门会把「修好了」误报成「对照被清空」。
-if [ "${GROWN:-0}" = 10 ] && [ "${UNTAG:-1}" = 0 ]; then
-    ok "旧规则候选 10 条、全部标记为「隐式分配·旧规则」（对照有效）"
+# ⚠️ M451（951 · 图像五内建）：**10 → 11** —— 新增 `bi_img_rotate ← px_dict_set(`
+#   （runtime/runtime_image.c，rotate 要返回 {w,h,pixels} 三件，故用 px_dict + px_dict_set）。
+#   它与已在册的 `bi_img_decode ← px_dict_set(` **同形状**：先 `px_root_push_keep(d)`、
+#   装填完 `px_root_pop()` ⇒ 旧规则（push/dict_set 当触发点）下必然再算一条候选。
+#   逐条核过：其余四个新内建（crop/flip/blend/round）直接 return bytes，无 dict_set 站点。
+if [ "${GROWN:-0}" = 11 ] && [ "${UNTAG:-1}" = 0 ]; then
+    ok "旧规则候选 11 条、全部标记为「隐式分配·旧规则」（对照有效）"
 else
-    bad "旧规则对照不符：候选 ${GROWN:-?}（期望 10）· 未标记 ${UNTAG:-?}（期望 0）"
+    bad "旧规则对照不符：候选 ${GROWN:-?}（期望 11）· 未标记 ${UNTAG:-?}（期望 0）"
     sed -n '3,16p' "$W/grow.chk" | sed 's/^/      /'
 fi
 sed -n '3,16p' "$W/grow.chk" | sed 's/^/      /'
@@ -348,6 +353,9 @@ echo "  ℹ️ 动态覆盖：bi_map / bi_filter / px_gen_* / px_cell / bi_os_po
 echo "  ℹ️ **未**动态覆盖（仅静态判据）：bi_session_set/del · px_http_dispatch_h3 ·"
 echo "     bi_h3_conn_peer/stats · bi_img_decode —— 形状同「容器随后写入」(bi_os_popen) 或"
 echo "     「构造器结果随后入列/入字典」(bi_map)，但缺可单机复现的触发路径（需 serve/H3/图片）。"
+echo "  ℹ️ **未**动态覆盖（M451 新增 · 欠账已登记）：bi_img_rotate —— 它其实**可纯 .px 触发**"
+echo "     （img_rotate(img_bytes, w, h, 90) 就走到 px_dict_set 三件），本门 probe_rules.px 尚未加；"
+echo "     加进去要连带改「候选 11」这条对照的期望形状 ⇒ 排到 M452 与字体轮一起做，不在这里偷改。"
 
 echo
 echo "M209 门：通过 $PASS · 失败 $FAIL"
