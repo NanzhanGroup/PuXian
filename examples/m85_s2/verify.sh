@@ -16,7 +16,14 @@ rm -rf build; mkdir -p build
 PASS=0; FAIL=0
 ok()  { echo "  PASS $1"; PASS=$((PASS+1)); }
 bad() { echo "  FAIL $1"; FAIL=$((FAIL+1)); }
-ALL="--no-quic --no-sqlite --no-ws --no-zip --no-xml --no-aes --no-rsa --no-ed25519 --no-route --no-zlib --no-h2 --no-onnx"
+# 952 副作用二次复发（M452 加 font）：手写全裁清单会与 --min profile 漂移 ⇒
+# 改为从 tools/px 的 --min 行派生（判据仍只断言「--min 与逐项全裁同体积」，
+# 模块清单跟着 profile 走，新增模块不再假红）。空清单 ⇒ 零载体判红。
+MIN_MODS=$(sed -n 's/.*--min).*mods="\$mods \([a-z0-9_ ]*\)".*/\1/p' "$PX" | head -1 | tr -s ' ' | sed 's/^ //; s/ $//')
+if [ -z "$MIN_MODS" ]; then echo "  FAIL 取不到 --min 模块清单（零载体）"; exit 1; fi
+ALL="--no-quic"
+for _m in $MIN_MODS; do ALL="$ALL --no-$_m"; done
+echo "  派生全裁清单（$(echo $MIN_MODS | wc -w) 项）：$ALL"
 
 echo "== [1/5] --min profile 体积断言（基线 2713472）=="
 $PX build --min hello.px >/dev/null 2>&1 && SZ=$(stat -c %s build/hello) || SZ=0

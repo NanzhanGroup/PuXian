@@ -118,6 +118,25 @@ examples/m193_errcodes2      FILES 数组加 runtime_font.c（错误码静态门
 3. 参数守卫按「逐下标显式检查」写（M451 踩过 for 循环检查被静态判据扫不到的坑）
 ```
 
+### 补1（2026-11-30 02:0x）：M452 全量门 3 红 —— 全是判据字面漂移，产品无回归
+
+```
+根因（3 红同源：M452 把 font 加进模块表 / --min profile 之后的判据副作用）
+  m441_prune  S1c/S1d 拿「整串模块清单」做字面 grep ⇒ 清单多了 font 整条失配（假红）
+  m85_s2「手写全裁」清单没同步 font ⇒ [2/5] 拿 --min(3046040) 去比全裁(3193016)
+  m410 宿主一次性脚本 defect-1002-apply.sh 被 R1 点名 ⇒ 登记例外表（判绿已委托两个门）
+修法
+  判据改成「解析循环模块表 + 判成员」/「从 tools/px 的 --min 行派生全裁清单」，模块增删不再假红；
+  空载体（取不到模块表）判红；--self-test 增 F3/F4 负控（删 onnx 必红）+ F5 正控（有 font 不误红）
+证据
+  check_m441_prune.sh --self-test 5/5 · 门 16 通过/0 失败（M441-PRUNE-OK）
+  examples/m85_s2：PASS=8 FAIL=0（--min 3046040 == 全裁 3046040）
+  examples/m410_criteria_scan：nscan=142 R1=15 allow=15（M410-CRITERIA-SCAN-OK）
+副作用面：examples/m410_criteria_scan/allow.tsv（+1 行）· selfhost/check_m441_prune.sh ·
+  examples/m85_s2/verify.sh —— 均判据/文档面，不动 runtime、不动构建产物
+回滚：git revert 本提交即可（三处均为判据，删改不影响产品二进制）
+```
+
 ## M451（2026-11-29）：图像五内建 + PSD 输入 + 链尾接棒口径 + 起链前置通行证（缺陷 951、953、973、974、975）
 
 > **一句话**：纯 .px 逐像素只能走 `bytes_get/bytes_set`，而 bytes 不可变 + COW（每次写整块复制）

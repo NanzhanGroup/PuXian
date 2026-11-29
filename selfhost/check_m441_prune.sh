@@ -35,6 +35,11 @@ env_bad() { echo "❌ 环境不成立：$1" >&2; exit 3; }
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/m441.XXXXXX")" || env_bad "mktemp 失败"
 trap 'rm -rf "$TMP"' EXIT
 
+# 模块表解析（S1c/S1d 与 --self-test 共用）：按「for <var> in ...;」解析模块表再判成员，
+# 不按整串字面匹配 —— 2026-11-30 M452 加 font 时旧字面判据整条失配（假红）。
+loop_mods() { grep -oE "for $2 in [a-z0-9_ ]+;" "$1" 2>/dev/null | sed -E "s/^for $2 in //; s/;$//" | tr '\n' ' '; }
+loop_has() { case " $(loop_mods "$1" "$2") " in *" $3 "*) return 0;; esac; return 1; }
+
 if [ "${1:-}" = "--self-test" ]; then
   echo "── self-test（判据夹具，不动仓库）"
   grep -q -- '--no-onnx) mods="\$mods onnx"' "$PX" \
@@ -42,6 +47,15 @@ if [ "${1:-}" = "--self-test" ]; then
   sed '/--no-onnx) mods="\$mods onnx"/d' "$PX" > "$TMP/x.sh"
   grep -q -- '--no-onnx) mods="\$mods onnx"' "$TMP/x.sh" \
     && bad "F2 负控：删掉接线后仍判有 ⇒ 判据无牙" || ok "F2 负控：删掉接线 ⇒ 判无（有牙）"
+  # F3/F4：S1c/S1d 的模块成员判据要有牙 —— 从循环模块表里删掉 onnx 必须判「未含」，
+  #      且模块表新增一项（如 font）不得影响判定（M452 假红正是「新增即失配」）。
+  sed -E 's/(for m2? in [a-z0-9_ ]*) onnx/\1/' "$PX" > "$TMP/y.sh"
+  loop_has "$TMP/y.sh" m onnx && bad "F3 负控：mod_macro 循环删掉 onnx 后仍判有 ⇒ 判据无牙" \
+                                || ok "F3 负控：mod_macro 循环删掉 onnx ⇒ 判无（有牙）"
+  loop_has "$TMP/y.sh" m2 onnx && bad "F4 负控：单文件循环删掉 onnx 后仍判有 ⇒ 判据无牙" \
+                                 || ok "F4 负控：单文件循环删掉 onnx ⇒ 判无（有牙）"
+  loop_has "$PX" m font && ok "F5 正控：新增模块（font）存在时判据不误红" \
+                          || bad "F5 正控：模块表有 font 却解析不到 ⇒ 解析器坏了"
   echo "  小计：$PASS 通过 / $FAIL 失败"
   [ "$FAIL" -eq 0 ] || exit 2
   exit 0
@@ -61,10 +75,13 @@ printf 'def main():\n    print("m441-ok\\n")\n' > /tmp/m441_gate.px
 echo "── S1 形状"
 grep -q -- '--no-onnx) mods="\$mods onnx"' "$PX" && ok "S1a --no-onnx 解析在" || bad "S1a 缺 --no-onnx 解析"
 grep -q -- '--gc-sections) gcs=1' "$PX" && ok "S1b --gc-sections 解析在" || bad "S1b 缺 --gc-sections 解析"
-n_loop=$(grep -c 'for m.* in quic sqlite ws zip xml aes rsa ed25519 img route zlib h2 onnx' "$PX")
-n_loop2=$(grep -c 'for m2 in quic sqlite ws zip xml aes rsa ed25519 img route zlib h2 onnx' "$PX")
-[ "${n_loop:-0}" -ge 1 ] && ok "S1c 预编译 mod_macro 循环含 onnx" || bad "S1c mod_macro 循环未含 onnx"
-[ "${n_loop2:-0}" -ge 1 ] && ok "S1d 单文件编译循环含 onnx" || bad "S1d 单文件循环未含 onnx"
+# 952 副作用（M452 加 font 时暴露）：旧判据按整串清单字面匹配，模块表一改就假红；
+# 现改为「解析循环模块表 + 判成员」（解析器定义在文件上部，--self-test 共用）。
+lm=$(loop_mods "$PX" m); lm2=$(loop_mods "$PX" m2)
+[ -n "$lm" ] || bad "S1c 找不到 mod_macro 循环的模块表（零载体）"
+[ -n "$lm2" ] || bad "S1d 找不到单文件循环的模块表（零载体）"
+loop_has "$PX" m onnx && ok "S1c 预编译 mod_macro 循环含 onnx（模块 $(echo $lm)）" || bad "S1c mod_macro 循环未含 onnx（模块 $(echo $lm)）"
+loop_has "$PX" m2 onnx && ok "S1d 单文件编译循环含 onnx（模块 $(echo $lm2)）" || bad "S1d 单文件循环未含 onnx（模块 $(echo $lm2)）"
 grep -q 'gcs=1' "$PX" && grep -q '\[ "\$gcs" = 1 \] && echo " gcs=1"' "$PX" \
   && ok "S1e gcs 只在 gcs=1 时进 rt_key（gcs=0 与旧口径一致）" \
   || bad "S1e gcs 无条件进键 ⇒ 默认路径会冷缓存"
