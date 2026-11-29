@@ -2716,3 +2716,24 @@ run m451_img5 bash selfhost/check_m451_img5.sh
 #   判据：解释轨跑通 rc=0 · 六行输出逐字匹配 · 行数=6 · 负控（p_len=23 不得出现）。
 gate_timeout m451_img5_smoke 300
 run m451_img5_smoke bash examples/m451_img5/verify.sh
+
+step "M452：字体渲染（stb_truetype · 缺陷 952）"
+#   952（晨曦报的 P0）：纯 .px 只有 5×7 位图 36 字符（stdlib/gfx.px），中文/任意字号/任意字体全不可达。
+#   本轮引入 stb_truetype v1.28（public domain，sha256 记在源码头）做 5 个 native：
+#     font_load（str 路径 | bytes，入口整份拷贝）/ font_metrics / font_text_size /
+#     font_render（utf8 → RGBA，透明底或 bg）/ font_close（幂等）。
+#   **px = em 尺寸**（与 CSS/PIL/FreeType set_pixel_sizes 同口径）；前进量逐格取整（同 FreeType 默认）。
+#   边界写死：只 TrueType glyf（.ttf/.ttc）；OTF/CFF **点名报错**（不引 FreeType）；无连字/双向/复杂整形；
+#     缺字计 missing（不静默 0）；非法 UTF-8 响亮报错（不静默替换 U+FFFD）。
+#   判据四层（都在 selfhost/assets/m452_font_test.px，84 断言）：
+#     L1 FreeType 冻结量（前进量/ascent/descent/墨迹 bbox_x 逐值相等；bbox_y ±1；ink ±10%）·
+#     L2 不变量（空串/换行/行宽取最大/可加性/单调/pixels=w*h*4/基线/透明底/bg/color）·
+#     L3 性能比值（1000 vs 100 字符 ≤40×；不用绝对秒数）· E 边界 Err（坏字体/OTTO/index/句柄/px）。
+#   N1 负控：副本里把 Hello@32 w=82 改成 81 ⇒ 判据体必红并点名该条；N2 前提自证（副本确实不同）。
+#   C5 夹具完整性：DejaVuSans.ttf sha256 写死（换字体 ⇒ 冻结量必须重算，不许静默）。
+gate_timeout m452_font 600
+run m452_font bash selfhost/check_m452_font.sh
+#   第二门：examples/m452_font/surface.px 是「5 个 native 在 examples/ 可见」的语料
+#   （m250 覆盖台账只扫 examples/+registry/）—— 给它真断言 + 入册，不走豁免账。
+gate_timeout m452_font_smoke 300
+run m452_font_smoke bash examples/m452_font/verify.sh

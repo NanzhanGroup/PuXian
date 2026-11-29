@@ -89,7 +89,7 @@ PXLSP_BIN="$PXC_HOME/bootstrap/pxlsp"   # pxlsp 编译版（px lsp 用，M65-S2�
 PXCHECK_BIN="$PXC_HOME/bootstrap/pxcheck" # pxcheck 诊断器（pxlsp 子进程，M65-S2）
 PXMCP_BIN="$PXC_HOME/bootstrap/pxmcp"   # pxmcp 编译版（px mcp 用，M65-S4）
 RT_DIR="$PXC_HOME/runtime"
-SELFHOST_VER="0.2.451"
+SELFHOST_VER="0.2.452"
 SELFHOST_MILESTONE="M-B9a"   # 自举内核血统标识（M87 起用户可见版本=RELEASE_VER，此标识留内部诊断用）
 
 # 用户可见版本号（M87：对齐 go/python 单版本号心智，一行、无括号长文案）。
@@ -427,6 +427,7 @@ mod_srcs() { # $1=mod → 该模块 runtime 源文件（空格分隔，从 rt_sr
         rsa)      echo "runtime_rsa.c" ;;
         ed25519)  echo "runtime_ed25519.c tweetnacl.c tweetnacl.h" ;;
         img)      echo "runtime_image.c third_party/stb/stb_image.h third_party/stb/stb_image_write.h" ;;
+        font)     echo "runtime_font.c third_party/stb/stb_truetype.h" ;;   # M452（952）
         onnx)     echo "onnx.h onnx_proto.c onnx_tensor.h onnx_tensor.c onnx_ops.c onnx_exec.c runtime_onnx.c" ;;
         route)    echo "runtime_route.c" ;;
         zlib)     echo "runtime_zlib.c" ;;
@@ -443,12 +444,13 @@ rt_src_files() {
         runtime_ws.c runtime_rsa.c runtime_sqlite.c runtime_route.c runtime_h2.c \
         runtime_ffi.c runtime_zlib.c runtime_ed25519.c tweetnacl.c tweetnacl.h \
         runtime_image.c third_party/stb/stb_image.h third_party/stb/stb_image_write.h \
+        runtime_font.c third_party/stb/stb_truetype.h \
         onnx.h onnx_proto.c onnx_tensor.h onnx_tensor.c onnx_ops.c onnx_exec.c runtime_onnx.c \
         vm.h vm.c coro.c \
         arch.h arch_x86_64.h arch_aarch64.h \
         arch_armv7.h arch_riscv64.h runtime_unicode_tbl.h"
     local m f
-    for m in sqlite ws zip xml aes rsa ed25519 img route zlib h2 onnx; do
+    for m in sqlite ws zip xml aes rsa ed25519 img font route zlib h2 onnx; do
         if cut_has "$cuts" "$m"; then
             for f in $(mod_srcs "$m"); do
                 list="${list/ $f/ }"
@@ -588,7 +590,7 @@ rt_cache_compile() {
         -I\"$dir\" -I\"$RT_DIR/third_party/miniz\" -I\"$mbedtls_inc\" \
         -I\"$sqlite_dir\" -I\"$zlib_inc\"$([ "$lto" = 1 ] && echo " -flto")$([ "$gcs" = 1 ] && echo " -ffunction-sections -fdata-sections")"
     local m
-    for m in quic sqlite ws zip xml aes rsa ed25519 img route zlib h2 onnx; do
+    for m in quic sqlite ws zip xml aes rsa ed25519 img font route zlib h2 onnx; do
         if cut_has "$cuts" "$m"; then
             common="$common $(mod_macro "$m")"
         fi
@@ -959,7 +961,7 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         case "$1" in
             --print-plan) print_plan=1; shift ;;
             --no-quic) no_quic=1; no_quic_set=1; shift ;;
-            --min) no_quic=1; no_quic_set=1; mods="$mods sqlite ws zip xml aes rsa ed25519 img route zlib h2 onnx"; shift ;;
+            --min) no_quic=1; no_quic_set=1; mods="$mods sqlite ws zip xml aes rsa ed25519 img font route zlib h2 onnx"; shift ;;
             --full|--max) full=1; shift ;;
             --c) engine=c; shift ;;              # M91：C 轨逃生舱（显式）
             --vm|--bc) engine=vm; shift ;;       # M91：VM 轨（显式 = 新默认；保留旧 flag 兼容）
@@ -972,6 +974,7 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
             --no-rsa) mods="$mods rsa"; shift ;;
             --no-ed25519) mods="$mods ed25519"; shift ;;
             --no-img) mods="$mods img"; shift ;;
+            --no-font) mods="$mods font"; shift ;;   # M452（952）字体渲染
             --no-route) mods="$mods route"; shift ;;
             --no-zlib) mods="$mods zlib"; shift ;;
             --no-h2) mods="$mods h2"; shift ;;
@@ -1303,7 +1306,7 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         -I\"$cache_dir\" -I\"$RT_DIR/third_party/miniz\" -I\"$mbedtls_inc\" \
         -I\"$sqlite_dir\" -I\"$RT_DIR/third_party/zlib/include\"$lto_flag$([ "$gcs" = 1 ] && echo " -ffunction-sections -fdata-sections")"
     local m2
-    for m2 in quic sqlite ws zip xml aes rsa ed25519 img route zlib h2 onnx; do
+    for m2 in quic sqlite ws zip xml aes rsa ed25519 img font route zlib h2 onnx; do
         if cut_has "$cuts" "$m2"; then
             common_def="$common_def $(mod_macro "$m2")"
         fi

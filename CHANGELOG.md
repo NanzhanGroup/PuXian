@@ -1,3 +1,123 @@
+## M452（2026-11-29）：字体渲染（缺陷 952）
+
+> **一句话**：纯 .px 只有 `stdlib/gfx.px` 的 **5×7 位图 36 个字符**（0-9 A-Z . - 空格 ?，小写转大写、
+> 未知转 ?）—— 中文、任意字号、任意字体**全都做不到**。本轮引入 **stb_truetype v1.28**（public domain，
+> sha256 记在源码头）做 5 个 native：`font_load / font_metrics / font_text_size / font_render /
+> font_close`，把「码位 → 字形 → 前进量 → 抗锯齿位图」这条链在 C 层打通；px 采用 **em 尺寸**口径
+> （与 CSS font-size / PIL font_size / FreeType `set_pixel_sizes` 同口径），并**用 FreeType 做外部锚**
+> 对拍前进量与墨迹 bbox —— 字体渲染最容易犯的错是「错得看不出来」，不能只和自己对拍。
+> **产品面改动**：`runtime/runtime_font.c`（新增）· `runtime/third_party/stb/stb_truetype.h`（新增）·
+> `runtime/runtime.c`（5 处注册 + `PX_NO_FONT` 裁剪块）· `runtime/runtime.h`（5 处声明）·
+> `tools/px`（模块清单 `--no-font` / `--min` 纳入 font）—— 需重烘（已做，14/14）。
+
+**用户令**：2026-11-29 22:18「继续 M452」。
+
+### ① 五个内建（契约，见 runtime_font.c 文件头）
+
+```
+font_load(data: str|bytes[, index: int]) → {ok:true,id,index,upem,ascent,descent,line_gap,num_glyphs,bytes}
+       str  = 字体文件路径（≤64MB）· bytes = 字体内容（**入口即整份拷贝**：调用方 bytes 之后被回收也不影响句柄）
+       index = .ttc 集合内序号（.ttf 传非 0 ⇒ Err 响亮）
+font_metrics(id[, px]) → {upem,ascent,descent,line_gap,num_glyphs} [+ px: ascent_px/descent_px/line_gap_px/line_height_px]
+font_text_size(id, text, px) → {w,h,advance,lines,missing,px,ascent_px,descent_px,line_height_px}
+font_render(id, text, px[, opts]) → {w,h,pixels:bytes(RGBA),missing,lines,baseline}
+       opts {"color": 0xRRGGBB（默认白）, "bg": 0xRRGGBB（缺省透明底）}
+font_close(id) → bool（幂等：重复关 / 无效 id 返回 false，不报错）
+```
+
+句柄表**固定 16 槽**（字体常几百 KB～MB），操作进程内串行；槽满 ⇒ `font: 句柄槽已满（上限 16…）`。
+
+### ② px = em 尺寸（这是本轮最容易做错的一处）
+
+```
+stbtt_ScaleForPixelHeight  用 (ascent-desc) 归一 ⇒ 「32px」实得 em≈27.5，与 PIL/CSS 差 14%
+stbtt_ScaleForMappingEmToPixels 用 unitsPerEm 归一 ⇒ 与 CSS font-size / PIL font_size / FreeType 同口径
+本轮取后者：scale = px / upem
+前进量逐格取整（round(units × scale)），与 FreeType/PIL 默认（不关 hinting 的整数推进）一致
+```
+
+FreeType 对拍（DejaVuSans · freetype-py 2.5.1 / libfreetype 6，2026-11-29 采集）：
+
+| 用例 | 本实现 advance | FreeType advance | 墨迹 bbox_x（本 / FT） | 墨迹总量（本 / FT） |
+|---|---|---|---|---|
+| `A` @32 | 22.0 | 22.0 | 0..21 / 0..21 | 42227 / 41755（−1.1%） |
+| `H` @32 | 24.0 | 24.0 | 3..20 / 3..20 | 45323 / 45848（+1.1%） |
+| `i` @32 | 9.0 | 9.0 | 3..5 / 3..5 | 15498 / 16170（−4.2%） |
+| `Hello` @16 | 40.0 | 40.0 | 1..38 / 1..38 | 37732 / 36016（+4.8%） |
+| `AV` @32 | 44.0 | 44.0 | 0..43 / 0..43 | 79398 / 78418（+1.2%） |
+
+```
+前进量：**逐值相等**（0 差，优于「±1px」要求）· bbox_x：逐值相等
+bbox_y：本实现比 FT 高 1px（6..29 vs 7..29）—— box filter 边沿覆盖差，判据取 ±1
+ink 总量：≤5%（判据取 ±10%，不同 AA 滤波的固有差）
+ascent/descent：@32px = 30/8（FT 30.0/−8.0）· @12px = 11/3（FT 11.25/−2.83）
+```
+
+### ③ 边界（写死在文件头，不做「支持」的全域表述）
+
+```
+只 TrueType glyf 轮廓（.ttf/.ttc）。OTF/CFF（sfnt 标签 OTTO）**点名报错** ——
+  要支持须引 FreeType，与「静态单文件零依赖」口径冲突，明确不做
+不做：连字 / 双向文本 / 复杂文字整形（阿拉伯文、天城文的字形替换链）—— 只做直排
+缺字：cmap 查不到 ⇒ 字形 0 .notdef，**不报错但计数**（missing），渲染出来是空框（可判字体覆盖不足）
+画布宽 = ceil(advance)：斜体/花体超出笔宽的墨迹会被裁掉（要完整墨迹请自行加 padding）
+文本必须合法 UTF-8：非法字节**响亮报错**（不静默替换 U+FFFD）
+安全边界沿用上游警告：stb_truetype 不做偏移表范围校验 ⇒ 只吃**可信字体**，不吃最终用户上传的任意字体
+字体文件不入 runtime：「调用方传路径或 bytes」，selfhost/assets/fonts/DejaVuSans.ttf 只是**门夹具**
+```
+
+### ④ 判据（四层，都在 `selfhost/assets/m452_font_test.px`，**84 断言**）
+
+```
+L1 FreeType 冻结量  —— 上表逐值写死（外部口径锚，不是自洽对拍）
+L2 不变量          —— 空串 w=h=0 / 换行行数=2 且 h=2×line_h / 多行宽取最大行 / 无 kern 对可加性 HH=2×H /
+                      px 单调 / pixels 长度 = w*h*4 / baseline = ascent_px / 透明底 / bg 不透明 / color 生效
+L3 性能**比值**     —— 1000 字符 vs 100 字符 ≤40×（不用绝对秒数：缺陷 971 的教训）
+E  边界 Err        —— 不存在路径 / 坏字节 / OTTO 点名 CFF / 单 ttf 传 index / 无效句柄 / px 0 与 513 /
+                      opts 越界与未知键 / bytes 入口等价 / 关闭后使用 —— 每条都断言**点名文案**
+```
+
+门 `selfhost/check_m452_font.sh` 另加静态锚与负控：
+
+```
+C2 断言数 ≥80 + 10 条关键锚点在场（防「删断言仍绿」）
+C3 五个 bi_font_* 实现定义 · stb_truetype v1.28 版本行 + sha256 记录在场 · 实物 sha256 自校验
+   · OTF/CFF 点名实现 · 「不静默替换」口径 · bytes 入口 memcpy（不是引用调用方缓冲）
+C4 runtime.c 注册五个 · runtime.h 声明五个 · native_mod_map 五条 =font · PX_NO_FONT 裁剪块在位
+C5 **夹具完整性**：DejaVuSans.ttf sha256 = 5870105…（换字体 ⇒ 冻结量必须重算，不许静默）
+N1 负控：副本里把「Hello@32 w=82」改成 81 ⇒ 判据体必红且**点名该条**
+N2 前提自证：负控副本与原资产确实不同（防「负控跑的是原文件」假绿）
+```
+
+第二门 `m452_font_smoke`（examples/ 语料）：`examples/m452_font/surface.px` 让 m250 的 native 覆盖台账
+看得见 5 个 `font_*`（台账消费面只扫 `examples/ + registry/`，M451 r1 的教训），配 `verify.sh` 真断言
+（解释轨 rc=0 · 六行逐字 · 行数=6 · 负控字体路径改坏 ⇒ Err 点名「无法读取字体文件」且不产出合法行）。
+
+### ⑤ 账本（六处，一处不漏 —— M451 r1/r2/r3 五门红的教训）
+
+```
+runtime/runtime.c            px_set_global ×5（PX_NO_FONT 块内）
+runtime/runtime.h            LXValue bi_font_* ×5
+runtime/native_mod_map.txt   font_close/font_load/font_metrics/font_render/font_text_size = font（147 行）
+docs/native_index.json       420 → 425 natives（tools/gen_native_table.sh）
+tools/lint_core.px           436 → 441 内置名（tools/gen_builtin_list.sh，否则 px build 的 L002 拦新名）
+tools/px                     mod_srcs font + rt_src_files + 两处 cut 循环 + --min + --no-font
+selfhost/gates.registry.sh   m452_font（600s）+ m452_font_smoke（300s）
+.github/workflows/ci.yml     同名两步（ENV rc=3 放行，其余红）
+selfhost/gate_time_baseline.tsv  两行（m400/gate_timeouts 的基线）
+examples/m193_errcodes2      FILES 数组加 runtime_font.c（错误码静态门覆盖到新文件）
+重烘                          14 件（--rebake-all，版本位 0.2.452）
+```
+
+### ⑥ 本轮顺带确认的三件事（不是新功能）
+
+```
+1. m209（GC 根审计）**候选仍为 11**：本文件的 6 处 px_dict_set 全部先 px_root_push_keep(d) 登记
+   ⇒ 旧规则对照不增候选（M451 的 rotate 之所以 +1，是因为它那份字典未登记即返回）——登记口径是对的
+2. m191 静态六查：runtime_font.c **站点 17 / 带码 17 / 无码 0**（全部 R1002 与域前缀 font:）
+3. 参数守卫按「逐下标显式检查」写（M451 踩过 for 循环检查被静态判据扫不到的坑）
+```
+
 ## M451（2026-11-29）：图像五内建 + PSD 输入 + 链尾接棒口径 + 起链前置通行证（缺陷 951、953、973、974、975）
 
 > **一句话**：纯 .px 逐像素只能走 `bytes_get/bytes_set`，而 bytes 不可变 + COW（每次写整块复制）

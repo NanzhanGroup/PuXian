@@ -1,0 +1,240 @@
+# ============================================================
+# M452（952）判据体：字体渲染内建（stb_truetype）
+# ------------------------------------------------------------
+# 被测算子（runtime/runtime_font.c）：
+#   font_load / font_metrics / font_text_size / font_render / font_close
+#
+# 三层判据：
+#   L1 冻结量（**独立 oracle**：FreeType 6 / freetype-py 2.5.1，2026-11-29 采集）
+#       —— 前进量、ascent/descent、墨迹 bbox_x 必须**逐值相等**；bbox_y 允许 ±1（AA 滤波差）
+#          墨迹总量（ink_sum）允许 ±10%（box filter 不同实现的固有差）
+#   L2 不变量（自洽，不依赖 oracle）—— 空串 / 换行 / 行宽取最大 / 无 kern 可加性 /
+#       单调性 / pixels 长度 = w*h*4 / baseline = ascent_px / 透明底与 bg、color 选项
+#   L3 性能**比值**（1000 字符 vs 100 字符 ≤40×；纯 .px 逐字算会到数百倍）
+#      不用绝对秒数（M448 缺陷 971 的教训：快机器把绝对阈值判成假红）
+#   E 边界 Err（反例必须**响亮且点名**，不许静默给 0）
+#
+# 运行：bash selfhost/check_m452_font.sh（本文件由它 build 后在仓库根跑）
+# 夹具字体：selfhost/assets/fonts/DejaVuSans.ttf
+#   sha256 587010532e5204dc3015d8fb5ff4e04beb58cd211a3cdd1fe0dc47cefed0f942（757076 B）
+#   来历 DejaVu Fonts 2.37（/usr/share/fonts/dejavu-sans-fonts）· 许可 Bitstream Vera + Arev
+#   （自由分发 / 允许修改，须保留版权声明）· 仅作**门夹具**，不入 runtime
+# ============================================================
+var g_pass = 0
+var g_fail = 0
+def ck(name, cond, extra=""):
+    if cond:
+        g_pass += 1
+    else:
+        g_fail += 1
+        print("FAIL:", name, extra)
+
+let FONT = "selfhost/assets/fonts/DejaVuSans.ttf"
+
+# ============================================================
+# L1 冻结量（FreeType 对拍）
+# ============================================================
+let f = font_load(FONT)
+ck("L1 load ok", type(f) == "dict" and f["ok"] == true, type(f))
+ck("L1 upem", f["upem"] == 2048, f["upem"])
+ck("L1 ascent(units)", f["ascent"] == 1901, f["ascent"])
+ck("L1 descent(units)", f["descent"] == -483, f["descent"])
+ck("L1 line_gap", f["line_gap"] == 0, f["line_gap"])
+ck("L1 num_glyphs", f["num_glyphs"] == 6253, f["num_glyphs"])
+ck("L1 bytes", f["bytes"] == 757076, f["bytes"])
+ck("L1 id 从 1 起", f["id"] == 1, f["id"])
+let id = f["id"]
+
+# FreeType set_pixel_sizes(0,32)：asc=30.0 desc=-8.0（本字体 @32px）
+let m32 = font_metrics(id, 32)
+ck("L1 m32 ascent_px", m32["ascent_px"] == 30, m32["ascent_px"])
+ck("L1 m32 descent_px", m32["descent_px"] == 8, m32["descent_px"])
+ck("L1 m32 line_gap_px", m32["line_gap_px"] == 0, m32["line_gap_px"])
+ck("L1 m32 line_height", m32["line_height_px"] == 38, m32["line_height_px"])
+# FreeType @12px：asc=11.25→11 desc=-2.83→3
+let m12 = font_metrics(id, 12)
+ck("L1 m12 ascent_px", m12["ascent_px"] == 11, m12["ascent_px"])
+ck("L1 m12 descent_px", m12["descent_px"] == 3, m12["descent_px"])
+ck("L1 m12 line_height", m12["line_height_px"] == 14, m12["line_height_px"])
+
+# FreeType 前进量（FT_LOAD_RENDER，整像素推进）：Hello@32 = 24+20+9+9+20 = 82
+let sHello = font_text_size(id, "Hello", 32)
+ck("L1 Hello@32 w", sHello["w"] == 82, sHello["w"])
+ck("L1 Hello@32 advance", sHello["advance"] == 82.0, sHello["advance"])
+ck("L1 Hello@32 lines", sHello["lines"] == 1, sHello["lines"])
+ck("L1 Hello@32 missing", sHello["missing"] == 0, sHello["missing"])
+ck("L1 Hello@16 w", font_text_size(id, "Hello", 16)["w"] == 40, font_text_size(id, "Hello", 16)["w"])
+ck("L1 A@32 w", font_text_size(id, "A", 32)["w"] == 22, font_text_size(id, "A", 32)["w"])
+ck("L1 H@32 w", font_text_size(id, "H", 32)["w"] == 24, font_text_size(id, "H", 32)["w"])
+ck("L1 i@32 w", font_text_size(id, "i", 32)["w"] == 9, font_text_size(id, "i", 32)["w"])
+# AV：本字体 kern 表无此对（FreeType 同样给 44）—— GPOS 连字/字偶不在支持面（见文件头边界）
+ck("L1 AV@32 w", font_text_size(id, "AV", 32)["w"] == 44, font_text_size(id, "AV", 32)["w"])
+# 中文：本字体无 CJK ⇒ 两个 .notdef，missing 必须如实计数（不是静默 0）
+let sCJK = font_text_size(id, "你好", 32)
+ck("L1 中文 missing=2", sCJK["missing"] == 2, sCJK["missing"])
+ck("L1 中文 w=38（2 个 .notdef 前进量）", sCJK["w"] == 38, sCJK["w"])
+
+# ---- 渲染：尺寸 / 基线 / 墨迹 bbox 与 FreeType 对拍 ----
+def ink_stats(r):
+    let pix = r["pixels"]
+    let w = r["w"]
+    let h = r["h"]
+    var ink = 0
+    var minx = 99999
+    var maxx = -1
+    var miny = 99999
+    var maxy = -1
+    var y = 0
+    while y < h:
+        var x = 0
+        while x < w:
+            let a = bytes_get(pix, (y * w + x) * 4 + 3)
+            if a > 0:
+                ink += a
+                if x < minx:
+                    minx = x
+                if x > maxx:
+                    maxx = x
+                if y < miny:
+                    miny = y
+                if y > maxy:
+                    maxy = y
+            x += 1
+        y += 1
+    return [ink, minx, maxx, miny, maxy]
+
+let rA = font_render(id, "A", 32)
+ck("L1 rA w", rA["w"] == 22, rA["w"])
+ck("L1 rA h", rA["h"] == 38, rA["h"])
+ck("L1 rA baseline", rA["baseline"] == 30, rA["baseline"])
+ck("L1 rA pixels 长度 = w*h*4", bytes_len(rA["pixels"]) == 22 * 38 * 4, bytes_len(rA["pixels"]))
+let stA = ink_stats(rA)
+ck("L1 rA bbox_x 0..21（FT 逐值相等）", stA[1] == 0 and stA[2] == 21, str(stA))
+ck("L1 rA bbox_y 7±1..29", stA[3] >= 6 and stA[3] <= 8 and stA[4] == 29, str(stA))
+# ink 量：FreeType A@32 = 41755 ⇒ ±10%
+ck("L1 rA ink 41755±10%", stA[0] > 37579 and stA[0] < 45931, stA[0])
+
+let rH = font_render(id, "H", 32)
+let stH = ink_stats(rH)
+ck("L1 rH bbox_x 3..20（FT 逐值相等）", stH[1] == 3 and stH[2] == 20, str(stH))
+ck("L1 rH ink 45848±10%", stH[0] > 41263 and stH[0] < 50433, stH[0])
+
+let rHe = font_render(id, "Hello", 16)
+let stHe = ink_stats(rHe)
+ck("L1 rHello16 bbox_x 1..38（FT 逐值相等）", stHe[1] == 1 and stHe[2] == 38, str(stHe))
+ck("L1 rHello16 bbox_y 3±1..14", stHe[3] >= 2 and stHe[3] <= 4 and stHe[4] >= 13 and stHe[4] <= 15, str(stHe))
+
+let rCJK = font_render(id, "你好", 32)
+ck("L1 rCJK missing=2（缺字可见）", rCJK["missing"] == 2, rCJK["missing"])
+ck("L1 rCJK ink>0（.notdef 真的画出来了）", ink_stats(rCJK)[0] > 0, ink_stats(rCJK)[0])
+
+# ============================================================
+# L2 不变量
+# ============================================================
+let sEmpty = font_text_size(id, "", 32)
+ck("L2 空串 w=0", sEmpty["w"] == 0, sEmpty["w"])
+ck("L2 空串 h=0", sEmpty["h"] == 0, sEmpty["h"])
+ck("L2 空串 lines=0", sEmpty["lines"] == 0, sEmpty["lines"])
+ck("L2 空串渲染像素为空", bytes_len(font_render(id, "", 32)["pixels"]) == 0)
+
+let sNL = font_text_size(id, "A\nB", 32)
+ck("L2 换行行数=2", sNL["lines"] == 2, sNL["lines"])
+ck("L2 换行高 = 2×line_h", sNL["h"] == 76, sNL["h"])
+let sMix = font_text_size(id, "A\nHello", 32)
+ck("L2 多行宽取最大行", sMix["w"] == 82, sMix["w"])
+ck("L2 多行行数", sMix["lines"] == 2, sMix["lines"])
+ck("L2 末行换行也计一行（\"A\\n\"）", font_text_size(id, "A\n", 32)["lines"] == 2)
+
+# 无 kern 对的可加性：H-H 之间本字体无 kern ⇒ 2×24
+ck("L2 可加性 HH=2×H", font_text_size(id, "HH", 32)["w"] == 48, font_text_size(id, "HH", 32)["w"])
+# 单调：px 增大，宽度不减
+ck("L2 单调 16→32 宽不减", font_text_size(id, "Hello", 32)["w"] >= font_text_size(id, "Hello", 16)["w"])
+ck("L2 单调 32→64 宽不减", font_text_size(id, "Hello", 64)["w"] >= font_text_size(id, "Hello", 32)["w"])
+# 渲染像素长度恒等于 w*h*4（含多行）
+let rNL = font_render(id, "A\nB", 32)
+ck("L2 多行 pixels 长度", bytes_len(rNL["pixels"]) == rNL["w"] * rNL["h"] * 4, bytes_len(rNL["pixels"]))
+ck("L2 多行 baseline = ascent_px", rNL["baseline"] == 30, rNL["baseline"])
+# 透明底：RGB 应为前景色（默认白 255），alpha 有 0 有非 0
+let rT = font_render(id, "A", 32)
+ck("L2 默认前景色 255", bytes_get(rT["pixels"], 0) == 255 and bytes_get(rT["pixels"], 1) == 255)
+ck("L2 默认背景透明（角落 alpha=0）", bytes_get(rT["pixels"], 3) == 0, bytes_get(rT["pixels"], 3))
+ck("L2 墨迹 alpha>0 存在", ink_stats(rT)[0] > 0, ink_stats(rT)[0])
+# bg 选项：不透明底
+let rBG = font_render(id, "A", 32, {"bg": 0x000000})
+ck("L2 bg 全不透明", bytes_get(rBG["pixels"], 3) == 255, bytes_get(rBG["pixels"], 3))
+# color 选项：红色墨迹
+let rRD = font_render(id, "A", 32, {"color": 0xFF0000})
+ck("L2 color 红 R=255", bytes_get(rRD["pixels"], (20 * 22 + 11) * 4) == 255)
+ck("L2 color 红 G=0", bytes_get(rRD["pixels"], (20 * 22 + 11) * 4 + 1) == 0)
+
+# ============================================================
+# L3 性能比值（不用绝对秒数）
+# ============================================================
+var big = ""
+var k = 0
+while k < 1000:
+    big = big + "A"
+    k += 1
+var small = ""
+k = 0
+while k < 100:
+    small = small + "A"
+    k += 1
+let t0 = now_ms()
+let sBig = font_text_size(id, big, 32)
+let t1 = now_ms()
+let sSmall = font_text_size(id, small, 32)
+let t2 = now_ms()
+let dBig = t1 - t0
+let dSmall = max(t2 - t1, 1)
+print("L3 时耗 small_ms=" + str(dSmall) + " big_ms=" + str(dBig))
+ck("L3 1000 字符宽 = 10×100 字符", sBig["w"] == 10 * sSmall["w"], str(sBig["w"]) + " vs " + str(sSmall["w"]))
+ck("L3 比值 ≤40×（线性行为）", dBig <= 40 * dSmall, str(dBig) + "/" + str(dSmall))
+
+# ============================================================
+# E 边界 Err（必须响亮点名）
+# ============================================================
+let e1 = font_load("/nonexistent/font-file.ttf")
+ck("E1 不存在路径 Err", e1.is_err(), str(e1))
+ck("E1 点名 无法读取", "无法读取" in str(e1), str(e1))
+let e2 = font_load(bytes_zeros(200))
+ck("E2 坏字节 Err", e2.is_err(), str(e2))
+ck("E2 点名 不是 TrueType", "不是 TrueType" in str(e2), str(e2))
+var otto = bytes_zeros(64)
+otto = bytes_set(otto, 0, 79)
+otto = bytes_set(otto, 1, 84)
+otto = bytes_set(otto, 2, 84)
+otto = bytes_set(otto, 3, 79)
+let e3 = font_load(otto)
+ck("E3 OTTO Err", e3.is_err(), str(e3))
+ck("E3 点名 OTF/CFF", "OTF/CFF" in str(e3), str(e3))
+let e4 = font_load(FONT, 1)
+ck("E4 单 ttf 传 index=1 Err", e4.is_err(), str(e4))
+ck("E4 点名 序号", "序号" in str(e4), str(e4))
+let e5 = font_metrics(999)
+ck("E5 无效句柄 Err", e5.is_err(), str(e5))
+ck("E5 点名 句柄无效", "句柄无效" in str(e5), str(e5))
+let e6 = font_text_size(id, "A", 0)
+ck("E6 px=0 Err", e6.is_err(), str(e6))
+ck("E6 px=513 Err", font_text_size(id, "A", 513).is_err())
+ck("E6 点名 px 超出范围", "px 超出范围" in str(e6), str(e6))
+let e7 = font_render(id, "A", 32, {"color": 99999999})
+ck("E7 opts.color 越界 Err", e7.is_err(), str(e7))
+ck("E7 opts 未知键 Err", font_render(id, "A", 32, {"bogus": 1}).is_err())
+
+# bytes 入口（整份拷贝）：读文件进 bytes 再加载，行为与路径入口一致
+let raw = read_bytes(FONT)
+let fb = font_load(raw)
+ck("E8 bytes 入口 ok", type(fb) == "dict" and fb["ok"] == true, type(fb))
+ck("E8 bytes 入口 glyphs 一致", fb["num_glyphs"] == 6253, fb["num_glyphs"])
+ck("E8 bytes 句柄独立（id 不同）", fb["id"] != id, str(fb["id"]) + " vs " + str(id))
+ck("E8 关闭 bytes 句柄", font_close(fb["id"]) == true)
+
+# 关闭语义：幂等 + 关闭后使用必须 Err
+ck("E9 close 真", font_close(id) == true)
+ck("E9 close 幂等（二次 false）", font_close(id) == false)
+let e10 = font_text_size(id, "A", 32)
+ck("E9 关闭后使用 Err", e10.is_err(), str(e10))
+ck("E9 点名 句柄无效", "句柄无效" in str(e10), str(e10))
+
+print("M452_FONT: " + str(g_pass) + "P/" + str(g_fail) + "F")

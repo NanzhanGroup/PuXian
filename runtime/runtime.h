@@ -518,6 +518,12 @@ LXValue bi_img_flip(LXValue* args, int nargs, void* ctx);
 LXValue bi_img_rotate(LXValue* args, int nargs, void* ctx);
 LXValue bi_img_blend(LXValue* args, int nargs, void* ctx);
 LXValue bi_img_round(LXValue* args, int nargs, void* ctx);
+// M452（952）：字体渲染（stb_truetype v1.28；实现 runtime_font.c；须重烘）
+LXValue bi_font_load(LXValue* args, int nargs, void* ctx);
+LXValue bi_font_metrics(LXValue* args, int nargs, void* ctx);
+LXValue bi_font_text_size(LXValue* args, int nargs, void* ctx);
+LXValue bi_font_render(LXValue* args, int nargs, void* ctx);
+LXValue bi_font_close(LXValue* args, int nargs, void* ctx);
 // M83-S4（Issue 18 GAP-RSA-1）：RSA PKCS1v15-SHA256 标准签名（PEM 入参，DigestInfo 自动封装；实现 runtime_rsa.c）
 LXValue bi_rsa_sign_pkcs1v15_sha256(LXValue* args, int nargs, void* ctx);
 LXValue bi_rsa_verify_pkcs1v15_sha256(LXValue* args, int nargs, void* ctx);

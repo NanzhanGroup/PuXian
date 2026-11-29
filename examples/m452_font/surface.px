@@ -1,0 +1,34 @@
+# ============================================================
+# M452 · 字体渲染五内建「合法侧最小冒烟」（**提交入库** · 两个用途）
+# ------------------------------------------------------------
+# ① 可手工跑：`./bootstrap/pxi examples/m452_font/surface.px`（须在仓库根）
+# ② ⭐ 让 `selfhost/check_native_coverage.py` 的语料面看得见这 5 个 native。
+#    台账的消费面**只扫 examples/ + registry/ 的 `.px`**（不含 selfhost/），
+#    而本门的对拍判据体在 selfhost/assets/m452_font_test.px ⇒ 没有本文件，
+#    台账会把已覆盖的 5 个 native 记成「未覆盖」（M451 r1 就栽在这，m250 判红）。
+#
+# 真值来源（FreeType set_pixel_sizes(0,32) 对拍，见 check_m452_font.sh）：
+#   upem=2048 · ascent=1901 desc=-483 · @32px asc_px=30 desc_px=8 line_h=38
+#   "Hello"@32 前进量 82 · "A"@32 画布 22×38
+# ============================================================
+let FONT = "selfhost/assets/fonts/DejaVuSans.ttf"
+
+def run():
+    let f = font_load(FONT)
+    # Err 必须**把原因说出来**（本例被 verify.sh 的负控用来证明「坏字体路径不会静默变 0」）
+    if type(f) == "result":
+        print("m452_font ERR " + str(f))
+        return
+    print("m452_font smoke upem=" + str(f["upem"]) + " glyphs=" + str(f["num_glyphs"]))
+    let id = f["id"]
+    let m = font_metrics(id, 32)
+    print("m452_font smoke metrics32 asc=" + str(m["ascent_px"]) + " desc=" + str(m["descent_px"])
+          + " line_h=" + str(m["line_height_px"]))
+    let s = font_text_size(id, "Hello", 32)
+    print("m452_font smoke size Hello@32 w=" + str(s["w"]) + " adv=" + str(s["advance"]))
+    let r = font_render(id, "A", 32)
+    print("m452_font smoke render A w=" + str(r["w"]) + " h=" + str(r["h"])
+          + " pxlen=" + str(bytes_len(r["pixels"])))
+    print("m452_font smoke missing 中文=" + str(font_text_size(id, "中文", 32)["missing"]))
+    print("m452_font smoke close=" + str(font_close(id)))
+run()

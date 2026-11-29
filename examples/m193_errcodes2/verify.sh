@@ -42,6 +42,7 @@ BACK=$W/bak
 rm -rf "$W"; mkdir -p "$W" "$BACK"
 FILES=(runtime/runtime_quic.c runtime/runtime_h3.c runtime/runtime_ws.c runtime/runtime_route.c
        runtime/runtime_sqlite.c runtime/runtime_xml.c runtime/runtime_image.c runtime/runtime_ffi.c
+       runtime/runtime_font.c
        runtime/vm.c runtime/coro.c runtime/runtime_h3_qpack.c runtime/runtime_h3_qpack_dyn.c)
 pass=0; fail=0
 chk() { if ( eval "$2" ); then echo "  PASS $1"; pass=$((pass+1)); else echo "  FAIL $1"; fail=$((fail+1)); fi; }
@@ -69,7 +70,7 @@ static_ok
 chk "[1] 扫描器五查全绿" "[ \$? = 0 ]"
 chk "[1] 前置：static_ok 真跑过（日志非空）" "[ -s '$W/static.log' ]"
 for f in runtime_quic runtime_h3 runtime_ws runtime_route runtime_sqlite runtime_xml \
-         runtime_image runtime_ffi vm coro runtime_h3_qpack runtime_h3_qpack_dyn; do
+         runtime_image runtime_ffi runtime_font vm coro runtime_h3_qpack runtime_h3_qpack_dyn; do
     chk "[1] ${f}.c 无码 0（本批已收口）" "grep -qE '${f}\\.c .*无码 0' '$W/static.log'"
 done
 chk "[1] 棘轮表已清空 ⇒ 无「未收口」行" "! grep -q '未收口无码站点' '$W/static.log'"

@@ -14649,6 +14649,17 @@ void px_register_builtins(void) {
     px_set_global("img_blend", px_native("img_blend", bi_img_blend));
     px_set_global("img_round", px_native("img_round", bi_img_round));
 #endif // PX_NO_IMG
+// M452（952）：--no-font 裁剪（去 runtime_font.o + stb_truetype；font_* native 缺 → R1001）
+#ifndef PX_NO_FONT
+    // M452（缺陷 952 · 晨曦 P0）：字体渲染（stb_truetype v1.28，public domain；实现
+    //   runtime_font.c）—— 纯 .px 只有 5×7 位图 36 字符，中文/任意字号/任意字体皆不可达。
+    //   只支持 TrueType glyf（.ttf/.ttc）；OTF/CFF 点名报错（不做，见文件头边界）。
+    px_set_global("font_load", px_native("font_load", bi_font_load));
+    px_set_global("font_metrics", px_native("font_metrics", bi_font_metrics));
+    px_set_global("font_text_size", px_native("font_text_size", bi_font_text_size));
+    px_set_global("font_render", px_native("font_render", bi_font_render));
+    px_set_global("font_close", px_native("font_close", bi_font_close));
+#endif // PX_NO_FONT
 // M156（第 38 轮）：零依赖 ONNX 解析面（runtime_onnx.c + onnx_proto.c）
 //   对照 Go 侧 token-cache/embedding_engine_onnx.go（cgo + onnxruntime .so）；本实现在
 //   语言运行时内自解 protobuf，**零外部依赖**。--no-onnx 裁剪（源文件一并移出编译集）。

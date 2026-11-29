@@ -1,7 +1,7 @@
 {
  "generator": "tools/gen_native_table.sh",
  "source": "runtime/*.c px_set_global(px_native)",
- "count": 420,
+ "count": 425,
  "names": [
   "Err",
   "Ok",
@@ -103,6 +103,11 @@
   "floor",
   "flush",
   "fmt_float_dec",
+  "font_close",
+  "font_load",
+  "font_metrics",
+  "font_render",
+  "font_text_size",
   "fsync_file",
   "gc",
   "gc_diagnose",
