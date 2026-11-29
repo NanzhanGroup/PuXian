@@ -1,4 +1,4 @@
-## M451（2026-11-29）：图像五内建（951）+ PSD 输入（953）+ 链尾接棒口径（973）
+## M451（2026-11-29）：图像五内建 + PSD 输入 + 链尾接棒口径 + 起链前置通行证（缺陷 951、953、973、974）
 
 > **一句话**：纯 .px 逐像素只能走 `bytes_get/bytes_set`，而 bytes 不可变 + COW（每次写整块复制）
 > ⇒ **O(N²)**，4K 图实测 13 分钟。本轮在 C 层加五个像素原语（`img_crop / img_flip /
@@ -96,6 +96,37 @@ m421_examples_coverage   UNLISTED m451_img5（examples 覆盖账）
         m451_img5_smoke ✅（0s，4P/0F）—— 合计失败 0
   口径  这是「为了让台账看得见而提交语料」的通用收尾：**语料 + 断言 + 入册**三件同轮补齐，
         不许只丢语料让账面自己发现（M451 两轮红都是这个形状）
+```
+
+### ④-quater 缺陷 974（新）· 起链跳过了前置门档 —— 「跑过前置」从习惯变成闸
+
+```
+病史    16:13 提交 7cd832bf（为修 r2 的 m421 红，新增门 m451_img5_smoke 入册）
+        16:21 直接 launch_release_chain.sh 起链 —— **跳过 release_preflight.sh --gates**
+        （最后一次前置记录停在 11:56，那是上一个 HEAD；工作日志里没有 16:1x 的前置行）
+后果    332 门跑 1h37m，shard 阶段红 5 门：
+        m400_baseline_feedback（新门没基线行）· gate_timeouts（同一件事的另一个判据）
+        m276_gate_lock / gate_lock_guard（新 verify.sh 没 source gate_lock.sh）
+        pkg_pipe_grep（新 verify.sh 用了 `printf | grep`）
+        —— **五门全在 --gates 清单里**，而那档实测 6~10 分钟就能跑完
+根因    前置清单（M411 → M438 五次加码，现 43 门）本来就是为这个病建的：
+        「改了源码/语料/门，却没跑指向它们自身的门」。它一直有效，只是**靠我记得跑**。
+        这是同一形状第 6 次（M435 / M437 r2·r3·r4 / M438 / M451），而前五次都被当成
+        「下次注意」—— 靠记性的机制，第 6 次一定会再犯。
+修法    ① packaging/release_preflight.sh --gates：全绿后写
+          $STAMP_DIR/M<ms>-PREFLIGHT-PASS，内容含 head=<HEAD 短 sha> / ms / gates / ver / ts
+          （STAMP_DIR 默认 /data/autodrive；自测/CI 用 PX_PREFLIGHT_STAMP_DIR，绝不写生产）
+        ② packaging/chain/launch_release_chain.sh：起链①c 段校验该戳必须含本 HEAD，
+          否则 rc=2 拒绝起链并打印「先跑 --gates」；唯一豁免 SR_SKIP_PREFLIGHT=1（响亮提示）
+        ③ examples/m451_img5/verify.sh：补 source gate_lock.sh（J1）+ 两处 `| grep` 改
+          here-string（pipefail 下 SIGPIPE 形态，m393 棘轮）
+        ④ selfhost/gate_time_baseline.tsv：补 m451_img5_smoke 行（实测 0s · chain-20261129-162149）
+判据    launch 自测 N7：戳的 head 对不上 → rc=2 且**一个单元都没起**（前提自证）
+        N7b 正控：同一夹具补上本 HEAD 的戳 → rc=0（证明 N7 的红来自缺戳本身）
+        （N2 也随之补钉：N7 收尾删了 993 的戳，N2 先补回，否则它测的就不是「缺主链」）
+        preflight 自测 22/22（含盖章路径与 PX_PREFLIGHT_STAMP_DIR 隔离）
+范围    门面（packaging 两个脚本 + 一个 examples/verify.sh + 一条基线行），
+        产品面零改动 —— 本提交不需重烘
 ```
 
 ### ⑤ 发布动作（机械段）

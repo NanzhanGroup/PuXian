@@ -75,6 +75,27 @@ launch() {
     fi
     HEAD_SHA="${HEAD_SHA:-$(git -C "$REPO" rev-parse --short=7 HEAD)}"
 
+    # ①c ★前置通行证（M451 · 缺陷 974）：本 HEAD 必须有一条 release_preflight.sh --gates 通过记录
+    #   病史：M451 16:13 提交 7cd832bf（新增门 m451_img5_smoke）→ 16:21 直接起链，
+    #   **跳过前置档**（最后一次前置记录停在 11:56 的旧 HEAD）。结果 332 门跑 2 小时，
+    #   在 shard 阶段红 5 门：m400_baseline_feedback / gate_timeouts / m276_gate_lock /
+    #   gate_lock_guard / pkg_pipe_grep —— 五门**全在前置清单里**，6 分钟即可抓全。
+    #   ⇒ 「跑过前置」从习惯变成起链的前置条件：戳里必须含本 HEAD。
+    #   豁免：SR_SKIP_PREFLIGHT=1（只有人工应急/自测用，会响亮提示）。
+    local PF="${AD:-/data/autodrive}/M${MS}-PREFLIGHT-PASS"
+    if [ "${SR_SKIP_PREFLIGHT:-0}" = "1" ]; then
+        say "WARN SR_SKIP_PREFLIGHT=1 跳过前置通行证（head=$HEAD_SHA）"
+        echo "⚠️ SR_SKIP_PREFLIGHT=1：跳过前置通行证 —— 本 HEAD 未经 --gates 验证，红风险自负"
+    elif grep -q "head=$HEAD_SHA" "$PF" 2>/dev/null; then
+        say "preflight PASS $(head -1 "$PF" 2>/dev/null)"
+    else
+        echo "❌ 缺本 HEAD 的前置通行证：$PF（需含 head=$HEAD_SHA）" >&2
+        [ -f "$PF" ] && echo "   现有戳：$(head -1 "$PF")（对不上本 HEAD）" >&2
+        echo "   ⇒ 先跑：packaging/release_preflight.sh --gates（全绿后自动盖章，约 6–10 分钟）" >&2
+        echo "   为什么必须：M451 跳过它起了 2 小时链，五门红全是它 6 分钟抓得到的（缺陷 974）" >&2
+        return 2
+    fi
+
     local U_MAIN="m${MS}-chain" U_RED="m${MS}-red-guard" U_PU="m${MS}-postupgrade"
     local STAMP="${AD:-/data/autodrive}/M${MS}-GATE-DONE"
     say "=== launch start ms=$MS head=$HEAD_SHA repo=$REPO dry=$DRY ==="
@@ -169,6 +190,14 @@ STUB
     ( cd "$T/repo" && git init -q && git add -A 2>/dev/null \
           && git -c user.email=a@b -c user.name=t commit -qm init 2>/dev/null )
 
+    # 前置通行证夹具（M451 · 缺陷 974）：起链要求 $AD/M<ms>-PREFLIGHT-PASS 里含本 HEAD。
+    #   自测绝不能写真 /data/autodrive（会伪造生产戳）⇒ AD 指到夹具目录。
+    export AD="$T/ad"; mkdir -p "$AD"
+    HSHA="$(git -C "$T/repo" rev-parse --short=7 HEAD)"
+    for _m in 991 992; do
+        printf 'head=%s ms=%s gates=1 ver=0.2.%s ts=fixture\n' "$HSHA" "$_m" "$_m" > "$AD/M$_m-PREFLIGHT-PASS"
+    done
+
     n=0; FAIL=0
     ok()  { n=$((n+1)); echo "  ✅ $*"; }
     bad() { n=$((n+1)); FAIL=$((FAIL+1)); echo "  ❌ $*"; }
@@ -193,6 +222,23 @@ STUB
       "$(grep -n '^start m991-chain' "$STUB_CALLS" | head -1 | cut -d: -f1)" ] \
         && ok "N6a 主链 start 在 red-guard prestop 之后" || bad "N6a 顺序不对"
 
+    # N7 负控（M451 · 缺陷 974）：本 HEAD 没有前置通行证 ⇒ 拒绝起链
+    #   病史：M451 16:13 提交新增门 → 16:21 直接起链、跳过 --gates ⇒ 332 门跑 2h，
+    #   shard 阶段红 5 门（全在 --gates 清单里）。这条判据让「跳过前置」直接起不了链。
+    : > "$STUB_CALLS"
+    printf 'head=0000000 ms=993 gates=1 ver=0.2.993 ts=fixture\n' > "$AD/M993-PREFLIGHT-PASS"
+    out="$(bash "$0" --ms 993 --repo "$T/repo" 2>&1)"; rc=$?
+    [ "$rc" = 2 ] && ok "N7 负控：戳的 head 对不上本 HEAD ⇒ rc=2" || bad "N7 rc=$rc（应 2）"
+    grep -q 'PREFLIGHT-PASS' <<<"$out" && ok "N7 报错点名了通行证文件" || bad "N7 没点名通行证"
+    [ "$(grep -c '^start ' "$STUB_CALLS")" = 0 ] && ok "N7 前提自证：一个单元都没起（真拒绝，不是先起再报）" \
+        || bad "N7 仍起了 $(grep -c '^start ' "$STUB_CALLS") 个单元"
+    # N7b 正控：同一夹具补上本 HEAD 的戳 ⇒ 必须回到 rc=0（证明 N7 的红来自「戳对不上」本身）
+    printf 'head=%s ms=993 gates=1 ver=0.2.993 ts=fixture\n' "$HSHA" > "$AD/M993-PREFLIGHT-PASS"
+    FAKE_ACTIVE="m993-chain m993-red-guard m993-postupgrade" bash "$0" --ms 993 --repo "$T/repo" >/dev/null 2>&1
+    rc=$?
+    [ "$rc" = 0 ] && ok "N7b 正控：补上本 HEAD 的戳 ⇒ rc=0（红确实来自缺戳）" || bad "N7b rc=$rc（应 0）"
+    rm -f "$AD/M993-PREFLIGHT-PASS"
+
     # N1 负控：postupgrade 没起来 ⇒ rc=3 + 点名 + p1（这正是 M390/M392 的事故）
     : > "$T/alerts.txt"
     out="$(FAKE_ACTIVE="m992-chain m992-red-guard" bash "$0" --ms 992 --repo "$T/repo" 2>&1)"; rc=$?
@@ -202,7 +248,10 @@ STUB
     [ ! -s "$STUB_UP" ] || true
 
     # N2 负控：主链没起来 ⇒ rc=3
+    #   （N7 收尾删了 993 的戳 ⇒ 这里要补回，否则会先被通行证判据拦成 rc=2，
+    #     那样这条负控测的就不是「缺主链」了 —— 前提自证：戳必须在位）
     : > "$T/alerts.txt"
+    printf 'head=%s ms=993 gates=1 ver=0.2.993 ts=fixture\n' "$HSHA" > "$AD/M993-PREFLIGHT-PASS"
     FAKE_ACTIVE="m993-red-guard m993-postupgrade" bash "$0" --ms 993 --repo "$T/repo" >/dev/null 2>&1
     [ "$?" = 3 ] && ok "N2 负控：缺主链 ⇒ rc=3" || bad "N2 没判缺主链"
 

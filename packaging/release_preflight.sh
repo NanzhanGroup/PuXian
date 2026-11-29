@@ -281,6 +281,38 @@ gate_check() {  # gate_check <root> → 0 全绿 / 4 有红 / 2 环境错
         return 2
     fi
     rm -f "$log" "$tsv"
+    # ── M451 · 缺陷 974：给「跑过前置」盖章 —— 起链的唯一通行证 ──────────────
+    #   病史（同一形状第 6 次，前 5 次见上面 M438 那段注释）：M451 16:13 提交 7cd832bf
+    #   （新增一门 m451_img5_smoke），16:21 直接起链、**跳过了本档**（最后一次前置记录停在
+    #   11:56 的旧 HEAD）。于是 2 小时的 332 门链在 shard 阶段红了 5 门 ——
+    #   m400_baseline_feedback / gate_timeouts / m276_gate_lock / gate_lock_guard /
+    #   pkg_pipe_grep，而它们**本来就在本档清单里**，6 分钟就能抓全。
+    #   ⇒ 不再靠「我记得跑」：全绿后写 $STAMP_DIR/M<ms>-PREFLIGHT-PASS（含 head=），
+    #     packaging/chain/launch_release_chain.sh 起链前校验该戳必须对得上本 HEAD，
+    #     对不上直接拒绝起链（rc=2）。人工豁免只有 SR_SKIP_PREFLIGHT=1（响亮提示）。
+    #   戳目录：默认 /data/autodrive；自测/CI 用 PX_PREFLIGHT_STAMP_DIR 隔离
+    #     （自测里它跟随 PX_PREFLIGHT_TSVDIR，绝不污染真 /data/autodrive）。
+    local _ver _ms _sdir _head7
+    _ver="$(sed -n 's/^SELFHOST_VER="\([^"]*\)".*/\1/p' "$r/tools/px" 2>/dev/null | head -1)"
+    _ms="${_ver##*.}"
+    _head7="$(git -C "$r" rev-parse --short=7 HEAD 2>/dev/null)"
+    if [ -n "${PX_PREFLIGHT_STAMP_DIR:-}" ]; then
+        _sdir="$PX_PREFLIGHT_STAMP_DIR"
+    elif [ -n "${PX_PREFLIGHT_TSVDIR:-}" ]; then
+        _sdir="$PX_PREFLIGHT_TSVDIR/stamps"
+    else
+        _sdir="/data/autodrive"
+    fi
+    if [ -n "$_ms" ] && [ -z "${_ms//[!0-9]/}" ] && [ -n "$_head7" ] \
+       && mkdir -p "$_sdir" 2>/dev/null && [ -w "$_sdir" ]; then
+        printf 'head=%s ms=%s gates=%s ver=%s ts=%s\n' \
+            "$_head7" "$_ms" "${#PRECHECK_GATES[@]}" "$_ver" "$(date +%F' '%T)" \
+            > "$_sdir/M${_ms}-PREFLIGHT-PASS"
+        echo "前置通行证：$_sdir/M${_ms}-PREFLIGHT-PASS（head=$_head7）"
+    else
+        # 拿不到版本位/HEAD（或用例夹具）⇒ 不盖章，但**不判红**：本档的职责是门，盖章是附赠
+        echo "ℹ️ 未盖前置通行证（ver=${_ver:-?} head=${_head7:-?} dir=$_sdir）—— 起链会被要求重跑本档"
+    fi
     return 0
 }
 

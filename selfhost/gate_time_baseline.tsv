@@ -336,6 +336,7 @@ m448_smtp_tls	68	OK	chain-20261128-141007
 #   这里保守取 90 —— 分片冷 .rtcache 首次建 runtime 对象会显著更慢（声明 600 ⇒ 15% 裕度）。
 #   refresh_gate_baseline.sh 下一轮会把它换成链上真实实测。
 m451_img5	90	OK	m451-dev-20261129-1100
+m451_img5_smoke	0	OK	chain-20261129-162149
 m63_langfix	6	OK	chain-20261128-141007
 m64_fmt	1	OK	chain-20261128-162910
 m64_lint	1	OK	chain-20261128-141007

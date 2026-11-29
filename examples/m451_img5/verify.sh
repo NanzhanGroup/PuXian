@@ -18,6 +18,7 @@
 #       （证明 V2 的匹配不是恒真）
 # 依赖：bootstrap/pxi（自举解释器，随仓发布）。缺 ⇒ rc=3 ENV，不装作绿。
 # ============================================================
+. "$(dirname "$0")/../../selfhost/gate_lock.sh" || { echo "❌ [M276] 门级互斥锁 source 失败（selfhost/gate_lock.sh）" >&2; exit 2; }
 set -uo pipefail
 cd "$(dirname "$0")"
 ROOT="$(cd ../.. && pwd)"
@@ -45,10 +46,13 @@ if [ "$OUT" = "$EXPECT" ]; then ok "V2 六行输出逐字一致"; else
   bad "V2 输出不符"; diff <(printf '%s\n' "$EXPECT") <(printf '%s\n' "$OUT") | sed 's/^/      /'
 fi
 
-n=$(printf '%s\n' "$OUT" | grep -c '^img5_smoke ')
+# 注：本文件含 pipefail ⇒ 禁用「命令 | grep」形态（管道下游 grep 提前退出会让上游吃
+#     SIGPIPE，pipefail 下整条判据变成随机红 —— m393/pkg_pipe_grep 的棘轮）。
+#     一律用 here-string：grep … <<< "$OUT"。
+n=$(grep -c '^img5_smoke ' <<< "$OUT")
 [ "$n" = 6 ] && ok "V3 输出行数=6" || bad "V3 输出行数=$n（期望 6）"
 
-if printf '%s\n' "$OUT" | grep -q 'p_len=23'; then bad "V4 负控：出现了不可能的 p_len=23（判据恒真）"; else ok "V4 负控：不可能值未出现"; fi
+if grep -q 'p_len=23' <<< "$OUT"; then bad "V4 负控：出现了不可能的 p_len=23（判据恒真）"; else ok "V4 负控：不可能值未出现"; fi
 
 echo "M451-IMG5-SMOKE: ${pass}P/${fail}F"
 [ "$fail" = 0 ] || exit 1
