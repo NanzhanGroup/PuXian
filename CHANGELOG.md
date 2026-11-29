@@ -1,4 +1,4 @@
-## M451（2026-11-29）：图像五内建 + PSD 输入 + 链尾接棒口径 + 起链前置通行证（缺陷 951、953、973、974）
+## M451（2026-11-29）：图像五内建 + PSD 输入 + 链尾接棒口径 + 起链前置通行证（缺陷 951、953、973、974、975）
 
 > **一句话**：纯 .px 逐像素只能走 `bytes_get/bytes_set`，而 bytes 不可变 + COW（每次写整块复制）
 > ⇒ **O(N²)**，4K 图实测 13 分钟。本轮在 C 层加五个像素原语（`img_crop / img_flip /
@@ -127,6 +127,32 @@ m421_examples_coverage   UNLISTED m451_img5（examples 覆盖账）
         preflight 自测 22/22（含盖章路径与 PX_PREFLIGHT_STAMP_DIR 隔离）
 范围    门面（packaging 两个脚本 + 一个 examples/verify.sh + 一条基线行），
         产品面零改动 —— 本提交不需重烘
+```
+
+### ④-quinquies 缺陷 975（新）· 通行证判据恒假 —— 前置报 OK、戳从不落盘、发布被自家闸静默堵死
+
+```
+病象    r4 前置 18:51 收尾：`PREFLIGHT-GATES OK rc=0 门数=43 耗时=1846s`，同一屏紧跟着
+        `ℹ️ 未盖前置通行证（ver=0.2.451 head=a562ba2 dir=/data/autodrive）`
+        ⇒ m451-r4-watch 判「通行证对不上本 HEAD」，按缺陷 974 拒不起链；链与 tag 全停
+病根    ④-quater 的盖章判据写成 `[ -z "${_ms//[!0-9]/}" ]`（想表达「只允许数字」）。
+        bash 的负类替换是「删掉匹配字符」：对纯数字串 "451" 没有任何字符可删 ⇒ 替换结果仍是
+        "451" ⇒ `-z` 恒假 ⇒ **任何里程碑都盖不出戳**。更糟的是它在 else 分支只打印一行 ℹ️
+        且函数 return 0 ⇒ 前置整体「绿」，错被藏进一句提示里。
+        这是判据自伤家族（缺陷 969 同族）：判据本体写错，导致「永远红」，而红又不在门的语义里。
+修法    packaging/release_preflight.sh：
+        ① 新增 ms_is_numeric()（显式 case ''|*[!0-9]* ，与 make_tag.sh / shard_run.sh 同写法），
+          盖章条件改用它 —— 不再用负类替换判「纯数字」
+        ② 自测夹具 gmkrepo 补 tools/px（SELFHOST_VER="0.2.451"），否则夹具连版本串都没有，
+          「戳写出来了没有」根本测不到（回归空转）
+判据    自测 25/25（原 22 + 新增 3）
+        G-P3 正控：跑完 G-P1 后 $TSVDIR/stamps/M451-PREFLIGHT-PASS 必须存在且含 head=<夹具 HEAD> ms=451
+        G-N6 负控：ms_is_numeric 451→真 / 45x→假 / 空→假
+        G-N6 前提自证：旧写法对 "451" 替换后仍是 "451"（把「判据恒假」这个成因本身钉在自测里）
+        （自测全程走 PX_PREFLIGHT_TSVDIR 隔离，绝不写生产 /data/autodrive —— 实测戳落在夹具目录）
+范围    门面（packaging/release_preflight.sh + CHANGELOG），产品面零改动 ⇒ 不需重烘
+代价    这一处判据自伤让 M451 多耗一轮前置（1846s）才暴露；教训写进注释：
+        「拿取不到/恒假的表达式做正控条件，就等于让闸门永远是关的」
 ```
 
 ### ⑤ 发布动作（机械段）

@@ -189,6 +189,14 @@ PRECHECK_GATES=(
     m421_examples_coverage                               # 示例语料必须登记 + 不许只有黑盒（M421）
 )
 
+ms_is_numeric() {  # 里程碑号必须纯数字：0 是，1 否
+    # M451 · 缺陷 975（我自己的）：通行证判据第一版写成 [ -z "${_ms//[!0-9]/}" ]。
+    #   「删掉非数字字符」对纯数字串返回**原串**（"451" → "451"）⇒ 判据恒假 ⇒
+    #   戳永远写不出来，而函数仍 return 0：前置报 OK、起链被自家闸拒 ⇒ 发布静默堵死。
+    #   显式 case 判非数字（与 make_tag.sh / shard_run.sh 同一写法，别再用负类替换做「纯数字」判断）。
+    case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac
+}
+
 gate_check() {  # gate_check <root> → 0 全绿 / 4 有红 / 2 环境错
     local r="$1" reg="$1/selfhost/gates.registry.sh" g rc log tsv rows t0 missing=0
 
@@ -303,7 +311,8 @@ gate_check() {  # gate_check <root> → 0 全绿 / 4 有红 / 2 环境错
     else
         _sdir="/data/autodrive"
     fi
-    if [ -n "$_ms" ] && [ -z "${_ms//[!0-9]/}" ] && [ -n "$_head7" ] \
+    #   缺陷 975 修复：纯数字判定改用 ms_is_numeric（旧的 ${_ms//[!0-9]/} 恒假 ⇒ 戳从不产出）
+    if [ -n "$_head7" ] && ms_is_numeric "$_ms" \
        && mkdir -p "$_sdir" 2>/dev/null && [ -w "$_sdir" ]; then
         printf 'head=%s ms=%s gates=%s ver=%s ts=%s\n' \
             "$_head7" "$_ms" "${#PRECHECK_GATES[@]}" "$_ver" "$(date +%F' '%T)" \
@@ -349,7 +358,9 @@ if [ "$SELF" = 1 ]; then
 
     # ── --gates 档：1 正控 + 4 负控 + 3 前提自证（stub runner，绝不跑真门）──
     gmkrepo() {  # gmkrepo <dir> [skip_gate] [dirty]
-        mkdir -p "$1/selfhost"
+        mkdir -p "$1/selfhost" "$1/tools"
+        # 戳判据要读 tools/px 的 SELFHOST_VER（缺陷 975 回归：夹具缺这行 ⇒ 正控测不到盖章）
+        printf '#!/usr/bin/env bash\nSELFHOST_VER="0.2.451"\n' > "$1/tools/px"
         { for g in "${PRECHECK_GATES[@]}"; do [ "$g" = "${2:-}" ] || echo "run $g bash x"; done; } \
             > "$1/selfhost/gates.registry.sh"
         cat > "$1/selfhost/run_gates.sh" <<'STUB'
@@ -388,6 +399,26 @@ STUB
     else
         bad "G-P2 计时表没落盘或行数不对（${pf_t:-无}）—— 基线回灌将拿不到提交前门的实测"
     fi
+
+    # ── M451 · 缺陷 975 回归：戳必须真被「写出来」──────────────────────────────
+    #   病根：判据写成 [ -z "${_ms//[!0-9]/}" ]，对纯数字串替换后仍是原串 ⇒ 恒假 ⇒
+    #   戳从不落盘，而函数 return 0 ⇒ 前置报 OK、起链被自家闸拒 ⇒ 发布静默堵死。
+    #   G-P3 正控钉住「写出来了」，G-N6 盯住判定函数（含旧写法的前提自证）。
+    _pf="$PX_PREFLIGHT_TSVDIR/stamps/M451-PREFLIGHT-PASS"
+    _g1h="$(git -C "$T/g1" rev-parse --short=7 HEAD 2>/dev/null)"
+    if [ -f "$_pf" ] && grep -q "head=$_g1h" "$_pf" 2>/dev/null && grep -q 'ms=451' "$_pf" 2>/dev/null; then
+        ok "G-P3 通行证真写出：M451-PREFLIGHT-PASS 含 head=$_g1h ms=451"
+    else
+        bad "G-P3 通行证没写出/内容不符（$_pf）—— 起链会被自己的闸拒（缺陷 975 现场）"
+    fi
+    if ms_is_numeric 451 && ! ms_is_numeric '45x' && ! ms_is_numeric ''; then
+        ok "G-N6 负控：ms_is_numeric 451→真 / 45x→假 / 空→假"
+    else
+        bad "G-N6 ms_is_numeric 判定错（非数字必须回非零）"
+    fi
+    _t="451"; _olds="${_t//[!0-9]/}"
+    [ "$_olds" = 451 ] && ok "G-N6 前提自证：旧写法对『451』替换后仍是『451』⇒ 判据恒假（缺陷 975 成因）" \
+                        || bad "G-N6 前提缺失：旧写法没复现出恒假，负控不成立"
 
     gmkrepo "$T/g2"
     rc="$(ga "$T/g2" 1 "$NG" "$T/g2.out")"
