@@ -2710,3 +2710,9 @@ step "M451：图像五内建 + PSD 输入（1 门）"
 #   产品级变异已人工验过一次：把 flip h 改成 w-x（差一位）⇒ T3 + L2 同时红（见 CHANGELOG M451）。
 gate_timeout m451_img5 600
 run m451_img5 bash selfhost/check_m451_img5.sh
+#   第二门（2026-11-29 补 · M451 r2 判红 m421_examples_coverage 的正解）：
+#   examples/m451_img5/surface.px 是「五个 native 在 examples/ 可见」的语料，
+#   但单元没有断言、也没注册 ⇒ m421 记 UNLISTED。给真断言 + 入册（而不是挂豁免烂账）。
+#   判据：解释轨跑通 rc=0 · 六行输出逐字匹配 · 行数=6 · 负控（p_len=23 不得出现）。
+gate_timeout m451_img5_smoke 300
+run m451_img5_smoke bash examples/m451_img5/verify.sh

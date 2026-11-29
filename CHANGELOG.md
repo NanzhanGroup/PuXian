@@ -79,6 +79,25 @@ m250_onnx_tensor   覆盖面台账「未覆盖 14 ≠ 基线 9」
         ⇒ 已覆盖 411（97.9%）· 未覆盖 9 与基线一致 · rc=0；全量负控 A/B/C 仍全绿、源码逐字节还原
 ```
 
+### ④-ter 链 r2 判红收口（1 门 · ④-bis 自己带出来的账面欠账）
+
+```
+m421_examples_coverage   UNLISTED m451_img5（examples 覆盖账）
+  病象  r2（head=251db1c）判红：EXAMPLES-COVERAGE=FAIL rc=1 unlisted=1，其余 330 门绿
+  病根  ④-bis 为让 native 覆盖台账看见 5 个 img_* 新增了 examples/m451_img5/surface.px，
+        但该单元**没有 verify.sh、也没在 registry 入册** ⇒ M421（缺陷 846）按「未登记」判红；
+        豁免账的规矩是「只减不增」，记一笔豁免等于把欠账写进烂账表 —— 不是正解。
+  修法  ① 新增 examples/m451_img5/verify.sh：解释轨跑 surface.px，四条真断言
+          （rc=0 · 六行逐字匹配 · 行数=6 · 负控 p_len=23 不得出现），4P/0F
+        ② registry 加门 m451_img5_smoke（run … bash examples/m451_img5/verify.sh，timeout 300）
+        ③ ci.yml 同步（M243 双向一致）：门注册守卫 13/13 绿
+  复核  examples_coverage rc=0（units=354 covered=166 … unlisted=0）· check_gate_registry GATE-REGISTRY-OK
+        单门复核（run_gates --only）：m421_examples_coverage ✅（57s）· m451_img5 ✅（6s）·
+        m451_img5_smoke ✅（0s，4P/0F）—— 合计失败 0
+  口径  这是「为了让台账看得见而提交语料」的通用收尾：**语料 + 断言 + 入册**三件同轮补齐，
+        不许只丢语料让账面自己发现（M451 两轮红都是这个形状）
+```
+
 ### ⑤ 发布动作（机械段）
 
 ```
