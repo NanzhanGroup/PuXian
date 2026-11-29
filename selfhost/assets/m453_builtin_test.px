@@ -1,0 +1,54 @@
+# ============================================================
+# M453（981/982）判据体：MIME 单一源 + mime_of 契约
+# ------------------------------------------------------------
+# 被测算子：
+#   runtime/runtime.c  px_mime_type（唯一 MIME 表）
+#                      bi_mime_of（内建 mime_of）
+#                      px_file_content_type（只做转发，禁止第二张表）
+#
+# 为什么要有门（2026-11-30）：
+#   修前一样文件经两条服务路径给出**不同** Content-Type：
+#     px_mime_type（静态服务）: .svg → text/xml   ❌（正确的是 image/svg+xml）
+#                               .md  → text/plain  ❌（正确的是 text/markdown）
+#     px_file_content_type（fserve 池）: .svg → image/svg+xml ✅ /.xml → application/xml（与另一张不一致）
+#   ⇒ 用户看到的响应头取决于「哪个函数被调到」，而且没有任何内建能让用户自查。
+#   修法：两张表合并成 px_mime_type 一张；新增 mime_of 内建暴露同一函数的结果。
+#   本门就是「同一张表 + 正确值 + 可自查」三件事的判据。
+#
+# 判据：
+#   MIME  MIME 关键扩展名逐项断言（外部口径 = MDN/IANA 常用值）
+#   REG   回归锚：.md 不得回退成 text/plain、.svg 不得回退成 text/xml
+#   EXT   裸扩展名 / 大写扩展名 / 未知扩展名 / 无扩展名 四条归一化行为
+#
+# 运行：bash selfhost/check_m453_builtin.sh（本文件由它 build 后在仓库根跑）
+# ============================================================
+var g_pass = 0
+var g_fail = 0
+def ck(name, cond, extra=""):
+    if cond:
+        g_pass += 1
+    else:
+        g_fail += 1
+        print("FAIL:", name, extra)
+
+# ── MIME 关键扩展名（与静态服务响应头同源）──
+ck("MIME svg", mime_of("a.svg") == "image/svg+xml", mime_of("a.svg"))
+ck("MIME md", mime_of("a.md") == "text/markdown; charset=utf-8", mime_of("a.md"))
+ck("MIME xml", mime_of("a.xml") == "text/xml; charset=utf-8", mime_of("a.xml"))
+ck("MIME html", mime_of("index.html") == "text/html; charset=utf-8", mime_of("index.html"))
+ck("MIME wasm", mime_of("x.wasm") == "application/wasm", mime_of("x.wasm"))
+ck("MIME ttf", mime_of("f.ttf") == "font/ttf", mime_of("f.ttf"))
+
+# ── REG 回归锚（缺陷 981 的两个原始错误值）──
+ck("REG md 不回退成 text/plain", mime_of("a.md") != "text/plain; charset=utf-8", mime_of("a.md"))
+ck("REG svg 不回退成 text/xml", mime_of("a.svg") != "text/xml; charset=utf-8", mime_of("a.svg"))
+
+# ── EXT 归一化 ──
+ck("EXT 裸扩展名 svg", mime_of("svg") == "image/svg+xml", mime_of("svg"))
+ck("EXT 大写 MJS", mime_of("MJS") == "application/javascript; charset=utf-8", mime_of("MJS"))
+ck("EXT 未知扩展名", mime_of("a.zzz") == "application/octet-stream", mime_of("a.zzz"))
+ck("EXT 无扩展名", mime_of("noextfile") == "application/octet-stream", mime_of("noextfile"))
+
+print("M453_BUILTIN: " + str(g_pass) + "P/" + str(g_fail) + "F")
+if g_fail != 0:
+    exit(1)

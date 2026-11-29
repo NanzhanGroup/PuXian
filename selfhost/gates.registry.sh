@@ -2737,3 +2737,20 @@ run m452_font bash selfhost/check_m452_font.sh
 #   （m250 覆盖台账只扫 examples/+registry/）—— 给它真断言 + 入册，不走豁免账。
 gate_timeout m452_font_smoke 300
 run m452_font_smoke bash examples/m452_font/verify.sh
+
+step "M453：内建服务端缺陷面（979/980/981/982 · 语言层）"
+#   用户令 2026-11-30 03:33：px-issues.html 7 项（类库归上游、语言层归我）。本轮做语言层四项：
+#   979 import 解析失败 fail-open ⇒ 默认 fail-closed（std.* 保持警告 = 安装布局差异；
+#       PX_LENIENT_MODULE=1 逃生舱；PX_STRICT_MODULE=1 仍全严格）
+#   980 basic_auth / session_open 无 REQUEST ⇒ 原报裸 R1001「未定义变量」，现**保留 R1001 + 上下文提示**
+#       （不新造码、不借 R1004 —— R1004 是「不可调用/解包失败」，一码一义不能破）
+#   981 MIME **两张表**分歧（.svg 一个 text/xml 一个 image/svg+xml；.md 一个 text/plain；
+#       .xml 一个 text/xml 一个 application/xml）⇒ 合并为唯一源 px_mime_type，pc_file 只转发
+#   982 新增内建 mime_of(path|"ext") —— 与静态服务同一张表，可自查「服务端会发什么头」
+#   判据（selfhost/assets/m453_builtin_test.px · 12 断言）：MIME 关键值 + 回归锚（.md/.svg 旧错值）
+#     + EXT 归一化（裸/大写/未知/无扩展名）；C4 两内建 rc≠0 + 含 R1001 + 含上下文提示 + 点名内建名；
+#     C5 import 缺失必编译失败 + E3005，逃生舱 rc=0；N1 负控改一条期望必红并点名。
+gate_timeout m453_builtin 600
+run m453_builtin bash selfhost/check_m453_builtin.sh
+gate_timeout m453_builtin_smoke 300
+run m453_builtin_smoke bash examples/m453_builtin/verify.sh

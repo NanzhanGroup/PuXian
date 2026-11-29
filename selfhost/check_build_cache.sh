@@ -94,7 +94,12 @@ export PX_BUILDCACHE_DIR="$BC"
 W="$TMP/w"; mkdir -p "$W"
 
 bld() { # $1=目录 $2..=build 参数（第一项是脚本）⇒ rc；stdout/stderr 落 $1/o,$1/e
-  ( cd "$1" && PX_BUILD_VERBOSE=1 timeout 180 "$PX" build "${@:2}" > o 2> e )
+  # LENIENT=1 ⇒ 允许 import 解析失败只警告（M453 起默认 fail-closed，N3 夹具要「非致命诊断」形态）
+  if [ "${LENIENT:-0}" = 1 ]; then
+    ( cd "$1" && PX_LENIENT_MODULE=1 PX_BUILD_VERBOSE=1 timeout 180 "$PX" build "${@:2}" > o 2> e )
+  else
+    ( cd "$1" && PX_BUILD_VERBOSE=1 timeout 180 "$PX" build "${@:2}" > o 2> e )
+  fi
 }
 timed_bld() { # 同上 ⇒ 把耗时 ms 打到 stdout
   local t0 t1 rc
@@ -282,10 +287,14 @@ bld "$W/bad" bad.px; rc2=$?
 [ "$rc2" -ne 0 ] && ok "N2 失败脚本重跑仍失败（缓存不会把红变绿）" || bad "N2 重跑变绿（缓存篡改语义）"
 
 # ── N3 有诊断 ⇒ 不写缓存 ──────────────────────────────────
+#   ⚠ M453（缺陷 979）起：**项目内 import 缺失默认是编译错误**（fail-closed），不再是警告。
+#     本判据的原意是「带**非致命诊断**的构建不写缓存」，与 import 是否致命无关
+#     ⇒ 夹具显式用 PX_LENIENT_MODULE=1 保持「带警告的成功构建」这一形态。
+#     （fail-closed 本身由 m453_builtin 的 C5 判据守，不在这里测。）
 mkdir -p "$W/warn"
 printf 'import "nope.px"\nprint("w")\n' > "$W/warn/w.px"
 before=$(find "$BC" -maxdepth 1 -type d 2>/dev/null | wc -l)
-bld "$W/warn" w.px; rc=$?
+LENIENT=1 bld "$W/warn" w.px; rc=$?
 after=$(find "$BC" -maxdepth 1 -type d 2>/dev/null | wc -l)
 if [ "$rc" -eq 0 ] && [ "$before" -eq "$after" ]; then
   ok "N3 有模块缺失诊断 ⇒ rc=0 但不写缓存（诊断不被吞掉）"

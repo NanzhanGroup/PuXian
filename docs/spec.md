@@ -593,6 +593,14 @@ import "c/sqlite3"            # M42：显式 C 库 import（FFI）
   - 无方法前缀 → GET，文件名按字面做路径（`user_profile.px` → `GET /user_profile`）
   - 非路由文件：`main`/`middleware`/`generated_routes`、任意 `_` 开头段（私有）、`static/` 目录、非 `.px`
 - `middleware.px`（导出 `global_middleware(req)`，返回 null 继续 / 非 null 短路响应）→ 生成 `middleware(global_middleware)` 全局注册
+  - **作用面（M453 明确）**：middleware 链只在 `route()` / `vhost()` 命中的**动态请求**上执行。
+    docroot 静态文件（`/a.css`、`/a.svg` …）与 404 / 错误响应**不经过** middleware ——
+    需要拦静态资源请在反代层或 handler 内做（别指望 middleware，它看不到静态路径）。
+  - **签名（以本行为准，别照旧示例抄）**：`def mw(req)` **单参**；返回 `null` 放行，
+    返回 int 状态码或响应 dict 短路。多参 / 返回 dict 但签名不对的实现会在运行期报错。
+  - **Content-Type 单一源（M453 · 缺陷 981/982）**：静态服务的 MIME 表只有一张
+    （`runtime.c:px_mime_type`），可用内建 `mime_of("a.svg")` 查询「服务端会发什么头」；
+    `.svg` → `image/svg+xml`、`.md` → `text/markdown; charset=utf-8`、未知 → `application/octet-stream`。
 - handler 顶部 20 行内 `# rate_limit: max/window_sec` 注释 → 生成 per-route 限流 opts（`route(..., {"rate_limit": {"max": N, "window_sec": M}})`）
 - handler 签名约定：`def <fnname>(req, params)`（params 为路由参数 dict，runtime 已支持）
 - 入口 `main.px`：`import "generated_routes"` + 显式调用 `register_routes()`（import 只合并定义不执行）→ `spawn px_serve(port, docroot)`（route 分派优先 + docroot 静态文件 + 404）

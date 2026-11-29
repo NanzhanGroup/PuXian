@@ -158,8 +158,12 @@ grep -q 'L010' <<< "$out" && ok "N5 前提自证：pxlint 对解析不到的 imp
                                   || bad "N5 pxlint 没报 L010（静默级联仍在）"
 grep -q 'E L002' <<< "$out" && bad "N5 仍在级联假 L002（会把工作区式 import 的程序全判死）" \
                                      || ok "N5 负控：L002 已被剔除（0 条假红）"
-"$PX" build --pxe examples/m282_registry_020/ftp020_probe.px >"$T/n5.out" 2>&1
-[ $? = 0 ] && ok "N5b 不误杀：该入口仍能构建（构建期路径可能不同）" || bad "N5b 误杀了工作区式 import 的入口"
+#   ⚠ M453（缺陷 979）：项目内 import 缺失默认**编译错误**（fail-closed），不再是「警告 + 跳过」。
+#     本判据的本意是「**defchk** 不把工作区式 import 的入口误杀」，与 import 是否致命无关
+#     ⇒ 显式 PX_LENIENT_MODULE=1 保持「该入口仍能构建」这一形态。
+#     fail-closed 本身由 m453_builtin 的 C5 判据守，不在这里测（否则两条判据互相打架）。
+PX_LENIENT_MODULE=1 "$PX" build --pxe examples/m282_registry_020/ftp020_probe.px >"$T/n5.out" 2>&1
+[ $? = 0 ] && ok "N5b 不误杀：该入口仍能构建（构建期路径可能不同 · 已按 M453 fail-closed 用 lenient 档）" || bad "N5b 误杀了工作区式 import 的入口"
 
 # ── N6 `__` 内部名不计红 ──
 #   名册口径（gen_builtin_list.sh ①：`__` 前缀的内部名不进名册；runtime.c 明文同口径）

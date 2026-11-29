@@ -286,6 +286,7 @@ static LXValue bi_session_set(LXValue* args, int nargs, void* ctx);
 static LXValue bi_session_del(LXValue* args, int nargs, void* ctx);
 static LXValue bi_session_destroy(LXValue* args, int nargs, void* ctx);
 static LXValue bi_basic_auth(LXValue* args, int nargs, void* ctx);
+static LXValue bi_mime_of(LXValue* args, int nargs, void* ctx);   // M453（缺陷 982）
 
 // ==================== M31 安全 / 多租户 / 并发（沙箱 / 虚拟主机 / 限流 / 连接线程池） ====================
 // 沙箱：deny 表（禁用的内置函数名；sandbox_enter 激活后 px_call native 分派检查）
@@ -7680,6 +7681,28 @@ LXValue px_get_global(const char* name) {    // M55/P0（issue#2）：与 px_set
     return px_null();
 }
 
+// M453（缺陷 980）：非致命全局查询 —— 未命中返回 false，不抛 R1001。
+//   用途：内建在「可能不在 HTTP 上下文」时探测 REQUEST。
+//   为什么不能直接用 px_get_global：它在槽位缺失时 px_error("R1001: 未定义变量: 'REQUEST'")，
+//   把「在非请求上下文误用内建」报成「变量未定义」，调用方（以及用户）分不清是拼错名字还是上下文错。
+//   锁协议与 px_get_global 完全一致（g_globals_mu 读锁 + gc_block_stop 临界区）。
+static bool px_global_try(const char* name, LXValue* out) {
+    sigset_t old;
+    pthread_rwlock_rdlock(&g_globals_mu);
+    gc_block_stop(&old);
+    int gi = g_hash_find(name, g_name_hash(name));
+    if (gi >= 0) {
+        LXValue v = g_vals[gi];
+        pthread_rwlock_unlock(&g_globals_mu);
+        gc_unblock_stop(&old);
+        if (out) *out = v;
+        return true;
+    }
+    pthread_rwlock_unlock(&g_globals_mu);
+    gc_unblock_stop(&old);
+    return false;
+}
+
 // M68：非致命全局 native 查询（bi_ffi_call 双表兜底用；未找到不 px_error）
 // 锁协议与 px_get_global 一致（g_globals_mu + gc_block_stop）；仅当全局值存在
 // 且为 PX_NATIVE（px_set_global 注册的内置函数）时返回 true 并拷贝出值。
@@ -14494,6 +14517,9 @@ void px_register_builtins(void) {
     px_set_global("session_del", px_native("session_del", bi_session_del));
     px_set_global("session_destroy", px_native("session_destroy", bi_session_destroy));
     px_set_global("basic_auth", px_native("basic_auth", bi_basic_auth));
+    // M453（缺陷 982）：mime_of(path|"ext") → 与静态服务同一张表的 Content-Type。
+    //   存在的意义：让用户能看到"服务端会给这个文件发什么头"，不必猜、也不必自己写第二张表。
+    px_set_global("mime_of", px_native("mime_of", bi_mime_of));
 // M85-S1：--no-route 裁剪（去 runtime_route.o；route/middleware native 缺 → R1001）
 #ifndef PX_NO_ROUTE
     // M28 P1：路由表 + 中间件（runtime_route.c）
@@ -22218,6 +22244,7 @@ static int px_send_all(int fd, const char* data, size_t len) {
 // 连接处理线程（px_spawn 注册）：args[0] = fd
 // ==================== M23c HTTP 服务端 keep-alive（双模式：与解释器 builtin.rs 一致） ====================
 static const char* px_file_content_type(const char* path);
+static const char* px_mime_type(const char* path);   // M453（缺陷 981）：唯一 MIME 源
 // 同一连接循环处理多个请求：HTTP/1.1 默认 keep-alive；客户端 Connection: close、
 // handler 返回 keep_alive:false、或空闲超时(15s) → 关闭。handler 返回 dict 支持
 // "file": path（流式文件响应，大文件不占内存）。
@@ -23079,23 +23106,12 @@ static LXValue http_conn_worker(LXValue* args, int nargs, void* ctx) {
     return px_null();
 }
 
-// 简单 Content-Type 推断（按扩展名）
+// M453（缺陷 981/982）：曾经这里是**第二张** MIME 表（与 px_mime_type 分歧：.svg 一个 text/xml
+//   一个 image/svg+xml、.xml 一个 text/xml 一个 application/xml、且缺 mjs/csv/webp/ico/bmp/
+//   woff/woff2/ttf/wasm/mp3/mp4/webm 十余项）⇒ 同一份文件经两条服务路径给出不同 Content-Type。
+//   现统一收归 px_mime_type（唯一源），本函数只做转发，禁止再长出第二张表。
 static const char* px_file_content_type(const char* path) {
-    const char* ext = strrchr(path, '.');
-    if (!ext) return "application/octet-stream";
-    if (strcasecmp(ext, ".html") == 0 || strcasecmp(ext, ".htm") == 0) return "text/html; charset=utf-8";
-    if (strcasecmp(ext, ".css") == 0) return "text/css; charset=utf-8";
-    if (strcasecmp(ext, ".js") == 0) return "application/javascript; charset=utf-8";
-    if (strcasecmp(ext, ".json") == 0) return "application/json; charset=utf-8";
-    if (strcasecmp(ext, ".png") == 0) return "image/png";
-    if (strcasecmp(ext, ".jpg") == 0 || strcasecmp(ext, ".jpeg") == 0) return "image/jpeg";
-    if (strcasecmp(ext, ".gif") == 0) return "image/gif";
-    if (strcasecmp(ext, ".svg") == 0) return "image/svg+xml";
-    if (strcasecmp(ext, ".txt") == 0) return "text/plain; charset=utf-8";
-    if (strcasecmp(ext, ".xml") == 0) return "application/xml; charset=utf-8";
-    if (strcasecmp(ext, ".zip") == 0) return "application/zip";
-    if (strcasecmp(ext, ".pdf") == 0) return "application/pdf";
-    return "application/octet-stream";
+    return px_mime_type(path);
 }
 
 
@@ -26227,8 +26243,10 @@ static const char* px_mime_type(const char* path) {
     if (strcasecmp(dot, ".css") == 0) return "text/css; charset=utf-8";
     if (strcasecmp(dot, ".js") == 0 || strcasecmp(dot, ".mjs") == 0) return "application/javascript; charset=utf-8";
     if (strcasecmp(dot, ".json") == 0) return "application/json; charset=utf-8";
-    if (strcasecmp(dot, ".txt") == 0 || strcasecmp(dot, ".md") == 0) return "text/plain; charset=utf-8";
-    if (strcasecmp(dot, ".xml") == 0 || strcasecmp(dot, ".svg") == 0) return "text/xml; charset=utf-8";
+    if (strcasecmp(dot, ".txt") == 0) return "text/plain; charset=utf-8";
+    if (strcasecmp(dot, ".md") == 0 || strcasecmp(dot, ".markdown") == 0) return "text/markdown; charset=utf-8";
+    if (strcasecmp(dot, ".xml") == 0) return "text/xml; charset=utf-8";
+    if (strcasecmp(dot, ".svg") == 0) return "image/svg+xml";
     if (strcasecmp(dot, ".csv") == 0) return "text/csv; charset=utf-8";
     if (strcasecmp(dot, ".png") == 0) return "image/png";
     if (strcasecmp(dot, ".jpg") == 0 || strcasecmp(dot, ".jpeg") == 0) return "image/jpeg";
@@ -26246,6 +26264,23 @@ static const char* px_mime_type(const char* path) {
     if (strcasecmp(dot, ".mp4") == 0) return "video/mp4";
     if (strcasecmp(dot, ".webm") == 0) return "video/webm";
     return "application/octet-stream";
+}
+
+// M453（缺陷 982）：mime_of(path | "ext") → Content-Type 字符串。
+//   与静态服务**同一张表**（直接调 px_mime_type），契约是「返回值与实际响应头一致」。
+//   支持裸扩展名（"svg" / ".svg" / "a.svg"）；未知 ⇒ application/octet-stream。
+static LXValue bi_mime_of(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 1 || args[0].type != PX_STR) {
+        px_error("R1002: mime_of 需要 (path: str) 参数");
+    }
+    const char* p = args[0].as.obj->as.str.data;
+    char buf[96];
+    if (strchr(p, '.') == NULL && p[0] != '\0' && strlen(p) < 20) {
+        snprintf(buf, sizeof buf, ".%s", p);
+        p = buf;
+    }
+    return px_str(px_mime_type(p));
 }
 
 // px 解释器二进制定位（M423 · 缺陷 859）
@@ -27878,7 +27913,12 @@ static void px_reset_request_state(void) {
 static LXValue bi_session_open(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 0) px_error("R1002: session_open 不需要参数");
-    LXValue req = px_get_global("REQUEST");
+    // M453（缺陷 980）：非 HTTP 上下文（无 REQUEST）保留 R1001（语义正确：REQUEST 确实未定义），
+    //   但**补上下文提示并点名内建** —— 用户报的困惑是「为什么说我未定义 REQUEST」，不是码本身。
+    LXValue req = px_null();
+    if (!px_global_try("REQUEST", &req)) {
+        px_error("R1001: 未定义变量: 'REQUEST'（session_open 只能在 HTTP 请求上下文中调用 —— 裸脚本 / px_exec 子进程 / 定时任务里没有请求上下文）");
+    }
     const char* sid = "";
     if (req.type == PX_DICT) {
         LXValue ck = px_dict_get(req, "cookie");
@@ -28015,7 +28055,11 @@ static LXValue bi_basic_auth(LXValue* args, int nargs, void* ctx) {
     if (nargs != 2 || args[0].type != PX_STR || args[1].type != PX_STR) {
         px_error("R1002: basic_auth 需要 (user, pass) 参数");
     }
-    LXValue req = px_get_global("REQUEST");
+    // M453（缺陷 980）：同 session_open —— 保留 R1001 + 上下文提示（不新造码、不误用 R1004 的「不可调用」语义）。
+    LXValue req = px_null();
+    if (!px_global_try("REQUEST", &req)) {
+        px_error("R1001: 未定义变量: 'REQUEST'（basic_auth 只能在 HTTP 请求上下文中调用 —— 裸脚本 / px_exec 子进程 / 定时任务里没有请求上下文）");
+    }
     LXValue hdr = px_null();
     if (req.type == PX_DICT) {
         LXValue headers = px_dict_get(req, "headers");

@@ -237,8 +237,16 @@ def cg_load_module(module, names, base_dir, out, std_defined):
         var hint = ""
         if module[0] == "std" and dir == null:
             hint = "；stdlib 未找到（设 PX_STDLIB 或放置 stdlib/）"
-        if env("PX_STRICT_MODULE") != null:
-            cgm_perr("E3005", "找不到模块 '" + key + "'" + hint)
+        # M453（缺陷 979）：默认 fail-closed。
+        #   旧行为 = 只警告、照出产物 ⇒ 缺依赖的程序能「编译成功」，跑到那条路径才 R1001（缺陷 932 同族）。
+        #   新口径：除「安装布局差异」外，import 解析失败一律编译错误。
+        #   保持非致命的两类：std.*（PX_STDLIB 未设 / stdlib 未随装，非用户源错误）与 c/*（前面已 return）。
+        #   逃生舱：PX_LENIENT_MODULE=1 恢复旧行为（只警告）—— 特殊布局/迁移期用；
+        #           PX_STRICT_MODULE=1 仍保留（对所有模块严格，优先级最高）。
+        let stdmod = module[0] == "std"
+        let lenient = env("PX_LENIENT_MODULE") != null
+        if env("PX_STRICT_MODULE") != null or (not stdmod and not lenient):
+            cgm_perr("E3005", "找不到模块 '" + key + "'（import 解析失败：路径/文件名是否存在？）" + hint)
         cgm_pwarn("找不到模块 '" + key + "'（已跳过 → 运行期将报未定义）" + hint)
         return
     # 缺陷 131：同一文件经不同拼写（"./x.px" / "./../dir/x.px"）到达时 key 不同

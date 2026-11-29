@@ -6,46 +6,9 @@
 # 刷新：不用手跑 —— packaging/chain/release_postupgrade.sh 判绿后自动调 selfhost/refresh_gate_baseline.sh。
 #
 # 本次输入：
-#   - chain-20261129-192847 = /data/gatevm/shard-20261129-192847/quiet-lane1.times.tsv（332 行）
-#   - chain-20261129-192847 = /data/gatevm/shard-20261129-192847/quiet-lane2.times.tsv（332 行）
-#   - chain-20261129-192847 = /data/gatevm/shard-20261129-192847/quiet-lane3.times.tsv（332 行）
-#   - chain-20261129-192847 = /data/gatevm/shard-20261129-192847/quiet.times.tsv（17 行）
-#   - chain-20261129-192847 = /data/gatevm/shard-20261129-192847/shard1.times.tsv（332 行）
-#   - chain-20261129-192847 = /data/gatevm/shard-20261129-192847/shard2.times.tsv（332 行）
-#   - chain-20261129-192847 = /data/gatevm/shard-20261129-192847/shard3.times.tsv（332 行）
-#   - chain-20261129-192847 = /data/gatevm/shard-20261129-192847/shard4.times.tsv（332 行）
-#   - chain-20261129-192847 = /data/gatevm/shard-20261129-192847/shard5.times.tsv（332 行）
-#   - chain-20261129-192847 = /data/gatevm/shard-20261129-192847/shard6.times.tsv（332 行）
-#   - chain-20261129-192847 = /data/gatevm/shard-20261129-192847/shard7.times.tsv（332 行）
-#   - chain-20261129-192847 = /data/gatevm/shard-20261129-192847/shard8.times.tsv（332 行）
-#   - chain-20261129-234314 = /data/gatevm/shard-20261129-234314/quiet-lane1.times.tsv（334 行）
-#   - chain-20261129-234314 = /data/gatevm/shard-20261129-234314/quiet-lane2.times.tsv（334 行）
-#   - chain-20261129-234314 = /data/gatevm/shard-20261129-234314/quiet-lane3.times.tsv（334 行）
-#   - chain-20261129-234314 = /data/gatevm/shard-20261129-234314/quiet.times.tsv（17 行）
-#   - chain-20261129-234314 = /data/gatevm/shard-20261129-234314/shard1.times.tsv（334 行）
-#   - chain-20261129-234314 = /data/gatevm/shard-20261129-234314/shard2.times.tsv（334 行）
-#   - chain-20261129-234314 = /data/gatevm/shard-20261129-234314/shard3.times.tsv（334 行）
-#   - chain-20261129-234314 = /data/gatevm/shard-20261129-234314/shard4.times.tsv（334 行）
-#   - chain-20261129-234314 = /data/gatevm/shard-20261129-234314/shard5.times.tsv（334 行）
-#   - chain-20261129-234314 = /data/gatevm/shard-20261129-234314/shard6.times.tsv（334 行）
-#   - chain-20261129-234314 = /data/gatevm/shard-20261129-234314/shard7.times.tsv（334 行）
-#   - chain-20261129-234314 = /data/gatevm/shard-20261129-234314/shard8.times.tsv（334 行）
-#   - chain-20261130-023526 = /data/gatevm/shard-20261130-023526/quiet-lane1.times.tsv（334 行）
-#   - chain-20261130-023526 = /data/gatevm/shard-20261130-023526/quiet-lane2.times.tsv（334 行）
-#   - chain-20261130-023526 = /data/gatevm/shard-20261130-023526/quiet-lane3.times.tsv（334 行）
-#   - chain-20261130-023526 = /data/gatevm/shard-20261130-023526/quiet.times.tsv（17 行）
-#   - chain-20261130-023526 = /data/gatevm/shard-20261130-023526/shard1.times.tsv（334 行）
-#   - chain-20261130-023526 = /data/gatevm/shard-20261130-023526/shard2.times.tsv（334 行）
-#   - chain-20261130-023526 = /data/gatevm/shard-20261130-023526/shard3.times.tsv（334 行）
-#   - chain-20261130-023526 = /data/gatevm/shard-20261130-023526/shard4.times.tsv（334 行）
-#   - chain-20261130-023526 = /data/gatevm/shard-20261130-023526/shard5.times.tsv（334 行）
-#   - chain-20261130-023526 = /data/gatevm/shard-20261130-023526/shard6.times.tsv（334 行）
-#   - chain-20261130-023526 = /data/gatevm/shard-20261130-023526/shard7.times.tsv（334 行）
-#   - chain-20261130-023526 = /data/gatevm/shard-20261130-023526/shard8.times.tsv（334 行）
-#   - preflight-20261129-225115 = /data/gatevm/preflight-20261129-225115.times.tsv（334 行）
-#   - preflight-20261130-020209 = /data/gatevm/preflight-20261130-020209.times.tsv（334 行）
-#   - retain（只补缺）= /data/code/puxian/selfhost/gate_time_baseline.tsv
-# 生成时间：2026-11-30 04:23:24 +0800
+#   - manual-20261130 = /tmp/m453/m453.times.tsv（336 行）
+#   - retain（只补缺）= selfhost/gate_time_baseline.tsv
+# 生成时间：2026-11-30 05:55:54 +0800
 #
 # 门名	秒	状态	来源
 bootstrap_prove	11	OK	chain-20261129-234314
@@ -337,6 +300,8 @@ m451_img5	9	OK	chain-20261129-192847
 m451_img5_smoke	0	OK	chain-20261129-192847
 m452_font	6	OK	chain-20261129-234314
 m452_font_smoke	1	OK	chain-20261129-234314
+m453_builtin	8	OK	manual-20261130
+m453_builtin_smoke	0	OK	manual-20261130
 m63_langfix	7	OK	chain-20261129-192847
 m64_fmt	1	OK	chain-20261129-192847
 m64_lint	1	OK	chain-20261130-023526

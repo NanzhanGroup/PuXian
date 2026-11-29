@@ -57,8 +57,18 @@ TMP=$(mktemp -d /tmp/pairgate.XXXXXX) || exit 3
 trap 'rm -rf "$TMP"' EXIT
 
 # C2 + C3
-if python3 "$RUNNER" --repo "$ROOT" --work "$TMP/w" > "$TMP/main.log" 2>&1; then
-  if grep -q 'PAIR-SUMMARY' "$TMP/main.log"; then
+#   ⚠ M453（2026-11-30 实测）：修前只把 runner **rc=0** 当「跑成」，而有失败对时 runner 必然 rc≠0
+#     ⇒ 直接落到 bad "C2 运行器 rc≠0"，**重跑失败对那条路永远走不到**（注释写的意图与实现相反）。
+#     后果：满载抖动（8 分片并发，实测 11/12）直接判红 → 连续两轮 LOAD-SENSITIVE → ESCALATED。
+#     修：判据只看 PAIR-SUMMARY（跑成没），不看 rc；失败对仍走一次重跑并留痕（原意图）。
+PAIR_RC=0
+python3 "$RUNNER" --repo "$ROOT" --work "$TMP/w" > "$TMP/main.log" 2>&1 || PAIR_RC=$?
+if grep -q 'PAIR-SUMMARY' "$TMP/main.log"; then
+  :
+else
+  bad "C2 运行器未输出 PAIR-SUMMARY（异常退出 rc=$PAIR_RC）"; tail -8 "$TMP/main.log" | sed 's/^/     /'
+fi
+if grep -q 'PAIR-SUMMARY' "$TMP/main.log"; then
     SUM=$(grep 'PAIR-SUMMARY' "$TMP/main.log" | tail -1)
     if printf '%s' "$SUM" | grep -q 'fail=0'; then
       ok "C2 全对通过（$SUM）"
@@ -77,11 +87,6 @@ if python3 "$RUNNER" --repo "$ROOT" --work "$TMP/w" > "$TMP/main.log" 2>&1; then
         bad "C2 首跑失败且重跑仍失败：$SUM"; grep '^❌' "$TMP/main.log" "$TMP/retry.log" 2>/dev/null | sed 's/^/     /'
       fi
     fi
-  else
-    bad "C2 运行器未输出 PAIR-SUMMARY（异常退出）"
-  fi
-else
-  bad "C2 运行器 rc≠0"; tail -8 "$TMP/main.log" | sed 's/^/     /'
 fi
 if grep -q 'P1-LISTEN-OK' "$TMP/main.log"; then
   LIVE=$(grep -c 'P1-LISTEN-OK' "$TMP/main.log")

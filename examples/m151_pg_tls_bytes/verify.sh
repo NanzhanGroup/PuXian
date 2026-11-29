@@ -13,7 +13,8 @@ export HOME="${HOME:-${TMPDIR:-/tmp}/px-home}"
 #   ② `tls_upgrade(fd, opts)`：PG 式 SSLRequest 协商（发 8 字节 → 读 'S'）后**在同一个 fd
 #      上升级 TLS**；与 **Go crypto/tls** 放同一个服务端上跑同一套动作 ⇒ 实现无关子集逐字节一致。
 #   ③ 解释轨（`px run`）的「模块缺失」诊断**不再打挂进程**（缺陷 138：cg_pwarn 未定义）：
-#      必须打印 `[警告] ...` 到 stderr、stdout 仍有 `ok`、退出码 0；`PX_STRICT_MODULE=1` 时报错退出。
+#      必须打印 `[警告] ...` 到 stderr、stdout 仍有 `ok`、退出码 0（M453 起用 PX_LENIENT_MODULE=1
+#      复现该形态 —— 默认已改为 fail-closed）；`PX_STRICT_MODULE=1` 时报错退出。
 #   ④ 负控 A/B/C：分别把三处关键语义退回去 ⇒ 门**必须变红**
 #        A：tcp_send_ex 不认 PX_BYTES（退回占位符发送）
 #        B：tls_upgrade 的 verify 缺省改成 true（自签证书必须握手失败）
@@ -152,9 +153,13 @@ cat > /tmp/m151_diag/miss.px <<'PXEOF'
 import "./definitely_not_here.px"
 print("ok")
 PXEOF
-DIAG_OUT=$(cd /tmp/m151_diag && bash "$OLDPWD/$PX" run miss.px 2>/tmp/m151_diag/err.txt)
+#   ⚠ M453（缺陷 979）：项目内 import 缺失默认是**编译错误**（fail-closed）。
+#     本段的本意是「**模块缺失诊断本身**不许把进程打挂（缺陷 138：cg_pwarn 未定义）」，
+#     与「缺失是否致命」无关 ⇒ 显式 PX_LENIENT_MODULE=1 保持「只警告、stdout 仍有 ok」这一形态。
+#     STRICT 段不设 lenient（PX_STRICT_MODULE=1 优先，仍须拒绝）。
+DIAG_OUT=$(cd /tmp/m151_diag && PX_LENIENT_MODULE=1 bash "$OLDPWD/$PX" run miss.px 2>/tmp/m151_diag/err.txt)
 DIAG_RC=$?
-chk "解释轨退出码 = 0" "$DIAG_RC" "0"
+chk "解释轨退出码 = 0（lenient 档）" "$DIAG_RC" "0"
 chk "解释轨 stdout = ok" "$(echo "$DIAG_OUT")" "ok"
 if grep -q "找不到模块" /tmp/m151_diag/err.txt; then
   say "  ✅ 解释轨打印了模块缺失警告（而不是未定义变量 cg_pwarn）"

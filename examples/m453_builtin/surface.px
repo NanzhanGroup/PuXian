@@ -1,0 +1,22 @@
+# ============================================================
+# M453 · mime_of 内建「最小冒烟」（**提交入库** · 两个用途）
+# ------------------------------------------------------------
+# ① 可手工跑：`./bootstrap/pxi examples/m453_builtin/surface.px`（须在仓库根）
+# ② ⭐ 让 `selfhost/check_native_coverage.py` 的语料面看得见 mime_of。
+#    台账只扫 examples/ + registry/ 的 `.px`（不含 selfhost/），
+#    而真判据体在 selfhost/assets/m453_builtin_test.px ⇒ 没有本文件，
+#    mime_of 会被记成「未覆盖」（M451/M452 都栽过这条）。
+#
+# 真值（与 runtime px_mime_type 同一张表，见 selfhost/check_m453_builtin.sh）：
+#   .svg → image/svg+xml · .md → text/markdown; charset=utf-8
+#   .xml → text/xml; charset=utf-8 · 裸 "svg" 归一化同 .svg · 未知 → application/octet-stream
+# ============================================================
+
+def run():
+    print("m453 mime svg=" + mime_of("a.svg"))
+    print("m453 mime md=" + mime_of("a.md"))
+    print("m453 mime xml=" + mime_of("a.xml"))
+    print("m453 mime ext=" + mime_of("svg"))
+    print("m453 mime unknown=" + mime_of("a.zzz"))
+
+run()

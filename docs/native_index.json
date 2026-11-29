@@ -1,7 +1,7 @@
 {
  "generator": "tools/gen_native_table.sh",
  "source": "runtime/*.c px_set_global(px_native)",
- "count": 425,
+ "count": 426,
  "names": [
   "Err",
   "Ok",
@@ -218,6 +218,7 @@
   "md5_bytes",
   "mem_write",
   "middleware",
+  "mime_of",
   "min",
   "mkdir",
   "mmap",

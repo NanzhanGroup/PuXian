@@ -1,3 +1,166 @@
+## M453（2026-11-30）：内建服务端缺陷面 —— import fail-closed / REQUEST 语义化 / MIME 单一源（缺陷 979、980、981、982、983）
+
+> **一句话**：用户报的 px-issues.html 7 项里，语言层 4 项本机全部复现并修掉：① `import` 解析失败
+> 曾是 **fail-open**（`px build` rc=0、缺依赖产物照出、跑到那条路径才 R1001 —— 与缺陷 932 同族）
+> ⇒ 默认 **fail-closed**；② `basic_auth` / `session_open` 在非 HTTP 上下文报**裸 R1001「未定义变量」**
+> （用户以为是自己拼错名字）⇒ **R1001 + 上下文提示**；③ **MIME 有两张表**（不是我原先以为的一张）——
+> 静态服务 `.svg→text/xml`、fserve 池 `.svg→image/svg+xml`、`.xml` 两边还不一样、`.md` 两个都不对
+> ⇒ 合并成唯一源 `px_mime_type`，`px_file_content_type` 只做转发；④ 新增内建 **`mime_of`**，
+> 让用户能自查「服务端会发什么头」。**类库面（datetime/readstat 等）仍归上游**，本轮不碰。
+
+**用户令**：2026-11-30 03:33「这里面列出的 https://px.dzty.club/px-issues.html，这里属于类库的问题，
+我已安排上游处理完了，属于语言层面的问题需要你来处理。列进计划里吧。」
+
+### ① 979 · import 解析失败从 fail-open 改 fail-closed（`selfhost/cg_module.px`）
+
+修前实测（本机）：
+
+```
+$ printf 'import nosuchmod\nprint("reached")\n' > e1.px
+$ px build e1.px      → 警告: 找不到模块 'nosuchmod'（已跳过 → 运行期将报未定义）
+                        编译成功: build/e1（3299488 字节）· rc=0
+$ ./build/e1          → reached      ← 只要没用到那个符号，坏依赖静默通过
+```
+
+口径（新的三分）：
+
+```
+项目内模块（非 std / 非 c/*）找不到  → **编译错误 E3005**（默认）
+std.* 找不到                        → 警告（安装布局差异：PX_STDLIB 未设 / stdlib 未随装，不是用户源错误）
+PX_STRICT_MODULE=1                  → 对所有模块严格（原有逃生舱，保留，优先级最高）
+PX_LENIENT_MODULE=1                 → 恢复旧行为（只警告）—— 特殊布局/迁移期用
+```
+
+为什么 `std.*` 特殊：它的缺失原因几乎总是「stdlib 没跟着装」，用户改不了源码；而项目内 import
+写错名字是最常见的真实错误，必须当场拦住。
+
+### ② 980 · `basic_auth` / `session_open` 的 REQUEST 语义（`runtime/runtime.c`）
+
+这两处原先都用 `px_get_global("REQUEST")`，而它在全局槽缺失时 `px_error("R1001: 未定义变量: 'REQUEST'")`。
+在非 HTTP 上下文（裸脚本、`px_exec` 子进程、定时任务）里调用就得到 R1001 —— 用户的第一反应是
+「我是不是把 REQUEST 拼错了」，而真相是「这里根本没有请求上下文」。
+
+新增 `static bool px_global_try(name, out)`（与 `px_get_global` 同锁协议、同哈希路径，未命中返回 false），
+两处改用它，**保留 R1001（REQUEST 确实未定义，码语义本就正确）但补上下文提示并点名内建**：
+
+```
+修前  R1001: 未定义变量: 'REQUEST'                       ← 用户去查自己的代码，找不到错
+修后  R1001: 未定义变量: 'REQUEST'（session_open 只能在 HTTP 请求上下文中调用
+        —— 裸脚本 / px_exec 子进程 / 定时任务里没有请求上下文）
+```
+
+为什么**不新造码**：用户报的困惑是「为什么说我未定义 REQUEST」，不是码本身。曾试过借 `R1004`
+（"不可调用/解包失败"），语义不符 —— 一码一义不能破；`R1009/R1010` 是**未分配**码，文档写明
+「不要顺手占用」。⇒ 定档：保留 R1001 + 提示。页面只列了 `basic_auth` 一处；`session_open`
+是同族第二处（`runtime.c:bi_session_open`），一并修。
+
+### ③ 981 · MIME 两张表合并为唯一源（`runtime/runtime.c`）
+
+修前**两张表**（我原以为只有一张，实测推翻）：
+
+```
+px_mime_type（静态服务，px_serve/http_serve）     px_file_content_type（fserve 连接池）
+  .svg → text/xml            ❌                     .svg → image/svg+xml        ✅
+  .md  → text/plain          ❌                     （无 .md）                   ❌
+  .xml → text/xml                                   .xml → application/xml
+  无 mjs/csv/webp/ico/bmp/woff/woff2/ttf/wasm/mp3/mp4/webm（fserve 侧缺十余项）
+```
+
+⇒ 同一份文件「哪个函数被调到」就决定 Content-Type。修法：`px_file_content_type` 变成
+`return px_mime_type(path);` 的转发（函数体 3 行，门里钉死 ≤3），唯一源补正：
+
+```
+.svg → image/svg+xml          （原 text/xml）
+.md  → text/markdown; charset=utf-8   （原 text/plain；另收 .markdown）
+```
+
+`.xml` 统一为 `text/xml; charset=utf-8`（保留静态服务既有口径；fserve 侧原 `application/xml` 收归一致）。
+
+### ④ 982 · 新增内建 `mime_of`（`runtime/runtime.c`）
+
+```
+mime_of(path | "ext") → str     # 与静态服务同一张表（直接调 px_mime_type）
+  mime_of("a.svg")  = "image/svg+xml"
+  mime_of("a.md")   = "text/markdown; charset=utf-8"
+  mime_of("svg")    = "image/svg+xml"          # 裸扩展名补点归一化
+  mime_of("MJS")    = "application/javascript; charset=utf-8"
+  mime_of("a.zzz")  = "application/octet-stream"
+```
+
+存在意义：让用户能问「服务端会给这个文件发什么头」，不必猜、也不必自己再写一张表（那正是这个缺陷的成因）。
+
+### ⑤ 983 · 文档订正（`docs/spec.md` §8.2.2）
+
+`middleware.px` 条目补三条：**作用面**（只在 `route()`/`vhost()` 命中的动态请求上执行；
+docroot 静态文件与 404/错误响应不经过 —— 要拦静态请在反代层或 handler 内做）、
+**签名**（`def mw(req)` 单参，返回 null 放行 / int 状态码或响应 dict 短路；页面旧示例的两参 +
+返回 dict 写法实测 500）、**Content-Type 单一源**（指到 `mime_of`）。
+
+### ⑥ 门（两道，共 33 条判据，均带负控）
+
+```
+m453_builtin        selfhost/check_m453_builtin.sh       26 条
+  C1 mime_of 判据体（assets/m453_builtin_test.px）12 断言全绿，P 数写死
+  C2 静态：.svg/.md 各恰 1 行；旧错值（.svg→text/xml、.md→text/plain）清零；
+     px_file_content_type 函数体 ≤3 行（只许转发）
+  C3 mime_of 声明 1 / 注册 1 / px_global_try 定义 1
+  C4 两内建非 HTTP 上下文：rc≠0 + 含 R1001 + 含上下文提示 + 点名内建名
+  C5 import 缺失 ⇒ 编译失败 + E3005；PX_LENIENT_MODULE=1 ⇒ rc=0（逃生舱真的能开）
+  N1/N2 负控：把一条 MIME 期望改错 ⇒ 判据体必红并点名（MIME svg）；前提自证副本不同
+m453_builtin_smoke  examples/m453_builtin/verify.sh      7 条
+  解释轨五行逐字匹配 + 行数=5 + 两个旧错值不得出现 + 负控（改一条输入 ⇒ 逐字比对必红）
+  存在理由：native 覆盖台账只扫 examples/+registry/ ⇒ 没有它 mime_of 会被记成未覆盖（M451/M452 同款）
+```
+
+### ⑦ 连带修（fail-closed 打红的既有门）
+
+fail-closed 改变了「import 缺失」的默认后果，全量门里**三处**既有判据因此红。三处都不是产品回归，
+而是判据的**原意**与「缺失是否致命」无关（原意都是「诊断本身不许打挂 / 不许被缓存吞掉 / 不许被
+defchk 误杀」）。修法一致：**不放宽判据，只用 lenient 档保住原形态**；fail-closed 本身由
+m453_builtin 的 C5 单独守。
+
+```
+① m425_build_cache · N3「带编译期诊断 ⇒ 不写缓存」
+   原夹具 `import "nope.px"` + 期望 rc=0 ⇒ 现 rc≠0 判红。
+   修：bld() 加 LENIENT=1 通道，N3 显式 PX_LENIENT_MODULE=1。实测 BUILD-CACHE 33/0。
+② m444_defchk · N5b「不误杀工作区式 import 的入口」
+   原用 examples/m282_registry_020/ftp020_probe.px（相对 import 在仓库根解析不到）+ 期望能构建。
+   修：该次构建加 PX_LENIENT_MODULE=1（判据测的是 defchk 不误杀，不是 import 该不该致命）。
+       实测 M444-DEFCHK 30/0。
+③ m151_pg_tls_bytes · ③「解释轨模块缺失诊断不打挂进程（缺陷 138）」
+   原期望 `px run` 对缺失 import 只警告、rc=0、stdout 仍有 ok。
+   修：该次 px run 加 PX_LENIENT_MODULE=1；STRICT 段**不设** lenient（PX_STRICT_MODULE=1 仍须拒绝）。
+       实测 M151-VERIFY-OK。
+④ m446_pairs_run（并发抖动，非本改动）：12 对 H3/QUIC 起停，满载下 11/12 ⇒ 低负载复跑 12/12，
+   链的 M411 复跑分类判 LOAD-SENSITIVE 并豁免（GATE_FLAKINESS 已登记同族）。
+```
+
+### ⑧ 产品面改动清单
+
+```
+runtime/runtime.c              px_global_try 新增 · bi_session_open/bi_basic_auth 改用 ·
+                               px_mime_type 补正 4 项 · px_file_content_type 改转发 · bi_mime_of 新增 + 注册
+selfhost/cg_module.px          import 缺失默认 fail-closed（std 例外 + 两个逃生舱）
+docs/spec.md                   §8.2.2 middleware 三条（作用面/签名/MIME 单一源）
+selfhost/gates.registry.sh     +2 门（门数 334 → 336）+ 两门耗时基线
+selfhost/check_build_cache.sh  N3 夹具随 fail-closed 更新（LENIENT=1 通道，保住「非致命诊断」原意）
+selfhost/assets/m453_builtin_test.px · selfhost/check_m453_builtin.sh（新）
+examples/m453_builtin/{surface.px,verify.sh}（新）
+tools/lint_core.px             名册重生成（含 mime_of，442 名）
+bootstrap/ 15 件                全件重烘（另还 e34a209c 的账：gate_time_baseline.tsv 进闭包 ⇒ 全件判过期）
+```
+
+### ⑨ 边界与未做
+
+```
+未动    registry/*（类库面归上游：datetime 0.2.0 的 time()/readstat 的 lower() 等由上游修，
+        下游只做 import 再同步的机械动作）· stdlib/smtp.px 的 Date 头时区（并入后续注册表/时区轮）
+排期    M454 发布链三洞（976/977/978 aarch64 缺 pxvm）· M455 GC 心跳覆盖面 ·
+        M456 服务端能力缺口（GA-1 auth/pre_handler、GA-2 client_ip）· 注册表时区口径轮
+诚实    本轮没有一条「我推的」当结论：四条都在本机复现后才修，修后都有跑得出来的正负控
+```
+
+
 ## M452（2026-11-29）：字体渲染（缺陷 952）
 
 > **一句话**：纯 .px 只有 `stdlib/gfx.px` 的 **5×7 位图 36 个字符**（0-9 A-Z . - 空格 ?，小写转大写、

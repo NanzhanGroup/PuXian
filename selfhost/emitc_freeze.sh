@@ -88,7 +88,12 @@ gen() {
                 exit 3
                 ;;
         esac
-        out=$(timeout 60 "$EMITC_BIN" --emit-c "$f" 2>"$ERRTMP")
+        # M453（缺陷 979 的连带）：本门只测「发射产物是否漂移」，不管「import 能否解析」
+        #   （后者由 m453_builtin 的 C5 与 defchk 管）。语料里存在**依赖构建目录**的夹具
+        #   （examples/m282_registry_020/ftp020_probe.px：import "../registry/..."，
+        #   只有其 verify.sh 在 $W/tests 下构建时才解析得到，在仓库根解析不到）
+        #   ⇒ 用 lenient 档保持「发射冻结」这一件事单一职责，避免每次动 import 逻辑都要重定基。
+        out=$(PX_LENIENT_MODULE=1 timeout 60 "$EMITC_BIN" --emit-c "$f" 2>"$ERRTMP")
         rc=$?
         h=$(printf '%s' "$out" | sha256sum | cut -c1-32)
         eh=$(sha256sum < "$ERRTMP" | cut -c1-16)
