@@ -17,6 +17,15 @@
 //     | Err——双线性插值等比缩放（avatar ≤512 用；RGBA 输入输出）。
 // - img_encode_jpeg(w:int, h:int, pixels:bytes(RGBA), q:int) → bytes(JPEG) | Err
 //     ——RGBA→RGB 后 stbi_write_jpg_to_func 内存缓冲（无文件 IO）；q 1-100 clamp。
+//
+// M451（951）：图像五内建 —— img_crop / img_flip / img_rotate / img_blend / img_round。
+//   纯 .px 逐像素只能走 bytes_get/bytes_set，而 bytes 不可变 + COW（每次 set 整块复制）
+//   ⇒ O(N²)：4K 图 13 分钟。本组在 C 层一遍循环 / 行 memcpy 完成，O(N)。
+//   见文件末尾各函数的契约注释。
+//
+// M451（953）：**PSD 输入支持**（删除 STBI_NO_PSD）。边界如实：仅 PSD 版本 1、
+//   RGB 色彩模式、8/16 位、3~5 通道（RGB/RGBA）；PSB / CMYK / 灰度 / 索引 / Lab /
+//   32 位**不支持**，且遇到这些变体会**点名报错**（img_psd_why），不是含糊的「解码失败」。
 #include "runtime.h"
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -25,7 +34,8 @@
 #define STBI_NO_PNM
 #define STBI_NO_HDR
 #define STBI_NO_TGA
-#define STBI_NO_PSD
+// M451（953）：不再裁掉 PSD —— 保留输入面（stb 的 PSD 只支持 v1 / RGB / 8-16bit，
+//   其它变体由 img_psd_why 点名报错）。编译体积增量随 --no-img 裁剪仍可去掉。
 #define STBI_NO_PVR
 #define STBI_NO_PKM
 #include "stb_image.h"
@@ -36,6 +46,10 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <stdio.h>   // M451：PSD 变体点名用 snprintf
+
+// M451（953）：PSD 变体点名（实现在文件末尾；此处前置声明供 bi_img_decode 使用）
+static const char* img_psd_why(const unsigned char* d);
 
 // ---- 取 str|bytes 指针与长度（二进制安全；类型错 px_error）----
 static const unsigned char* img_bytes(LXValue v, int* len) {
@@ -56,7 +70,20 @@ LXValue bi_img_decode(LXValue* args, int nargs, void* ctx) {
     if (!data || dlen <= 0) return px_err(px_str("img: 空输入"));
     int w = 0, h = 0, ch = 0;
     unsigned char* px = stbi_load_from_memory(data, dlen, &w, &h, &ch, 4);  // 强制 RGBA
-    if (!px || w <= 0 || h <= 0) return px_err(px_str("img: 解码失败（非支持图片格式或数据损坏）"));
+    if (!px || w <= 0 || h <= 0) {
+        // M451（953）：PSD 变体点名 —— stb 只吃 PSD v1 / RGB / 8-16bit；
+        //   其它变体（PSB、CMYK、灰度、索引、Lab、32 位）它只返回失败，
+        //   这里把「哪一项不支持」说出来（钉死边界，不许静默出图、也不许含糊）。
+        if (dlen >= 26 && data[0] == '8' && data[1] == 'B' && data[2] == 'P' && data[3] == 'S') {
+            const char* why = img_psd_why(data);
+            if (why) {
+                char buf[192];
+                snprintf(buf, sizeof buf, "img: PSD 不支持该变体 —— %s", why);
+                return px_err(px_str(buf));
+            }
+        }
+        return px_err(px_str("img: 解码失败（非支持图片格式或数据损坏）"));
+    }
     if ((int64_t)w * h > 100000000LL) {  // 1 亿像素上限（防御恶意超大图）
         stbi_image_free(px);
         return px_err(px_str("img: 图片过大"));
@@ -216,4 +243,272 @@ LXValue bi_img_encode_jpeg(LXValue* args, int nargs, void* ctx) {
     LXValue r = px_bytes_len(jc.buf, jc.len);
     free(jc.buf);
     return r;
+}
+
+// ── M451 · 951：图像五内建（crop / flip / rotate / blend / round）──────────────
+//   为什么要有（docs/EXTERNAL_REQUESTS.md 里晨曦报的头号 P0）：
+//     纯 .px 做像素级操作只能走 bytes_get / bytes_set，而 bytes 是**不可变 + COW**
+//     （每次 bytes_set 都整块复制）⇒ 逐像素 N 次 × 每次 O(N) 复制 = **O(N²)**：
+//     512×512 = 26 万次复制尚可忍，4K 图（8.3M 像素）实测 13 分钟。
+//     本组函数在 C 层一次 malloc + 行 memcpy / 单遍循环完成 ⇒ **O(N)**。
+//   契约（与 M103 的 img_* 一致）：**不改 bytes 不可变语义** —— 入参只读，
+//     返回**新** bytes（调用方自己赋值回去）；「原地写像素」的可变通道单独立项，
+//     不混进本组（那会动语言级契约，与本轮的「性能原语」不是一回事）。
+//
+//   img_crop(pixels, w, h, x, y, cw, ch) → bytes RGBA(cw*ch*4) | Err
+//     严格矩形裁剪；**越界即 Err** —— 不做静默裁剪/补边。
+//     （静默给出「看起来对」的图，正是缺陷 872 那族「假文档」的同源病害：错得看不出来。）
+//   img_flip(pixels, w, h, axis) → bytes RGBA | Err
+//     axis "h" = 左右镜像（列反转）；"v" = 上下镜像（行反转）；其它值 Err。
+//   img_rotate(pixels, w, h, deg) → dict{w,h,pixels} | Err
+//     deg ∈ {90,180,270}，**顺时针**；90/270 交换宽高。
+//     其它角度 Err —— 任意角旋转要做插值重采样，「用哪个过滤器」是需要定口径的独立设计，
+//     顺手加个最近邻会与 std.png / Go image 对拍口径打架（M451 明确不做）。
+//   img_blend(base, w, h, over, ow, oh, x, y) → bytes RGBA | Err
+//     source-over 合成：把 over 贴到 base 的 (x,y)。over 超出 base 的部分裁掉，
+//     x/y 可为负（贴纸贴到边上）。逐位公式（门里有手算夹具，不是自证）：
+//       aS = over.alpha; aD = base.alpha
+//       aD2   = (aD * (255 - aS) + 127) / 255
+//       outA  = aS + aD2
+//       outC  = outA ? (sC*aS + dC*aD2 + outA/2) / outA : 0
+//   img_round(pixels, w, h, radius) → bytes RGBA | Err
+//     四角圆角 alpha 遮罩：每像素 4×4 = 16 个子采样点判是否在角圆内，
+//     alpha = (alpha * 命中数 + 8) / 16。**全整数运算，无浮点无随机** ⇒ 跨平台逐字节一致
+//     （浮点覆盖率会在不同 libm 上差一个 LSB，那就是「三轨不一致」的老坑）。
+//     radius 上限 clamp 到 min(w,h)/2；radius = 0 ⇒ 原样复制（不报错）。
+
+// ---- M451 小工具：RGBA 入参校验（返回 1=ok / 0=尺寸非法 / 2=长度不足；类型错仍响亮 px_error）----
+static int img_rgba_in(LXValue v, int64_t w, int64_t h, const unsigned char** out, int* plen) {
+    if (w <= 0 || h <= 0 || (int64_t)w * h > 100000000LL) return 0;
+    const unsigned char* p = img_bytes(v, plen);
+    if (!p || *plen < w * h * 4) return 2;
+    *out = p;
+    return 1;
+}
+
+// 尺寸/长度问题的统一 Err（与 img_scale / img_encode_jpeg 同口径：可判定 Err，不抛）
+static LXValue img_dims_err(int st) {
+    if (st == 0) return px_err(px_str("img: 非法尺寸（w/h 须 >0 且 w*h ≤ 1 亿像素）"));
+    return px_err(px_str("img: pixels 长度不足 w*h*4"));
+}
+
+// img_crop(pixels, w, h, x, y, cw, ch) → bytes RGBA | Err
+LXValue bi_img_crop(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 7) px_error("R1002: img_crop 需要 7 个参数: (pixels, w, h, x, y, cw, ch)");
+    if (args[1].type != PX_INT || args[2].type != PX_INT || args[3].type != PX_INT ||
+        args[4].type != PX_INT || args[5].type != PX_INT || args[6].type != PX_INT)
+        px_error("R1002: img_crop 的 w/h/x/y/cw/ch 需要 int");
+    int64_t w = args[1].as.i, h = args[2].as.i;
+    int64_t x = args[3].as.i, y = args[4].as.i;
+    int64_t cw = args[5].as.i, ch = args[6].as.i;
+    int plen = 0;
+    const unsigned char* pix = NULL;
+    int st = img_rgba_in(args[0], w, h, &pix, &plen);
+    if (st != 1) return img_dims_err(st);
+    (void)plen;
+    if (cw <= 0 || ch <= 0 || x < 0 || y < 0 || x + cw > w || y + ch > h)
+        return px_err(px_str("img_crop: 裁剪矩形越界（要求 0≤x, 0≤y, x+cw≤w, y+ch≤h；本函数不做静默裁剪）"));
+    size_t row = (size_t)cw * 4;
+    unsigned char* dst = (unsigned char*)malloc((size_t)ch * row);
+    if (!dst) return px_err(px_str("img: OOM"));
+    for (int64_t r = 0; r < ch; r++)
+        memcpy(dst + (size_t)r * row, pix + (((size_t)(y + r) * (size_t)w + (size_t)x) * 4), row);
+    LXValue out = px_bytes_len(dst, (int)((size_t)ch * row));
+    free(dst);
+    return out;
+}
+
+// img_flip(pixels, w, h, axis) → bytes RGBA | Err
+LXValue bi_img_flip(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 4) px_error("R1002: img_flip 需要 4 个参数: (pixels, w, h, axis)");
+    if (args[1].type != PX_INT || args[2].type != PX_INT)
+        px_error("R1002: img_flip 的 w/h 需要 int");
+    if (args[3].type != PX_STR)
+        px_error("R1002: img_flip 的 axis 需要字符串（\"h\" 或 \"v\"）");
+    int64_t w = args[1].as.i, h = args[2].as.i;
+    int plen = 0;
+    const unsigned char* pix = NULL;
+    int st = img_rgba_in(args[0], w, h, &pix, &plen);
+    if (st != 1) return img_dims_err(st);
+    const char* ax = px_val_cstr(args[3]);
+    if (!ax) px_error("R1002: img_flip 的 axis 需要字符串 \"h\" 或 \"v\"");
+    int horiz;
+    if (strcmp(ax, "h") == 0) horiz = 1;
+    else if (strcmp(ax, "v") == 0) horiz = 0;
+    else return px_err(px_str("img_flip: axis 只支持 \"h\"（左右镜像）或 \"v\"（上下镜像）"));
+    unsigned char* dst = (unsigned char*)malloc((size_t)(w * h * 4));
+    if (!dst) return px_err(px_str("img: OOM"));
+    if (horiz) {
+        for (int64_t r = 0; r < h; r++) {
+            const unsigned char* srow = pix + (size_t)(r * w) * 4;
+            unsigned char* drow = dst + (size_t)(r * w) * 4;
+            for (int64_t xx = 0; xx < w; xx++)
+                memcpy(drow + (size_t)xx * 4, srow + (size_t)(w - 1 - xx) * 4, 4);
+        }
+    } else {
+        size_t row = (size_t)w * 4;
+        for (int64_t r = 0; r < h; r++)
+            memcpy(dst + (size_t)r * row, pix + (size_t)(h - 1 - r) * row, row);
+    }
+    LXValue out = px_bytes_len(dst, (int)(w * h * 4));
+    free(dst);
+    return out;
+}
+
+// img_rotate(pixels, w, h, deg) → dict{w,h,pixels} | Err   顺时针 90/180/270
+LXValue bi_img_rotate(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 4) px_error("R1002: img_rotate 需要 4 个参数: (pixels, w, h, deg)");
+    if (args[1].type != PX_INT || args[2].type != PX_INT || args[3].type != PX_INT)
+        px_error("R1002: img_rotate 的 w/h/deg 需要 int");
+    int64_t w = args[1].as.i, h = args[2].as.i, deg = args[3].as.i;
+    int plen = 0;
+    const unsigned char* pix = NULL;
+    int st = img_rgba_in(args[0], w, h, &pix, &plen);
+    if (st != 1) return img_dims_err(st);
+    (void)plen;
+    if (deg != 90 && deg != 180 && deg != 270)
+        return px_err(px_str("img_rotate: deg 只支持 90/180/270（任意角需要插值重采样，本函数不做）"));
+    int64_t nw = (deg == 180) ? w : h;
+    int64_t nh = (deg == 180) ? h : w;
+    unsigned char* dst = (unsigned char*)malloc((size_t)(nw * nh * 4));
+    if (!dst) return px_err(px_str("img: OOM"));
+    for (int64_t y = 0; y < h; y++) {
+        for (int64_t x = 0; x < w; x++) {
+            const unsigned char* s = pix + (size_t)(y * w + x) * 4;
+            int64_t dx, dy;
+            if (deg == 90) { dx = h - 1 - y; dy = x; }
+            else if (deg == 180) { dx = w - 1 - x; dy = h - 1 - y; }
+            else { dx = y; dy = w - 1 - x; }
+            memcpy(dst + (size_t)(dy * nw + dx) * 4, s, 4);
+        }
+    }
+    LXValue d = px_dict();
+    px_root_push_keep(d);
+    px_dict_set(d, "w", px_int(nw));
+    px_dict_set(d, "h", px_int(nh));
+    LXValue pb = px_bytes_len(dst, (int)(nw * nh * 4));
+    px_dict_set(d, "pixels", pb);
+    px_root_pop();
+    free(dst);
+    return d;
+}
+
+// img_blend(base, w, h, over, ow, oh, x, y) → bytes RGBA | Err   source-over
+LXValue bi_img_blend(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 8) px_error("R1002: img_blend 需要 8 个参数: (base, w, h, over, ow, oh, x, y)");
+    if (args[1].type != PX_INT || args[2].type != PX_INT || args[4].type != PX_INT ||
+        args[5].type != PX_INT || args[6].type != PX_INT || args[7].type != PX_INT)
+        px_error("R1002: img_blend 的 w/h/ow/oh/x/y 需要 int");
+    int64_t w = args[1].as.i, h = args[2].as.i;
+    int64_t ow = args[4].as.i, oh = args[5].as.i;
+    int64_t ox = args[6].as.i, oy = args[7].as.i;
+    int blen = 0, olen = 0;
+    const unsigned char* base = NULL;
+    const unsigned char* over = NULL;
+    int st = img_rgba_in(args[0], w, h, &base, &blen);
+    if (st != 1) return img_dims_err(st);
+    st = img_rgba_in(args[3], ow, oh, &over, &olen);
+    if (st != 1) return img_dims_err(st);
+    (void)blen; (void)olen;
+    size_t sz = (size_t)(w * h * 4);
+    unsigned char* dst = (unsigned char*)malloc(sz);
+    if (!dst) return px_err(px_str("img: OOM"));
+    memcpy(dst, base, sz);
+    for (int64_t sy = 0; sy < oh; sy++) {
+        int64_t dy = oy + sy;
+        if (dy < 0 || dy >= h) continue;
+        for (int64_t sx = 0; sx < ow; sx++) {
+            int64_t dx = ox + sx;
+            if (dx < 0 || dx >= w) continue;
+            const unsigned char* s = over + (size_t)(sy * ow + sx) * 4;
+            unsigned char* d = dst + (size_t)(dy * w + dx) * 4;
+            int aS = s[3];
+            if (aS == 0) continue;                       // 全透明：不改变底色
+            if (aS == 255) {                             // 全不透明：直取（避开除零与舍入）
+                d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = 255;
+                continue;
+            }
+            int aD = d[3];
+            int aD2 = (aD * (255 - aS) + 127) / 255;
+            int outA = aS + aD2;
+            if (outA == 0) { d[0] = 0; d[1] = 0; d[2] = 0; d[3] = 0; continue; }
+            for (int c = 0; c < 3; c++)
+                d[c] = (unsigned char)((s[c] * aS + d[c] * aD2 + outA / 2) / outA);
+            d[3] = (unsigned char)outA;
+        }
+    }
+    LXValue out = px_bytes_len(dst, (int)sz);
+    free(dst);
+    return out;
+}
+
+// img_round(pixels, w, h, radius) → bytes RGBA | Err   四角圆角（4×4 超采样，纯整数）
+LXValue bi_img_round(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 4) px_error("R1002: img_round 需要 4 个参数: (pixels, w, h, radius)");
+    if (args[1].type != PX_INT || args[2].type != PX_INT || args[3].type != PX_INT)
+        px_error("R1002: img_round 的 w/h/radius 需要 int");
+    int64_t w = args[1].as.i, h = args[2].as.i, r = args[3].as.i;
+    int plen = 0;
+    const unsigned char* pix = NULL;
+    int st = img_rgba_in(args[0], w, h, &pix, &plen);
+    if (st != 1) return img_dims_err(st);
+    if (r < 0) return px_err(px_str("img_round: radius 不能为负"));
+    size_t sz = (size_t)(w * h * 4);
+    unsigned char* dst = (unsigned char*)malloc(sz);
+    if (!dst) return px_err(px_str("img: OOM"));
+    memcpy(dst, pix, sz);
+    if (r > 0) {
+        int64_t maxr = (w < h ? w : h) / 2;
+        if (r > maxr) r = maxr;
+        int64_t R8 = r * 8;
+        for (int64_t y = 0; y < h; y++) {
+            for (int64_t x = 0; x < w; x++) {
+                int64_t cx, cy;
+                if (x < r && y < r) { cx = R8; cy = R8; }
+                else if (x >= w - r && y < r) { cx = (w - r) * 8; cy = R8; }
+                else if (x < r && y >= h - r) { cx = R8; cy = (h - r) * 8; }
+                else if (x >= w - r && y >= h - r) { cx = (w - r) * 8; cy = (h - r) * 8; }
+                else continue;
+                int inside = 0;
+                for (int j = 0; j < 4; j++) {
+                    int64_t Y8 = y * 8 + 2 * j + 1;
+                    int64_t dyc = Y8 - cy;
+                    for (int i = 0; i < 4; i++) {
+                        int64_t X8 = x * 8 + 2 * i + 1;
+                        int64_t dxc = X8 - cx;
+                        if (dxc * dxc + dyc * dyc <= R8 * R8) inside++;
+                    }
+                }
+                if (inside < 16) {
+                    unsigned char* p = dst + (size_t)(y * w + x) * 4;
+                    p[3] = (unsigned char)(((int)p[3] * inside + 8) / 16);
+                }
+            }
+        }
+    }
+    LXValue out = px_bytes_len(dst, (int)sz);
+    free(dst);
+    return out;
+}
+
+// ── M451 · 953：PSD 变体点名（stb 只吃 RGB 8/16bit 的 PSD v1）──────────────
+//   删掉 STBI_NO_PSD 之后 stb 能吃 PSD，但**只吃一种**；其它变体它返回失败，
+//   调用方只看到「解码失败」四个字 —— 用户不知道该改什么。
+//   本函数读 8BPS 头把「哪一项不支持」说出来（不许静默出图，也不许含糊报错）。
+//   调用前提：dlen ≥ 26 且前 4 字节 == "8BPS"。
+static const char* img_psd_why(const unsigned char* d) {
+    int ver = (d[4] << 8) | d[5];
+    if (ver != 1) return "PSB（大文档，版本 2）不支持：仅支持 PSD 版本 1";
+    int ch = (d[12] << 8) | d[13];
+    if (ch < 3 || ch > 5) return "通道数不在 3~5（仅 RGB/RGBA）";
+    int depth = (d[22] << 8) | d[23];
+    if (depth != 8 && depth != 16) return "色彩深度不是 8/16 位";
+    int mode = (d[24] << 8) | d[25];
+    if (mode != 3) return "色彩模式不是 RGB（CMYK/灰度/索引/Lab/双色调不支持）";
+    return NULL;
 }

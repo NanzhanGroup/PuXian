@@ -14642,6 +14642,12 @@ void px_register_builtins(void) {
     px_set_global("img_decode", px_native("img_decode", bi_img_decode));
     px_set_global("img_scale", px_native("img_scale", bi_img_scale));
     px_set_global("img_encode_jpeg", px_native("img_encode_jpeg", bi_img_encode_jpeg));
+    // M451（951）：图像五内建 —— O(N) 像素原语（纯 .px 逐像素是 O(N²)）
+    px_set_global("img_crop", px_native("img_crop", bi_img_crop));
+    px_set_global("img_flip", px_native("img_flip", bi_img_flip));
+    px_set_global("img_rotate", px_native("img_rotate", bi_img_rotate));
+    px_set_global("img_blend", px_native("img_blend", bi_img_blend));
+    px_set_global("img_round", px_native("img_round", bi_img_round));
 #endif // PX_NO_IMG
 // M156（第 38 轮）：零依赖 ONNX 解析面（runtime_onnx.c + onnx_proto.c）
 //   对照 Go 侧 token-cache/embedding_engine_onnx.go（cgo + onnxruntime .so）；本实现在

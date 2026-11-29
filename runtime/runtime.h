@@ -512,6 +512,12 @@ LXValue bi_ed25519_keygen(LXValue* args, int nargs, void* ctx);
 LXValue bi_img_decode(LXValue* args, int nargs, void* ctx);
 LXValue bi_img_scale(LXValue* args, int nargs, void* ctx);
 LXValue bi_img_encode_jpeg(LXValue* args, int nargs, void* ctx);
+// M451（951）：图像五内建（O(N) 像素原语；契约见 runtime_image.c 末尾）
+LXValue bi_img_crop(LXValue* args, int nargs, void* ctx);
+LXValue bi_img_flip(LXValue* args, int nargs, void* ctx);
+LXValue bi_img_rotate(LXValue* args, int nargs, void* ctx);
+LXValue bi_img_blend(LXValue* args, int nargs, void* ctx);
+LXValue bi_img_round(LXValue* args, int nargs, void* ctx);
 // M83-S4（Issue 18 GAP-RSA-1）：RSA PKCS1v15-SHA256 标准签名（PEM 入参，DigestInfo 自动封装；实现 runtime_rsa.c）
 LXValue bi_rsa_sign_pkcs1v15_sha256(LXValue* args, int nargs, void* ctx);
 LXValue bi_rsa_verify_pkcs1v15_sha256(LXValue* args, int nargs, void* ctx);

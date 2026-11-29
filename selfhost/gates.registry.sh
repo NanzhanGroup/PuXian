@@ -2696,3 +2696,17 @@ run m448_png957 bash selfhost/check_m448_png957.sh
 #   但一直没入册（缺陷 963 同族：改了包没跟上配套）。C2 静态断言数 ≥18 防被删剩几条仍绿。
 gate_timeout m448_smtp_tls 600
 run m448_smtp_tls bash selfhost/check_m448_smtp954.sh
+
+step "M451：图像五内建 + PSD 输入（1 门）"
+#   951（晨曦报的头号 P0）：纯 .px 逐像素只能走 bytes_get/bytes_set，而 bytes 不可变 + COW
+#   ⇒ O(N²)，4K 图实测 13 分钟。本轮新增 img_crop / img_flip / img_rotate / img_blend /
+#   img_round（C 层 O(N)），**不改 bytes 不可变语义**（可变通道另立项）。
+#   953：删 STBI_NO_PSD（PSD v1 / RGB / 8-16bit 吃进来），其它变体（PSB/CMYK/灰度/索引/Lab/32bit）
+#   由 img_psd_why **点名报错**，不静默出图。
+#   判据三层（都在 selfhost/assets/m451_img5_test.px，66 断言）：
+#     L1 手算夹具（独立于 C 的口径锚）· L2 纯 .px 参照对拍（步长/索引/越界裁剪）·
+#     L3 性能比值（512²:1024²:2048² 线性 ≈16×，二次实现会 256×；不吃机器绝对速度）。
+#   N1 负控：副本里改错一条手算期望（207→206）⇒ 判据体必红并点名那条（证明断言不在空跑）。
+#   产品级变异已人工验过一次：把 flip h 改成 w-x（差一位）⇒ T3 + L2 同时红（见 CHANGELOG M451）。
+gate_timeout m451_img5 600
+run m451_img5 bash selfhost/check_m451_img5.sh

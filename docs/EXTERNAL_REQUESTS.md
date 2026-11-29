@@ -58,6 +58,22 @@
    它触及「bytes 不可变」这条语言级契约，影响面远大于图像，需要独立判据与一轮观察。
 3. 判据：小图逐像素与非内建结果逐字节一致 + 大图（2048²）耗时有量级差 + 负控（尺寸不匹配必 Err）。
 
+**已处置（M451 · 2026-11-29，E1 实测 66/66 绿）**
+- 实现：`runtime/runtime_image.c` 新增五个 native（C 层 `malloc` + 行 `memcpy` / 单遍循环 ⇒ O(N)）：
+  `img_crop(pixels,w,h,x,y,cw,ch)`（越界即 Err，**不做静默裁剪**）·
+  `img_flip(pixels,w,h,axis)`（`"h"`/`"v"`）· `img_rotate(pixels,w,h,deg)`（**仅 90/180/270 顺时针**，任意角需插值重采样 ⇒ 明确不做）·
+  `img_blend(base,w,h,over,ow,oh,x,y)`（source-over，整数公式写死在代码注释；贴出界按裁剪）·
+  `img_round(pixels,w,h,radius)`（四角 4×4 超采样 alpha 遮罩，**纯整数无浮点** ⇒ 跨平台逐字节一致）。
+  注册在 `runtime.c`、声明在 `runtime.h`；`tools/lint_core.px` 名册已重生（436 内置名）。
+- **不动 bytes 不可变契约**：入参只读，返回新 bytes（可变通道 `bytes_mut_*` 仍单独立项，未混入）。
+- 判据装置（仓内）：`selfhost/assets/m451_img5_test.px`（66 断言）+ `selfhost/check_m451_img5.sh`（门）。
+  三层：① 手算夹具（3×2/2×2/4×4，期望字节手写，独立于 C）② 纯 .px 参照 7×5 逐操作对拍
+  （步长/索引/越界裁剪）③ 性能三点比值（512²:1024²:2048² = 1:4:16 像素 ⇒ 线性应 ≈16×，二次实现 256×）。
+- 实测（本机 0.2.451）：L3 三档 1.26ms / 4.60ms / 20.97ms ⇒ **t2048/t512 = 16（线性）**；
+  产品级变异一次验证：把 `flip h` 改成 `w-x`（差一位）⇒ T3 + L2 两条同时红（判据有牙，已记录）。
+- 遗留（如实）：`img_blend` 只做 source-over（无 multiply/screen 等混合模式）；
+  任意角旋转与 `bytes_mut_*` 未做，按本文件建议**单独立项**。
+
 ### 952 · 无字体渲染（P0）
 
 **我方核实（E1）**
@@ -84,6 +100,14 @@
 **处置建议**
 - 第一步只删宏（一行）+ 文档写明「PSD 仅 RGB 8-16bit」；CMYK/PSB/32bit/ZIP 不做，按「能力降级」写进工具文档。
 - 不要用「PSD 已支持」这种全域表述 —— 那是 953 的假绿形态（同缺陷 872 的「假文档」家族）。
+
+**已处置（M451 · 2026-11-29，E1 实测）**
+- 删 `#define STBI_NO_PSD`（`runtime/runtime_image.c`），保留 `STBI_NO_TGA` 不动；`--no-img` 裁剪仍可整体去掉。
+- **变体点名**（比建议多做一步）：新增 `img_psd_why()` 读 8BPS 头，把「哪一项不支持」说出来 ——
+  PSB（版本 2）/ 通道数不在 3~5 / 深度非 8·16 / 色彩模式非 RGB（CMYK·灰度·索引·Lab·双色调）。
+  ⇒ 用户拿到的是 `img: PSD 不支持该变体 —— 色彩模式不是 RGB（CMYK/…不支持）`，不是笼统「解码失败」。
+  门内 T11~T14 用**手搓 PSD 头**做正控（RGB 2×2 像素逐字节对拍）与三条负控（CMYK/PSB/32bit 必点名）。
+- 边界仍如实写：仅 PSD v1 / RGB / 8-16bit / 3~5 通道；PSB·CMYK·32bit·ZIP 压缩不做。
 
 ### 954 · smtp STARTTLS 注释过时（P1）
 

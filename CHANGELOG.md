@@ -1,4 +1,84 @@
-## M450（2026-11-28）：补发轮 ② —— v0.2.449 的 tag 提交 CI 红在缺陷 971，修复随本版带出
+## M451（2026-11-29）：图像五内建（951）+ PSD 输入（953）+ 链尾接棒口径（973）
+
+> **一句话**：纯 .px 逐像素只能走 `bytes_get/bytes_set`，而 bytes 不可变 + COW（每次写整块复制）
+> ⇒ **O(N²)**，4K 图实测 13 分钟。本轮在 C 层加五个像素原语（`img_crop / img_flip /
+> img_rotate / img_blend / img_round`）把复杂度压回 **O(N)**，并把 PSD 输入面从「完全不解」
+> 开到「PSD v1 / RGB / 8-16bit，其它变体点名报错」；顺手把链尾判据的接棒口径收紧
+> （机器记账提交不再算「有人接」—— 缺陷 973，那是 11-29 早上 10 小时静默的第三道机关）。
+> **产品面改动**：`runtime/runtime_image.c`（+5 函数、删 1 个宏、加 PSD 变体点名）·
+> `runtime/runtime.c`（5 处注册）· `runtime/runtime.h`（5 处声明）—— 需重烘（已做，14/14）。
+
+**用户令**：2026-11-29 10:37「开工 M451」。
+
+### ① 951 · 图像五内建（P0 · 晨曦报告的头号缺口）
+
+```
+契约   入参只读、返回**新** bytes —— **不改 bytes 不可变语义**（可变通道 bytes_mut_* 单独立项，未混入）
+img_crop(pixels,w,h,x,y,cw,ch)        严格矩形裁剪；越界/负偏移/零宽 ⇒ Err（不做静默裁剪）
+img_flip(pixels,w,h,axis)             "h" 左右镜像 / "v" 上下镜像；其它值 Err
+img_rotate(pixels,w,h,deg)            90/180/270 **顺时针**，返回 {w,h,pixels}；任意角 Err（需定插值口径，另立项）
+img_blend(base,w,h,over,ow,oh,x,y)    source-over；整数公式（注释里写死）；over 出界按裁剪，x/y 可为负
+img_round(pixels,w,h,radius)          四角 4×4 超采样 alpha 遮罩，**纯整数无浮点**；r 上限 clamp min(w,h)/2；r=0 原样复制
+```
+
+### ② 953 · PSD 输入面
+
+```
+删      runtime/runtime_image.c 的 #define STBI_NO_PSD（STBI_NO_TGA 不动；--no-img 仍可整体裁掉）
+新增    img_psd_why()：读 8BPS 头点名「哪一项不支持」
+        PSB（版本 2）/ 通道数不在 3~5 / 深度非 8·16 / 色彩模式非 RGB（CMYK·灰度·索引·Lab·双色调）
+效果    CMYK PSD 得到 `img: PSD 不支持该变体 —— 色彩模式不是 RGB（CMYK/…不支持）`，不是笼统「解码失败」
+边界    仅 PSD v1 / RGB / 8-16bit / 3~5 通道；**不写「PSD 已支持」**（那正是 872 那族假文档）
+```
+
+### ③ 973 · 链尾接棒口径（taken 不数机器记账）
+
+```
+病象    2026-11-29 10:2x 实查：M417 的 RELEASE.done 之后累计 taken=167（恒 1）
+        ⇒ 链尾判据静音 10.5 天（M448/M449/M450 三轮「发布完没人立项」全被盖住）
+病根    口径太宽：任何提交都算「有人接」，包括每轮发布后自动产生的 `chore(基线)：回灌…`
+修法    packaging/chain/chain_tail.sh：taken 只数 **非 chore** 提交；全是 chore ⇒ taken=0 且 why=only-chore+N
+        （`chore(...)` 是本仓机器记账/重烘/回灌的约定前缀，不代表有人立项）
+判据    examples/m412_chain_tail/verify.sh 新增 S4h（与 S4e 成对）：同仓库、只把提交标题换成 chore ⇒ 必须 STALE-OPEN
+        实测 m412 自测 23/23 通过 · 宿主实跑此刻为 `taken=0 why=only-chore+1`（旧版会报 taken=1）
+```
+
+### ④ 门与判据（怎么算这一轮真的做对了）
+
+```
+新门    selfhost/check_m451_img5.sh + selfhost/assets/m451_img5_test.px（66 断言）
+        入册三处：gates.registry（gate_timeout 600）· ci.yml（新增 step）· gate_time_baseline（首行 90s 保守估）
+三层判据 L1 手算夹具（3×2/2×2/4×4，期望字节手写，独立于 C）
+        L2 纯 .px 参照 7×5 逐操作对拍（抓步长/索引/越界裁剪）+ rot90×4 == 原图（抓方向错）
+        L3 性能**三点比值** 512²:1024²:2048²（像素 1:4:16 ⇒ 线性 ≈16×，二次 256×）
+        实测 1.26ms / 4.60ms / 20.97ms ⇒ t2048/t512 = 16 —— O(N) 的正面证据；
+        判据取 t2048 ≤ 40×t512（离二次 6.4 倍余量）+ 绝对上限 2000ms（纯 px 该尺寸分钟级）
+负控    N1 副本里把一条手算期望改错（corner alpha 207→206）⇒ 判据体必红并**点名那条**
+        N2 前提自证：副本与真资产确实不同（防「负控跑的是原文件」）
+人工变异 开发期做过一次产品级变异：`flip h` 改成 `w-x`（差一位）⇒ T3 + L2 同时红；还原后 66/66 复绿
+        （**这是一次性人工验证，不是门的一部分** —— 如实记录，不冒充自动负控）
+其它门  gate_registry 13/0 · gate_timeouts 48/0（331 门全部有基线行）· m412 自测 23/23
+```
+
+### ⑤ 发布动作（机械段）
+
+```
+版本位  0.2.450 → 0.2.451（9 处，packaging/bump_version.sh）· check_version_golden ⇒ VERSION-GOLDEN-OK
+重烘    --rebake-all：14/14 与当前源码一致（PXRT-361122a5c8011248）· 烘前/烘后源码快照一致（68 文件）
+索引    名册重生 436 名（tools/lint_core.px）· native_index 415→420 · native_mod_map 加 5 条 =img · eco 索引无漂移
+```
+
+### ⑥ 不做的（如实划界）
+
+```
+· 任意角旋转（需定插值过滤器口径，与 std.png / Go image 对拍口径相关）
+· bytes 可变通道（bytes_mut_*：动语言级契约，独立一轮）
+· img_blend 的其它混合模式（multiply/screen/overlay）
+· PSD 的 PSB / CMYK / 32bit / ZIP（stb 后端硬限制；已点名报错，不静默出图）
+· 952 字体（下一轮独占）· 955 imap TLS / 956 MIME multipart（纯 .px 库，零重烘）
+```
+
+
 
 > **一句话**：v0.2.449 发布后 CI 在 `m438_pxslice_offs` 上红（缺陷 971：性能探针用毫秒计时，
 > 快机器上 2000 次切片不足 1ms 被截断成 0，门把「快过分辨率」判成「没采到数」⇒ **越快越红**）。

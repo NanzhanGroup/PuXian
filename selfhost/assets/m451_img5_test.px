@@ -1,0 +1,397 @@
+# ============================================================
+# M451（951 + 953）判据体：图像五内建 + PSD 输入
+# ------------------------------------------------------------
+# 被测算子（runtime/runtime_image.c）：
+#   img_crop / img_flip / img_rotate / img_blend / img_round  + img_decode 的 PSD 输入
+#
+# 三层判据（为什么要三层，见 selfhost/check_m451_img5.sh 头注释）：
+#   L1 手算夹具 —— 3×2 / 2×2 / 4×4 小图，期望字节由公式**手算**写死（独立于 C 实现）
+#   L2 纯 .px 参照 —— 7×5 图逐操作对拍（抓步长/索引/越界裁剪的错；参照是公式的另一个转写）
+#   L3 性能 —— **比值**判据（4 倍像素 ⇒ 约 4 倍耗时；纯 .px 是 O(N²) 会 16 倍且分钟级），
+#      不用绝对秒数当主判据（M448 缺陷 971 的教训：快机器把绝对阈值判成假红）。
+#
+# 运行：bash selfhost/check_m451_img5.sh（本文件由它 build + 跑）
+# ============================================================
+var g_pass = 0
+var g_fail = 0
+def ck(name, cond, extra=""):
+    if cond:
+        g_pass += 1
+    else:
+        g_fail += 1
+        print("FAIL:", name, extra)
+
+def mk(vals):
+    var b = bytes_zeros(len(vals))
+    var i = 0
+    for v in vals:
+        b = bytes_set(b, i, v)
+        i += 1
+    return b
+
+# ============================================================
+# L1 手算夹具
+# ============================================================
+# 3×2 RGBA：A B C / D E F（每像素 4 通道）
+let p = mk([10, 20, 30, 255,   40, 50, 60, 255,   70, 80, 90, 255,
+            100, 110, 120, 255, 130, 140, 150, 255, 160, 170, 180, 255])
+
+# ---- T1 crop ----
+let c = img_crop(p, 3, 2, 1, 0, 2, 2)
+ck("T1 crop type", type(c) == "bytes", type(c))
+ck("T1 crop len", bytes_len(c) == 16, bytes_len(c))
+ck("T1 crop px", c == mk([40, 50, 60, 255, 70, 80, 90, 255,
+                          130, 140, 150, 255, 160, 170, 180, 255]))
+ck("T1b crop 1px 右下", img_crop(p, 3, 2, 2, 1, 1, 1) == mk([160, 170, 180, 255]))
+# 越界/负偏移必须 Err（不许静默裁剪）
+let e1 = img_crop(p, 3, 2, 1, 0, 3, 1)
+ck("T2 crop 越界 Err", type(e1) == "result", type(e1))
+ck("T2b crop 越界点名", "越界" in str(e1), str(e1))
+ck("T2c crop 负偏移 Err", type(img_crop(p, 3, 2, -1, 0, 1, 1)) == "result")
+ck("T2d crop 零宽 Err", type(img_crop(p, 3, 2, 0, 0, 0, 1)) == "result")
+ck("T2e crop pixels 太短 Err", type(img_crop(p, 4, 2, 0, 0, 1, 1)) == "result")
+
+# ---- T3 flip ----
+ck("T3 flip h", img_flip(p, 3, 2, "h") == mk([70, 80, 90, 255, 40, 50, 60, 255, 10, 20, 30, 255,
+                                               160, 170, 180, 255, 130, 140, 150, 255, 100, 110, 120, 255]))
+ck("T4 flip v", img_flip(p, 3, 2, "v") == mk([100, 110, 120, 255, 130, 140, 150, 255, 160, 170, 180, 255,
+                                               10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255]))
+let e4 = img_flip(p, 3, 2, "x")
+ck("T4b flip 非法 axis Err", type(e4) == "result", type(e4))
+
+# ---- T5/T6 rotate（顺时针；90/270 交换宽高）----
+let r90 = img_rotate(p, 3, 2, 90)
+ck("T5 rot90 dict", type(r90) == "dict", type(r90))
+ck("T5 rot90 dims", r90["w"] == 2 and r90["h"] == 3)
+ck("T5 rot90 px", r90["pixels"] == mk([100, 110, 120, 255, 10, 20, 30, 255,
+                                       130, 140, 150, 255, 40, 50, 60, 255,
+                                       160, 170, 180, 255, 70, 80, 90, 255]))
+let r180 = img_rotate(p, 3, 2, 180)
+ck("T6 rot180 dims", r180["w"] == 3 and r180["h"] == 2)
+ck("T6 rot180 px", r180["pixels"] == mk([160, 170, 180, 255, 130, 140, 150, 255, 100, 110, 120, 255,
+                                         70, 80, 90, 255, 40, 50, 60, 255, 10, 20, 30, 255]))
+let r270 = img_rotate(p, 3, 2, 270)
+ck("T6b rot270 dims", r270["w"] == 2 and r270["h"] == 3)
+ck("T6b rot270 px", r270["pixels"] == mk([70, 80, 90, 255, 160, 170, 180, 255,
+                                          40, 50, 60, 255, 130, 140, 150, 255,
+                                          10, 20, 30, 255, 100, 110, 120, 255]))
+let e6 = img_rotate(p, 3, 2, 45)
+ck("T6c rot45 Err（不做插值）", type(e6) == "result", type(e6))
+
+# ---- T7 blend（手算：aS=128 / aD=255 ⇒ aD2=127, outA=255）----
+#   R = (200*128 + 100*127 + 127)/255 = 150.69→150
+#   G = ( 50*128 + 100*127 + 127)/255 =  75.40→ 75
+#   B = (  0*128 + 100*127 + 127)/255 =  50.30→ 50
+let base = mk([100, 100, 100, 255, 100, 100, 100, 255,
+               100, 100, 100, 255, 100, 100, 100, 255])
+let bl = img_blend(base, 2, 2, mk([200, 50, 0, 128]), 1, 1, 1, 1)
+ck("T7 blend type", type(bl) == "bytes", type(bl))
+ck("T7 blend px(手算 150/75/50)", bl == mk([100, 100, 100, 255, 100, 100, 100, 255,
+                                            100, 100, 100, 255, 150, 75, 50, 255]))
+let bl0 = img_blend(base, 2, 2, mk([9, 9, 9, 0]), 1, 1, 0, 0)
+ck("T8 blend aS=0 不变", bl0 == base)
+let bl255 = img_blend(base, 2, 2, mk([9, 8, 7, 255]), 1, 1, 0, 0)
+ck("T8b blend aS=255 直取", bl255 == mk([9, 8, 7, 255, 100, 100, 100, 255,
+                                         100, 100, 100, 255, 100, 100, 100, 255]))
+let ov2 = mk([1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 11, 12, 13, 255])
+let blneg = img_blend(base, 2, 2, ov2, 2, 2, -1, -1)
+ck("T9 blend 负偏移裁剪", blneg == mk([11, 12, 13, 255, 100, 100, 100, 255,
+                                       100, 100, 100, 255, 100, 100, 100, 255]))
+ck("T9b blend 像素长度不足 Err", type(img_blend(base, 2, 2, mk([1, 2, 3, 255]), 2, 2, 0, 0)) == "result")
+
+# ---- T10 round（4×4 / r=1：角像素 13/16 子采样 ⇒ alpha=(255*13+8)/16=207）----
+let q = mk([200, 100, 50, 255, 200, 100, 50, 255, 200, 100, 50, 255, 200, 100, 50, 255,
+            200, 100, 50, 255, 200, 100, 50, 255, 200, 100, 50, 255, 200, 100, 50, 255,
+            200, 100, 50, 255, 200, 100, 50, 255, 200, 100, 50, 255, 200, 100, 50, 255,
+            200, 100, 50, 255, 200, 100, 50, 255, 200, 100, 50, 255, 200, 100, 50, 255])
+let qr = img_round(q, 4, 4, 1)
+ck("T10 round type", type(qr) == "bytes", type(qr))
+ck("T10 round 角(0,0) alpha=207", bytes_get(qr, 3) == 207, bytes_get(qr, 3))
+ck("T10b round 角(3,0) alpha=207", bytes_get(qr, 15) == 207, bytes_get(qr, 15))
+ck("T10c round 角(0,3) alpha=207", bytes_get(qr, 51) == 207, bytes_get(qr, 51))
+ck("T10d round 角(3,3) alpha=207", bytes_get(qr, 63) == 207, bytes_get(qr, 63))
+ck("T10e round 内部 alpha=255", bytes_get(qr, 7) == 255 and bytes_get(qr, 23) == 255)
+ck("T10f round 颜色不动", bytes_get(qr, 0) == 200 and bytes_get(qr, 1) == 100 and bytes_get(qr, 2) == 50)
+ck("T10g round r=0 原样", img_round(q, 4, 4, 0) == q)
+ck("T10h round r 超半边长 clamp（不崩）", type(img_round(q, 4, 4, 99)) == "bytes")
+ck("T10i round 负 r Err", type(img_round(q, 4, 4, -1)) == "result")
+
+# ============================================================
+# L1b PSD 输入（953）：手搓 PSD 头 + 3 通道平面数据（不经 stb 生成）
+# ============================================================
+let psd = mk([0x38, 0x42, 0x50, 0x53, 0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 2, 0, 8, 0, 3,
+              0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+              200, 10, 20, 30, 100, 40, 50, 60, 50, 70, 80, 90])
+let pd = img_decode(psd)
+ck("T11 PSD decode dict", type(pd) == "dict", str(pd))
+ck("T11 PSD 2x2", pd["w"] == 2 and pd["h"] == 2, str(pd["w"]) + "x" + str(pd["h"]))
+ck("T11 PSD 像素（通道平面 → RGBA，alpha=255）",
+   pd["pixels"] == mk([200, 100, 50, 255, 10, 40, 70, 255, 20, 50, 80, 255, 30, 60, 90, 255]))
+let psd_cmyk = mk([0x38, 0x42, 0x50, 0x53, 0, 1, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0, 2, 0, 8, 0, 4,
+                   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                   1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+let pc = img_decode(psd_cmyk)
+ck("T12 CMYK PSD Err", type(pc) == "result", type(pc))
+ck("T12b CMYK PSD 点名 CMYK", "CMYK" in str(pc), str(pc))
+ck("T12c CMYK PSD 提到 RGB 边界", "RGB" in str(pc), str(pc))
+let psb = mk([0x38, 0x42, 0x50, 0x53, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 2, 0, 8, 0, 3,
+              0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+let pb = img_decode(psb)
+ck("T13 PSB Err", type(pb) == "result", type(pb))
+ck("T13b PSB 点名 PSB", "PSB" in str(pb), str(pb))
+let psd32 = mk([0x38, 0x42, 0x50, 0x53, 0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 2, 0, 32, 0, 3,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+let p32 = img_decode(psd32)
+ck("T14 32bit PSD Err", type(p32) == "result", type(p32))
+ck("T14b 32bit PSD 点名深度", "深度" in str(p32), str(p32))
+
+# ============================================================
+# L2 纯 .px 参照（7×5 图逐操作对拍）
+# ============================================================
+def gen(w, h):
+    var b = bytes_zeros(w * h * 4)
+    var y = 0
+    while y < h:
+        var x = 0
+        while x < w:
+            var i = (y * w + x) * 4
+            b = bytes_set(b, i, (x * 37 + y * 53 + 7) % 256)
+            b = bytes_set(b, i + 1, (x * 11 + y * 29 + 3) % 256)
+            b = bytes_set(b, i + 2, (x * 97 + y * 13 + 101) % 256)
+            b = bytes_set(b, i + 3, 255 - ((x * 5 + y * 7) % 64))
+            x += 1
+        y += 1
+    return b
+
+def ref_crop(p, w, h, x, y, cw, ch):
+    var o = bytes_zeros(cw * ch * 4)
+    var r = 0
+    while r < ch:
+        var cc = 0
+        while cc < cw:
+            var si = ((y + r) * w + (x + cc)) * 4
+            var di = (r * cw + cc) * 4
+            var k = 0
+            while k < 4:
+                o = bytes_set(o, di + k, bytes_get(p, si + k))
+                k += 1
+            cc += 1
+        r += 1
+    return o
+
+def ref_flip(p, w, h, horiz):
+    var o = bytes_zeros(w * h * 4)
+    var y = 0
+    while y < h:
+        var x = 0
+        while x < w:
+            var sx = x
+            var sy = y
+            if horiz:
+                sx = w - 1 - x
+            else:
+                sy = h - 1 - y
+            var si = (sy * w + sx) * 4
+            var di = (y * w + x) * 4
+            var k = 0
+            while k < 4:
+                o = bytes_set(o, di + k, bytes_get(p, si + k))
+                k += 1
+            x += 1
+        y += 1
+    return o
+
+def ref_rot(p, w, h, deg):
+    var nw = h
+    var nh = w
+    if deg == 180:
+        nw = w
+        nh = h
+    var o = bytes_zeros(nw * nh * 4)
+    var y = 0
+    while y < h:
+        var x = 0
+        while x < w:
+            var dx = 0
+            var dy = 0
+            if deg == 90:
+                dx = h - 1 - y
+                dy = x
+            elif deg == 180:
+                dx = w - 1 - x
+                dy = h - 1 - y
+            else:
+                dx = y
+                dy = w - 1 - x
+            var si = (y * w + x) * 4
+            var di = (dy * nw + dx) * 4
+            var k = 0
+            while k < 4:
+                o = bytes_set(o, di + k, bytes_get(p, si + k))
+                k += 1
+            x += 1
+        y += 1
+    return o
+
+def ref_blend(base, w, h, over, ow, oh, ox, oy):
+    var o = bytes_zeros(w * h * 4)
+    var i = 0
+    while i < bytes_len(base):
+        o = bytes_set(o, i, bytes_get(base, i))
+        i += 1
+    var sy = 0
+    while sy < oh:
+        var dy = oy + sy
+        if dy >= 0 and dy < h:
+            var sx = 0
+            while sx < ow:
+                var dx = ox + sx
+                if dx >= 0 and dx < w:
+                    var si = (sy * ow + sx) * 4
+                    var di = (dy * w + dx) * 4
+                    var aS = bytes_get(over, si + 3)
+                    if aS > 0:
+                        if aS == 255:
+                            var k0 = 0
+                            while k0 < 3:
+                                o = bytes_set(o, di + k0, bytes_get(over, si + k0))
+                                k0 += 1
+                            o = bytes_set(o, di + 3, 255)
+                        else:
+                            var aD = bytes_get(o, di + 3)
+                            var aD2 = int((aD * (255 - aS) + 127) / 255)
+                            var outA = aS + aD2
+                            if outA > 0:
+                                var k = 0
+                                while k < 3:
+                                    var num = bytes_get(over, si + k) * aS + bytes_get(o, di + k) * aD2 + int(outA / 2)
+                                    o = bytes_set(o, di + k, int(num / outA))
+                                    k += 1
+                                o = bytes_set(o, di + 3, outA)
+                sx += 1
+        sy += 1
+    return o
+
+def ref_round(p, w, h, r0):
+    var o = bytes_zeros(w * h * 4)
+    var i = 0
+    while i < bytes_len(p):
+        o = bytes_set(o, i, bytes_get(p, i))
+        i += 1
+    var r = r0
+    var maxr = w
+    if h < maxr:
+        maxr = h
+    maxr = int(maxr / 2)
+    if r > maxr:
+        r = maxr
+    if r <= 0:
+        return o
+    var R8 = r * 8
+    var y = 0
+    while y < h:
+        var x = 0
+        while x < w:
+            var in_corner = false
+            var cx = 0
+            var cy = 0
+            if x < r and y < r:
+                in_corner = true
+                cx = R8
+                cy = R8
+            elif x >= w - r and y < r:
+                in_corner = true
+                cx = (w - r) * 8
+                cy = R8
+            elif x < r and y >= h - r:
+                in_corner = true
+                cx = R8
+                cy = (h - r) * 8
+            elif x >= w - r and y >= h - r:
+                in_corner = true
+                cx = (w - r) * 8
+                cy = (h - r) * 8
+            if in_corner:
+                var inside = 0
+                var j = 0
+                while j < 4:
+                    var Y8 = y * 8 + 2 * j + 1
+                    var dyc = Y8 - cy
+                    var ii = 0
+                    while ii < 4:
+                        var X8 = x * 8 + 2 * ii + 1
+                        var dxc = X8 - cx
+                        if dxc * dxc + dyc * dyc <= R8 * R8:
+                            inside += 1
+                        ii += 1
+                    j += 1
+                if inside < 16:
+                    var ai = (y * w + x) * 4 + 3
+                    o = bytes_set(o, ai, int((bytes_get(o, ai) * inside + 8) / 16))
+            x += 1
+        y += 1
+    return o
+
+let g7 = gen(7, 5)
+ck("L2 参照前提（7×5×4=140 字节）", bytes_len(g7) == 140, bytes_len(g7))
+ck("L2 crop 对拍", img_crop(g7, 7, 5, 2, 1, 4, 3) == ref_crop(g7, 7, 5, 2, 1, 4, 3))
+ck("L2 crop 对拍（贴右下角）", img_crop(g7, 7, 5, 3, 2, 4, 3) == ref_crop(g7, 7, 5, 3, 2, 4, 3))
+ck("L2 flip h 对拍", img_flip(g7, 7, 5, "h") == ref_flip(g7, 7, 5, true))
+ck("L2 flip v 对拍", img_flip(g7, 7, 5, "v") == ref_flip(g7, 7, 5, false))
+let n90 = img_rotate(g7, 7, 5, 90)
+ck("L2 rot90 对拍", n90["pixels"] == ref_rot(g7, 7, 5, 90) and n90["w"] == 5 and n90["h"] == 7)
+let n180 = img_rotate(g7, 7, 5, 180)
+ck("L2 rot180 对拍", n180["pixels"] == ref_rot(g7, 7, 5, 180) and n180["w"] == 7 and n180["h"] == 5)
+let n270 = img_rotate(g7, 7, 5, 270)
+ck("L2 rot270 对拍", n270["pixels"] == ref_rot(g7, 7, 5, 270) and n270["w"] == 5 and n270["h"] == 7)
+# 组合判据：rot90 连做 4 次必须回到原图（抓「方向对了但一圈差 180°」这类错）
+let a1 = img_rotate(g7, 7, 5, 90)
+let a2 = img_rotate(a1["pixels"], a1["w"], a1["h"], 90)
+let a3 = img_rotate(a2["pixels"], a2["w"], a2["h"], 90)
+let a4 = img_rotate(a3["pixels"], a3["w"], a3["h"], 90)
+ck("L2 rot90×4 == 原图", a4["pixels"] == g7 and a4["w"] == 7 and a4["h"] == 5)
+let ov = gen(4, 3)
+ck("L2 blend 对拍（右下越界裁剪）", img_blend(g7, 7, 5, ov, 4, 3, 5, 3) == ref_blend(g7, 7, 5, ov, 4, 3, 5, 3))
+ck("L2 blend 对拍（负偏移）", img_blend(g7, 7, 5, ov, 4, 3, -2, -1) == ref_blend(g7, 7, 5, ov, 4, 3, -2, -1))
+ck("L2 round 对拍 r=2", img_round(g7, 7, 5, 2) == ref_round(g7, 7, 5, 2))
+ck("L2 round 对拍 r=1", img_round(g7, 7, 5, 1) == ref_round(g7, 7, 5, 1))
+
+# ============================================================
+# L3 性能：O(N) 判据用**三点比值**（512² → 1024² → 2048²：像素 1:4:16）
+#   线性实现 t3/t1 ≈ 16；纯 .px 逐像素 O(N²) 会是 ≈ 256（外加分钟级绝对耗时）。
+#   判据取 t3 ≤ 40×t1 —— 离线性 2.5 倍余量、离二次 6.4 倍余量，
+#   不吃机器绝对速度（M448 缺陷 971 的教训：绝对阈值会被快机器判成假红）。
+# ============================================================
+let big = bytes_zeros(3072 * 3072 * 4)
+var t512 = 0
+var t1024 = 0
+var t2048 = 0
+var rep = 0
+while rep < 3:
+    var t0 = now_ns()
+    let c1 = img_crop(big, 3072, 3072, 0, 0, 512, 512)
+    var t1 = now_ns()
+    let c2 = img_crop(big, 3072, 3072, 0, 0, 1024, 1024)
+    var t2 = now_ns()
+    let c3 = img_crop(big, 3072, 3072, 0, 0, 2048, 2048)
+    var t3 = now_ns()
+    if rep == 0 or t1 - t0 < t512:
+        t512 = t1 - t0
+    if rep == 0 or t2 - t1 < t1024:
+        t1024 = t2 - t1
+    if rep == 0 or t3 - t2 < t2048:
+        t2048 = t3 - t2
+    ck("L3 rep" + str(rep) + " 输出尺寸",
+       bytes_len(c1) == 512 * 512 * 4 and bytes_len(c2) == 1024 * 1024 * 4 and bytes_len(c3) == 2048 * 2048 * 4)
+    rep += 1
+print("L3 时耗（ns）：512²=" + str(t512) + " · 1024²=" + str(t1024) + " · 2048²=" + str(t2048)
+      + " · t2048/t512=" + str(int(t2048 / max(t512, 1))))
+ck("L3 前提：时钟可用且三档都测到时间", t512 > 0 and t1024 > 0 and t2048 > 0, str(t512) + "/" + str(t1024) + "/" + str(t2048))
+ck("L3 绝对上限：2048² 裁剪 < 2000ms（纯 px 该尺寸是分钟级）", t2048 < 2000000000, t2048)
+ck("L3 线性比值：t2048 ≤ 40×t512（二次实现会是 256×）", t2048 <= t512 * 40,
+   str(t2048) + " vs " + str(t512 * 40))
+ck("L3 单调性：t512 ≤ t1024 ≤ t2048（测到的是真工作量）", t512 <= t1024 and t1024 <= t2048)
+
+print("M451_IMG5:", str(g_pass) + "P/" + str(g_fail) + "F")
+if g_fail > 0:
+    exit(1)

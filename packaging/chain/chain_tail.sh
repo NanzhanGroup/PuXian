@@ -40,7 +40,9 @@
 #           2 = 参数/环境错
 # 输出（单行，供门与发布链 grep）：
 #   CHAIN-TAIL=<V> done=<basename|none> age=<秒|none> open=<n> open_do=<n> pending=<n> busy=<n> exempt=<0|1> taken=<0|1|-1> taking=<0|1> why=<字>
-#   taken: 1=done 之后有新 commit · 0=没有 · -1=无法判定（无 done commit / 非 git 仓库）
+#   taken: 1=done 之后有**非 chore** 新 commit · 0=没有（含「只有 chore」）· -1=无法判定
+#          M451（缺陷 973）：`chore(...)` = 机器记账/重烘/回灌，不算有人接棒；
+#          全是 chore 时 taken=0 且 why=only-chore+N（详见实现处注释）。
 #   ⚠️ taken=-1 时**不**据此判绿（不猜）；此时只靠 taking 与实际载体。
 # ============================================================================
 set -uo pipefail
@@ -153,11 +155,27 @@ done_commit="$(sed -n 's/.*[Cc]ommit=\([0-9a-f]\{7,40\}\).*/\1/p' "$done_file" 2
 #   与代码无关（2026-11-18 M417 链 15:14→17:00 跑 106min，shard8 里 taking 过期 5149s 判红）。
 #   改用 git 自身判仓库（worktree 同样返回成功），只在 git 真不可用时才 taken=-1。
 if [ -n "$done_commit" ] && command -v git >/dev/null 2>&1 && git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
-    n_after="$(git -C "$REPO" rev-list --count "$done_commit..HEAD" 2>/dev/null || echo "")"
-    case "$n_after" in
+    # M451 · 缺陷 973：**机器记账提交不算接棒**。
+    #   2026-11-29 实查：M417 RELEASE.done 之后累计 taken=167（恒 1）⇒ 链尾判据静音 10.5 天，
+    #   M448/M449/M450 三整轮的「发布完没人立项」全被盖住。病根是口径太宽：
+    #   任何提交都算「有人接」，包括机器自动的 `chore(基线)：回灌…`（每轮发布后必有一条）。
+    #   口径：只数 **非 chore** 提交（本仓约定 `chore(...)` = 机器记账/重烘/回灌，不代表有人立项）；
+    #   全是 chore 时 taken=0 且 why 写明 only-chore+N —— 告警文案能说清「只有机器在动」。
+    total_after="$(git -C "$REPO" rev-list --count "$done_commit..HEAD" 2>/dev/null || echo "")"
+    case "$total_after" in
         ''|*[!0-9]*) taken=-1; why=unknown-commit ;;
         0)           taken=0;  why=no-new-commit ;;
-        *)           taken=1;  why="commit+$n_after" ;;
+        *)
+            chore_after="$(git -C "$REPO" log --format=%s "$done_commit..HEAD" 2>/dev/null | grep -c '^chore' || true)"
+            case "$chore_after" in ''|*[!0-9]*) chore_after=0 ;; esac
+            n_after=$((total_after - chore_after))
+            if [ "$n_after" -gt 0 ]; then
+                taken=1; why="commit+$n_after"
+            elif [ "$chore_after" -gt 0 ]; then
+                taken=0; why="only-chore+$chore_after"
+            else
+                taken=0; why=no-new-commit
+            fi ;;
     esac
 else
     taken=-1; why=unknown-commit

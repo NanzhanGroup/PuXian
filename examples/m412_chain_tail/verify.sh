@@ -148,6 +148,23 @@ selftest() {
     [ "$rc" = 0 ] && grep -q 'taken=1' <<<"$out" \
         && ok "S4g 正控：worktree 里 taken 仍可判定（=1）⇒ OK（缺陷 838 修复在此守）" || bad "S4g rc=$rc out=$out"
 
+    # S4h 负控（M451 · 缺陷 973）：done 之后**只有 chore 提交** ⇒ 不算接棒 ⇒ STALE-OPEN。
+    #   病史：M417 之后累计 taken=167 恒 1（每轮发布后的 `chore(基线)：回灌…` 都被当成「有人接」）
+    #   ⇒ 链尾判据静音 10.5 天。本用例与 S4e 成对：同样的仓库、只改提交标题前缀。
+    git -C "$R4" reset -q --hard "$BASE4" >/dev/null 2>&1
+    echo c >> "$R4/f"; git -C "$R4" commit -qam 'chore(基线)：回灌门耗时实测' >/dev/null 2>&1
+    printf '# 队列\n- [ ] M417 已开干\n' > "$ad/NEXT-QUEUE.md"
+    touch -d "@$((ECHO_NOW-18000))" "$ad/NEXT-QUEUE.md"
+    printf 'M900-RELEASE-DONE commit=%s\n' "$BASE4" > "$ad/M900-RELEASE.done"
+    touch -d "@$((ECHO_NOW-18000))" "$ad/M900-RELEASE.done"
+    nscan=$((nscan + 2))
+    local NCHORE; NCHORE="$(git -C "$R4" rev-list --count "$BASE4..HEAD" 2>/dev/null)"
+    [ "$NCHORE" = 1 ] && ok "S4h 前提自证：fixture 仓库 done 之后恰有 1 个 chore 提交" || bad "S4h 前提：rev-list=$NCHORE（应 1）"
+    out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$R4" --busy 0 2>&1)"; rc=$?
+    [ "$rc" = 1 ] && grep -q 'taken=0' <<<"$out" && grep -q 'only-chore' <<<"$out" \
+        && grep -q 'CHAIN-TAIL=STALE-OPEN ' <<<"$out" \
+        && ok "S4h 负控：done 之后只有 chore 提交 ⇒ taken=0（only-chore）⇒ STALE-OPEN（缺陷 973）" || bad "S4h rc=$rc out=$out"
+
     printf 'M900-RELEASE-DONE tag=v0.2.900\n' > "$ad/M900-RELEASE.done"
     touch -d "@$((ECHO_NOW-18000))" "$ad/M900-RELEASE.done"
     rm -f "$ad/NEXT-QUEUE.md"

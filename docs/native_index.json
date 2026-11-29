@@ -1,7 +1,7 @@
 {
  "generator": "tools/gen_native_table.sh",
  "source": "runtime/*.c px_set_global(px_native)",
- "count": 415,
+ "count": 420,
  "names": [
   "Err",
   "Ok",
@@ -171,8 +171,13 @@
   "i64_at",
   "i64_bytes",
   "i64_count",
+  "img_blend",
+  "img_crop",
   "img_decode",
   "img_encode_jpeg",
+  "img_flip",
+  "img_rotate",
+  "img_round",
   "img_scale",
   "input",
   "int",
