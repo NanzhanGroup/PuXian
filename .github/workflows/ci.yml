@@ -816,6 +816,19 @@ jobs:
           if [ $rc -eq 3 ]; then echo "⚠ m454_ci_pipefail ENV（rc=3）"; exit 0; fi
           if [ $rc -ne 0 ]; then echo "❌ m454_ci_pipefail rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m454_ci_pipefail PASS"
+      - name: m455_gc_heartbeat（GC 心跳覆盖面 + 页归还 · M455 · 缺陷 1003）
+        #   非 serve 长驻程序（裸 tcp / 队列 worker / coro）此前没有 GC 心跳 ⇒ 空闲期无轮次
+        #   ⇒ 空 slab 永远到不了 SLAB_FREE_STREAK(4) ⇒ 页不归还、RSS 钉死。
+        #   判据（20 条）：C1 静态锚点 · C2 tick≥5 · C3 RSS≤40%（8s）· C4 stw≥1 前提自证 ·
+        #   N1 关心跳 tick=0 且 RSS 钉住 · N2 旧判据 stw=0 · C5 高频心跳正确性 · C6 裸 tcp×STW。
+        if: always()
+        run: |
+          set +e
+          bash selfhost/check_m455_gc_heartbeat.sh
+          rc=$?
+          if [ $rc -eq 3 ]; then echo "⚠ m455_gc_heartbeat ENV（缺 curl//proc/tools/px rc=3）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m455_gc_heartbeat rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m455_gc_heartbeat PASS"
       - name: m454_bootstrap_manifest（发布件清单齐全门 · M454 · 缺陷 978）
         #   aarch64 包长期缺 pxvm 而两道门全绿 —— 因为它们只验「存在的件」（缺件免检）。
         #   本门按 git ls-files bootstrap/ 反查齐全性，缺一件即红并点名。
