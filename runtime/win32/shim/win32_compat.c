@@ -61,6 +61,15 @@ int px_win_wsa_startup(void) {
 }
 
 __attribute__((constructor)) static void px_win_ctor(void) {
+    /* W10：标准流模式 —— 「重定向即二进制」，与 Linux 的字节精确语义对齐。
+     *   症状（未修时）：`read(0, n)` 在管道/文件下走文本模式，CRT 把 `\r\n` 翻成 `\n`
+     *   ⇒ LSP 的 `Content-Length: …\r\n\r\n` 定界符被吃掉（实测 97 字节输入读成 95 字节、
+     *   `bytes_find(buf, "\r\n\r\n")` 返回 null ⇒ pxlsp 在 Windows 上**零输出退出**）。
+     *   取舍：真控制台仍保留文本模式（否则 Win32 控制台「阶梯错行」）；
+     *   重定向到管道/文件时一律二进制（与 Linux 逐字节一致，协议/二进制安全）。 */
+    if (!_isatty(0)) _setmode(0, _O_BINARY);
+    if (!_isatty(1)) _setmode(1, _O_BINARY);
+    if (!_isatty(2)) _setmode(2, _O_BINARY);
     px_win_wsa_startup();
 }
 

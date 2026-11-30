@@ -117,14 +117,15 @@ runtime/win32/shim/linux/futex.h
 ```
 ⇒ 「编译器行为与宿主机无关」这条已被实测钉死。
 
-**离「完整开发闭环」还差什么**（诚实边界）：
+**离「完整开发闭环」还差什么**（诚实边界 —— 下表已按 W07/W10 的进展改写）：
 
-| 缺件 | 说明 |
+| 项 | 状态 |
 |---|---|
-| `tools/px` 驱动 | 它是 bash 脚本 ⇒ Windows 需 `.ps1`/`.cmd` 或原生驱动（未做） |
-| gcc/clang on Windows | 产物链要 `cc` 把 pxc 输出的 C 编成 exe；Windows 上需 MSVC/MinGW（未验证） |
-| 子进程能力 | 驱动要调编译器 ⇒ `fork/exec` 目前是显式桩（P1 用 `CreateProcess`） |
-| 其余工具 | `pxfmt` / `pxlint` / `pxlsp` / `pxcheck` 同样可用 golden C 或 .px 源产出，未逐个验 |
+| Windows 侧驱动 | ✅ **已做**：`tools/win32/px.cmd`（0.2.0）提供 `build / run / fmt / lint / lsp / test / doctor / version`；`.cmd` 而非 `.ps1` 是因为 PowerShell 默认执行策略会拦下载来的脚本 |
+| 其余工具 | ✅ **已做**：`bootstrap/win32/` 下 `pxc / pxi / pxfmt / pxlint / pxlsp / pxcheck / pxtest` 七个原生 PE32+，均由 `tools/win32/build_bootstrap_win.sh` 复现；`pxfmt` 输出与 Linux 版**逐字节一致**，`pxlsp` 的 `initialize` 响应亦一致 |
+| 发行包 | ✅ `dist/PuXianWin-0.2.0-x86_64.zip`（14.2 MB，含七个 exe + 预编运行时 + 头文件） |
+| gcc/clang on Windows | ⚠️ 仍需用户自备一个 C 编译器（zig / MSYS2 mingw 均可，`px doctor` 会点名缺什么）；我们不在包里内置 |
+| 子进程能力 | ✅ 驱动调编译器走 `posix_spawnp` → `CreateProcess`（`os_capture` / `os_spawn` 实测可用）；`fork` 仍无等价物 |
 
 ---
 

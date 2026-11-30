@@ -141,7 +141,7 @@ rt_cache_compile 复制 .c 时扁平化；垫片**头文件不进缓存目录**�
 | 进程模型 | `fork` + `exec` | `posix_spawnp` → `CreateProcess`（`fork` 无等价物） | 子进程/捕获/退出码可用；`fork` 本身不可用 |
 | 权限位 | 完整 mode | 只有只读位 | `chmod` 基本无效 |
 | 文本/二进制 | 无区别 | 有区别 | 已由 `open`/`fopen` 强制二进制统一 |
-| stdio 换行 | `\n` | 输出 `\r\n` | 控制台显示正确；**逐字节对拍需归一化行尾** |
+| stdio 换行 | `\n` | 控制台：输出 `\r\n`；**重定向（管道/文件）：不转换**（0.1.0 起 `_setmode(_O_BINARY)`） | 控制台显示正确；重定向后与 Linux **逐字节一致** |
 | AF_UNIX 套接字文件 | `S_IFSOCK` 特殊文件 | 原生档：Windows socket 文件；**降级档：普通文本文件（内容是端口）** | `ls -l` 类型不同；端口文件可被误读/误删（删掉后新连接报 `ENOENT`，与 Linux 删 socket 文件同义） |
 | AF_UNIX 路径不存在 | `connect` → `ENOENT(2)` | 同（降级档读不到端口文件也返回 `ENOENT`） | 一致 |
 | `SO_RCVTIMEO` 单位 | `timeval` | winsock 是 `DWORD` 毫秒 → 由垫片转换 | 上层写法不变 |
@@ -225,6 +225,34 @@ PASS 6 unlink 后重建 ready=true status=200
    症状极隐蔽：本地 unix 套接字**第一次**请求能成（数据已在缓冲），之后全部
    `ETIMEDOUT(138)`。修法：垫片在 `setsockopt/getsockopt` 上对这两个选项做
    `timeval ⇄ DWORD 毫秒` 转换。
+
+### W10 · 编辑侧工具链（2026-12-01）：标准流文本模式把协议打坏
+
+把 `pxfmt / pxlint / pxlsp / pxcheck / pxtest` 都编成 Windows 原生 exe 之后，
+**唯一跑不起来的那个恰好暴露了一条平台级 bug**：
+
+```
+pxlsp.exe < lsp.in     →  零输出、退出码 0
+```
+
+根因不是 LSP，而是 **CRT 标准流的文本模式**：
+
+```
+输入 97 字节（含 2 个 \r\n 定界）  →  read(0, …) 只拿到 95 字节
+bytes_find(buf, "\r\n\r\n")        →  null   （\r 被吃成 \n）
+⇒ jr_pull 认为「帧还没收全」→ 再 read → EOF → 静默退出
+```
+
+修法（`px_win_ctor`）：`_isatty()` 为假时对 fd 0/1/2 调 `_setmode(_O_BINARY)`；
+真控制台仍保留文本模式（否则 Win32 控制台阶梯错行）。修后：
+
+```
+len=97  find=18                     ← 与 Linux 逐字节一致
+pxlsp initialize 响应 256 字节        ← 与 Linux 版逐字节一致
+```
+
+> 教训：**「控制台看着正常」不等于「字节流正确」**。凡是做协议（LSP / HTTP / 帧）的
+> 程序，标准流必须是二进制 —— 这条在 Linux 上根本不需要想，所以也最容易漏。
 
 ### 版本规则
 工具脚本（`pxwin` 等）版本号一律 **`0.<minor>.<patch>`**，每段 0..999；

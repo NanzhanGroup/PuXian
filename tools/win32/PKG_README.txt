@@ -12,7 +12,9 @@
   px run   hello.px      →  直接解释执行（改一行立刻看结果）
   px doctor              →  自检环境
 
-包里已含：编译器 pxc.exe、解释器 pxi.exe、整份 Windows 运行时对象与静态库。
+包里已含：编译器 pxc.exe、解释器 pxi.exe、格式化 pxfmt.exe、静态检查 pxlint.exe、
+LSP 服务器 pxlsp.exe（含深度诊断后端 pxcheck.exe）、测试运行器 pxtest.exe，
+以及整份 Windows 运行时对象与静态库。
 你**不需要**自己编运行时，只需要一个能编 .c 的 C 编译器（见第二节）。
 
 二、唯一的额外依赖：一个 C 编译器（三选一）
@@ -38,8 +40,15 @@ PuXian 的编译后端是 C（生成 C 源码 → 交 C 编译器 → 静态链�
   px.cmd build hello.px -o app.exe   指定输出路径
   px.cmd build hello.px -v           显示细节
   px.cmd run hello.px arg1 arg2      解释执行并传参
+  px.cmd fmt hello.px               格式化到标准输出；加 -w 原地改写
+  px.cmd lint hello.px              静态检查（0 错误 0 警告 即通过）
+  px.cmd test tests\                 跑测试目录
+  px.cmd lsp                        启动 LSP 服务器（编辑器用 stdio 方式接进来）
   px.cmd doctor                      自检
   px.cmd version
+
+编辑器接法（VS Code / Neovim 等）：命令填 <解压目录>\bin\pxlsp.exe，
+传输方式选 stdio 即可；补全、悬停、跳转定义、诊断都在这一个进程里。
 
 四、跑出来的 exe 长什么样
 -------------------------

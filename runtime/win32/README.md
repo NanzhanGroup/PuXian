@@ -70,6 +70,11 @@ shim/linux/futex.h     FUTEX_* 常量
    返回 `WSAEAFNOSUPPORT(10047)`。垫片内置「回环 + 端口文件」降级档（详见
    `docs/WIN32_SHIM.md` §2「C+ 档」），并支持 `PX_WIN_UNIX=native` 强制原生
    以便把「降级」与「写坏」区分开。
+13. **标准流默认是文本模式（重定向时也一样）** —— CRT 会把 `\r\n` 翻成 `\n`。
+   做协议（LSP 的 `Content-Length: …\r\n\r\n`、HTTP、任何分帧）就会「帧永远收不全」，
+   表现为**静默退出、零输出**（实测 `pxlsp.exe` 97 字节输入读成 95 字节）。
+   修法：`px_win_ctor` 里 `_isatty()` 为假时对 0/1/2 `_setmode(_O_BINARY)`；
+   控制台保留文本模式（否则阶梯错行）。
 
 ## 标「真实现」还是「桩」的规矩
 

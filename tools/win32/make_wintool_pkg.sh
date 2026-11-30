@@ -69,8 +69,24 @@ if [ "$SKIP_BUILD" = 0 ]; then
     cp -f selfhost/build/interp.exe "$PKG/bin/pxi.exe"
 else
     echo "跳过 exe 构建（--skip-build）"
-    [ -f bootstrap/pxc.exe ] && cp -f bootstrap/pxc.exe "$PKG/bin/pxc.exe"
-    [ -f bootstrap/pxi.exe ] && cp -f bootstrap/pxi.exe "$PKG/bin/pxi.exe"
+    # ⚠ 只从 bootstrap/win32 取 PE32+；bootstrap/pxc 是 **Linux** 二进制，绝不能进包
+    for t in pxc pxi; do
+        if [ -f "bootstrap/win32/$t.exe" ]; then
+            cp -f "bootstrap/win32/$t.exe" "$PKG/bin/$t.exe"
+        else
+            echo "错误: 缺 bootstrap/win32/$t.exe（先跑 tools/win32/build_bootstrap_win.sh）" >&2
+            exit 1
+        fi
+    done
+fi
+
+# ---- 1b. 编辑侧工具（W10）：格式化 / 静态检查 / LSP / 诊断 / 测试 ----
+#      这五个都是 .px 自举工具，直接交叉编译；bootstrap/win32 里已有现成的
+#      （由 tools/win32/build_bootstrap_win.sh 统一产出），这里复制过去即可。
+if [ -d bootstrap/win32 ]; then
+    for t in pxfmt pxlint pxlsp pxcheck pxtest; do
+        [ -f "bootstrap/win32/$t.exe" ] && cp -f "bootstrap/win32/$t.exe" "$PKG/bin/"
+    done
 fi
 
 # ---- 2. 头文件 ----

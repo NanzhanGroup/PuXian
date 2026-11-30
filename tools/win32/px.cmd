@@ -27,7 +27,7 @@ rem  437/936 depending on the system, so a UTF-8 batch file with Chinese text
 rem  prints mojibake (verified under wine). ASCII output is codepage-proof.
 rem ============================================================
 setlocal EnableExtensions EnableDelayedExpansion
-set "PX_VERSION=0.1.0"
+set "PX_VERSION=0.2.0"
 
 set "PXROOT=%~dp0"
 if "%PXROOT:~-1%"=="\" set "PXROOT=%PXROOT:~0,-1%"
@@ -46,6 +46,10 @@ if /i "%ACT%"=="doctor"    goto do_doctor
 if /i "%ACT%"=="-d"        goto do_doctor
 if /i "%ACT%"=="build"     goto do_build
 if /i "%ACT%"=="run"       goto do_run
+if /i "%ACT%"=="fmt"       goto do_fmt
+if /i "%ACT%"=="lint"      goto do_lint
+if /i "%ACT%"=="lsp"       goto do_lsp
+if /i "%ACT%"=="test"      goto do_test
 if /i "%ACT%"=="help"      goto usage
 if /i "%ACT%"=="-h"        goto usage
 if /i "%ACT%"=="--help"    goto usage
@@ -191,11 +195,46 @@ if not defined CC (
 goto :eof
 
 rem ============================================================
+rem ============================================================
+rem  fmt / lint / lsp / test  (v0.2.0: the editing-side toolchain)
+rem ------------------------------------------------------------
+rem  These forward to the self-hosted tools built as native PE32+:
+rem    fmt  -> bin\pxfmt.exe   (format in place with -w, else stdout)
+rem    lint -> bin\pxlint.exe
+rem    lsp  -> bin\pxlsp.exe   (stdio LSP; editors launch this)
+rem    test -> bin\pxtest.exe
+rem  Env: PX_PXCHECK points pxlsp at bin\pxcheck.exe for deep diagnostics.
+rem ============================================================
+:do_fmt
+if not exist "%PXBIN%\pxfmt.exe" ( echo px fmt: missing bin\pxfmt.exe & exit /b 4 )
+"%PXBIN%\pxfmt.exe" %*
+exit /b %ERRORLEVEL%
+
+:do_lint
+if not exist "%PXBIN%\pxlint.exe" ( echo px lint: missing bin\pxlint.exe & exit /b 4 )
+"%PXBIN%\pxlint.exe" %*
+exit /b %ERRORLEVEL%
+
+:do_lsp
+if not exist "%PXBIN%\pxlsp.exe" ( echo px lsp: missing bin\pxlsp.exe & exit /b 4 )
+if exist "%PXBIN%\pxcheck.exe" set "PX_PXCHECK=%PXBIN%\pxcheck.exe"
+"%PXBIN%\pxlsp.exe" %*
+exit /b %ERRORLEVEL%
+
+:do_test
+if not exist "%PXBIN%\pxtest.exe" ( echo px test: missing bin\pxtest.exe & exit /b 4 )
+"%PXBIN%\pxtest.exe" %*
+exit /b %ERRORLEVEL%
+
 :usage
 echo PuXian Windows development driver %PX_VERSION%
 echo.
 echo   px build ^<file.px^> [-full] [-o out.exe] [-v]   compile to .exe
 echo   px run   ^<file.px^> [args...]                    interpret (fast feedback)
+echo   px fmt   ^<file.px^> [-w]                         format (stdout unless -w)
+echo   px lint  ^<file.px^>                             static check
+echo   px test  ^<dir^>                                  run tests
+echo   px lsp                                              LSP server on stdio (editors)
 echo   px doctor                                        self-check
 echo   px version                                       version
 echo.
