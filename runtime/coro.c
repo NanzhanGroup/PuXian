@@ -249,9 +249,16 @@ static void* coro_worker(void* arg) {
                 ts.tv_sec += rel / 1000000;
                 ts.tv_nsec += (rel % 1000000) * 1000;
                 if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+                /* W14：阻塞等待必须登记 —— 否则协作式 STW 永远等不到这个空闲 worker
+                 *   （它既不在 VM 循环里、也不在 I/O 包装里），每轮只能 5s 超时跳过。
+                 *   此处 cond_wait 期间 g_coro_mu 由 pthread 原子释放，采集器不会被它挡。 */
+                px_gc_block_enter();
                 pthread_cond_timedwait(&g_coro_cond, &g_coro_mu, &ts);
+                px_gc_block_leave();
             } else {
+                px_gc_block_enter();
                 pthread_cond_wait(&g_coro_cond, &g_coro_mu);
+                px_gc_block_leave();
             }
             // 醒来：cond_signal（新就绪 / 新 sleeper 头登记）或 timedwait 到期 →
             //   循环顶重摘（多个 worker 同刻醒来也只会有一个摘到，其余回 wait）

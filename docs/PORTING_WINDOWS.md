@@ -138,7 +138,9 @@ runtime/win32/shim/linux/futex.h
   `./tools/px build --target x86_64-windows`（见 §1.1 的复现记录与功能实测表）。
 - **没验过**：~~并发 GC~~ / ~~HTTP 服务~~ / 子进程在 Windows 上的语义。
   更新（2026-11-30 晚）：**并发（spawn + chan + select）与 TCP 收发已在 wine 上跑通**；
-  并发 **GC 的 STW 仍不可用**（无信号/ucontext），走单线程回收路径；
+  更新（2026-12-01）：**并发 GC 的 STW 已可用** —— W14 协作式安全点落地（无信号/ucontext
+  也能停世界），判据双向可证：正控 21 ms / 负控（拔掉安全点）5000 ms，
+  见 `docs/W14_COOP_STW.md` 与 `tests/win32/w14_coop_check.sh`。
   HTTP 服务面与子进程（fork/exec）**仍未做** —— 它们是 P1/P2 的施工项。
 - **没做**：macOS 一次都没编过（但见 3.3：它比 Windows 容易得多）。
 
@@ -204,7 +206,7 @@ runtime/win32/shim/linux/futex.h
 | `setrlimit` | ⚠️ 部分：`RLIMIT_AS` → Job Object（失败则响亮返错） | — |
 | `TRYENTER` / `setjmp` | ✅ 已实测（W04）：6 组穿帧用例（深帧 40 层 / catch 内再抛 / 跨 native 帧 / 捕获后再分配 / 反复抛 50 次 / 捕获后控制流） | `w01_trycatch` 两边逐字节一致 |
 | **路径层（UTF-8 / 长路径）** | ✅ 真实现（W11）：全部文件 API 走 W 系列，中文/空格/`>260` 均可 | `w11_paths` 28 行一致；`longpath_prefix=21` 自证 |
-| **并发 GC 的 STW** | ✅ 已定性（W13）：检测到「无投递通道」⇒ 有活跃线程时**跳过回收**并告警（不再假装停住）；协作式安全点留 W14 | `w13_spawn_gc` 两边一致；4 线程挂起代价 831 µs/轮（probe） |
+| **并发 GC 的 STW** | ✅ **已实现（W14）**：协作式安全点 —— VM 指令边界 / 分配出口 / I/O 返回 / 临界区出口四处停车，「阻塞在系统调用 / 等注册锁 / 等条件变量」三种状态按「已停」采信；任何中途返回都放弃 sweep | `w14_coop_check`：正控 21 ms（Linux 0 ms）/ 负控拔掉安全点 5000 ms；`w14_coop_stw` 两边逐字节一致 |
 
 服务端面不再「缺」：`examples/p4_http_server.px`（GET/query/POST/404/JSON/HEAD/multipart/URL 解码/中文路径）
 在 Windows 产物上整套断言通过，与 Linux 产物同一套判据。

@@ -674,6 +674,13 @@ void px_coro_err_consume(void);
 //   不被 STW 打断 → GC executor 标记协程表拿锁不与其死锁）。
 void px_gc_block_stop_sig(sigset_t* old);
 void px_gc_unblock_stop_sig(const sigset_t* old);
+/* W14（2026-12-01）：协作式 STW 的「阻塞等待」登记。
+ *   用途：线程要进入一个不会分配/不会碰堆的阻塞等待（条件变量、等锁）时，把它们
+ *   登记出来 —— 采集器据此把该线程当作「已停」并扫它的栈，而不是 5s 超时放弃本轮回收。
+ *   纪律：必须在**真正阻塞前** enter、**返回后立刻** leave；leave 不做就地停车
+ *   （返回时可能仍持有互斥量），只自增序号 —— 序号变了 ⇒ 采集器本轮放弃 sweep。 */
+void px_gc_block_enter(void);
+void px_gc_block_leave(void);
 
 // ==================== M93-S3：阻塞原语让出桥（协程登记 + 唤醒） ====================
 // 设计（docs/M93_PLAN.md D3/D4，路线 B）：阻塞 native（chan/mutex/rwlock/sleep）在

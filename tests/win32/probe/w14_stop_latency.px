@@ -1,0 +1,38 @@
+# ============================================================
+# W14 · 协作式安全点的「停顿时延」判据（正控 + 负控）
+# ------------------------------------------------------------
+# 场景：spawn 出去的 worker 正在跑**纯计算**循环（一个对象都不分配）。
+#   没有安全点 ⇒ 采集器只能等 5s 超时跳过（旧行为 / 负控）。
+#   有安全点   ⇒ 毫秒级停下（正控）。
+# 判据（w14_coop_check.sh）：
+#   ① PX_GC_COOP=1                gc_ms < 1500   （正控）
+#   ② PX_GC_COOP=1 + PX_GC_NO_SP=1 gc_ms >= 4000  （负控：关掉安全点必须退化成 5s 超时）
+#   ③ 两边结果 sum_ok 必须为 true（回收没把活对象扫掉）
+# ============================================================
+
+def spin(id: int, ch):
+    var s = 0
+    var i = 0
+    while i < 5000000:
+        s = s + i
+        i = i + 1
+    ch.send(s)
+
+def main():
+    let ch = chan[int](2)
+    spawn spin(1, ch)
+    # 让 worker 先进入纯计算循环
+    var z = 0
+    var t = 0
+    while t < 200000:
+        z = z + t
+        t = t + 1
+    let t0 = now_ms()
+    gc()
+    let t1 = now_ms()
+    print("gc_ms", str(t1 - t0))
+    let r = ch.recv()
+    print("sum_ok", str(r == 12499997500000))
+    print("W14 LATENCY DONE")
+
+main()

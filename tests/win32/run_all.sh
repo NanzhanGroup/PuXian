@@ -4,6 +4,7 @@
 # ------------------------------------------------------------
 #   ① run_win32_tests.sh   .px 用例：Linux 跑 + Windows 跑 → 逐字节对拍
 #   ② run_w12_lock.sh      垫片级 C 用例：flock 双实例互斥 + 负控
+#   ③ w14_coop_check.sh    协作式安全点：停顿时延正控（Linux + Windows）+ 负控
 # 退出码：0 全绿 / 1 有失败
 # ============================================================
 set -u
@@ -16,6 +17,11 @@ tests/win32/run_win32_tests.sh || rc=1
 echo
 echo "########## ② 垫片级 C 用例 ##########"
 tests/win32/run_w12_lock.sh || rc=1
+
+echo
+echo "########## ③ 协作式安全点（W14）：时延正控 + 负控 ##########"
+tests/win32/w14_coop_check.sh      || rc=1
+tests/win32/w14_coop_check.sh --win || rc=1
 
 echo
 if [ "$rc" = 0 ]; then echo "run_all: ALL PASS"; else echo "run_all: FAILED"; fi

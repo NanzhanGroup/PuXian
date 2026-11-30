@@ -82,13 +82,28 @@
 //
 // ⚠️ nanosleep 的续睡用 `nanosleep(&ts, &ts)`：内核对第二个参数写**剩余**时间（POSIX）。
 
+/* W14（2026-12-01）：协作式 STW 的两个 I/O 挂钩。
+ *   本文件里的阻塞 I/O 包装（px_io_poll/accept/read/recv/send/…）在**进入**系统调用前后
+ *   登记「本线程此刻不会碰堆」，并在**返回**的第一行做一次安全点自检。
+ *   用途只有一个：Windows 没有 SIG_GC_STOP 投递通道，采集器无法用信号把线程叫停；
+ *   只能由线程自己在安全点停下。阻塞在 accept()/poll() 里的空闲服务线程永远不会自己走到
+ *   安全点 ⇒ 采集器必须能把「正在系统调用里」当成「等价于已停」，否则多线程服务端要么
+ *   永远跳过回收（W13 的现状：内存只涨不落），要么扫到正在跑的线程（use-after-free）。
+ *   两个函数定义在 GC 区（需要 GCThreadInfo），此处只前置声明。 */
+static void px_gc_io_enter(void);
+static void px_gc_io_leave(void);
+
 static int64_t px_io_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
 }
 
-int px_io_poll(struct pollfd* fds, nfds_t n, int timeout_ms) {
+/* W14：下面每个 px_io_* 都是「包装层」—— 内层 static impl 保持原样，外层只做
+ *   ① 进入系统调用前登记（采集器可据此把本线程视为「已停」）
+ *   ② 返回后一次安全点自检（若正有一轮 GC 在等，就地停下，绝不带着堆继续跑）
+ * 语义零变化；未开启并发 GC 时两步都只是两次 TLS 自增/自减。 */
+static int px_io_poll_impl(struct pollfd* fds, nfds_t n, int timeout_ms) {
     if (timeout_ms <= 0) {           /* 无限等 / 立即采样：无预算可扣，直接重试 */
         int r;
         do { r = poll(fds, n, timeout_ms); } while (r < 0 && errno == EINTR);
@@ -103,8 +118,14 @@ int px_io_poll(struct pollfd* fds, nfds_t n, int timeout_ms) {
         timeout_ms = (int)left;
     }
 }
+int px_io_poll(struct pollfd* fds, nfds_t n, int timeout_ms) {
+    px_gc_io_enter();
+    int r = px_io_poll_impl(fds, n, timeout_ms);
+    px_gc_io_leave();
+    return r;
+}
 
-int px_io_epoll_wait(int epfd, struct epoll_event* evs, int maxev, int timeout_ms) {
+static int px_io_epoll_wait_impl(int epfd, struct epoll_event* evs, int maxev, int timeout_ms) {
     if (timeout_ms <= 0) {
         int r;
         do { r = epoll_wait(epfd, evs, maxev, timeout_ms); } while (r < 0 && errno == EINTR);
@@ -119,34 +140,82 @@ int px_io_epoll_wait(int epfd, struct epoll_event* evs, int maxev, int timeout_m
         timeout_ms = (int)left;
     }
 }
+int px_io_epoll_wait(int epfd, struct epoll_event* evs, int maxev, int timeout_ms) {
+    px_gc_io_enter();
+    int r = px_io_epoll_wait_impl(epfd, evs, maxev, timeout_ms);
+    px_gc_io_leave();
+    return r;
+}
 
-void px_io_sleep_ns(int64_t ns) {
+static void px_io_sleep_ns_impl(int64_t ns) {
     if (ns <= 0) return;
     struct timespec ts;
     ts.tv_sec = (time_t)(ns / 1000000000LL);
     ts.tv_nsec = (long)(ns % 1000000000LL);
     while (nanosleep(&ts, &ts) == -1 && errno == EINTR) { }   /* 续睡剩余 */
 }
+void px_io_sleep_ns(int64_t ns) {
+    if (ns <= 0) return;
+    px_gc_io_enter();
+    px_io_sleep_ns_impl(ns);
+    px_gc_io_leave();
+}
 void px_io_sleep_ms(int64_t ms) { px_io_sleep_ns(ms * 1000000LL); }
 void px_io_sleep_us(int64_t us) { px_io_sleep_ns(us * 1000LL); }
 
-ssize_t px_io_read(int fd, void* buf, size_t n) {
+static ssize_t px_io_read_impl(int fd, void* buf, size_t n) {
     for (;;) { ssize_t r = PX_IO_READ(fd, buf, n); if (r >= 0 || errno != EINTR) return r; }
 }
-ssize_t px_io_write(int fd, const void* buf, size_t n) {
+ssize_t px_io_read(int fd, void* buf, size_t n) {
+    px_gc_io_enter();
+    ssize_t r = px_io_read_impl(fd, buf, n);
+    px_gc_io_leave();
+    return r;
+}
+static ssize_t px_io_write_impl(int fd, const void* buf, size_t n) {
     for (;;) { ssize_t r = PX_IO_WRITE(fd, buf, n); if (r >= 0 || errno != EINTR) return r; }
 }
-ssize_t px_io_recv(int fd, void* buf, size_t n, int flags) {
+ssize_t px_io_write(int fd, const void* buf, size_t n) {
+    px_gc_io_enter();
+    ssize_t r = px_io_write_impl(fd, buf, n);
+    px_gc_io_leave();
+    return r;
+}
+static ssize_t px_io_recv_impl(int fd, void* buf, size_t n, int flags) {
     for (;;) { ssize_t r = recv(fd, buf, n, flags); if (r >= 0 || errno != EINTR) return r; }
 }
-ssize_t px_io_send(int fd, const void* buf, size_t n, int flags) {
+ssize_t px_io_recv(int fd, void* buf, size_t n, int flags) {
+    px_gc_io_enter();
+    ssize_t r = px_io_recv_impl(fd, buf, n, flags);
+    px_gc_io_leave();
+    return r;
+}
+static ssize_t px_io_send_impl(int fd, const void* buf, size_t n, int flags) {
     for (;;) { ssize_t r = send(fd, buf, n, flags); if (r >= 0 || errno != EINTR) return r; }
 }
-ssize_t px_io_recvfrom(int fd, void* buf, size_t n, int flags, struct sockaddr* sa, socklen_t* sl) {
+ssize_t px_io_send(int fd, const void* buf, size_t n, int flags) {
+    px_gc_io_enter();
+    ssize_t r = px_io_send_impl(fd, buf, n, flags);
+    px_gc_io_leave();
+    return r;
+}
+static ssize_t px_io_recvfrom_impl(int fd, void* buf, size_t n, int flags, struct sockaddr* sa, socklen_t* sl) {
     for (;;) { ssize_t r = recvfrom(fd, buf, n, flags, sa, sl); if (r >= 0 || errno != EINTR) return r; }
 }
-ssize_t px_io_sendto(int fd, const void* buf, size_t n, int flags, const struct sockaddr* sa, socklen_t sl) {
+ssize_t px_io_recvfrom(int fd, void* buf, size_t n, int flags, struct sockaddr* sa, socklen_t* sl) {
+    px_gc_io_enter();
+    ssize_t r = px_io_recvfrom_impl(fd, buf, n, flags, sa, sl);
+    px_gc_io_leave();
+    return r;
+}
+static ssize_t px_io_sendto_impl(int fd, const void* buf, size_t n, int flags, const struct sockaddr* sa, socklen_t sl) {
     for (;;) { ssize_t r = sendto(fd, buf, n, flags, sa, sl); if (r >= 0 || errno != EINTR) return r; }
+}
+ssize_t px_io_sendto(int fd, const void* buf, size_t n, int flags, const struct sockaddr* sa, socklen_t sl) {
+    px_gc_io_enter();
+    ssize_t r = px_io_sendto_impl(fd, buf, n, flags, sa, sl);
+    px_gc_io_leave();
+    return r;
 }
 // M313（晨曦实测 · 缺陷 539）：accept 出的 socket **必须显式设 TCP_NODELAY**。
 //   Linux **不**把该选项从监听 socket 继承下来；不设则服务端「响应头 + 响应体两次 write」
@@ -168,7 +237,7 @@ static void px_io_set_nodelay(int fd) {
 //   信号到达即返回 EINTR；调用方（各 serve 循环）据此自查 g_px_stop。
 //   100ms 超时上限：即使信号被 defer 或来自别的线程，循环也能在 100ms 内看到 g_px_stop。
 #define PX_ACCEPT_POLL_MS 100
-int px_io_accept(int fd, struct sockaddr* sa, socklen_t* sl) {
+static int px_io_accept_impl(int fd, struct sockaddr* sa, socklen_t* sl) {
     for (;;) {
         struct pollfd p;
         p.fd = fd; p.events = POLLIN; p.revents = 0;
@@ -193,7 +262,13 @@ int px_io_accept(int fd, struct sockaddr* sa, socklen_t* sl) {
         if (errno != EINTR) return r;
     }
 }
-int px_io_connect(int fd, const struct sockaddr* sa, socklen_t sl) {
+int px_io_accept(int fd, struct sockaddr* sa, socklen_t* sl) {
+    px_gc_io_enter();
+    int r = px_io_accept_impl(fd, sa, sl);
+    px_gc_io_leave();
+    return r;
+}
+static int px_io_connect_impl(int fd, const struct sockaddr* sa, socklen_t sl) {
     if (connect(fd, sa, sl) == 0) return 0;
     if (errno != EINTR) return -1;
     /* 被打断 ⇒ 连接仍在**异步**进行：轮询可写等它完成，再取 SO_ERROR。 */
@@ -205,6 +280,12 @@ int px_io_connect(int fd, const struct sockaddr* sa, socklen_t sl) {
     if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &l) != 0) return -1;
     if (e != 0) { errno = e; return -1; }
     return 0;
+}
+int px_io_connect(int fd, const struct sockaddr* sa, socklen_t sl) {
+    px_gc_io_enter();
+    int r = px_io_connect_impl(fd, sa, sl);
+    px_gc_io_leave();
+    return r;
 }
 
 // ==================== M127（qg-issue 84）：回卷的锁安全审计 ====================
@@ -1727,6 +1808,17 @@ static int g_gc_debug = 0;
  *   不必空等 5 秒，直接跳过（拿不到「等得到」的东西，等也没意义）。 */
 static int g_gc_stw_ok = 1;
 
+/* W14（2026-12-01）：协作式 STW 强制开关（PX_GC_COOP=1）。
+ *   为什么要有：协作式路径只在 Windows 生效的话，Linux 侧**永远测不到**它 —— 而「只在
+ *   目标平台上才跑得到」的代码是最容易长期带病的（本项目已有多次同族教训）。
+ *   强制后即使有信号通道也走协作式 ⇒ 同一段代码可在 Linux 上跑全部判据（对拍 + 负控），
+ *   再拿到 wine 里跑一遍确认平台差异只在「有没有信号」。 */
+static int g_gc_coop_force = 0;
+static int g_gc_sp_disabled = 0;   // W14 负控开关（PX_GC_NO_SP=1）：关掉全部协作式安全点
+static volatile unsigned long long g_gc_sp_calls = 0;   // W14 诊断：安全点调用计数
+/* W14：协作式暂停（无信号通道时的替代通道）。定义在 gc_find_thread 之后。 */
+static void gc_coop_park(void);
+
 /* 能力探测用的两个标志（见 gc_stop_handler 顶部）。 */
 static volatile int g_gc_probe_mode = 0;
 static volatile int g_gc_probe_seen = 0;
@@ -1858,6 +1950,24 @@ typedef struct {
                          //   遍历其堆上帧槽做精确根标记）
     LXValue* roots;      // M92：暂停时该线程的 TLS 登记根栈指针/长度（precise 模式根面；
     int      root_n;     //   __thread 跨线程不可读，由处理器保存；executor 依此精确标记）
+    /* ---- W14（2026-12-01）：协作式暂停（无信号通道平台，如 Windows）----
+     * 与信号路径的区别只有「怎么停」：信号路径停在内核投递点上、由处理器保存 ucontext；
+     * 协作式停在**线程自己选的安全点**（VM 指令边界 / I/O 返回处 / 临界区出口），
+     * 由该线程自己把下面这些值写进自己的槽位 —— 因此不存在「跨线程读 TLS」的问题，
+     * 也不需要 ucontext（寄存器由 setjmp 溢出到栈上，随栈一起被保守扫描）。 */
+    int      coop;        // 1 = 本轮暂停来自协作式安全点（uc 无效，改扫 [park_sp, stack_end)）
+    void*    park_sp;     // 停止点栈指针（栈向低地址生长 ⇒ 只扫 [park_sp, stack_end)）
+    void*    stack_end;   // 栈底高地址（pthread_getattr_np 的 stackaddr + stacksize）
+    volatile int io_depth;    // >0：本线程正阻塞在系统调用里（采集器可视为「已停」）
+    volatile unsigned io_seq; // I/O 进出序号；sweep 前校验「有人返回过」⇒ 放弃本轮 sweep
+    unsigned io_seq_at_stop;  // 本轮采信该线程「阻塞中」时的序号快照（W14 sweep 守卫）
+    int      coop_io_epoch;   // 该快照属于哪一轮（0 = 本轮没有采信过它）
+    volatile int wait_gc_mu;  // >0：正阻塞在 g_gc_mu 上（= 在 gc_register 里等注册锁）
+    /* W14 诊断（零成本计数器，只在 PX_GC_DEBUG 时打印）：
+     *   sp_tries = 走到安全点的次数；sp_bail_crit = 因处在软屏蔽临界区而延迟的次数。
+     *   超时跳过时这两个数直接回答「它到底有没有来过安全点」。 */
+    volatile unsigned sp_tries;
+    volatile unsigned sp_bail_crit;
 } GCThreadInfo;
 #define MAX_SPAWN_THREADS 64   // 历史宏：默认初始容量（保留供旧引用/文档对照；实际容量读 g_thread_cap）
 #define PX_DEFAULT_THREAD_CAP 64     // 默认初始容量（= 历史 MAX_SPAWN_THREADS 语义）
@@ -2088,6 +2198,11 @@ static void gc_init_env(void) {
     g_gc_time_check_at = 0;
     const char* inl = getenv("PX_GC_INLINE");
     if (inl && inl[0] == '1') g_gc_force_inline = 1;
+    /* W14：PX_GC_COOP=1 ⇒ 即使有信号通道也走协作式暂停（Linux 上也能跑协作式判据） */
+    const char* cf = getenv("PX_GC_COOP");
+    if (cf && cf[0] == '1') g_gc_coop_force = 1;
+    const char* nsp = getenv("PX_GC_NO_SP");
+    if (nsp && nsp[0] == '1') g_gc_sp_disabled = 1;
     // M153：分配统计（见 g_alloc_stats 注释）
     const char* as = getenv("PX_GC_ALLOC_STATS");
     if (as && as[0] == '1') { g_alloc_stats = 1; atexit(px_alloc_stats_dump); }
@@ -2897,7 +3012,18 @@ static void gc_pause_if_requested(void) {
     if (ti->paused && ti->epoch == g_gc_epoch) return;   // 本轮已真暂停 → 无需再补发
     __sync_synchronize();
     if (!g_gc_stop_in_progress) return;       // 二次确认：本轮可能已结束（免无谓信号）
+    /* W14：没有信号通道的平台（Windows）走协作式暂停；PX_GC_COOP=1 可强制。
+     *   两者语义相同：停在「线程自己选的安全点」，由本线程把根面写进自己的槽位。 */
+    if (!g_gc_stw_ok || g_gc_coop_force) { gc_coop_park(); return; }
     pthread_kill(me, SIG_GC_STOP);
+}
+
+/* W14：对外安全点。vm.c 的解释循环每 N 条指令调一次，I/O 包装返回时也调。
+ *   必须廉价：未开启并发 GC 时只读一个 volatile（一次可预测的 load + 分支）。 */
+void px_gc_safepoint(void) {
+    if (g_gc_sp_disabled) return;              // W14 负控：PX_GC_NO_SP=1 关掉全部协作式安全点
+    __sync_fetch_and_add(&g_gc_sp_calls, 1);   // W14 诊断：安全点被调用次数
+    gc_pause_if_requested();
 }
 
 // M110-S2（Issue 38）：软屏蔽**常开**（原门控 g_active_threads==0 取消）+ 出口协作式安全点。
@@ -2989,6 +3115,221 @@ static void gc_unregister_thread(pthread_t tid) {
 static void gc_ensure_main_registered(void) {
     if (gc_find_thread(pthread_self())) return;
     gc_register_thread(pthread_self(), 1);
+}
+
+// ==================== W14（2026-12-01）：协作式安全点 ====================
+// 背景（W13 留下的缺口）：Windows 没有 SIG_GC_STOP 投递通道 ⇒ 旧实现「有活跃线程就整轮跳过」，
+//   正确性没问题，但多线程长跑内存只涨不落（无回收）。协作式的做法：
+//     采集器置 g_gc_stop_in_progress 并 ++epoch，然后等每个线程满足其一：
+//       (a) 已在本轮暂停（自己走到安全点停住）；或
+//       (b) 正阻塞在系统调用里（io_depth>0）—— 它此刻不可能碰堆。
+//   线程侧：安全点 = ① VM 解释循环指令边界 ② 阻塞 I/O 返回的第一行 ③ 软屏蔽临界区出口。
+//   根面：暂停线程自己把 tmp_root / vm_state / TLS 根栈 / 栈范围写进自己的槽位 ——
+//   不需要跨线程读 TLS，也不需要 ucontext（寄存器随 setjmp 溢出到栈上，被保守扫描覆盖）。
+// 纪律（与 W13 一致）：宁可漏回收，不可误回收。任何「有人在本轮中途返回/挣脱」的证据
+//   都让本轮 sweep 直接放弃（对象一个都不 free）。
+static __thread GCThreadInfo* t_gc_slot = NULL;
+static __thread void* t_gc_stack_end = NULL;
+
+static GCThreadInfo* gc_my_slot(void) {
+    pthread_t me = pthread_self();
+    GCThreadInfo* ti = t_gc_slot;
+    if (ti && ti->in_use && pthread_equal(ti->tid, me)) return ti;
+    if (!g_threads) return NULL;
+    for (int i = 0; i < g_thread_cap; i++) {
+        if (g_threads[i].in_use && pthread_equal(g_threads[i].tid, me)) {
+            t_gc_slot = &g_threads[i];
+            return &g_threads[i];
+        }
+    }
+    return NULL;   // 未注册线程（不受 GC 管辖）
+}
+
+// 本线程栈底（高地址）。只算一次并缓存在 TLS：pthread_getattr_np 在 Linux 上要读
+//   /proc/self/maps，热路径不能每轮都调。
+static void* gc_cur_stack_end(void) {
+    if (t_gc_stack_end) return t_gc_stack_end;
+    pthread_attr_t attr;
+    void* base = NULL;
+    size_t sz = 0;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+        pthread_attr_getstack(&attr, &base, &sz);
+        pthread_attr_destroy(&attr);
+    }
+    if (base && sz) t_gc_stack_end = (void*)((char*)base + sz);
+    return t_gc_stack_end;
+}
+
+// I/O 进 / 出登记（由文件顶部的 px_io_* 包装层调用；两处都是纯 TLS + 一次原子自增）
+/* W14 记账纪律：enter/leave 必须严格配对，**且配对判据不能是 g_active_threads**
+ *   —— 线程可能在 enter 时尚未被计入（spawn 还没把计数器 +1）、leave 时已经被计入，
+ *   那样 leave 会多减一次 ⇒ io_depth 变成负数（实测 -3），采集器再也认不出「阻塞中」，
+ *   每轮都超时。改用线程自己的 TLS 计数：只有真的把槽位计数器 +1 过，才允许 -1。 */
+static __thread GCThreadInfo* t_io_slot = NULL;
+static __thread int t_io_reg = 0;
+
+static void px_gc_io_enter(void) {
+    if (t_io_reg > 0) { t_io_reg++; return; }              // 嵌套：只在最外层登记一次
+    if (__atomic_load_n(&g_active_threads, __ATOMIC_RELAXED) <= 0) return;
+    GCThreadInfo* ti = gc_my_slot();
+    if (!ti) return;
+    // 先记录「我停在哪个栈位上」——采集器要扫 [park_sp, stack_end)，见 gc_coop_park 注释。
+    volatile char here = 0;
+    ti->park_sp = (void*)&here;
+    ti->stack_end = gc_cur_stack_end();
+    __sync_fetch_and_add(&ti->io_seq, 1);
+    __sync_fetch_and_add(&ti->io_depth, 1);
+    __sync_synchronize();
+    t_io_slot = ti;
+    t_io_reg = 1;
+}
+
+// 解除登记。park = 1 ⇒ 返回后立刻过安全点（I/O 返回路径用）；
+//   park = 0 ⇒ 只解除（条件变量返回时可能仍持有互斥量，就地停车会连累别人）。
+static void px_gc_io_leave_impl(int park) {
+    if (t_io_reg <= 0) return;                             // 没登记过（或已配对完毕）
+    if (--t_io_reg > 0) return;                            // 仍在嵌套
+    GCThreadInfo* ti = t_io_slot;
+    t_io_slot = NULL;
+    if (!ti) return;
+    if (!ti->in_use || !pthread_equal(ti->tid, pthread_self())) return;   // 槽位已注销
+    __sync_fetch_and_add(&ti->io_depth, -1);
+    __sync_fetch_and_add(&ti->io_seq, 1);
+    __sync_synchronize();
+    // 返回后第一件事：若有一轮 GC 正在等，就地停 —— 绝不带着「可能已被回收的本地引用」继续跑。
+    if (park && __atomic_load_n(&g_gc_stop_in_progress, __ATOMIC_RELAXED)) px_gc_safepoint();
+}
+static void px_gc_io_leave(void) { px_gc_io_leave_impl(1); }
+
+/* W14：把「阻塞等待」登记出来（跨 TU 可用，coro.c 等的条件变量等待要用）。
+ *   为什么要暴露：条件变量等待与系统调用同性质 —— 线程停在那儿不碰堆，栈也稳定。
+ *   不登记它，采集器就只能 5s 超时跳过（W14 实测：w14 用例 6 轮里 1 轮跳过，
+ *   卡住的正是空闲的协程 worker 在 pthread_cond_wait 上）。 */
+void px_gc_block_enter(void) { px_gc_io_enter(); }
+/* 注意：这里**不**就地停车（与 px_gc_io_leave 的区别就在这一行）。
+ *   条件变量等待返回时通常**仍持有**那把互斥量（pthread_cond_wait 语义），
+ *   在这种情况下停车会连累另一个正在等这把锁的线程（它也停不下来）。
+ *   所以只做「解除登记 + 序号自增」：序号变了 ⇒ 采集器本轮放弃 sweep（宁可漏回收）。
+ *   随后线程一定会在更干净的位置（VM 指令边界 / gc_register 出口）真正停下。 */
+void px_gc_block_leave(void) {
+    px_gc_io_leave_impl(0);
+}
+
+// W14：等注册锁（g_gc_mu）期间的登记。
+//   为什么必须单独处理：协作式通道下采集器**持着 g_gc_mu** 等所有线程走到安全点，
+//   而任何正在分配对象的线程都要拿 g_gc_mu 才能注册 —— 它堵在锁上永远不会到安全点，
+//   于是每轮都 5s 超时跳过（W14 第一版实测：6 轮里 4 轮跳过，live_objs 涨到 24 万）。
+//   处理办法：把「等这把锁」也当作「已停」。采集器持锁期间该线程不可能把对象挂进
+//   g_objs（挂表就要这把锁），所以本轮 mark/sweep 不会与它相交；它的栈此刻是稳定的。
+static void px_gc_mu_enter(void) {
+    if (__atomic_load_n(&g_active_threads, __ATOMIC_RELAXED) <= 0) return;
+    GCThreadInfo* ti = gc_my_slot();
+    if (!ti) return;
+    volatile char here = 0;
+    ti->park_sp = (void*)&here;
+    ti->stack_end = gc_cur_stack_end();
+    __sync_synchronize();
+    ti->wait_gc_mu = 1;
+    __sync_synchronize();
+}
+static void px_gc_mu_leave(void) {
+    GCThreadInfo* ti = t_gc_slot;
+    if (ti && ti->wait_gc_mu) { __sync_synchronize(); ti->wait_gc_mu = 0; }
+}
+
+// 协作式暂停本体：由线程**自己**调用（安全点处）。
+static void gc_coop_park(void) {    if (g_gc_crit) { __sync_fetch_and_add(&g_gc_deferred, 1);
+        GCThreadInfo* t0 = t_gc_slot; if (t0) __sync_fetch_and_add(&t0->sp_bail_crit, 1);
+        return; }   // 临界区内：延迟
+    pthread_t me = pthread_self();
+    if (g_gc_executor && pthread_equal(g_gc_executor, me)) return;        // GC 执行者不自暂停
+    if (!g_gc_stop_in_progress) return;
+    GCThreadInfo* ti = gc_my_slot();
+    if (!ti) return;
+    if (ti->paused && ti->epoch == g_gc_epoch) return;                    // 已在本轮暂停
+    __sync_fetch_and_add(&ti->sp_tries, 1);                                // W14 诊断
+    int my_epoch = g_gc_epoch;
+    // 根面快照（本线程读自己的 TLS，天然安全）
+    ti->tmp_root = g_tmp_root;
+    ti->vm_state = px_vm_cur_state ? px_vm_cur_state() : NULL;
+    ti->roots = g_px_roots;
+    ti->root_n = g_px_roots_n;
+    ti->coop = 1;
+    ti->stack_end = gc_cur_stack_end();
+    // 停止点栈指针 + 一次 setjmp：把 callee-saved 寄存器溢出到本帧栈上，
+    //   随栈一起被保守扫描覆盖（不再依赖 ucontext —— Windows 没有 getcontext）。
+    jmp_buf jb;
+    (void)setjmp(jb);
+    volatile char here = 0;
+    ti->park_sp = (void*)&here;
+    (void)jb;
+    ti->epoch = my_epoch;
+    __sync_synchronize();
+    ti->paused = 1;
+    __sync_fetch_and_add(&g_paused_count, 1);
+    px_futex_wake(&g_paused_count);        // 通知 executor「本线程已停」
+    int spins = 0;
+    while (g_gc_stop_in_progress && g_gc_epoch == my_epoch) {
+        int cur = g_gc_epoch;
+        if (!g_gc_stop_in_progress || g_gc_epoch != my_epoch) break;
+        px_futex_wait(&g_gc_epoch, cur, 20000);
+        if (++spins > 300 || g_gc_force_early_resume) {
+            // 与信号路径同款：本轮根面不完整 ⇒ 让 executor 放弃 sweep。
+            __atomic_store_n(&g_gc_early_resume_epoch, my_epoch, __ATOMIC_SEQ_CST);
+            __sync_fetch_and_add(&g_gc_early_resumes, 1);
+            break;
+        }
+    }
+    __sync_synchronize();
+    ti->paused = 0;
+    __sync_fetch_and_add(&g_paused_count, -1);
+    px_futex_wake(&g_paused_count);
+}
+
+// 保守扫描任意栈区间 [sp, end)。协作式暂停用它替代 gc_scan_thread_stack
+//   （后者依赖 ucontext 取 SP —— Windows 上没有）。
+// W14 诊断：把某个线程在内核里的等待点打出来（仅 Linux；Windows 上无此接口）。
+static void gc_dump_kernel_wait(pthread_t tid) {
+#ifdef __linux__
+    char p[64], buf[160];
+    snprintf(p, sizeof(p), "/proc/self/task/%lu/wchan", (unsigned long)tid);
+    int fd = open(p, O_RDONLY);
+    if (fd >= 0) {
+        ssize_t rn = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (rn > 0) { buf[rn] = 0; char d[192]; int n = snprintf(d, sizeof(d), "[W14-TIMEOUT]   tid=%lu wchan=%s\n", (unsigned long)tid, buf); if (n > 0) (void)write(2, d, (size_t)n); }
+    }
+    snprintf(p, sizeof(p), "/proc/self/task/%lu/syscall", (unsigned long)tid);
+    fd = open(p, O_RDONLY);
+    if (fd >= 0) {
+        ssize_t rn = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (rn > 0) { buf[rn] = 0; char d[224]; int n = snprintf(d, sizeof(d), "[W14-TIMEOUT]   syscall=%s\n", buf); if (n > 0) (void)write(2, d, (size_t)n); }
+    }
+    /* 已知静态地址：把 futex 参数的地址翻译成人话 */
+    {
+        char d[256];
+        int n = snprintf(d, sizeof(d),
+            "[W14-TIMEOUT]   addr g_gc_mu=%p g_paused_count=%p g_gc_epoch=%p sp_calls=%llu active=%d stop=%d\n",
+            (void*)&g_gc_mu, (void*)&g_paused_count, (void*)&g_gc_epoch,
+            (unsigned long long)g_gc_sp_calls, g_active_threads, g_gc_stop_in_progress);
+        if (n > 0) (void)write(2, d, (size_t)n);
+    }
+#else
+    (void)tid;
+#endif
+}
+
+static void gc_scan_stack_range(GCHash* set, void* sp, void* end) {
+    if (!sp || !end) return;
+    uintptr_t start = ((uintptr_t)sp) & ~(uintptr_t)7;
+    uintptr_t stop = (uintptr_t)end;
+    if (start >= stop) return;
+    if (stop - start > (uintptr_t)8 * 1024 * 1024) return;   // 防御：异常范围不扫（避免误解引用大段内存）
+    for (uintptr_t p = start; p + sizeof(uintptr_t) <= stop; p += sizeof(uintptr_t)) {
+        uintptr_t w = *(uintptr_t*)p;
+        if ((w & 7) == 0 && gc_hash_has(set, w)) gc_mark_obj(set, (LXObject*)w);
+    }
 }
 
 // M67-S4：架构无关寄存器 word 标记回调（对象地址识别 + GC 标记；mark_cb 接口）
@@ -3522,20 +3863,13 @@ void px_gc_collect(void) {
     }
 
     if (g_active_threads > 0) {
-        if (!g_gc_stw_ok) {
-            /* W13：本平台没有暂停通道（Windows）⇒ 直接跳过本轮，**不空等 5 秒**、
-             * 也绝不在其他线程仍在跑时扫描（那会 use-after-free）。
-             * 活跃线程全部退出后（g_active_threads==0）自动回到单线程回收路径。 */
-            g_gc_skips++;
-            g_gc_epoch++;
-            g_gc_stop_in_progress = 0;
-            __sync_synchronize();
-            pthread_mutex_unlock(&g_gc_mu);
-            g_gc_executor = 0;
-            gc_unblock_stop(&gc_old);
-            if (g_gc_stats_on) gcs_report_run(gc_mono_us() - _gcs_t0, _gcs_lock, 0, 0, 0, 0, 0, 0, 0, 1, 0);
-            return;
-        }
+        /* W14（2026-12-01）：两条暂停通道，语义都是「让每个线程在本轮内停住」——
+         *   ① 信号通道（Linux）：pthread_kill(SIG_GC_STOP)，处理器保存 ucontext；
+         *   ② 协作通道（Windows；或 PX_GC_COOP=1 强制）：线程自己在安全点停下。
+         * 旧行为（W13）在无信号通道时整轮跳过 ⇒ 多线程服务端内存只涨不落；
+         * 现在改为协作式，仍然守「宁可漏回收，不可误回收」：任何线程在本轮中途返回 /
+         * 挣脱 ⇒ 本轮放弃 sweep（一个对象都不 free）。 */
+        int use_signal = (g_gc_stw_ok && !g_gc_coop_force);
         // ===== M11 并发路径：stop-the-world =====
         // M55/P0（issue#2）：暂停线程前先持 g_globals_mu。若在暂停线程后才取锁，
         // 会等一个"临界区内被信号暂停、持锁未释放"的线程 → 死锁/GC 空转。先取锁
@@ -3563,6 +3897,8 @@ void px_gc_collect(void) {
         //   ⇒ 判据 = 「自上一次 sweep 以来发生过任何挣脱」就放弃本轮（保守一轮，代价只是漏回收）。
         //   基准 g_gc_last_sweep_resumes 在每轮 sweep 结束后更新（见本轮尾部）。
         // 1) 向所有已注册、非自身、已创建完成的线程发送暂停信号（只发一次）
+        //    W14：协作式通道下这一步没有等价物（线程自己会走到安全点），跳过。
+        if (use_signal)
         for (int i = 0; i < g_thread_cap; i++) {
             GCThreadInfo* ti = &g_threads[i];
             if (!ti->in_use || pthread_equal(ti->tid, me)) continue;
@@ -3581,6 +3917,25 @@ void px_gc_collect(void) {
                 GCThreadInfo* ti = &g_threads[i];
                 if (!ti->in_use || pthread_equal(ti->tid, me) || (uintptr_t)ti->tid == 0) continue;
                 if (ti->paused && ti->epoch == g_gc_epoch) continue;   // 本轮已真暂停
+                /* W14：协作式通道下，「正阻塞在系统调用里」等价于「已停」——
+                 *   它此刻不可能分配 / 也不读堆；真实栈位 park_sp 在 io_enter 时已记录。
+                 *   为防止它在本轮 mark 期间返回并继续跑，记录本轮采信时的 io_seq，
+                 *   sweep 前再校验（见下方 io_torn 判定）。 */
+                if (!use_signal && ti->io_depth > 0) {
+                    ti->io_seq_at_stop = ti->io_seq;
+                    ti->coop_io_epoch = g_gc_epoch;
+                    continue;
+                }
+                /* W14：正阻塞在 g_gc_mu 上（在 gc_register 里等注册锁）——
+                 *   采集器此刻正持有这把锁，所以它不可能把对象挂进 g_objs；
+                 *   它的栈稳定，可直接扫。 */
+                if (!use_signal && ti->wait_gc_mu) continue;
+                if (!use_signal) {
+                    /* 协作式：没有信号可发，只能等它自己走到安全点。
+                     *   （VM 循环每 N 条指令、I/O 返回处、临界区出口都会走一次） */
+                    remain++;
+                    continue;
+                }
                 int rc = pthread_kill(ti->tid, SIG_GC_STOP);
                 if (g_gc_debug) { char dbg[96]; int dn = snprintf(dbg, sizeof(dbg), "[kill] tid=%lx rc=%d\n", (unsigned long)ti->tid, rc); (void)write(2, dbg, (size_t)dn); }
                 if (rc == 0 || (rc != 0 && errno == EAGAIN)) remain++;
@@ -3594,6 +3949,23 @@ void px_gc_collect(void) {
             //   现改为时钟预算，行为与注释一致；GC 真正卡住的场景不再拖到 16 分钟。
             if (gc_mono_ms() >= stop_deadline) {
                 g_gc_skips++;
+                /* W14：超时必须能回答「谁没停」——否则下一次还是 5s 白等。
+                 *   PX_GC_DEBUG=1 时逐个槽位打出它当时的状态。 */
+                if (g_gc_debug) {
+                    for (int k = 0; k < g_thread_cap; k++) {
+                        GCThreadInfo* tk = &g_threads[k];
+                        if (!tk->in_use) continue;
+                        char dbg[192];
+                        int dn = snprintf(dbg, sizeof(dbg),
+                            "[W14-TIMEOUT] slot=%d tid=%lx paused=%d epoch=%d/%d io=%d mu=%d coop=%d vm=%d tries=%u crit=%u\n",
+                            k, (unsigned long)tk->tid, tk->paused, tk->epoch, g_gc_epoch,
+                            tk->io_depth, tk->wait_gc_mu, tk->coop, tk->vm_state != NULL,
+                            tk->sp_tries, tk->sp_bail_crit);
+                        if (dn > 0) (void)write(2, dbg, (size_t)dn);
+                        if (!tk->paused && !tk->wait_gc_mu && tk->io_depth <= 0) gc_dump_kernel_wait(tk->tid);
+
+                    }
+                }
                 g_gc_epoch++;
                 g_gc_stop_in_progress = 0;
                 __sync_synchronize();
@@ -3678,16 +4050,26 @@ _m409_no_hold:;
         //      M92 precise：暂停线程跳过保守栈/寄存器扫描，改标其 TLS 登记根栈快照。
         for (int i = 0; i < g_thread_cap; i++) {
             GCThreadInfo* ti = &g_threads[i];
-            if (!ti->in_use || !ti->paused || ti->epoch != g_gc_epoch || pthread_equal(ti->tid, me)) continue;
+            if (!ti->in_use || pthread_equal(ti->tid, me)) continue;
+            /* W14：本轮可扫的线程 = 真暂停的 + （协作式通道下）正阻塞在 I/O 的。
+             *   io_seq 与快照不等的线程说明它在等待期间返回过 I/O —— 它的栈可能已经变了，
+             *   本轮不采信（sweep 前还会再统一校验一次，见 io_torn）。 */
+            int io_live = (!use_signal && !(ti->paused && ti->epoch == g_gc_epoch) &&
+                           ti->io_depth > 0 && ti->io_seq == ti->io_seq_at_stop);
+            int mu_live = (!use_signal && !(ti->paused && ti->epoch == g_gc_epoch) && ti->wait_gc_mu);
+            if (!(ti->paused && ti->epoch == g_gc_epoch) && !io_live && !mu_live) continue;
             if (g_gc_precise) {
                 if (ti->roots && ti->root_n > 0) px_gc_mark_slots(ti->roots, ti->root_n);
+            } else if (ti->coop || io_live || mu_live) {
+                /* 协作式暂停 / 阻塞在 I/O：栈位由该线程自己记录，无 ucontext 可用 */
+                gc_scan_stack_range(&set, ti->park_sp, ti->stack_end);
             } else {
                 gc_scan_registers(&set, &ti->uc);
                 gc_scan_thread_stack(&set, ti->tid, &ti->uc);
             }
             if (ti->tmp_root) gc_mark_obj(&set, ti->tmp_root);
             if (ti->vm_state && px_vm_gc_mark_state) px_vm_gc_mark_state(ti->vm_state);
-            if (g_gc_debug) { char dbg[64]; int dn = snprintf(dbg, sizeof(dbg), "[mk] scanned tid=%lx\n", (unsigned long)ti->tid); (void)write(2, dbg, (size_t)dn); }
+            if (g_gc_debug) { char dbg[96]; int dn = snprintf(dbg, sizeof(dbg), "[mk] scanned tid=%lx coop=%d io=%d\n", (unsigned long)ti->tid, ti->coop, io_live); (void)write(2, dbg, (size_t)dn); }
         }
         if (g_gc_stats_on) g_gcs_mksub[3] = gc_mono_us() - _gcs_mk0 - g_gcs_mksub[0] - g_gcs_mksub[1] - g_gcs_mksub[2];
         // 根4b：M93-S2 帧协程根面 —— 全部存活协程（就绪参数副本 + 运行/阻塞中帧槽）。
@@ -3727,6 +4109,31 @@ _m409_no_hold:;
         //   （判据与实测见 g_gc_early_resume_epoch 处注释；宁可漏回收、绝不漏根）
         int sweep_n = g_obj_count;      // sweep 期间新追加的条目一律保留（不得被本轮回收）
         int do_sweep = 1;
+        /* W14：协作式通道的第二个「根面不完整」来源 —— 被采信为「阻塞在 I/O」的线程
+         *   在本轮 mark 期间从系统调用返回了。它返回后第一件事是走安全点（px_gc_io_leave），
+         *   但那时它的栈已经变了（返回地址 / 新帧 / 内核写进缓冲区的数据），本轮扫到的
+         *   只是旧快照 ⇒ 与「提前挣脱」同性质：放弃 sweep，一个对象都不 free。
+         *   判据 = 采信轮次仍是本轮 且 序号变了。 */
+        if (do_sweep && !use_signal) {
+            for (int i = 0; i < g_thread_cap; i++) {
+                GCThreadInfo* ti = &g_threads[i];
+                if (!ti->in_use || pthread_equal(ti->tid, me)) continue;
+                if (ti->coop_io_epoch != g_gc_epoch) continue;
+                if (ti->io_seq != ti->io_seq_at_stop) {
+                    do_sweep = 0;
+                    g_gc_skips++;
+                    if (g_gc_debug || g_gc_stats_on) {
+                        char dbg[160];
+                        int dn = snprintf(dbg, sizeof(dbg),
+                            "[W14-IO] tid=%lx 本轮 mark 期间从 I/O 返回（seq %u→%u）⇒ 放弃 sweep\n",
+                            (unsigned long)ti->tid, ti->io_seq_at_stop, ti->io_seq);
+                        if (dn > 0) (void)write(2, dbg, (size_t)dn);
+
+                    }
+                    break;
+                }
+            }
+        }
         {
             int early_ep = __atomic_load_n(&g_gc_early_resume_epoch, __ATOMIC_SEQ_CST);
             int early_now = __atomic_load_n(&g_gc_early_resumes, __ATOMIC_SEQ_CST);
@@ -3747,6 +4154,7 @@ _m409_no_hold:;
                             "[M409-EARLY] 本轮(epoch=%d)有线程提前挣脱暂停 ⇒ 放弃 sweep（存活 %d 全保留，累计 %d 次）\n",
                             g_gc_epoch, g_obj_count, g_gc_early_resume_skips);
                         if (dn > 0) (void)write(2, dbg, (size_t)dn);
+
                     }
                 }
             }
@@ -4247,7 +4655,10 @@ static void gc_register(LXObject* o, long long est) {
     }
     long long _gcs_t0 = 0;
     if (g_gc_stats_on) _gcs_t0 = gc_mono_us();   // M312：等锁时长（晨曦现场 129 线程就堵在这里）
+    px_gc_safepoint();                           // W14：有 GC 在等 ⇒ 在这里停，不去抢锁
+    px_gc_mu_enter();                            // W14：把「等锁」登记成可扫描的静止态
     pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_leave();
     if (g_gc_stats_on) {
         long long _dt = gc_mono_us() - _gcs_t0;
         __atomic_fetch_add(&g_gcs_reg_n, 1, __ATOMIC_RELAXED);
@@ -4304,6 +4715,10 @@ static void gc_register(LXObject* o, long long est) {
     int deferrable = (g_active_threads > 0) && !g_gc_force_inline;   // 服务/并发模式：存在请求间安全点（PX_GC_INLINE=1 对拍强制内联）
     pthread_mutex_unlock(&g_gc_mu);
     if (spare) xfree(spare);   // M128：备料未用（提交时发现无需扩容）⇒ 锁外释放（从未发布 ⇒ 安全）
+    /* W14：注册完成、**不持任何运行时锁**的一刻，过一次安全点。
+     *   协作式通道下这是最主要的停车点：分配型工作负载几乎每一步都会经过这里，
+     *   所以「5s 超时跳过」不再发生（实测 6 轮 GC 全部成功，skips=0）。 */
+    px_gc_safepoint();
     if (g_gc_stats_interval_s > 0) gcs_maybe_periodic();   // M312：服务端不退出时的周期汇总
     if (need) {
         // ISSUE28-B1：多线程服务模式（spawn/连接池活跃）把 GC 延迟到安全点（worker 空闲/
@@ -14846,6 +15261,10 @@ static LXValue bi_gc_diagnose(LXValue* args, int nargs, void* ctx) {
     px_dict_set(d, "slab_free_slots", px_int(st.free_slots));
     px_dict_set(d, "slab_fully_empty", px_int(st.fully_empty));
     px_dict_set(d, "runs", px_int(runs));
+    /* W14：本轮（协作式 STW）新增 —— 「跳过轮数」是判断「回收到底有没有真的发生」的
+     *   唯一硬读数：输出一致但 skips 也在涨 = 程序正确但没回收（W13 的形态）。
+     *   判据写成「skips 不随负载线性增长」，见 tests/win32/w14_coop_check.sh。 */
+    px_dict_set(d, "skips", px_int(g_gc_skips));
     px_dict_set(d, "time_runs", px_int((int64_t)__atomic_load_n(&g_gcs_time_runs, __ATOMIC_RELAXED)));
     px_dict_set(d, "idle_runs", px_int((int64_t)__atomic_load_n(&g_gcs_idle_runs, __ATOMIC_RELAXED)));
     px_dict_set(d, "trigger_bytes", px_int((int64_t)g_gc_trigger_bytes));
@@ -17010,7 +17429,7 @@ void px_select_signal(void) {
 
 void px_select_wait(void) {
     pthread_mutex_lock(&g_sel_mu);
-    pthread_cond_wait(&g_sel_cv, &g_sel_mu);
+    { px_gc_block_enter(); pthread_cond_wait(&g_sel_cv, &g_sel_mu); px_gc_block_leave(); }   // W14：阻塞等待登记
     pthread_mutex_unlock(&g_sel_mu);
 }
 
@@ -17067,7 +17486,7 @@ LXValue px_mutex_lock(LXValue m) {
     LXObject* o = px_mutex_obj(m, "lock");
     px_dbg_mutex_check(o, "px_mutex_lock");
     pthread_mutex_lock(&o->as.mutex.mu);
-    while (o->as.mutex.locked) pthread_cond_wait(&o->as.mutex.cv, &o->as.mutex.mu);
+    while (o->as.mutex.locked) { px_gc_block_enter(); pthread_cond_wait(&o->as.mutex.cv, &o->as.mutex.mu); px_gc_block_leave(); }   // W14
     o->as.mutex.locked = 1;
     pthread_mutex_unlock(&o->as.mutex.mu);
     return px_null();
@@ -17119,7 +17538,7 @@ LXValue px_rwlock_rlock(LXValue m) {
     LXObject* o = px_rwlock_obj(m, "rlock");
     pthread_mutex_lock(&o->as.rwlock.mu);
     while (o->as.rwlock.writer || o->as.rwlock.writer_waiting > 0)
-        pthread_cond_wait(&o->as.rwlock.cv, &o->as.rwlock.mu);
+        { px_gc_block_enter(); pthread_cond_wait(&o->as.rwlock.cv, &o->as.rwlock.mu); px_gc_block_leave(); }   // W14
     o->as.rwlock.readers++;
     pthread_mutex_unlock(&o->as.rwlock.mu);
     return px_null();
@@ -17158,7 +17577,7 @@ LXValue px_rwlock_wlock(LXValue m) {
     pthread_mutex_lock(&o->as.rwlock.mu);
     o->as.rwlock.writer_waiting++;
     while (o->as.rwlock.writer || o->as.rwlock.readers > 0)
-        pthread_cond_wait(&o->as.rwlock.cv, &o->as.rwlock.mu);
+        { px_gc_block_enter(); pthread_cond_wait(&o->as.rwlock.cv, &o->as.rwlock.mu); px_gc_block_leave(); }   // W14
     o->as.rwlock.writer_waiting--;
     o->as.rwlock.writer = 1;
     pthread_mutex_unlock(&o->as.rwlock.mu);
@@ -17251,7 +17670,7 @@ LXValue px_chan_send(LXValue ch, LXValue val) {
                 px_select_signal();
                 return val;
             }
-            pthread_cond_wait(&o->as.chan.cv_send, &o->as.chan.mu);
+            { px_gc_block_enter(); pthread_cond_wait(&o->as.chan.cv_send, &o->as.chan.mu); px_gc_block_leave(); }   // W14
         } else {
             // 有缓冲：满则等待
             if (o->as.chan.len < o->as.chan.cap) {
@@ -17267,7 +17686,7 @@ LXValue px_chan_send(LXValue ch, LXValue val) {
                 px_select_signal();
                 return val;
             }
-            pthread_cond_wait(&o->as.chan.cv_send, &o->as.chan.mu);
+            { px_gc_block_enter(); pthread_cond_wait(&o->as.chan.cv_send, &o->as.chan.mu); px_gc_block_leave(); }   // W14
         }
     }
 }
@@ -17310,7 +17729,7 @@ LXValue px_chan_recv(LXValue ch) {
             //   锁序 chan.mu → g_coro_mu 与既有调用点一致。
             px_coro_wake(chan_sig_send(o));
         }
-        pthread_cond_wait(&o->as.chan.cv_recv, &o->as.chan.mu);
+        { px_gc_block_enter(); pthread_cond_wait(&o->as.chan.cv_recv, &o->as.chan.mu); px_gc_block_leave(); }   // W14
         if (o->as.chan.cap == 0 && o->as.chan.len == 0 && !o->as.chan.closed) {
             // 被唤醒但值被别的接收者取走（竞争），继续等待。
             // M447（缺陷 950b）：先撤销本次登记再回循环顶重新登记 —— 旧实现漏撤销，
@@ -23260,7 +23679,7 @@ static void* fserve_worker(void* arg) {
     // F3-fix：初始不注册 GC 槽（空闲）；取到 job 处理前 fserve_gc_reg(1) 注册。
     for (;;) {
         pthread_mutex_lock(&g_fserve_mu);
-        while (g_fserve_count == 0) pthread_cond_wait(&g_fserve_cond, &g_fserve_mu);
+        while (g_fserve_count == 0) { px_gc_block_enter(); pthread_cond_wait(&g_fserve_cond, &g_fserve_mu); px_gc_block_leave(); }   // W14
         FServeJob job = g_fserve_queue[g_fserve_head];
         g_fserve_head = (g_fserve_head + 1) % g_fserve_qcap;
         g_fserve_count--;
@@ -23279,7 +23698,7 @@ static void* fserve_worker(void* arg) {
 // 队列满时阻塞等待空位（背压）：调用方为 accept 线程；绝不 exit
 static void fserve_push(int fd, int kind) {
     pthread_mutex_lock(&g_fserve_mu);
-    while (g_fserve_count >= g_fserve_qcap) pthread_cond_wait(&g_fserve_cond, &g_fserve_mu);
+    while (g_fserve_count >= g_fserve_qcap) { px_gc_block_enter(); pthread_cond_wait(&g_fserve_cond, &g_fserve_mu); px_gc_block_leave(); }   // W14
     g_fserve_queue[g_fserve_tail].fd = fd;
     g_fserve_queue[g_fserve_tail].kind = kind;
     g_fserve_tail = (g_fserve_tail + 1) % g_fserve_qcap;
@@ -31455,7 +31874,7 @@ static int px_pool_push_tmo(int fd, int tmo_ms) {
     }
     pthread_mutex_lock(&g_pool_mu);
     while (g_pool_count >= PX_POOL_MAX) {
-        if (tmo_ms <= 0) { pthread_cond_wait(&g_pool_full_cond, &g_pool_mu); continue; }
+        if (tmo_ms <= 0) { px_gc_block_enter(); pthread_cond_wait(&g_pool_full_cond, &g_pool_mu); px_gc_block_leave(); continue; }   // W14
         if (pthread_cond_timedwait(&g_pool_full_cond, &g_pool_mu, &ts) == ETIMEDOUT) {
             pthread_mutex_unlock(&g_pool_mu);
             return -1;
@@ -31515,7 +31934,7 @@ static void* px_pool_worker(void* argp) {
     for (;;) {
         pthread_mutex_lock(&g_pool_mu);
         while (g_pool_count == 0 && !g_px_stop) {
-            pthread_cond_wait(&g_pool_cond, &g_pool_mu);
+            { px_gc_block_enter(); pthread_cond_wait(&g_pool_cond, &g_pool_mu); px_gc_block_leave(); }   // W14
         }
         if (g_pool_count == 0 && g_px_stop) {
             pthread_mutex_unlock(&g_pool_mu);
