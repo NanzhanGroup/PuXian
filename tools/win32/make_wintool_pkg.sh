@@ -113,7 +113,7 @@ for o in "$PKG"/lib/*.o; do echo "lib/$(basename "$o")" >> "$PKG/lib/objs.rsp"; 
 for a in libmbedtls.a libmbedx509.a libmbedcrypto.a libz.a; do echo "lib/$a" >> "$PKG/lib/objs.rsp"; done
 
 # ---- 5. 驱动脚本与说明 ----
-sed -e 's/\r$//' -e 's/$/\r/' tools/win32/px.cmd > "$PKG/px.cmd"   # 统一 CRLF：cmd.exe 对 LF 不稳
+sed -e 's/\r$//' -e "s/@PXVER@/$VER/g" -e 's/$/\r/' tools/win32/px.cmd > "$PKG/px.cmd"   # 统一 CRLF：cmd.exe 对 LF 不稳；版本号随包注入（W22）
 sed -e 's/$/\r/' tools/win32/PKG_README.txt > "$PKG/README.txt"
 # 加 UTF-8 BOM：老版记事本（Win10 1903 之前）没有 BOM 会按 GBK 解，中文全乱
 printf '\xef\xbb\xbf' | cat - "$PKG/README.txt" > "$PKG/README.tmp" && mv -f "$PKG/README.tmp" "$PKG/README.txt"
