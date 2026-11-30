@@ -352,6 +352,9 @@ examples/m43_webapp/post_login.px src=042f41686942da9f dep=cce64f79db657922 rc=0
 examples/m451_img5/surface.px src=81adad581d21c085 dep=9586b8d0be54d314 rc=0 out=914c26127c0ec8bab615412c57cb6c8f err=e3b0c44298fc1c14
 examples/m452_font/surface.px src=5d17859954348ffc dep=06879fa4a4842be2 rc=0 out=323abd19ec6228ad2ccc6ab1e1949b03 err=e3b0c44298fc1c14
 examples/m453_builtin/surface.px src=db30c8369e9135b7 dep=734f7dd42c684fea rc=0 out=421c77ef3694285f04684c7b5c508bed err=e3b0c44298fc1c14
+examples/m456_server_hooks/auth.px src=f51f9e2d64858850 dep=08bc0b9c61f3d10f rc=0 out=ad5364d19e44bc958d1fe0fa7671436a err=e3b0c44298fc1c14
+examples/m456_server_hooks/client_ip.px src=d775144f18ed48d0 dep=48a20b34a43f63cb rc=0 out=399a1ec1aea1daaa46636e74ce078168 err=e3b0c44298fc1c14
+examples/m456_server_hooks/pre_hook.px src=c458101b2de68d12 dep=e6ad522c17f90764 rc=0 out=01eaf46aa5b386c3a3305c5dcececd26 err=e3b0c44298fc1c14
 examples/m45_pkgdemo/local_helper.px src=be7c14a12d94f951 dep=0f5d71544f113b95 rc=0 out=add2f6dcdf7ed18daca068691da34b75 err=e3b0c44298fc1c14
 examples/m58_hwmond/collect.px src=eaeca76c00659539 dep=5f87dd16bf786d58 rc=0 out=f119135f8dfdfdc71063dfd809f12a7d err=e3b0c44298fc1c14
 examples/m58_hwmond/main.px src=60474f36b57eca28 dep=938ba3d1b0a04d0e rc=0 out=9a99af45f9f1da83e316f0614c95397f err=e3b0c44298fc1c14

@@ -287,6 +287,7 @@ static LXValue bi_session_del(LXValue* args, int nargs, void* ctx);
 static LXValue bi_session_destroy(LXValue* args, int nargs, void* ctx);
 static LXValue bi_basic_auth(LXValue* args, int nargs, void* ctx);
 static LXValue bi_mime_of(LXValue* args, int nargs, void* ctx);   // M453（缺陷 982）
+static LXValue bi_client_ip(LXValue* args, int nargs, void* ctx); // M456（缺口 GA-2）
 
 // ==================== M31 安全 / 多租户 / 并发（沙箱 / 虚拟主机 / 限流 / 连接线程池） ====================
 // 沙箱：deny 表（禁用的内置函数名；sandbox_enter 激活后 px_call native 分派检查）
@@ -302,6 +303,26 @@ static char g_px_rate_key_mode[32] = "ip";
 #define PX_RATE_WL_MAX 64
 static char g_px_rate_whitelist[PX_RATE_WL_MAX][64];
 static int g_px_rate_whitelist_n = 0;
+
+// ==================== M456（缺口 GA-1 / GA-2）：px_serve 请求钩子 + 真实客户端 IP ====================
+// GA-1：opts{pre_handler: fn(req)} —— 在 CORS / 限流之后、vhost / route / **静态文件**之前执行，
+//   返回 null 继续、非 null 短路（与 middleware 同语义，走同一个归一化/发送函数）。
+//   为什么是「缺陷」而不是「新功能」：middleware 只挂在 route 匹配之后 ⇒ 静态直出不经任何
+//   应用层校验（缺陷 983 的运行时侧）；同时 px_serve 连一个钩子键都不收（R1002 不认识的键）。
+//   opts{auth: "user:pass"} 是 pre_handler 的声明式简写（Basic 校验，失败 401 + WWW-Authenticate）。
+//   两个键同时给 = 配置矛盾 ⇒ R1002（不猜优先级）。
+//   登记方式：函数进**全局表**（键 __px_pre_handler）⇒ GC 根1 自动覆盖（静态 C 变量不在根面）。
+static const char PX_PRE_HOOK_KEY[] = "__px_pre_handler";
+static int g_px_pre_handler_set = 0;
+static char g_px_auth_user[128] = {0};
+static char g_px_auth_pass[128] = {0};
+static int g_px_auth_set = 0;
+// GA-2：可信代理列表（opts{trusted_proxies: [...]}）—— `client_ip` 内建与**内置限流**共用
+//   同一解析函数（单一源）。修前：反代后所有请求 remote 都是 127.0.0.1 ⇒ 限流全打进一个桶、
+//   访问日志看不到真实客户端。默认空 ⇒ 行为零变化（忽略 X-Forwarded-For，防伪造）。
+#define PX_TRUSTED_MAX 64
+static char g_px_trusted[PX_TRUSTED_MAX][64];
+static int g_px_trusted_n = 0;
 // M33：access log 落盘路径（px_serve opts{access_log}；空 = 仅 stderr）+ Alt-Svc 通告
 char g_px_access_log[1024] = {0};
 char g_px_alt_svc[256] = {0};
@@ -1995,6 +2016,13 @@ void px_gc_unblock_stop_sig(const sigset_t* old);
 int  px_coro_errored(void);
 // M116（qg-issue 71 D7）：handler/middleware 运行时错误的标准 500 响应值（定义见文件尾）
 LXValue px_serve_error_resp(int kind);
+// M456（GA-1）：middleware 短路响应（runtime_route.c）—— pre_handler 短路复用它，
+//   「(middleware)」文案/归一化/访问日志与中间件逐字节一致；--no-route 构建无此符号
+//   （故调用点用 PX_NO_ROUTE 条件编译，退回 px_vhost_respond）。
+#ifndef PX_NO_ROUTE
+void px_route_mw_short_respond(PxHttpOut* out, LXValue req, const char* method, int head_only,
+                               int keep_alive, const char* req_id, LXValue r);
+#endif
 
 // 开放寻址哈希集合（对象地址快速查询，供保守栈扫描）
 typedef struct {
@@ -14674,6 +14702,10 @@ void px_register_builtins(void) {
     // M453（缺陷 982）：mime_of(path|"ext") → 与静态服务同一张表的 Content-Type。
     //   存在的意义：让用户能看到"服务端会给这个文件发什么头"，不必猜、也不必自己写第二张表。
     px_set_global("mime_of", px_native("mime_of", bi_mime_of));
+    // M456（缺口 GA-2）：client_ip(req[, trusted_proxies]) → 真实客户端 IP。
+    //   与内置限流（opts.trusted_proxies）共用同一解析 —— 修前 stdlib/registry 全仓 0 命中，
+    //   用户在反代后拿不到真实来源（只能自己拆 X-Forwarded-For，且各自实现口径不一致）。
+    px_set_global("client_ip", px_native("client_ip", bi_client_ip));
 // M85-S1：--no-route 裁剪（去 runtime_route.o；route/middleware native 缺 → R1001）
 #ifndef PX_NO_ROUTE
     // M28 P1：路由表 + 中间件（runtime_route.c）
@@ -28637,6 +28669,219 @@ static void px_vhost_respond(PxHttpOut* pout, const char* method, int head_only,
     pout->respond(pout, vst, vct, vbody, vblen, head_only, keep_alive, extra);
     (void)method;
 }
+// ==================== M456（GA-2）：真实客户端 IP 解析（单一源） ====================
+// 口径（与 Go 生态的 proxy-header 惯例一致）：
+//   · remote **不在** trusted_proxies ⇒ 返回 remote 去端口，**忽略** X-Forwarded-For
+//     （直连客户端可以随便写 XFF —— 信它就等于把限流白送）
+//   · remote 在 trusted_proxies ⇒ 取 X-Forwarded-For（无则 X-Real-IP），从**右向左**
+//     跳过可信段，第一个非可信项即客户端；全可信 ⇒ 取最左；头缺失 ⇒ remote
+//   · 内置限流与访问日志走本函数（修前直接用 req.remote ⇒ 反代后全打 127.0.0.1 一个桶）
+static void px_ip_strip_port(const char* in, char* out, size_t n) {
+    if (!n) return;
+    if (!in) { out[0] = 0; return; }
+    if (in[0] == '[') {                       // [::1]:8080 → ::1
+        const char* rb = strchr(in, ']');
+        if (rb) {
+            size_t len = (size_t)(rb - in - 1);
+            if (len >= n) len = n - 1;
+            memcpy(out, in + 1, len);
+            out[len] = 0;
+            return;
+        }
+    }
+    const char* c1 = strchr(in, ':');
+    if (c1 && !strchr(c1 + 1, ':')) {         // 恰好一个冒号 ⇒ ip:port
+        size_t len = (size_t)(c1 - in);
+        if (len >= n) len = n - 1;
+        memcpy(out, in, len);
+        out[len] = 0;
+        return;
+    }
+    snprintf(out, n, "%s", in);               // 裸 IPv4 / 裸 IPv6（多个冒号）
+}
+
+static int px_trusted_match_ex(const char* ip, char (*tl)[64], int tn) {
+    for (int i = 0; i < tn; i++) {
+        const char* t = tl[i];
+        const char* slash = strchr(t, '/');
+        if (!slash) {
+            if (strcmp(t, ip) == 0) return 1;
+            continue;
+        }
+        // IPv4 CIDR（a.b.c.d/N）。IPv6 CIDR 不支持 —— 配置期已拒（见 opts 解析），此处不猜。
+        char base[64];
+        size_t bl = (size_t)(slash - t);
+        if (bl == 0 || bl >= sizeof(base)) continue;
+        memcpy(base, t, bl);
+        base[bl] = 0;
+        struct in_addr ia, ba;
+        if (inet_pton(AF_INET, ip, &ia) != 1 || inet_pton(AF_INET, base, &ba) != 1) continue;
+        int bits = atoi(slash + 1);
+        if (bits < 0 || bits > 32) continue;
+        uint32_t mask = (bits == 0) ? 0u : (0xFFFFFFFFu << (32 - bits));
+        if ((ntohl(ia.s_addr) & mask) == (ntohl(ba.s_addr) & mask)) return 1;
+    }
+    return 0;
+}
+
+// out 建议 ≥64 字节。无请求上下文 ⇒ "-"。
+static void px_client_ip_of_ex(const LXValue* req, char (*tl)[64], int tn, char* out, size_t n) {
+    if (!n) return;
+    char remote[64] = {0};
+    if (req && req->type == PX_DICT) {
+        LXValue rv = px_dict_get(*req, "remote");
+        if (rv.type == PX_STR) px_ip_strip_port(rv.as.obj->as.str.data, remote, sizeof(remote));
+    }
+    if (!remote[0]) { snprintf(out, n, "-"); return; }
+    if (tn <= 0 || !px_trusted_match_ex(remote, tl, tn)) {
+        snprintf(out, n, "%s", remote);       // 直连（或未配置可信代理）：不信 XFF
+        return;
+    }
+    LXValue headers = px_dict_get(*req, "headers");
+    if (headers.type == PX_DICT) {
+        LXValue xff = px_header_get(&headers, "X-Forwarded-For");
+        if (xff.type != PX_STR) xff = px_header_get(&headers, "X-Real-IP");
+        if (xff.type == PX_STR) {
+            char chain[1024];
+            snprintf(chain, sizeof(chain), "%s", xff.as.obj->as.str.data);
+            char* items[32];
+            int ni = 0;
+            char* p = chain;
+            while (*p && ni < 32) {
+                while (*p == ' ' || *p == '\t' || *p == ',') p++;
+                if (!*p) break;
+                char* start = p;
+                while (*p && *p != ',') p++;
+                char* end = p;
+                while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+                // M456：先记下分隔符再置 0 —— 否则 `*end=0` 会把 ',' 抹掉，
+                //   下一轮判定 `*p==','` 落空 ⇒ 整条链被当成一个地址（实测：
+                //   "198.51.100.9, 203.0.113.7" 只解析出最左那个）。
+                int had_comma = (*p == ',');
+                *end = 0;
+                items[ni++] = start;
+                if (had_comma) p++;
+            }
+            for (int i = ni - 1; i >= 0; i--) {
+                char ib[64];
+                px_ip_strip_port(items[i], ib, sizeof(ib));
+                if (ib[0] && !px_trusted_match_ex(ib, tl, tn)) { snprintf(out, n, "%s", ib); return; }
+            }
+            if (ni > 0) {                     // 全链可信 ⇒ 最左（最原始的声明者）
+                char ib[64];
+                px_ip_strip_port(items[0], ib, sizeof(ib));
+                if (ib[0]) { snprintf(out, n, "%s", ib); return; }
+            }
+        }
+    }
+    snprintf(out, n, "%s", remote);
+}
+
+// 非 static：runtime_route.c 的 per-route 限流也走同一解析（M456 单一源）。
+void px_client_ip_of(const LXValue* req, char* out, size_t n) {
+    px_client_ip_of_ex(req, g_px_trusted, g_px_trusted_n, out, n);
+}
+
+// client_ip(req[, trusted_proxies]) —— 与内置限流**同一解析**（单一源）。
+//   省略第二参 ⇒ 用 px_serve opts.trusted_proxies（不要求用户重复配置）。
+//   显式给 ⇒ 以实参为准（例如某 handler 走的是另一条调用链）。
+static LXValue bi_client_ip(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs < 1 || nargs > 2 || args[0].type != PX_DICT)
+        px_error("R1002: client_ip 需要 (req[, trusted_proxies]) —— req 是请求字典");
+    char buf[64];
+    if (nargs == 2) {
+        if (args[1].type != PX_LIST)
+            px_error("R1002: client_ip 的 trusted_proxies 需要字符串列表（IP 或 IPv4 CIDR），实收类型 %s",
+                     px_opt_typename(&args[1]));
+        char tl[PX_TRUSTED_MAX][64];
+        int tn = 0;
+        LXObject* lo = args[1].as.obj;
+        PX_UAFCHK(lo, "client_ip(trusted_proxies)");
+        for (int i = 0; i < lo->as.list.len && tn < PX_TRUSTED_MAX; i++) {
+            LXValue it = lo->as.list.items[i];
+            if (it.type != PX_STR)
+                px_error("R1002: client_ip 的 trusted_proxies 第 %d 项需要字符串，实收类型 %s",
+                         i + 1, px_opt_typename(&it));
+            snprintf(tl[tn++], sizeof(tl[0]), "%s", it.as.obj->as.str.data);
+        }
+        px_client_ip_of_ex(&args[0], tl, tn, buf, sizeof(buf));
+    } else {
+        px_client_ip_of(&args[0], buf, sizeof(buf));
+    }
+    return px_str(buf);
+}
+
+// ==================== M456（GA-1）：pre_handler / auth 钩子 ====================
+// 返回 1 = 已短路（响应已发送）；0 = 继续管道
+static int px_ct_eq(const char* a, const char* b) {
+    size_t la = strlen(a), lb = strlen(b);
+    if (la != lb) return 0;
+    unsigned char d = 0;
+    for (size_t i = 0; i < la; i++) d |= (unsigned char)(a[i] ^ b[i]);
+    return d == 0;
+}
+
+// Basic 校验。**刻意不读 REQUEST 全局**：全局槽是进程级共享，多 worker 并发下注入
+// 会被别的请求覆盖（真正的并发事故）—— req 字典就在手上，没有理由绕道全局。
+static int px_auth_ok(LXValue req) {
+    LXValue headers = px_dict_get(req, "headers");
+    if (headers.type != PX_DICT) return 0;
+    LXValue hdr = px_header_get(&headers, "Authorization");
+    if (hdr.type != PX_STR) return 0;
+    const char* h = hdr.as.obj->as.str.data;
+    if (strncasecmp(h, "Basic ", 6) != 0) return 0;
+    int olen = 0, ok = 0;
+    char* dec = b64_strict_decode(h + 6, &olen, &ok);
+    if (!dec || !ok) { if (dec) xfree(dec); return 0; }
+    char expect[300];
+    snprintf(expect, sizeof(expect), "%s:%s", g_px_auth_user, g_px_auth_pass);
+    int eq = (olen == (int)strlen(expect)) && px_ct_eq(dec, expect);
+    xfree(dec);
+    return eq;
+}
+
+static int px_pre_hook_run(PxHttpOut* pout, LXValue req, const char* method, const char* path,
+                           int head_only, int keep_alive, const char* req_id) {
+    if (!g_px_auth_set && !g_px_pre_handler_set) return 0;
+    if (g_px_auth_set && !px_auth_ok(req)) {
+        char extra[640];
+        snprintf(extra, sizeof(extra),
+                 "X-Request-Id: %s\r\nWWW-Authenticate: Basic realm=\"px\"\r\n", req_id);
+        static const char body[] = "401 Unauthorized\n";
+        pout->respond(pout, 401, "text/plain; charset=utf-8", body, (int)sizeof(body) - 1,
+                      head_only, keep_alive, extra);
+        char ipb[64];
+        px_client_ip_of(&req, ipb, sizeof(ipb));
+        px_access_log("[px-access] %lld %s %s %s %d %d 0ms req=%s (pre_handler:auth)\n",
+                      (long long)time(NULL), ipb, method, path, 401, (int)sizeof(body) - 1, req_id);
+        return 1;
+    }
+    if (g_px_pre_handler_set) {
+        LXValue fn = px_get_global(PX_PRE_HOOK_KEY);
+        if (fn.type == PX_FUNC) {
+            LXValue a[1];
+            a[0] = req;
+            LXValue r = px_null();
+            char err[256];
+            // 与 middleware 同一套错误边界：钩子内部 px_error ⇒ 500 短路，不打穿进程
+            if (px_native_call_capture(fn, a, 1, &r, err, (int)sizeof(err))) {
+                r = px_serve_error_resp(3);
+            }
+            PX_KEEP(r);
+            if (r.type != PX_NULL) {
+#ifndef PX_NO_ROUTE
+                px_route_mw_short_respond(pout, req, method, head_only, keep_alive, req_id, r);
+#else
+                px_vhost_respond(pout, method, head_only, keep_alive, req_id, req, r);
+#endif
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 // ==================== M53-S2：公共请求管道（px_http_dispatch） ====================
 // req dict 就绪（method/path/query/headers/body/cookie/form/remote）→ 输出响应。
 // 纯重构自 px_conn_worker（HTTP/1.1 请求处理）：所有响应经 PxHttpOut 抽象写出，
@@ -28676,14 +28921,9 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
     // M31.3：服务端内置限流（按 IP；px_serve opts{rate_limit:{max,window_sec}} → 429）
     if (g_px_rate_max > 0 && g_px_rate_window > 0) {
         char ipbuf[64];
-        {
-            LXValue rmt = px_dict_get(req, "remote");
-            const char* rs = (rmt.type == PX_STR) ? rmt.as.obj->as.str.data : "";
-            snprintf(ipbuf, sizeof(ipbuf), "%s", rs);
-            char* colon = strrchr(ipbuf, ':');
-            if (colon && colon[1] >= '0' && colon[1] <= '9') *colon = 0; // 去端口
-            if (ipbuf[0] == '[') { char* br = strchr(ipbuf, ']'); if (br) { br++; *br = 0; memmove(ipbuf, ipbuf + 1, strlen(ipbuf)); } }
-        }
+        // M456（GA-2）：限流 IP 与 client_ip 内建**共用同一解析**（含 trusted_proxies 后的 XFF）。
+        //   修前直接取 req.remote ⇒ 反代后所有客户端共用一个桶。
+        px_client_ip_of(&req, ipbuf, sizeof(ipbuf));
         // M35：白名单 IP 直接放行（不计数）
         int whitelisted = 0;
         for (int wi = 0; wi < g_px_rate_whitelist_n; wi++) {
@@ -28716,6 +28956,15 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
             }
         }
     }
+    // M456（GA-1）：请求钩子 —— 位置刻意选在 CORS/限流之后、vhost/route/**静态**之前。
+    //   为什么在限流之后：暴力破解先被限流拦住（把认证暴露给无限流量的暴力枚举是坏默认）。
+    //   为什么在静态之前：middleware 只挂在 route 之后 ⇒ 静态直出不经任何应用层校验
+    //   （缺陷 983 的运行时侧）；本钩子是唯一能同时覆盖 route 与静态的位置。
+    //   skip_pre=1（vhost handler 返回 null 回退重入）不再执行 —— 与 CORS/限流同口径，
+    //   避免「一次请求两次 auth」。
+    if (px_pre_hook_run(pout, req, method, path, strcmp(method, "HEAD") == 0,
+                        client_keep_alive, req_id))
+        return 0;
     // M31.2：虚拟主机（Host 头路由）——docroot 覆盖 + handler 优先（null → 继续默认）
     {
         LXValue root_v = px_get_global("__px_docroot");
@@ -30087,7 +30336,22 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
         if (strncmp(target - 5, "HTTP/1.0", 8) == 0 && strncasecmp(target - 5, "HTTP/1.0", 8) == 0) {
             // 版本号在 sp2 之后；简单判断：请求行末尾含 HTTP/1.0
         }
-        const char* ver = sp2 ? sp2 + 1 : "HTTP/1.1";
+        // M456（GA-2）：版本串**必须截断到 token**。修前 `ver` 直接指向 sp2+1 并一直延伸到
+        //   整个头块末尾（buf[len]=0 在报文尾）⇒ req.version 得到
+        //   "HTTP/1.1\r\nHost: ...\r\nUser-Agent: ..."（整段原始头）。http_serve 轨一直是
+        //   16 字节精确截取 —— 同一个字段两个含义（缺口 GA-2）。
+        char ver[16] = "HTTP/1.1";
+        if (sp2) {
+            const char* vs = sp2 + 1;
+            int vlen = 0;
+            while (vs[vlen] && vs[vlen] != ' ' && vs[vlen] != '\r' && vs[vlen] != '\n' &&
+                   vlen < (int)sizeof(ver) - 1) {
+                ver[vlen] = vs[vlen];
+                vlen++;
+            }
+            ver[vlen] = 0;
+            if (vlen == 0) snprintf(ver, sizeof(ver), "HTTP/1.1");
+        }
         if (strncmp(ver, "HTTP/1.0", 8) == 0) client_keep_alive = 0;
 
         // M29c：请求 ID（X-Request-Id 链路追踪）
@@ -31020,7 +31284,9 @@ static LXValue bi_px_serve(LXValue* args, int nargs, void* ctx) {
         static const char* const px_opts_keys[] = {
             "max_body_size", "body_spill", "max_conn", "rate_limit", "access_log",
             "alt_svc", "log_json", "log_daily", "gzip_level", "gzip_min_bytes",
-            "gzip", "h2_demo", "http3", "reuse_port", NULL
+            "gzip", "h2_demo", "http3", "reuse_port",
+            "pre_handler", "auth", "trusted_proxies",   // M456（GA-1 / GA-2）
+            NULL
         };
         static const char* const px_opts_rl_keys[] = { "max", "window_sec", "key", "whitelist", NULL };
         char kb[512];
@@ -31126,6 +31392,113 @@ static LXValue bi_px_serve(LXValue* args, int nargs, void* ctx) {
                                   "1..65535（修前 70000 被静默忽略、用默认端口）");
                 px_opt_expect_str("http3.cert", px_dict_get(h30, "cert"));
                 px_opt_expect_str("http3.key", px_dict_get(h30, "key"));
+            }
+        }
+        // ── M456（GA-1 / GA-2）：钩子与可信代理的值域（同一位置口径：任何取值之前）──
+        {
+            LXValue ph0 = px_dict_get(args[3], "pre_handler");
+            if (ph0.type != PX_NULL && ph0.type != PX_FUNC)
+                px_error("R1002: px_serve opts.pre_handler 需要函数 fn(req)，实收类型 %s",
+                         px_opt_typename(&ph0));
+            LXValue au0 = px_dict_get(args[3], "auth");
+            if (au0.type != PX_NULL && au0.type != PX_STR && au0.type != PX_DICT)
+                px_error("R1002: px_serve opts.auth 需要字符串 \"user:pass\" 或字典 {user, pass}，实收类型 %s",
+                         px_opt_typename(&au0));
+            if (au0.type == PX_DICT) {
+                static const char* const auth_keys[] = { "user", "pass", NULL };
+                LXObject* ao = au0.as.obj;
+                PX_UAFCHK(ao, "px_serve(opts.auth)");
+                for (int i = 0; i < ao->as.dict.len; i++) {
+                    const char* ak = ao->as.dict.keys[i];
+                    int aknown = 0;
+                    for (int j = 0; auth_keys[j]; j++)
+                        if (strcmp(ak, auth_keys[j]) == 0) { aknown = 1; break; }
+                    if (!aknown)
+                        px_error("R1002: px_serve opts.auth 里不认识的键 \"%s\"（已知键：user / pass）", ak);
+                }
+                LXValue u0 = px_dict_get(au0, "user"), p0 = px_dict_get(au0, "pass");
+                if (u0.type != PX_STR || p0.type != PX_STR || !u0.as.obj->as.str.len || !p0.as.obj->as.str.len)
+                    px_error("R1002: px_serve opts.auth 需要非空字符串 user 与 pass（实收 user=%s pass=%s）",
+                             px_opt_typename(&u0), px_opt_typename(&p0));
+                if (u0.as.obj->as.str.len >= (int)sizeof(g_px_auth_user))
+                    px_error("R1002: px_serve opts.auth.user 过长（上限 %d 字节）", (int)sizeof(g_px_auth_user) - 1);
+            }
+            if (au0.type == PX_STR) {
+                const char* s = au0.as.obj->as.str.data;
+                const char* c0 = strchr(s, ':');
+                if (!c0 || c0 == s || !c0[1])
+                    px_error("R1002: px_serve opts.auth 字符串需要 \"user:pass\"（user 非空、pass 非空）");
+                if ((size_t)(c0 - s) >= sizeof(g_px_auth_user))
+                    px_error("R1002: px_serve opts.auth 的 user 过长（上限 %d 字节）", (int)sizeof(g_px_auth_user) - 1);
+                if (strlen(c0 + 1) >= sizeof(g_px_auth_pass))
+                    px_error("R1002: px_serve opts.auth 的 pass 过长（上限 %d 字节）", (int)sizeof(g_px_auth_pass) - 1);
+            }
+            if (ph0.type == PX_FUNC && au0.type != PX_NULL)
+                px_error("R1002: px_serve opts.pre_handler 与 opts.auth 不能同时给"
+                         "（auth 是 pre_handler 的 Basic 简写 —— 二选一，不猜优先级）");
+            LXValue tp0 = px_dict_get(args[3], "trusted_proxies");
+            if (tp0.type != PX_NULL && tp0.type != PX_LIST)
+                px_error("R1002: px_serve opts.trusted_proxies 需要字符串列表（IP 或 IPv4 CIDR），实收类型 %s",
+                         px_opt_typename(&tp0));
+            if (tp0.type == PX_LIST) {
+                LXObject* tpo = tp0.as.obj;
+                PX_UAFCHK(tpo, "px_serve(opts.trusted_proxies)");
+                for (int i = 0; i < tpo->as.list.len; i++) {
+                    LXValue it = tpo->as.list.items[i];
+                    if (it.type != PX_STR)
+                        px_error("R1002: px_serve opts.trusted_proxies 第 %d 项需要字符串（IP 或 IPv4 CIDR），实收类型 %s",
+                                 i + 1, px_opt_typename(&it));
+                    const char* s = it.as.obj->as.str.data;
+                    if (strchr(s, '/') && !strchr(s, ':'))
+                        continue;   // IPv4 CIDR：解析期用 inet_pton 判，格式错的匹配不上（不算错配）
+                    if (strchr(s, ':') && strchr(s, '/'))
+                        px_error("R1002: px_serve opts.trusted_proxies 第 %d 项 \"%s\"：IPv6 CIDR 暂不支持"
+                                 "（写精确地址或 IPv4 CIDR）", i + 1, s);
+                }
+            }
+        }
+        // M456（GA-1 / GA-2）：钩子与可信代理的**实际登记**。
+        //   pre_handler 进全局表（GC 根1）而不是静态 C 变量 —— 静态区不在根面，
+        //   函数对象会被 GC 收走（route 表靠保守栈扫描侥幸活着，不复制这种运气）。
+        {
+            LXValue ph = px_dict_get(args[3], "pre_handler");
+            if (ph.type == PX_FUNC) {
+                px_set_global(PX_PRE_HOOK_KEY, ph);
+                g_px_pre_handler_set = 1;
+                fprintf(stderr, "[px-serve] pre_handler 已登记（vhost / route / 静态 / .px 全部经过）\n");
+            }
+            LXValue au = px_dict_get(args[3], "auth");
+            if (au.type == PX_STR) {
+                const char* s = au.as.obj->as.str.data;
+                const char* c0 = strchr(s, ':');
+                size_t ul = (size_t)(c0 - s);
+                memcpy(g_px_auth_user, s, ul);
+                g_px_auth_user[ul] = 0;
+                snprintf(g_px_auth_pass, sizeof(g_px_auth_pass), "%s", c0 + 1);
+                g_px_auth_set = 1;
+                fprintf(stderr, "[px-serve] auth 已启用（Basic，user=%s）\n", g_px_auth_user);
+            } else if (au.type == PX_DICT) {
+                LXValue u0 = px_dict_get(au, "user"), p0 = px_dict_get(au, "pass");
+                snprintf(g_px_auth_user, sizeof(g_px_auth_user), "%s", u0.as.obj->as.str.data);
+                snprintf(g_px_auth_pass, sizeof(g_px_auth_pass), "%s", p0.as.obj->as.str.data);
+                g_px_auth_set = 1;
+                fprintf(stderr, "[px-serve] auth 已启用（Basic，user=%s）\n", g_px_auth_user);
+            }
+            LXValue tp = px_dict_get(args[3], "trusted_proxies");
+            if (tp.type == PX_LIST) {
+                g_px_trusted_n = 0;
+                int tn = tp.as.obj->as.list.len;
+                if (tn > PX_TRUSTED_MAX)
+                    fprintf(stderr, "[px-serve] 警告：opts.trusted_proxies 有 %d 项，超过上限 %d，只取前 %d 项\n",
+                            tn, PX_TRUSTED_MAX, PX_TRUSTED_MAX);
+                for (int i = 0; i < tn && g_px_trusted_n < PX_TRUSTED_MAX; i++) {
+                    LXValue it = tp.as.obj->as.list.items[i];
+                    if (it.type != PX_STR) continue;
+                    snprintf(g_px_trusted[g_px_trusted_n++], sizeof(g_px_trusted[0]), "%s",
+                             it.as.obj->as.str.data);
+                }
+                fprintf(stderr, "[px-serve] trusted_proxies 已登记 %d 项（限流与 client_ip 按 XFF 取真实来源）\n",
+                        g_px_trusted_n);
             }
         }
         LXValue mb = px_dict_get(args[3], "max_body_size");

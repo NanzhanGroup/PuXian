@@ -344,6 +344,8 @@ m453_builtin_smoke	0	OK	chain-20261130-163506
 m454_bootstrap_manifest	1	OK	chain-20261201-015145
 m454_ci_pipefail	0	OK	chain-20261130-163506
 m455_gc_heartbeat	57	OK	chain-20261130-205844
+m456_server_hooks	30	OK	manual-M456-20261201
+m456_server_hooks_smoke	45	OK	manual-M456-20261201
 m63_langfix	5	OK	chain-20261130-163506
 m64_fmt	1	OK	chain-20261130-205844
 m64_lint	1	OK	chain-20261130-163506

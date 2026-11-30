@@ -1,0 +1,72 @@
+# ============================================================
+# M456（缺口 GA-1）· opts{auth: "user:pass"} 简写（Basic）
+# ------------------------------------------------------------
+# 修前：px_serve 不收 auth 键（R1002 不认识的键）⇒ 用户只能自己写 handler 校验，
+#   而 middleware 只拦 route —— **静态文件仍然裸奔**。
+# 本文件是真断言：输出固定计数行 M456_AUTH: 6P/0F。
+#
+# 判据：
+#   A1 无凭据访问**静态** → 401（核心：静态也受保护）
+#   A2 401 带 WWW-Authenticate: Basic realm="px"
+#   A3 无凭据访问 route → 401
+#   A4 错凭据 → 401
+#   A5 正确凭据（u:p）→ 静态 200 + 内容
+#   A6 正确凭据 → route 200
+# ============================================================
+PORT = 20000 + (os_pid() % 20000)
+D = "/tmp/m456_auth_" + str(os_pid())
+mkdir(D)
+write_file(D + "/page.txt", "SECRET-PAGE")
+
+def hello(req, params):
+    return "hello-auth"
+
+route("GET", "/hello", hello)
+
+def serve():
+    px_serve(PORT, D, 10000, {"auth": "u:p"})
+spawn serve()
+sleep(400)
+
+let stat = [0, 0]
+def chk(cond, tag, body):
+    if cond:
+        stat[0] = stat[0] + 1
+    else:
+        stat[1] = stat[1] + 1
+        print("FAIL: " + tag + " | " + body)
+
+def raw(path, auth_hdr):
+    let sock = tcp_connect("127.0.0.1", PORT)
+    let req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\n" + auth_hdr + "Connection: close\r\n\r\n"
+    tcp_send(sock, req)
+    let mut resp = ""
+    let mut n = 0
+    while n < 8:
+        let chunk = tcp_recv(sock, 65536)
+        if chunk == "":
+            n = 8
+        else:
+            resp = resp + chunk
+            n = n + 1
+    tcp_close(sock)
+    return resp
+
+let r1 = raw("/page.txt", "")
+chk(contains(r1, "401"), "A1-static-401", r1)
+chk(contains(r1, "WWW-Authenticate: Basic realm=\"px\""), "A2-wwwauth", r1)
+
+let r3 = raw("/hello", "")
+chk(contains(r3, "401"), "A3-route-401", r3)
+
+let r4 = raw("/page.txt", "Authorization: Basic d3Jvbmc6eA==\r\n")
+chk(contains(r4, "401"), "A4-badcred", r4)
+
+let r5 = raw("/page.txt", "Authorization: Basic dTpw\r\n")
+chk(contains(r5, "200") and contains(r5, "SECRET-PAGE"), "A5-static-ok", r5)
+
+let r6 = raw("/hello", "Authorization: Basic dTpw\r\n")
+chk(contains(r6, "200") and contains(r6, "hello-auth"), "A6-route-ok", r6)
+
+print("M456_AUTH: " + str(stat[0]) + "P/" + str(stat[1]) + "F")
+assert(stat[1] == 0, "auth 有失败项")

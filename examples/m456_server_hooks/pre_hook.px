@@ -1,0 +1,90 @@
+# ============================================================
+# M456（缺口 GA-1）· pre_handler 覆盖 route + 静态
+# ------------------------------------------------------------
+# 修前（缺口）：px_serve opts 连 "pre_handler" 这个键都不收（R1002 不认识的键，
+#   已知键 14 个）；middleware 只挂在 route 匹配之后 ⇒ **静态文件直出、不经任何
+#   应用层校验**（缺陷 983 的运行时侧）。
+# 本文件是真断言：编译产物直接跑，输出固定计数行 M456_PRE_HOOK: 7P/0F。
+#
+# 判据：
+#   P1 放行的静态文件 → 200 + 原始内容（钩子返回 null 不改变任何行为）
+#   P2 钩子返回 403 的静态路径 → 403（**核心**：静态也经过钩子）
+#   P3 放行的 route → 200
+#   P4 钩子返回 dict 的 route → 401 + 自定义 body
+#   P5 req.version == "HTTP/1.1"（修前 px_serve 轨拿到整段原始头）
+#   P6 client_ip 直连 → 127.0.0.1
+#   P7 未配置 trusted_proxies + 伪造 X-Forwarded-For ⇒ 仍取 remote（防伪造）
+# ============================================================
+PORT = 20000 + (os_pid() % 20000)
+D = "/tmp/m456_ph_" + str(os_pid())
+mkdir(D)
+write_file(D + "/index.txt", "STATIC-OK")
+write_file(D + "/blocked.txt", "SHOULD-NOT-LEAK")
+
+def pre(req):
+    let p = req["path"]
+    if p == "/blocked.txt":
+        return 403
+    if p == "/api/secret":
+        return {"status": 401, "body": "denied"}
+    return null
+
+def hello(req, params):
+    return "hello"
+
+def meta(req, params):
+    return {"status": 200, "body": "ver=" + req["version"] + ";ip=" + client_ip(req)}
+
+route("GET", "/hello", hello)
+route("GET", "/meta", meta)
+
+def serve():
+    px_serve(PORT, D, 10000, {"pre_handler": pre})
+spawn serve()
+sleep(400)
+
+let stat = [0, 0]   # [pass, fail] —— 函数内改列表元素（顶层标量在函数里会成局部）
+def chk(cond, tag, body):
+    if cond:
+        stat[0] = stat[0] + 1
+    else:
+        stat[1] = stat[1] + 1
+        print("FAIL: " + tag + " | " + body)
+
+def raw(path, extra):
+    let sock = tcp_connect("127.0.0.1", PORT)
+    let req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\n" + extra + "Connection: close\r\n\r\n"
+    tcp_send(sock, req)
+    let mut resp = ""
+    let mut n = 0
+    while n < 8:
+        let chunk = tcp_recv(sock, 65536)
+        if chunk == "":
+            n = 8
+        else:
+            resp = resp + chunk
+            n = n + 1
+    tcp_close(sock)
+    return resp
+
+let r1 = raw("/index.txt", "")
+chk(contains(r1, "200") and contains(r1, "STATIC-OK"), "P1-static-pass", r1)
+
+let r2 = raw("/blocked.txt", "")
+chk(contains(r2, "403") and contains(r2, "SHOULD-NOT-LEAK") == false, "P2-static-block", r2)
+
+let r3 = raw("/hello", "")
+chk(contains(r3, "200") and contains(r3, "hello"), "P3-route-pass", r3)
+
+let r4 = raw("/api/secret", "")
+chk(contains(r4, "401") and contains(r4, "denied"), "P4-route-block", r4)
+
+let r5 = raw("/meta", "")
+chk(contains(r5, "ver=HTTP/1.1;"), "P5-version", r5)
+chk(contains(r5, "ip=127.0.0.1"), "P6-client-ip", r5)
+
+let r7 = raw("/meta", "X-Forwarded-For: 1.2.3.4\r\n")
+chk(contains(r7, "ip=127.0.0.1"), "P7-ignore-xff", r7)
+
+print("M456_PRE_HOOK: " + str(stat[0]) + "P/" + str(stat[1]) + "F")
+assert(stat[1] == 0, "pre_hook 有失败项")

@@ -22,6 +22,10 @@
 // M100：VM 函数判定（px_vm_entry 为 runtime.c weak extern —— C 轨逃生舱无 vm.o → NULL）
 extern LXValue px_vm_entry(LXValue* args, int nargs, void* ctx) __attribute__((weak));
 
+// M456（GA-2）：真实客户端 IP（runtime.c 的单一解析）—— per-route 限流与内置限流、
+//   client_ip 内建共用。修前本文件自己手剥 "ip:port" ⇒ 两张口径；且反代后恒为 127.0.0.1。
+void px_client_ip_of(const LXValue* req, char* out, size_t n);
+
 #define MAX_ROUTES 128
 #define MAX_MIDDLEWARES 32
 
@@ -431,12 +435,9 @@ int px_route_try_dispatch(PxHttpOut* out, LXValue req, const char* method, int h
     // M33.1：per-route 限流——匹配路由后按 "路由|IP" 计数（各路由独立桶），超限 429
     if (rate_max > 0 && rate_window > 0) {
         char ipbuf[64];
-        LXValue rmt = px_dict_get(req, "remote");
-        const char* rs = (rmt.type == PX_STR) ? rmt.as.obj->as.str.data : "";
-        snprintf(ipbuf, sizeof(ipbuf), "%s", rs);
-        char* colon = strrchr(ipbuf, ':');
-        if (colon && colon[1] >= '0' && colon[1] <= '9') *colon = 0; // 去端口
-        if (ipbuf[0] == '[') { char* br = strchr(ipbuf, ']'); if (br) { br++; *br = 0; memmove(ipbuf, ipbuf + 1, strlen(ipbuf)); } }
+        // M456（GA-2）：与内置限流 / client_ip 内建**同一解析**（含 trusted_proxies 的 XFF）。
+        //   修前自己手剥 "ip:port" —— 反代后 per-route 限流同样把所有客户端打进一个桶。
+        px_client_ip_of(&req, ipbuf, sizeof(ipbuf));
         char rkey[420];
         snprintf(rkey, sizeof(rkey), "route:%s|%s",
                  route_pattern ? route_pattern : "?", ipbuf);

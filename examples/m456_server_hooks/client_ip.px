@@ -1,0 +1,70 @@
+# ============================================================
+# M456（缺口 GA-2）· client_ip + opts{trusted_proxies} + X-Forwarded-For
+# ------------------------------------------------------------
+# 修前：`grep -rniE "forwarded-for|client_ip" stdlib/ registry/` = 0 命中；
+#   px_serve 的 req.remote 在反代后恒为 127.0.0.1 ⇒ 内置限流把所有人打进一个桶、
+#   访问日志看不到真实来源。
+# 本文件是真断言：输出固定计数行 M456_CLIENT_IP: 6P/0F。
+# 口径（与 Go 生态 proxy-header 惯例一致）：
+#   remote 不在 trusted_proxies ⇒ 忽略 XFF（防伪造，见 pre_hook.px 的 P7）
+#   remote 在 trusted_proxies ⇒ 从右向左跳过可信段，第一个非可信项即客户端
+# ============================================================
+PORT = 20000 + (os_pid() % 20000)
+D = "/tmp/m456_ip_" + str(os_pid())
+mkdir(D)
+write_file(D + "/x.txt", "X")
+
+def meta(req, params):
+    return {"status": 200, "body": "ip=" + client_ip(req)}
+
+route("GET", "/ip", meta)
+
+def serve():
+    px_serve(PORT, D, 10000, {"trusted_proxies": ["127.0.0.1"]})
+spawn serve()
+sleep(400)
+
+let stat = [0, 0]
+def chk(cond, tag, body):
+    if cond:
+        stat[0] = stat[0] + 1
+    else:
+        stat[1] = stat[1] + 1
+        print("FAIL: " + tag + " | " + body)
+
+def raw(extra):
+    let sock = tcp_connect("127.0.0.1", PORT)
+    let req = "GET /ip HTTP/1.1\r\nHost: 127.0.0.1\r\n" + extra + "Connection: close\r\n\r\n"
+    tcp_send(sock, req)
+    let mut resp = ""
+    let mut n = 0
+    while n < 8:
+        let chunk = tcp_recv(sock, 65536)
+        if chunk == "":
+            n = 8
+        else:
+            resp = resp + chunk
+            n = n + 1
+    tcp_close(sock)
+    return resp
+
+let r1 = raw("X-Forwarded-For: 203.0.113.7\r\n")
+chk(contains(r1, "ip=203.0.113.7"), "C1-xff-single", r1)
+
+let r2 = raw("X-Forwarded-For: 198.51.100.9, 127.0.0.1\r\n")
+chk(contains(r2, "ip=198.51.100.9"), "C2-xff-skip-trusted", r2)
+
+let r3 = raw("X-Forwarded-For: 198.51.100.9, 203.0.113.7\r\n")
+chk(contains(r3, "ip=203.0.113.7"), "C3-xff-rightmost", r3)
+
+let r4 = raw("X-Forwarded-For: 127.0.0.1\r\n")
+chk(contains(r4, "ip=127.0.0.1"), "C4-xff-all-trusted", r4)
+
+let r5 = raw("X-Real-IP: 198.51.100.44\r\n")
+chk(contains(r5, "ip=198.51.100.44"), "C5-real-ip", r5)
+
+let r6 = raw("")
+chk(contains(r6, "ip=127.0.0.1"), "C6-remote", r6)
+
+print("M456_CLIENT_IP: " + str(stat[0]) + "P/" + str(stat[1]) + "F")
+assert(stat[1] == 0, "client_ip 有失败项")

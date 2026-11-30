@@ -829,6 +829,32 @@ jobs:
           if [ $rc -eq 3 ]; then echo "⚠ m455_gc_heartbeat ENV（缺 curl//proc/tools/px rc=3）"; exit 0; fi
           if [ $rc -ne 0 ]; then echo "❌ m455_gc_heartbeat rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m455_gc_heartbeat PASS"
+      - name: m456_server_hooks（px_serve 请求钩子 + 真实客户端 IP · M456 · 缺口 GA-1/GA-2）
+        #   GA-1：px_serve 不收 pre_handler/auth 键，且 middleware 只挂 route ⇒ 静态直出。
+        #   GA-2：无 client_ip/trusted_proxies，反代后限流与日志的口径失真；req.version 是整段原始头。
+        #   判据：静态拦截 403（核心）· auth 保护静态与 route · XFF 链跳过可信段 ·
+        #         未配 trusted 忽略 XFF · version 截断 · 钩子先于静态段 · 两处旧手剥 IP 清零 ·
+        #         C5 负控 auth+pre_handler 冲突必 R1002。
+        if: always()
+        run: |
+          set +e
+          bash selfhost/check_m456_server_hooks.sh
+          rc=$?
+          if [ $rc -eq 3 ]; then echo "⚠ m456_server_hooks ENV（缺 tools/px/python3 rc=3）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m456_server_hooks rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m456_server_hooks PASS"
+      - name: m456_server_hooks_smoke（examples 语料 · M456 · m421/m250 覆盖账入册）
+        #   examples/m456_server_hooks/ 的三个判据体是真断言（编译+运行+逐字比对）：
+        #   pre_hook 7P（含未配 trusted 忽略 XFF）· auth 6P（静态 401 核心）· client_ip 6P；
+        #   N1 负控把「静态拦截」改成放行 ⇒ 计数行消失并点名 P2-static-block。
+        if: always()
+        run: |
+          set +e
+          bash examples/m456_server_hooks/verify.sh
+          rc=$?
+          if [ $rc -eq 3 ]; then echo "⚠ m456_server_hooks_smoke ENV（缺 tools/px rc=3）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m456_server_hooks_smoke rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m456_server_hooks_smoke PASS"
       - name: m454_bootstrap_manifest（发布件清单齐全门 · M454 · 缺陷 978）
         #   aarch64 包长期缺 pxvm 而两道门全绿 —— 因为它们只验「存在的件」（缺件免检）。
         #   本门按 git ls-files bootstrap/ 反查齐全性，缺一件即红并点名。

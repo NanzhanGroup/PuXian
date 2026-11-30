@@ -594,10 +594,26 @@ import "c/sqlite3"            # M42：显式 C 库 import（FFI）
   - 非路由文件：`main`/`middleware`/`generated_routes`、任意 `_` 开头段（私有）、`static/` 目录、非 `.px`
 - `middleware.px`（导出 `global_middleware(req)`，返回 null 继续 / 非 null 短路响应）→ 生成 `middleware(global_middleware)` 全局注册
   - **作用面（M453 明确）**：middleware 链只在 `route()` / `vhost()` 命中的**动态请求**上执行。
-    docroot 静态文件（`/a.css`、`/a.svg` …）与 404 / 错误响应**不经过** middleware ——
-    需要拦静态资源请在反代层或 handler 内做（别指望 middleware，它看不到静态路径）。
+    docroot 静态文件（`/a.css`、`/a.svg` …）与 404 / 错误响应**不经过** middleware。
+  - **要拦静态资源：用 `px_serve` 的 `pre_handler`（M456 起）**，不要指望 middleware ——
+    ```px
+    def guard(req):
+        if req["path"] == "/admin":
+            return 403                    # 短路（int / dict 同 middleware 归一化）
+        return null                       # 放行
+    px_serve(8080, "site", 10000, {"pre_handler": guard})
+    ```
+    执行位置 = CORS / 限流之后、vhost / route / **静态**之前 ⇒ route、vhost、静态文件、`.px` 全经过。
+    另有 `opts{"auth": "user:pass"}`（或 `{user, pass}`）作为 Basic 认证简写：失败返回
+    `401` + `WWW-Authenticate: Basic realm="px"`。**`pre_handler` 与 `auth` 二选一**（同时给 ⇒ R1002）。
+    钩子是**同步调用**：不能在钩子里 `await`（错误边界同 middleware，抛错转 500，不打穿进程）。
   - **签名（以本行为准，别照旧示例抄）**：`def mw(req)` **单参**；返回 `null` 放行，
     返回 int 状态码或响应 dict 短路。多参 / 返回 dict 但签名不对的实现会在运行期报错。
+  - **真实客户端 IP（M456）**：`client_ip(req[, trusted_proxies])` 返回去端口的来源地址。
+    反代/网关场景必须在 `px_serve` 配 `opts{"trusted_proxies": ["10.0.0.0/8", "127.0.0.1"]}`
+    （精确 IP 或 IPv4 CIDR；IPv6 CIDR 不支持）—— **只有在 remote 属于可信代理时才解析
+    `X-Forwarded-For`/`X-Real-IP`**，否则一律忽略（防伪造）。内置限流与 per-route 限流
+    使用同一解析 ⇒ 配了 trusted_proxies 之后限流按真实客户端分桶。
   - **Content-Type 单一源（M453 · 缺陷 981/982）**：静态服务的 MIME 表只有一张
     （`runtime.c:px_mime_type`），可用内建 `mime_of("a.svg")` 查询「服务端会发什么头」；
     `.svg` → `image/svg+xml`、`.md` → `text/markdown; charset=utf-8`、未知 → `application/octet-stream`。

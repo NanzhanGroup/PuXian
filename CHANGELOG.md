@@ -1,4 +1,95 @@
-## M455（2026-11-30）：GC 心跳覆盖面 + 页归还 —— 非 serve 长驻程序不再「RSS 钉死」（缺陷 1003 · 收口轮 1004、1005、1006）
+## M456（2026-12-01）：px_serve 请求钩子 + 真实客户端 IP —— 静态路径不再绕过应用层校验（缺陷 1007 / 1008 / 1009）
+
+> **一句话**：`px_serve` 的 opts 只有 14 个键，**没有 pre_handler / auth**（缺口 GA-1）；
+> 而 `middleware` 只挂在 route 匹配之后 ⇒ **静态文件直出、不经任何应用层校验**（缺陷 983 的运行时侧）。
+> 同时全仓 `grep -rniE "forwarded-for|client_ip"` = 0 命中 ⇒ 反代后 `req.remote` 恒为 127.0.0.1，
+> 内置限流把所有人打进一个桶、访问日志看不到真实来源（缺口 GA-2）；
+> 且 `px_serve` 轨的 `req.version` 拿到的是**整段原始请求头**（http_serve 轨却是 `"HTTP/1.1"`）—— 同一字段两个含义。
+
+**用户令**：2026-12-01 04:06「继续 M456，自主立项，自主决策，自主迭代」。
+**来历**：清歌 2026-11-30 报障 `px.dzty.club/px-issues.html`（语言层归我）· 排期见 `NEXT-QUEUE` 的 M456 条。
+
+### ① 缺陷 1007（GA-1）· 请求钩子：`opts{pre_handler}` + `opts{auth}`
+
+```c
+// runtime.c：px_pre_hook_run 在 px_http_dispatch 的 skip_pre 段内、vhost 之前
+if (px_pre_hook_run(pout, req, method, path, strcmp(method, "HEAD") == 0,
+                    client_keep_alive, req_id))
+    return 0;
+```
+
+- 位置 = CORS / 限流之后、vhost / route / **静态**之前。为什么在限流之后：暴力破解先被限流拦住；
+  为什么在静态之前：middleware 只挂 route ⇒ 静态直出，本钩子是唯一能同时覆盖 route 与静态的位置。
+- 语义与 middleware 一致：`fn(req)` 返回 null 继续、非 null 短路（归一化/发送/访问日志复用
+  `px_route_mw_short_respond`，`--no-route` 构建退回 `px_vhost_respond`）。
+- 错误边界同 middleware：钩子内 `px_error` ⇒ 500 短路，不打穿进程。
+- `opts{auth: "user:pass"}` / `{auth: {user, pass}}` 是其 Basic 简写（401 + `WWW-Authenticate: Basic realm="px"`）。
+  **两键同时给 = R1002**（配置矛盾，不猜优先级）。凭据比较用定长异或（不在长度上泄漏时序）。
+- `auth` 校验**刻意不读 `REQUEST` 全局**：全局槽是进程级共享，多 worker 并发下注入会被别的请求覆盖。
+- 函数对象存**全局表**（键 `__px_pre_handler`）而不是静态 C 变量 —— 静态区不在 GC 根面。
+
+### ② 缺陷 1008（GA-2）· `client_ip(req[, trusted_proxies])` + `opts{trusted_proxies}`
+
+```
+口径（与 Go 生态 proxy-header 惯例一致）：
+  remote 不在 trusted_proxies ⇒ 返回 remote 去端口，**忽略** X-Forwarded-For（防伪造）
+  remote 在 trusted_proxies   ⇒ 取 XFF（无则 X-Real-IP），从右向左跳过可信段，第一个非可信项即客户端
+                                全链可信 ⇒ 最左；头缺失 ⇒ remote
+```
+
+- **单一源**：`px_client_ip_of()` 一处实现，三处调用 —— 内置限流（`px_http_dispatch`）、
+  per-route 限流（`runtime_route.c`，修前自己手剥 `ip:port`）、`client_ip` 内建。
+- `opts{trusted_proxies}` 支持精确 IP 与 **IPv4 CIDR**（IPv6 CIDR 配置期明确拒绝，不猜）。
+
+### ③ 缺陷 1009 · `px_serve` 的 `req.version` 截断到 token
+
+```c
+char ver[16] = "HTTP/1.1";          // 修前：const char* ver = sp2 ? sp2 + 1 : "HTTP/1.1";
+```
+
+`sp2 + 1` 一直延伸到**整个头块末尾**（`buf[len]=0` 在报文尾）⇒ `req.version` 得到
+`"HTTP/1.1\r\nHost: ...\r\nUser-Agent: ..."`。http_serve 轨一直是 16 字节精确截取。
+
+### ④ 门（+1：339 → 340）：`selfhost/check_m456_server_hooks.sh` + `examples/m456_server_hooks/`
+
+```
+C0  工作目录可写（mktemp -d —— 缺陷 967 的教训）
+C1  行为面：verify.sh 全绿（pre_hook 7P · auth 6P · client_ip 6P · 负控 2 条）
+C2  静态：px_pre_hook_run 定义 1 / 调用 1，且「call < static」且「call 与 vhost 同段（≤10 行）」
+C3  静态：client_ip 声明/注册各 1；内置限流与 per-route 限流**都**调 px_client_ip_of；
+         两处旧的手剥 IP 写法清零（char* colon = strrchr(ipbuf …)）
+C4  静态：opts 键表含三键；ver 截断；旧的全长 ver 指针清零
+C5  负控：auth + pre_handler 同时给 ⇒ rc≠0 且点名「不能同时给」
+N1  负控（verify.sh 内）：把「静态拦截」改成放行 ⇒ 计数行消失且点名 P2-static-block
+N2  前提自证：负控副本与原文件 cmp 不同
+```
+
+判据体三条（`examples/m456_server_hooks/*.px`，端口用 `20000 + os_pid()%20000` 防并发撞端口）：
+`pre_hook.px` 7 条（含「未配 trusted + 伪造 XFF ⇒ 仍取 remote」）· `auth.px` 6 条（**静态 401 是核心**）·
+`client_ip.px` 6 条（单跳 / 跳过可信段 / 最右非可信 / 全可信 / X-Real-IP 回退 / 无头）。
+另加 per-route 限流按 XFF 分桶的独立验证（3P/0F，只在 /tmp，不入库）。
+
+### ⑤ 诚实边界
+
+- **本机自测抓到一个真 bug**（已修，留在此备查）：XFF 链解析首版把 `*end = 0` 写在
+  「是否逗号」判断之前 ⇒ 分隔符被抹掉，`"198.51.100.9, 203.0.113.7"` 只解出最左一个。
+  测试当场红（2b-xff-untrusted-right），不是推理出来的。
+- `pre_handler` 是**同步调用**（复用 `px_native_call_capture`）：钩子内部不能 `await`。
+  async 钩子（走协程拆段）不在本轮范围 —— 与 M100 的 middleware 链不是同一套机制，文档必须写明。
+- `trusted_proxies` 只支持 IPv4 CIDR；IPv6 只支持精确地址。IPv6 CIDR 要另写匹配器，不假支持。
+- 内置限流/访问日志的 IP 口径变了（配置了 trusted_proxies 之后）：这是**行为变更**，
+  默认空列表 ⇒ 零变化。已配 `rate_limit.whitelist` 的站点需要检查白名单是否该写真实客户端 IP。
+- 同时只支持一个 `px_serve` 配置（opts 是全局状态，既有设计）：第二个 serve 会覆盖第一个的钩子。
+
+### ⑥ 已知未做（下一轮候选）
+
+- `basic_auth` / `session_open` 在**进程内 handler** 仍报 R1001（M453 的正确边界）：
+  要真解决得把 req 放进**线程局部**上下文（不是全局槽），涉及 `px_get_global` 的语义扩展，
+  属独立一轮的题目。本轮 `auth` 简写绕过了这个限制（C 层直接读 `req.headers`）。
+- 静态路径的 pre_handler 目前是「先钩子、后查文件」：对不存在的路径也会执行一次钩子
+  （语义上正确：鉴权先于存在性探测；代价是 404 路径也过一次钩子）。
+
+
 
 > **一句话**：心跳线程此前只在两条 serve 路径起（`fserve_ensure` / `bi_px_serve`），
 > **任何不经过 serve 的长驻程序（裸 tcp 循环 / 队列 worker / coro 服务）根本没有 GC 心跳**

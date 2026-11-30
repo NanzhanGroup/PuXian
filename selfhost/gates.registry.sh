@@ -2782,3 +2782,22 @@ step "M455：GC 心跳覆盖面 + 页归还（缺陷 1003）"
 #     N1 关心跳 tick=0 且 RSS 钉住 · N2 旧判据 stw=0 · C5 高频心跳正确性 · C6 裸 tcp 在 STW 下照常应答
 gate_timeout m455_gc_heartbeat 600
 run m455_gc_heartbeat bash selfhost/check_m455_gc_heartbeat.sh
+
+step "M456：px_serve 请求钩子 + 真实客户端 IP（缺口 GA-1 / GA-2）"
+#   用户令 2026-12-01 04:06「继续 M456，自主立项，自主决策，自主迭代」。
+#   1007（GA-1）px_serve opts 无 pre_handler / auth 钩子（R1002 不认识的键，已知键 14 个）；
+#       middleware 只挂 route ⇒ **静态文件直出、不经应用层校验**（缺陷 983 的运行时侧）。
+#       修法：px_pre_hook_run 在 CORS/限流之后、vhost/route/静态之前；语义同 middleware；
+#       opts{auth} 是 Basic 简写；两键同时给 = R1002（不猜优先级）。
+#   1008（GA-2）全仓无 XFF / client_ip 实现 ⇒ 反代后 req.remote 恒 127.0.0.1，限流一个桶。
+#       修法：px_client_ip_of 单一源（内置限流 / per-route 限流 / client_ip 内建三处调用），
+#       opts{trusted_proxies}（精确 IP + IPv4 CIDR）；未配可信代理时**忽略** XFF（防伪造）。
+#   1009 px_serve 的 req.version 是整段原始请求头（sp2+1 未截断）；http_serve 轨一直是 "HTTP/1.1"。
+#   判据（examples/m456_server_hooks/ · 19 断言 3 判据体 + 负控 2 条）：静态拦截 403（核心）·
+#     auth 保护静态与 route · XFF 链跳过可信段 · 未配 trusted 忽略 XFF · version 截断 ·
+#     C5 负控 auth+pre_handler 冲突必 R1002；静态锚点钉「钩子先于静态段」「两处旧手剥 IP 清零」。
+gate_timeout m456_server_hooks 600
+run m456_server_hooks bash selfhost/check_m456_server_hooks.sh
+gate_timeout m456_server_hooks_smoke 900
+run m456_server_hooks_smoke bash examples/m456_server_hooks/verify.sh
+
