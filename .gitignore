@@ -17,6 +17,7 @@ tools/build/
 stdlib/build/
 # Windows / 跨平台回归用例产物（W01 起）
 tests/*/build/
+tests/*/*/build/
 
 # M45 演示应用动态生成物（verify.sh 每次重建）
 examples/m45_pkgdemo/app/
