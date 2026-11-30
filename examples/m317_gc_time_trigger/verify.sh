@@ -119,13 +119,23 @@ chkge "[1.4] 空闲推进判据（idle_reclaim 读数）" "$c" "2"
 c=$(grep -c 'g_gc_idle_reclaim, pend, __ATOMIC_RELAXED' "$RT" || true)
 chk "[1.4b] idle_reclaim 的**置位点**在 slab_reclaim_empty 里" "$c" "1"
 
-# 1.5 空闲 GC 心跳线程（两个 serve 形态都要挂）
-c=$(grep -c 'pthread_create(&t, NULL, gc_tick_thread, NULL)' "$RT" || true)
-chk "[1.5] 空闲 GC 心跳线程（gc_tick_thread）在场" "$c" "1"
+# 1.5 空闲 GC 心跳线程（M455：运行时初始化即启 + 两种 serve 形态幂等复用）
+#   病史（缺陷 1004 门面）：M455 把启动点从「两处 serve」前移到 px_register_builtins 末尾
+#     （缺陷 1003：非 serve 长驻程序没有心跳 ⇒ 页永不归还），线程同时改为 detached + 128KB 栈 + 具名。
+#     旧判据钉的是 pthread_create 的字面实参（&t, NULL, ...）与「恰 2 个启动点」⇒ 语义一变就假红。
+#   新判据不钉实参，钉**可归属的事实**：实体在 · 栈有界 · 线程具名 · boot 挂一次 · 启动点 3 处。
+c=$(grep -c 'static void\* gc_tick_thread(void\* argp)' "$RT" || true)
+chk "[1.5] 心跳线程实体在场（gc_tick_thread）" "$c" "1"
+c=$(grep -c 'pthread_attr_setstacksize(&at, 128 \* 1024)' "$RT" || true)
+chk "[1.5a] 心跳线程栈有界（128KB；CLI 小进程不该背 8MB 虚拟栈）" "$c" "1"
+c=$(grep -c 'pthread_setname_np(t, "gc-tick")' "$RT" || true)
+chk "[1.5b] 心跳线程具名 gc-tick（线程数判据据此归属，见 m94_s3 / m93_s2）" "$c" "1"
+c=$(grep -c 'px_gc_tick_boot();' "$RT" || true)
+chk "[1.5c] 运行时初始化挂一次（px_register_builtins 末尾）" "$c" "1"
 c=$(grep -c 'px_gc_tick_start();' "$RT" || true)
-chk "[1.5b] 两个 serve 入口都挂了心跳（fserve_ensure + px_serve）" "$c" "2"
+chk "[1.5d] 心跳启动点 = 3（boot 1 + 两处 serve 幂等重试）" "$c" "3"
 c=$(grep -c 'px_io_sleep_ms(1000)' "$RT" || true)
-chkge "[1.5c] 心跳按秒醒（不是忙等）" "$c" "1"
+chkge "[1.5e] 心跳有界睡眠（按秒醒，不是忙等）" "$c" "1"
 
 # 1.6 dump 增行（晨曦 P1）
 c=$(grep -c 'heap alloc_since_gc=' "$RT" || true)
@@ -477,6 +487,19 @@ else
     python3 "$HERE/negctl.py" --restore > /dev/null 2>&1
 fi
 
+# ── [7.E] 判据牙口（静态自证）：抠掉 boot 调用行后 [1.5c] 必须红 ──────────────
+#   为什么加这条：M455 换了启动点之后，若判据只 grep 某个碰巧还在别处的字面量，
+#   就会「代码删了判据还绿」。这里用**同一条判据**在一份抠掉调用行的副本上再量一次。
+_E=$(mktemp)
+grep -v '^    px_gc_tick_boot();$' "$RT" > "$_E" 2>/dev/null
+_c=$(grep -c 'px_gc_tick_boot();' "$_E" || true)
+if [ "${_c:-1}" = "0" ]; then
+    ok "[7.E] 抠掉 boot 调用行后 [1.5c] 判红（判据不是恒真）"
+else
+    bad "[7.E] 抠掉 boot 调用行后仍命中 ${_c:-?} 次 ⇒ [1.5c] 没有牙"
+fi
+rm -f "$_E"
+
 # ── [8] 覆盖边界（如实）────────────────────────────────────
 echo "── [8] 覆盖边界（如实登记）"
 echo "  · 本门判的是**服务端**代理路径（http_serve 内 http_request）——即 Ma proxy_routes 的形状；"
@@ -484,9 +507,10 @@ echo "    纯入站 http_serve（handler 直接 200）在修前修后都是零�
 echo "  · 只判「时间 + 增量」触发与「空 slab 归还」；**不判** slab 内部碎片（部分使用的 slab 无法"
 echo "    munmap —— 实测平台态 ~10MB 属于这一类，属分配器形态问题，见 docs/GC_TRIGGER.md §5）。"
 echo "  · [6] 判的是**分配器读数**（slab 块数 / map_bytes），不是 RssAnon —— 后者含 256 条线程栈，\n    会把页归还的信号淹没（实测 slab 7000→77 块而 RssAnon 反涨 16MB）。"
-echo "  · 心跳覆盖两种 serve 形态（fserve_ensure / px_serve 各挂一次，判据 [1.5b] 守着）；"
-echo "    未覆盖：**不 serve** 的长期运行形态（纯事件循环 / 自定义线程池）—— 它们没有心跳，"
-echo "    空 slab 仍要等「下一次有分配」才会被推进（内存不会涨，但也不会主动回落）。"
+echo "  · 心跳覆盖全部产物（px_register_builtins 末尾启一次，判据 [1.5c] 守着）；"
+echo "    两种 serve 形态各自再幂等重试一次（[1.5d]）。"
+echo "  · 未覆盖：有 spawn 线程的程序（g_active_threads>0）不走「空闲追赶」分支 —— 它们的页归还"
+echo "    仍靠 worker 安全点推进（原行为，本轮未改）。"
 echo "  · 未覆盖：GC 自身耗时随存活对象数增长（实测 ~500k 对象/120MB 时单轮 >100ms，"
 echo "    PX_GC_STATS 的 slow 计数会涨）—— 属既有性能面，本门不设阈值。"
 

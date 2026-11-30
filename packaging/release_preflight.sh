@@ -243,9 +243,14 @@ gate_check() {  # gate_check <root> → 0 全绿 / 4 有红 / 2 环境错
     #     命令替换会**等后台子壳退出**（它继承了替换管道），拿到的 PID 早已是死的 ⇒
     #     正控与负控前提全假红。我一度把它误判成「tail 全缓冲」，加了 stdbuf -oL；
     #     实测去掉 stdbuf 同样绿 ⇒ 缓冲是假因，PID 才是真因（HONESTY：推的要说成推的）。
+    #   ⚠️ 第二版踩的坑（缺陷 1006，2026-11-30）：只做 kill+wait 只覆盖**正常退出**路径。
+    #     父壳被 SIGKILL / 超时杀掉时（timeout、CI 取消、编排脚本被杀），tail -f 变成 ppid=1
+    #     的孤儿、永久占着它所在 scope 的 cgroup。实测躺了 12 小时的 5 个 `tail -f /tmp/tmp.*`
+    #     （M454 收口时发现）。修法：`--pid=$$` —— GNU tail 每秒查一次父进程，父没了就自退
+    #     （不依赖 trap，SIGKILL 也拦得住）。
     local _tp=""
     if [ "${PREFLIGHT_STREAM_OFF:-0}" != "1" ]; then
-        tail -n +1 -f "$log" 1>&2 &
+        tail -n +1 --pid=$$ -f "$log" 1>&2 &
         _tp=$!
     fi
     GATE_TSV="$tsv" bash "$runner" --only "$(IFS=,; echo "${PRECHECK_GATES[*]}")" >"$log" 2>&1

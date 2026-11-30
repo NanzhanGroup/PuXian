@@ -20,19 +20,43 @@ chk() { # $1=名 $2=条件
     if [ "$2" = "0" ]; then echo "  PASS $1"; PASS=$((PASS+1)); else echo "  FAIL $1"; FAIL=$((FAIL+1)); fi
 }
 
-echo "── 1) 定时并入调度循环：无独立 timer 线程（WORKERS=4 → 线程=5，旧版=6）"
+echo "── 1) 定时并入调度循环：线程 = 4worker+main+心跳（不许有独立 timer 线程）"
 "$PX" build "$DIR/coro_timer_thr.px" >/dev/null 2>&1 || { echo "build fail"; exit 1; }
+# M455（缺陷 1004 门面）：心跳线程常驻 ⇒ 基线 5 → 6。
+#   判据不写死 6：要求「总数 ≤ 6 **且** 恰有 1 条 comm=gc-tick」——
+#   若多出来的是**非心跳**线程（例如 timer 线程回归），仍会红；负控 [1b] 自证归属。
+probe_thr() { # $1=PID → "<线程总数> <comm=gc-tick 条数>"
+    local n=0 g=0 c
+    for c in /proc/$1/task/*/comm; do
+        [ -r "$c" ] || continue
+        n=$((n + 1))
+        grep -qx 'gc-tick' "$c" 2>/dev/null && g=$((g + 1))
+    done
+    echo "$n $g"
+}
 PX_CORO_WORKERS=4 "$DIR/build/coro_timer_thr" >/tmp/m94s3_1.out 2>&1 &
 PID=$!
 sleep 0.8
-THR=$(awk '/^Threads/{print $2}' /proc/$PID/status 2>/dev/null)
+read -r THR GT <<< "$(probe_thr "$PID")"
 wait $PID
 RC=$?
 grep -q "TIMER-THR DONE" /tmp/m94s3_1.out
 chk "coro_timer_thr 完成（rc=$RC）" $?
-echo "    （抓取线程数=$THR，预期 ≤5=4worker+main，无 timer 线程）"
-[ -n "$THR" ] && [ "$THR" -le 5 ]
-chk "线程数收敛 THR=$THR ≤5（无 timer 线程）" $?
+echo "    （线程=$THR，其中 gc-tick=$GT；预期 4worker+main+1 = 6）"
+[ -n "${THR:-}" ] && [ "$THR" -le 6 ] && [ "${GT:-0}" -eq 1 ]
+chk "线程数收敛 THR=$THR ≤6 且恰 1 条 gc-tick（GT=$GT；无 timer 线程）" $?
+
+# [1b] 负控：关掉 GC 心跳（PX_GC_MAX_INTERVAL_MS=0）⇒ 5 条、0 条 gc-tick
+#   这一跑证明「+1 的那条线程确实是心跳」，而不是「把判据从 5 抬到 6」。
+PX_GC_MAX_INTERVAL_MS=0 PX_CORO_WORKERS=4 "$DIR/build/coro_timer_thr" >/tmp/m94s3_1n.out 2>&1 &
+PID=$!
+sleep 0.8
+read -r THR0 GT0 <<< "$(probe_thr "$PID")"
+wait $PID
+grep -q "TIMER-THR DONE" /tmp/m94s3_1n.out
+chk "[1b] 负控：关心跳后仍完成" $?
+[ "${THR0:-0}" -eq 5 ] && [ "${GT0:-1}" -eq 0 ]
+chk "[1b] 负控：关心跳 ⇒ 线程=5 且 gc-tick=0（实测 THR=$THR0 GT=$GT0）" $?
 
 echo "── 2) 并发 sleep 40 协程复跑（并入后精度 ≈ max 120ms）"
 "$PX" build "$ROOT/examples/m93_s3/coro_sleep_par.px" >/dev/null 2>&1 || { echo "build fail"; exit 1; }

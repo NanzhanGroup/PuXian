@@ -5,6 +5,8 @@ def heavy(i):
     var s = 0
     for j in range(500000):
         s = s + j * 31 + i
+    sleep(400)   # M455（缺陷 1005）：C 轨每条线程只活 ~1ms ⇒ 加 400ms 共存窗口，
+                 #   否则 shell 采样（20ms 粒度）只能靠运气撞上 129 条线程。
     return s
 
 let N = 128

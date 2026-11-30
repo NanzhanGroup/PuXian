@@ -48,20 +48,48 @@ PX_CORO_DIAG=1 timeout 25 "$DIR/build/coro_many" >/tmp/m93s2_2.out 2>/tmp/m93s2_
 D=$(grep -c "done (f=" /tmp/m93s2_2.diag 2>/dev/null)
 chk "coro_many 1000 全部完成 (done=$D)" $([ "$D" = "1000" ] && echo 0 || echo 1)
 
-echo "── 3) 线程数收敛（spawn 128 → 线程 ≤ 9 = worker+1）"
+echo "── 3) 线程数收敛（spawn 128 → worker+主 远小于 128；M455 后另有 1 条具名 gc-tick）"
 "$PX" build "$DIR/thr_count.px" >/dev/null 2>&1 || { echo "build fail"; exit 1; }
-"$DIR/build/thr_count" >/tmp/m93s2_3.out 2>&1 &
+# M455（缺陷 1004 门面）：心跳线程常驻 ⇒ 基线 9 → 10。
+#   判据不写死 10：要求「总数 ≤ worker+主+1 **且** 恰有 1 条 comm=gc-tick」
+#   ⇒ 以后谁再多起一条**非心跳**线程仍会红（负控见 [3b]）。
+#   采样也改了两处（缺陷 1005）：① 直接读 $BP（pgrep -x 会跨工作树误采同名进程）；
+#   ② 记**峰值**（原实现被最后一次读数覆盖）。
+probe_thr() { # $1=PID → "<线程总数> <comm=gc-tick 条数>"
+    local n=0 g=0 c
+    for c in /proc/$1/task/*/comm; do
+        [ -r "$c" ] || continue
+        n=$((n + 1))
+        grep -qx 'gc-tick' "$c" 2>/dev/null && g=$((g + 1))
+    done
+    echo "$n $g"
+}
+peak_thr() { # $1=PID  $2=上限秒数 → 回填 PEAK_N / PEAK_G
+    PEAK_N=0; PEAK_G=0
+    local _n _g
+    for _ in $(seq 1 $(( $2 * 50 ))); do
+        [ -d "/proc/$1" ] || break
+        read -r _n _g <<< "$(probe_thr "$1")"
+        [ -n "${_n:-}" ] && [ "$_n" -gt "$PEAK_N" ] && PEAK_N=$_n
+        [ -n "${_g:-}" ] && [ "$_g" -gt "$PEAK_G" ] && PEAK_G=$_g
+        sleep 0.02
+    done
+}
+PX_CORO_WORKERS=8 "$DIR/build/thr_count" >/tmp/m93s2_3.out 2>&1 &
 BP=$!
-sleep 1.2
-TP=$(pgrep -x thr_count | head -1)
-[ -n "$TP" ] || TP=$BP
-TH=$(grep Threads /proc/$TP/status 2>/dev/null | awk '{print $2}')
+peak_thr "$BP" 15
 wait $BP
-    # 契约：线程数 = worker(本门 pin 8) + 主线程，**远小于** spawn 数 128。
-    #   负控 = 本门第 5 项（同一份源码走 --c ⇒ pthread 语义 ⇒ 线程数 129）：
-    #   若本项判据是空操作（比如永远读到空值就跳过），第 5 项仍会红 ⇒ 两项互为齿。
-chk "thr_count 线程数=$TH (2 ≤ TH ≤ 9，worker pin=8 + 主；spawn=128)" \
-    $([ -n "$TH" ] && [ "$TH" -ge 2 ] && [ "$TH" -le 9 ] && echo 0 || echo 1)
+chk "thr_count 峰值线程数=$PEAK_N（2 ≤ TH ≤ 10 = worker8+主+gc-tick；spawn=128）" \
+    $([ "$PEAK_N" -ge 2 ] && [ "$PEAK_N" -le 10 ] && echo 0 || echo 1)
+chk "thr_count 恰 1 条 gc-tick（峰值 gc-tick=$PEAK_G）" $([ "$PEAK_G" = "1" ] && echo 0 || echo 1)
+# [3b] 负控：关掉心跳 ⇒ 基线回到 9 且 0 条 gc-tick（自证「多出来的那 1 条就是心跳」）
+#   为什么要有它：只把 9 改成 10 是「放宽判据」；有这条才证明 +1 的归属。
+PX_GC_MAX_INTERVAL_MS=0 PX_CORO_WORKERS=8 "$DIR/build/thr_count" >/tmp/m93s2_3b.out 2>&1 &
+BP=$!
+peak_thr "$BP" 15
+wait $BP
+chk "[3b] 负控：关心跳 ⇒ 峰值线程数=$PEAK_N =9 且 gc-tick=$PEAK_G =0" \
+    $([ "$PEAK_N" = "9" ] && [ "$PEAK_G" = "0" ] && echo 0 || echo 1)
 
 echo "── 4) spawn 500 × 高频对象分配 × 并发 GC（PX_GC_THRESHOLD=4000）"
 "$PX" build "$DIR/coro_gc.px" >/dev/null 2>&1 || { echo "build fail"; exit 1; }
@@ -70,25 +98,32 @@ RC=$?
 D=$(grep -c "done (f=" /tmp/m93s2_4.diag 2>/dev/null)
 chk "coro_gc 500 完成 (done=$D rc=$RC)" $([ "$D" = "500" ] && [ "$RC" = "0" ] && echo 0 || echo 1)
 
-echo "── 5) C 轨逃生舱（--c fn_* spawn → pthread：线程 = spawn+1）"
+echo "── 5) C 轨逃生舱（--c fn_* spawn → pthread：线程 = spawn+1，另有 1 条 gc-tick）"
 "$PX" build --c "$DIR/thr_count.px" >/dev/null 2>&1 || { echo "build fail"; exit 1; }
 "$DIR/build/thr_count" >/tmp/m93s2_5.out 2>&1 &
 BP=$!
-# 线程是随 spawn 陆续创建的：固定 sleep 1.2s 采样会抖（8 核机上实测出现过 124/127 的偶发 FAIL）。
-# 改为「轮询 + 重采样」：等到达到期望值 129，或最多等 8s。
-TH=0
-for _ in $(seq 1 80); do
-    TP=$(pgrep -x thr_count | head -1)
-    [ -n "$TP" ] || TP=$BP
-    T=$(grep Threads /proc/$TP/status 2>/dev/null | awk '{print $2}')
-    if [ -n "$T" ]; then
-        TH=$T
-        [ "$TH" = "129" ] && break
-    fi
-    sleep 0.1
+# M455（缺陷 1005）：原实现每 100ms 用 pgrep 取一次、TH 被**最后一次**读数覆盖 ⇒
+#   满载下 pgrep 慢一步就只剩 main+1（实测 TH=2 / 期望 129），而低负载同一份代码是 130。
+#   现改为：读 $BP 本身 + 记**峰值** + 20ms 粒度；夹具 heavy() 末尾 sleep(400)
+#   给 128 条线程一个共存窗口（C 轨每条线程活 ~1ms，没有窗口就只能靠运气）。
+#   期望值的口径也修了（M455）：--c 产物同样挂心跳线程 ⇒ 总数 130，其中**非 gc-tick = 129**。
+CMAX=0; CG=0
+for _ in $(seq 1 500); do
+    [ -d "/proc/$BP" ] || break
+    _n=0; _g=0
+    for _c in /proc/$BP/task/*/comm; do
+        [ -r "$_c" ] || continue
+        _n=$((_n + 1))
+        grep -qx 'gc-tick' "$_c" 2>/dev/null && _g=$((_g + 1))
+    done
+    [ "$_n" -gt "$CMAX" ] && CMAX=$_n
+    [ "$_g" -gt "$CG" ] && CG=$_g
+    [ "$((CMAX - CG))" -ge 129 ] && break
+    sleep 0.02
 done
 wait $BP
-chk "C轨逃生舱 线程数=$TH (=129, pthread 语义保留)" $([ -n "$TH" ] && [ "$TH" = "129" ] && echo 0 || echo 1)
+chk "C轨逃生舱 峰值线程数=$CMAX，其中非 gc-tick=$((CMAX - CG)) (=129, pthread 语义保留)" \
+    $([ "$((CMAX - CG))" = "129" ] && echo 0 || echo 1)
 
 echo "════════ M93-S2 verify：PASS=$PASS FAIL=$FAIL ════════"
 [ "$FAIL" = "0" ]

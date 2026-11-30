@@ -1546,6 +1546,22 @@ static long long gc_now_ms(void) {
 // 的非头 slab（每 class 保留当前头 slab 作分配缓冲，防"刚释放又立即重新 mmap"抖动），
 // 反查数组 g_slab_ranges 同步移除。调用前提：stop-the-world / 单线程（调用方持
 // g_gc_mu 且其他线程已暂停/无并发分配）；本函数内部取 g_slab_mu 防残余并发。
+// M455-fix（缺陷 1004）：本次回收是否「空闲回收」= 自上次回收以来**几乎没有分配**。
+//   为什么需要这个位（实测依据）：SLAB_FREE_STREAK(4) 的本意是「同一批空 slab 连续 4 轮
+//   都还是空的 ⇒ 才归还，防 mmap/munmap 抖动」。它隐含一个前提：**轮次由分配活跃度推进**。
+//   M455 加了心跳之后，轮次改由**时钟**推进 ⇒ 页归还变成时序/负载相关：
+//     并发 8 实例实测（同一份代码、同一台机器）：一半实例 min=22.0–23.5MB，一半 min=70.7–71.6MB，
+//     统计口径完全一样 —— 差的是「那 4 轮观测有没有在采样窗口内凑齐」。
+//   ⇒ 判据从「堆是否还有活数据」漂成「心跳是否按时醒」，这是环境指纹，不是产品事实（CRITERIA ②）。
+//   修法：把「零/近零分配」当成防抖前提的**等价满足** —— 池状态与上一轮实质一致时，
+//   「再等 3 轮」不会提供任何新信息，只会引入时序。
+//   ⚠️ 阈值不能用 `ab == 0`：实测同一程序在 gc() 与上一轮之间会有 396B 的杂项分配（print/sleep
+//      的临时对象）⇒ 严格等于 0 会把「空闲回收」误判成「活跃回收」（首版就栽在这里）。
+//   为什么是 64KiB：一波真实负载（示例夹具）≈ 74MB，相差 3 个数量级；64KiB 之下的分配
+//      不改变 slab 集合的形状，munmap 掉整块空 slab 不会引起「刚释放又立刻要回来」的抖动。
+#define GC_IDLE_COLLECT_BYTES (64LL << 10)
+static int g_gc_idle_collect = 0;
+
 static void slab_reclaim_empty(void) {
     pthread_mutex_lock(&g_slab_mu);
     // 以 g_slab_ranges（全量登记）为准遍历：任何完全空闲 slab（含游离/链上遗漏）
@@ -1571,7 +1587,12 @@ static void slab_reclaim_empty(void) {
         //   M317：同时清 streak —— 头 slab 按设计永不归还，留着 streak 会让
         //   g_gc_idle_reclaim 永久为真（空闲时白跑 GC）。
         // M107-S3c：空 slab 滞留水位——连续 SLAB_FREE_STREAK 轮仍空才归还（防 mmap/munmap 抖动）
-        if (++s->empty_streak < SLAB_FREE_STREAK) { g_slab_ranges[w++] = s; continue; }
+        // M455-fix（缺陷 1004）：**空闲回收**（自上次回收以来分配 < 64KiB）⇒ 直接归还，不数轮次。
+        //   理由见 g_gc_idle_collect 的注释：池状态实质未变时「再等 3 轮」不提供新信息，只引入时序依赖。
+        //   反证（同一份代码、同一台机器、8 实例并发）：一半 min=22.0–23.5MB、一半 min=70.7–71.6MB。
+        if (g_gc_idle_collect) {
+            /* 直接归还（下面 munmap 走同一条路） */
+        } else if (++s->empty_streak < SLAB_FREE_STREAK) { g_slab_ranges[w++] = s; continue; }
         // S3b：该 slab 若在复用链上，摘除交给下方整链重建（O(N) 一次完成，不做逐 slab 走链）
         // M107-S3a：位图已内联在映射尾部 ⇒ 一次 munmap 覆盖 [Slab 头 + 槽区 + 位图]
         munmap(s, s->map_bytes);
@@ -2419,6 +2440,11 @@ static void px_gc_tick_start(void) {
         return;
     }
     pthread_detach(t);
+    // M455-fix（缺陷 1005 门面）：给心跳线程一个名字 ⇒ 线程数判据能按名字归属「多出来的那一条」
+    //   （m94_s3 / m93_s2 用 /proc/<pid>/task/*/comm == "gc-tick" 计数，而不是把 5 改成 6）。
+#if defined(__linux__)
+    pthread_setname_np(t, "gc-tick");
+#endif
 }
 
 // ==================== M455（缺陷 1003）：心跳前移到运行时初始化 ====================
@@ -3561,6 +3587,8 @@ void px_gc_collect(void) {
     gc_block_stop(&gc_old);
     g_gc_executor = pthread_self();   // 标记我是 GC 执行者（handler 自检防自打断）
     g_gc_pending = 0;                 // ISSUE28-B1：任一回收路径（内联/gc()/安全点）清除延迟标记
+    // M455-fix（缺陷 1004）：本次回收判「是否空闲回收」——必须在 sweep 把 g_alloc_bytes 清零**之前**取。
+    g_gc_idle_collect = (__atomic_load_n(&g_alloc_bytes, __ATOMIC_RELAXED) < GC_IDLE_COLLECT_BYTES);
     if (!g_gc_env_inited) gc_init_env();
     if (g_obj_count == 0) {
         pthread_mutex_unlock(&g_gc_mu);
@@ -4339,6 +4367,11 @@ static void gc_register(LXObject* o, long long est) {
         g_gc_time_check_at = g_alloc_bytes + (256LL << 10);
         long long _now = gc_now_ms();
         g_gc_last_alloc_ms = _now;   // M455：静止判定的基准（心跳据此在分配停止 200ms 后回收）
+        // M455-fix（缺陷 1004）：**有分配活动就把追赶预算补满**。
+        //   病史：原实现只在「px_gc_poll 真的排上一轮且 idle_run=0」时补满，而预算耗尽后
+        //   interval 回落到 30s ⇒ 那一轮要等 30s 才来 ⇒ 预算事实上永久为 0
+        //   ⇒ 第二次「分配爆发 → 静置」起就没有空闲追赶轮次（与注释里写的契约不一致）。
+        __atomic_store_n(&g_gc_idle_budget, GC_IDLE_CATCHUP_ROUNDS, __ATOMIC_RELAXED);
         if (_now - g_gc_last_ms >= g_gc_max_interval_ms) {
             need = 1;
             __atomic_fetch_add(&g_gcs_time_runs, 1, __ATOMIC_RELAXED);

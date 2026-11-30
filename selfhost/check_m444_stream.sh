@@ -49,8 +49,10 @@ if [ "${1:-}" = "--negctl" ]; then
 fi
 
 # ── S1 形状 ──
-grep -q 'tail -n +1 -f "\$log" 1>&2 &' "$PF" && ok "S1a 形状：tail -f 把新增行转发到 stderr（每门完成即可见）" \
+grep -qF 'tail -n +1 --pid=$$ -f "$log" 1>&2 &' "$PF" && ok "S1a 形状：tail -f 把新增行转发到 stderr（每门完成即可见）" \
                                            || bad "S1a 没有 tail -f 转发（输出仍攒到结束）"
+grep -qF -- '--pid=$$' "$PF" && ok "S1d 形状：tail 监视父进程（父壳被 SIGKILL 后 1s 内自退，不留 ppid=1 孤儿 · 缺陷 1006）" \
+                            || bad "S1d tail 没监视父进程（父壳被杀会留孤儿；实测躺过 12 小时的 5 个）"
 grep -q 'PREFLIGHT_STREAM_OFF' "$PF" && ok "S1b 形状：有 PREFLIGHT_STREAM_OFF 开关（负控靠它）" \
                                     || bad "S1b 缺 PREFLIGHT_STREAM_OFF 开关"
 grep -q 'kill "\$_tp"' "$PF" && grep -q 'wait "\$_tp"' "$PF" \

@@ -480,7 +480,7 @@ examples/m93_s2/coro_gc.px src=5fa0876d16a5d22e dep=926c3b5195905e8b rc=0 out=91
 examples/m93_s2/coro_many.px src=d6cc8ebcb8ece7e1 dep=0864dd0e7910ea01 rc=0 out=c819686764294dc02f2f17b690313f95 err=e3b0c44298fc1c14
 examples/m93_s2/coro_print.px src=3a91e4054e6bced1 dep=5ab6c8576087b5ce rc=0 out=7074a7323144494e1f1e542f35da6e7b err=e3b0c44298fc1c14
 examples/m93_s2/hello.px src=cd559ed988ac48dc dep=58738dfaa109b244 rc=0 out=45b4c69ae5f9992bd02ff4e4b253631d err=e3b0c44298fc1c14
-examples/m93_s2/thr_count.px src=869b02ac47a83217 dep=8242bae1748fd16d rc=0 out=e0800dba9d9759d6e91946d5eeb19b8f err=e3b0c44298fc1c14
+examples/m93_s2/thr_count.px src=0dfea57b3a385be2 dep=901d2571700f2377 rc=0 out=fe66ab60d7d7c58682fc81562eec9f9b err=e3b0c44298fc1c14
 examples/m93_s3/coro_chan.px src=8b3ea44f2753e3f4 dep=29e540cba7027bb3 rc=0 out=1de62757f5343143ea8b71cde30cad1a err=e3b0c44298fc1c14
 examples/m93_s3/coro_gc_block.px src=5687a5561a1d2e4a dep=15b30c696a8a07c4 rc=0 out=8ab6f0c71edc4e743a373e2765fdc767 err=e3b0c44298fc1c14
 examples/m93_s3/coro_mutex.px src=d69b337a0e22369a dep=3b6fa83c17cf84a6 rc=0 out=8f2f5e6d82ab54b180910697a7329ea7 err=e3b0c44298fc1c14
