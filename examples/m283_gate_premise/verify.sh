@@ -30,10 +30,10 @@ restore_all(){ cp -a "$BAK" "$G"; }
 neg_start(){ restore_all; }
 trap 'restore_all; rm -rf "$W"' EXIT
 
-echo "== [1] 守卫自证（内置夹具 · 12 断言）=="
+echo "== [1] 守卫自证（内置夹具 · 15 断言）=="
 out="$(bash "$G" --self-test 2>&1)"; rc=$?
 chk "自证 rc=0" "$rc" "0"
-chk "自证 12 通过 / 0 失败" "$(grep -c '自证：通过 12 / 失败 0' <<<"$out")" "1"
+chk "自证 15 通过 / 0 失败" "$(grep -c '自证：通过 15 / 失败 0' <<<"$out")" "1"
 chk "自证含反向判据（登记后 rc=0）" "$(grep -c '⑤ 全部登记后 rc=0' <<<"$out")" "1"
 chk "自证含判据自伤（清空表 ⇒ rc=1）" "$(grep -c '⑥ 判据自伤' <<<"$out")" "1"
 
