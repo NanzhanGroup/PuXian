@@ -15,7 +15,10 @@
 #   ① px_serve 正控（700 keep-alive）：ok=700 且 t_r1 p99 < 1500ms（含上面那条回归）
 #   ② px_serve 负控（PX_EV_OFF=1）：t_r1 p50 ≥ 2000ms（空闲 keep-alive 重新占住 worker）
 #   ③ sse 正控（300 长连接，首帧后保持 6s）：ok=300 且 t_first p99 < 2500ms
-#   ④ sse 负控（PX_EV_OFF=1）：**只记录不断言**（负控实测不稳定，见 docs §5）
+#   W22（docs/W22_SSE_NEG.md）：旧量具 t_first 在负控下时绿时红（两簇）——M95-S4 协程化
+#   让首帧由协程线程发，与 worker 占用解耦。改用双阶段量具 w22_sse_hold_probe.py：
+#     ④ sse 正控：保持 200 条长连接后测新连接首帧 t_probe < 500ms
+#     ⑤ sse 负控（PX_EV_OFF=1）：t_probe 必须 timeout 或 ≥ 2000ms（W22 起进 gate 断言）
 # 退出码：0 通过 / 1 不通过 / 2 环境错
 # ============================================================
 set -u
@@ -95,20 +98,42 @@ sp99=$(printf '%s\n' "$OUT3" | awk '/^t_first /{for(i=1;i<=NF;i++) if($i ~ /^p99
 [ "${sp99:-99999}" -lt 2500 ] || { echo "   ✗ sse t_first p99=${sp99}ms ≥ 2500ms"; fail=1; }
 cleanup
 
-echo "── ④ sse 负控：PX_EV_OFF=1（**仅记录，不断言**）──────"
-# 说明（docs/W21_SERVE_KINDS.md §5）：SSE 的负控在本环境下**不稳定**——同一构建实测
-#   t_first p50 出现 6117ms（红）与 150/290/298ms（绿）两簇；判据尚不可靠，故本项只记录。
-#   正控（③）稳定，足以覆盖「SSE 空闲长连接不占 worker」这条主结论。
-start_srv w21_sse_server.exe W21-SSE-READY "-e PX_EV_OFF=1" || exit 2
-OUT4="$(python3 tests/win32/probe/w21_sse_timing.py 300 8 6)"
+echo "── ④ sse 正控（新量具：保持期新连接首帧）────────────"
+# W22（docs/W22_SSE_NEG.md）：旧量具 t_first 有盲区 —— M95-S4 协程化后首帧由协程线程发，
+#   与「worker 是否被空闲长连接占住」解耦，负控时绿时红（两簇）。新量具 w22_sse_hold_probe.py
+#   先占住 N 条长连接，再测**新连接**首帧：正控 < 500ms；负控（PX_EV_OFF=1）被池满挡住 ⇒ timeout。
+start_srv w21_sse_server.exe W21-SSE-READY "" || exit 2
+OUT4="$(python3 tests/win32/probe/w22_sse_hold_probe.py 200 20 8)"
 printf '%s\n' "$OUT4" | sed 's/^/   /'
-echo "   （记录值；不作为判据）"
+tp4=$(printf '%s\n' "$OUT4" | sed -n 's/^t_probe=\([0-9][0-9]*\).*/\1/p')
+if [ -z "${tp4:-}" ]; then
+  echo "   ✗ sse 正控 t_probe 超时/无效（应 < 500ms）"; fail=1
+elif [ "$tp4" -ge 500 ]; then
+  echo "   ✗ sse 正控 t_probe=${tp4}ms ≥ 500ms"; fail=1
+else
+  echo "   sse 正控 t_probe=${tp4}ms ⇒ 空闲 SSE 不占 worker"
+fi
+cleanup
+
+echo "── ⑤ sse 负控：PX_EV_OFF=1（新量具，断言）──────────"
+# W22 起由「仅记录」升级为断言：负控必须稳定红（timeout 或 ≥2000ms），否则说明池没被占住。
+start_srv w21_sse_server.exe W21-SSE-READY "-e PX_EV_OFF=1" || exit 2
+OUT5="$(python3 tests/win32/probe/w22_sse_hold_probe.py 200 20 8)"
+printf '%s\n' "$OUT5" | sed 's/^/   /'
+tp5=$(printf '%s\n' "$OUT5" | sed -n 's/^t_probe=\([0-9][0-9]*\).*/\1/p')
+if [ -z "${tp5:-}" ]; then
+  echo "   负控变红（t_probe=timeout）⇒ 阻塞保持占满 worker"
+elif [ "$tp5" -lt 2000 ]; then
+  echo "   ✗ sse 负控没变红（t_probe=${tp5}ms < 2000ms）"; fail=1
+else
+  echo "   负控变红（t_probe=${tp5}ms）⇒ 空闲 SSE 确由事件循环释放 worker"
+fi
 cleanup
 trap - EXIT
 
 echo "═══════════════════════════════════════════════════════"
 if [ "$fail" = 0 ]; then
-  echo "W21 PASSED（px_serve 700 正控+负控；SSE 300 长连接正控；SSE 负控仅记录）"
+  echo "W21 PASSED（px_serve 700 正控+负控；SSE 300 长连接正控；SSE 双阶段量具 正控<500ms + 负控红）"
   exit 0
 fi
 echo "W21 FAILED"; exit 1

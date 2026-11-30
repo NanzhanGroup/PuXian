@@ -44,5 +44,13 @@ echo "########## ⑧ W21：px_serve / SSE 首次事件化（各 正控 + 负控 
 tests/win32/run_w21_kinds.sh      || rc=1
 
 echo
+echo "########## ⑨ W22：SSE 双阶段量具 + TLS keep-alive A/B ##########"
+tests/win32/run_w22_tls.sh        || rc=1
+
+echo
+echo "########## ⑩ W22：px_serve route 分支（handler 协程拆段）并发回归 ##########"
+tests/win32/run_w22_route.sh      || rc=1
+
+echo
 if [ "$rc" = 0 ]; then echo "run_all: ALL PASS"; else echo "run_all: FAILED"; fi
 exit "$rc"

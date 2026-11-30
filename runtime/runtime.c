@@ -25314,6 +25314,15 @@ static void sse_handler_done(void* ud, LXValue ret) {
 // 连接注册表项在收尾前仍 active（明文交 IDLE 后保留供 sse_send；TLS/断开清理）。
 static void sse_conn_hold(int fd, PxConn* c) {
     if (!c) return;
+    // W22 诊断（PX_SSE_DIAG=1）：负控两簇定位——记录 hold 入口的 fd 阻塞态与 hold 时长/出口。
+    int sse_dbg = 0;
+    { const char* v = getenv("PX_SSE_DIAG"); if (v && v[0] && v[0] != '0') sse_dbg = 1; }
+    long long sse_t0 = px_ev_now_ms();
+    if (sse_dbg) {
+        int fl0 = fcntl(fd, F_GETFL, 0);
+        fprintf(stderr, "[sse-dbg] HOLD-ENTER fd=%d tls=%d nonblock=%d ev_epfd=%d\n",
+                fd, c->is_tls, (fl0 >= 0 && (fl0 & O_NONBLOCK)) ? 1 : 0, g_ev_epfd);
+    }
     // step8：明文 → 交还 IDLE 事件循环照看（事件循环 detect 断开/sse_close/sse_send
     //   写失败 → sse_server_close_fd 统一清理；SSE 空闲不超时）。TLS/事件化不可用
     //   → 原阻塞保持路径（功能不降，仅 TLS SSE 长连接仍占 worker，文档注明）。
@@ -25322,6 +25331,8 @@ static void sse_conn_hold(int fd, PxConn* c) {
         if (px_evc_acquire(fd, FSERVE_KIND_SSE) == 0) {
             px_ev_ensure();
             if (px_evc_idle_put(fd, FSERVE_KIND_SSE) == 0) {
+                if (sse_dbg)
+                    fprintf(stderr, "[sse-dbg] HOLD->IDLE fd=%d cost=%lldms\n", fd, px_ev_now_ms() - sse_t0);
                 // 交还成功：注册表项保留（conn 供 sse_send 写）；本 worker 收尾释放
                 __sync_fetch_and_sub(&g_px_inflight, 1);
                 g_cur_conn = NULL;
@@ -25334,7 +25345,12 @@ static void sse_conn_hold(int fd, PxConn* c) {
     }
     // 原保持路径（TLS 或事件化不可用）：read 阻塞直到 sse_close（shutdown 唤醒）或对端断开
     char rb[64];
-    while (px_conn_read(c, rb, sizeof(rb)) > 0) {}
+    long long sse_rn = 0, sse_re = 0;
+    while (px_conn_read(c, rb, sizeof(rb)) > 0) sse_rn++;
+    if (sse_dbg)
+        fprintf(stderr, "[sse-dbg] HOLD-BLOCK-EXIT fd=%d cost=%lldms reads=%lld closed=%d\n",
+                fd, px_ev_now_ms() - sse_t0, sse_rn, errno);
+    (void)sse_re;
     // step9：清理注册 + 关闭（只在仍注册时 close，避免与 sse_close 重复关闭）
     int closed = 0;
     pthread_mutex_lock(&g_sse_mu);
@@ -25520,6 +25536,11 @@ static LXValue sse_conn_worker(LXValue* args, int nargs, void* ctx) {
     LXValue handler = px_get_global("__sse_handler");
     int hvm = (handler.type == PX_FUNC && px_vm_entry &&
                handler.as.obj->as.func.fn == px_vm_entry);
+    if (getenv("PX_SSE_DIAG") && getenv("PX_SSE_DIAG")[0] && getenv("PX_SSE_DIAG")[0] != '0')
+        fprintf(stderr, "[sse-dbg] STAGE1 fd=%d htype=%d hvm=%d vm_entry=%p fn=%p coro_spawn=%p\n",
+                fd, (int)handler.type, hvm, (void*)px_vm_entry,
+                (void*)(handler.type == PX_FUNC ? handler.as.obj->as.func.fn : NULL),
+                (void*)px_coro_spawn_ex);
     if (hvm) {
         // 登记 stage=1（连接注册表项保留供 sse_send/sse_close）→ spawn handler 帧协程并
         //   释放本 worker（handler 内 chan/sleep/spawn 让出占协程不占 fserve worker）。
