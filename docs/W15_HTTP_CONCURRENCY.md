@@ -36,15 +36,35 @@
   `connect` 成功但读超时（不是 refused）。
 - 加大 stagger 就全绿 ⇒ 与「同时在线连接数」无关。
 
-## 4 待办（下一轮，有判据才动）
+## 4 W16 尝试：加大 backlog —— **假设被否证**（2026-12-01）
+
+把四处 `listen(sfd, 128)` 改成平台策略（Windows 1024 / Linux 128，带 `PX_LISTEN_BACKLOG` 覆盖），
+重新编 Windows 产物后重测：
+
+```
+ss -ltn → LISTEN 0  1024  0.0.0.0:18091     ← backlog 确实生效了
+python3 w15_load.py 500 → N=500 elapsed=25.3s {'ok': 466, 'err:timeout': 34}   ← 与 128 时无差别
+```
+
+⇒ **不是「完成队列深度」不够**。改动已回滚（不留无证据支撑的行为变更）。
+剩余嫌疑按优先级：
+
+1. **HTTP 接入路径的单连接成本**（wine 下线程创建/poll 唤醒慢）⇒ 突发时 accept 跟不上，
+   连接在客户端侧超时；20ms 间隔就追得上，与「成本高」一致。
+   下一步实验：在 accept 循环与 worker 起跑点各打一个计数器（已受理 / 已开始处理），
+   跑 500 突发后对比 ⇒ 若「已受理 < 500」则是 accept 侧；若「已开始处理 << 已受理」则是投递侧。
+2. wine 的 `WSAPoll` 唤醒抖动（`px_io_accept` 用 100ms poll 上限）⇒ 空闲 worker 唤醒慢。
+3. 真机复核（真 Windows 的 accept 吞吐与 wine 不是一个量级，很可能根本不复现）。
+
+## 5 待办（下一轮，有判据才动）
 
 1. **真机复核**：把这个服务端与两个脚本拷到真 Windows 跑同样的 500/700 突发，记录 ok/timeout。
    - 若真机也掉 ⇒ Windows 侧 backlog 需要按平台调（`listen(fd, 128)` → 平台值，如 1024/`SOMAXCONN`）
    - 若真机不掉 ⇒ 记为「wine 限制」，写进 `docs/WIN_CROSS_ENV.md` 的边界表
-2. 若确认是 backlog：改 `listen()` 的 backlog 为「平台策略函数」，判据用本文件的两个脚本
-   （正控：突发 500 全绿；负控：把 backlog 写回 128 必须变红），并回归 Linux（不得劣化）。
-3. 顺手项：`PX_EP_MAX_ITEM=256`（epoll 模拟单实例 fd 上限）目前未被本次实验触发，
-   但 256 仍是硬上限 —— 与 backlog 一起评估是否做 WSAPoll 分片。
+2. 若确认是 accept 侧：再看是不是 `px_io_accept` 的 100ms poll 上限导致的唤醒延迟，
+   以及与 `PX_POOL_MAX=256`（连接池 worker 上限）的关系（468 已超过 256，说明不止一股路径）。
+3. `PX_EP_MAX_ITEM=256`（epoll 模拟单实例 fd 上限）至今未被本次实验触发，仍是硬上限 ——
+   与上面两条一起评估是否做 WSAPoll 分片。
 
 ## 5 复现命令
 
