@@ -193,7 +193,7 @@ runtime/win32/shim/linux/futex.h
 |---|---|---|
 | `sigaction` | ⚠️ 部分：`SIGINT/SIGBREAK/SIGTERM` → `SetConsoleCtrlHandler` 真接住；其余信号注册但永不触发 | — |
 | `getcontext` | ✅ 真实现：`RtlCaptureContext` → glibc 顺序 `gregs[]` | `rip=0x1400056a6 rsp=… rbp=…` |
-| `epoll_*` | ✅ 真实现：`WSAPoll` + `PeekNamedPipe` 模拟水平触发（**不是 IOCP**，调用点零改动） | 套接字/管道就绪均返回 1 |
+| `epoll_*` | ✅ 真实现：`WSAPoll` + `PeekNamedPipe` 模拟水平触发（**不是 IOCP**，调用点零改动）。IOCP 设计稿见 `docs/IOCP_DESIGN.md`（**未立项**，触发条件已写明） | 服务面已可用：`p4_http_server` 全绿、`w08_afunix` 7/7；限制：`WSAPoll` 单实例 ≤256 fd、`epoll_wait` 为 O(n) 重扫 |
 | `fork` / `posix_spawnp` | `posix_spawnp` ✅ 真实现（`CreateProcess` + 句柄列表 + 管道重定向）；`fork` ❌ 无等价物 | `os_capture` rc/stdout/stderr/退出码全对 |
 | `flock` / `fcntl` | ✅ `flock` → `LockFileEx`；`fcntl` 只 `F_GETFL/F_SETFL` | — |
 | `termios` / `ioctl` | ✅ `GetConsoleMode` / `PeekNamedPipe` | — |
