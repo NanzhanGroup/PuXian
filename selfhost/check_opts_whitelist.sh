@@ -13,10 +13,14 @@
 #
 # 判据（每条都要能判红）：
 #   S1 形状：runtime.c 有键表常量，且在第一个 px_dict_get(args[3], …) **之前**做校验
-#   S2 形状：键表恰 14 个且与契约集合一致；未知键分支走 px_error 且文本含 R1002 + 全部键名
+#   S2 形状：键表恰 17 个且与契约集合一致；未知键分支走 px_error 且文本含 R1002 + 全部键名
+#      （M456 · 缺陷 1007/1008 新增 pre_handler / auth / trusted_proxies ⇒ 契约 14→17）
 #   P1 负控（核心）：传 "max_body_sise" ⇒ rc≠0，输出含该键名与正确键名 "max_body_size"
 #   P2 负控：传 "foo" ⇒ rc≠0
-#   P3 正控（防过度修复，最关键）：14 个已知键**逐个单传** ⇒ 服务真起来（一次真实 GET 200）
+#   P3 正控（防过度修复，最关键）：**值型**已知键逐个单传 ⇒ 服务真起来（一次真实 GET 200）
+#      值型 = 原 14 键 + trusted_proxies（字符串列表）。
+#      pre_handler（函数引用）/ auth（"user:pass" 凭据）不是值型字面量，
+#      行为面由 m456_server_hooks_smoke（18 断言 + 2 负控）负责，本门只管「键名不被误杀」。
 #   P4 正控：{} 与不传第 4 参 ⇒ 不报错且服务起
 #   P5 负控：未知键配 null 值 ⇒ 同样报（键名检查与值无关）
 #   P6 负控的自证：把校验打掉（if (0 && !known)）⇒ 同一份 typo 源码必须**不再报错**（服务起来）
@@ -40,7 +44,9 @@ ok()  { echo "  PASS $1"; PASS=$((PASS+1)); }
 bad() { echo "  FAIL $1"; FAIL=$((FAIL+1)); }
 
 # 契约键面（与 runtime.c 的键表必须逐项相等 —— S2 用 set 比较，不靠顺序）
-KEYS="max_body_size body_spill max_conn rate_limit access_log alt_svc log_json log_daily gzip_level gzip_min_bytes gzip h2_demo http3 reuse_port"
+KEYS="max_body_size body_spill max_conn rate_limit access_log alt_svc log_json log_daily gzip_level gzip_min_bytes gzip h2_demo http3 reuse_port pre_handler auth trusted_proxies"
+# P3 只跑值型键（pre_handler/auth 需要函数/凭据对象，见文件头分工说明）
+P3_KEYS="max_body_size body_spill max_conn rate_limit access_log alt_svc log_json log_daily gzip_level gzip_min_bytes gzip h2_demo http3 reuse_port trusted_proxies"
 
 RT_BAK="$TMP/runtime.c.bak"
 RT_PATCHED=""
@@ -114,7 +120,12 @@ after'; then echo "  FAIL P-neg2 静默输出被当成报错"; st=1; else echo "
     if err_ok 'R1002: px_serve opts 里不认识的键 "x"'; then echo "  FAIL P-neg3 无出口被接受"; st=1; else echo "  PASS P-neg3 无已知键出口被拒"; fi
     # 前提自证：夹具确实作用在真实文件上（扫描面不为空）
     t="$(extract_keys "$RT" | wc -l)"
-    if [ "$t" -ge 14 ]; then echo "  PASS N1 前提自证 键表扫描面=$t"; else echo "  FAIL N1 扫描面为空($t)"; st=1; fi
+    if [ "$t" -ge 17 ]; then echo "  PASS N1 前提自证 键表扫描面=$t"; else echo "  FAIL N1 扫描面为空($t)"; st=1; fi
+    # 负控 2：契约比真实键表**多一键**也必须不等（防「只改文案不改比较」）
+    local K0="$KEYS"
+    KEYS="$K0 bogus_key"
+    if keyset_match "$RT"; then echo "  FAIL S-neg2 契约多一键未被检出"; st=1; else echo "  PASS S-neg2 契约多一键被检出"; fi
+    KEYS="$K0"
     rm -rf "$d"
     [ "$st" = 0 ] && echo "SELF-TEST OK" || echo "SELF-TEST FAIL"
     return "$st"
@@ -193,7 +204,7 @@ else
     bad "S1b 校验不在主路径前（表=${L_TABLE:-?} 取值=${L_FIRST_GET:-?}）"
 fi
 if keyset_match "$RT"; then
-    ok "S2a 键表恰 14 键且与契约集合相等"
+    ok "S2a 键表恰 17 键且与契约集合相等"
 else
     bad "S2a 键表与契约不相等（实际：$(extract_keys "$RT" | tr '\n' ' ')）"
 fi
@@ -226,7 +237,7 @@ else
     bad "P5 未知键配 null 未响亮（rc=$RC）"
 fi
 
-echo "== P3/N1 正控：14 个已知键逐个单传，服务必须真起来 =="
+echo "== P3/N1 正控：值型已知键（$(printf '%s\n' $P3_KEYS | wc -l) 个）逐个单传，服务必须真起来 =="
 val_of() {
     case "$1" in
         max_body_size) echo "2048" ;;
@@ -243,10 +254,11 @@ val_of() {
         h2_demo) echo "false" ;;
         http3) echo "false" ;;
         reuse_port) echo "true" ;;
+        trusted_proxies) echo '["127.0.0.1"]' ;;
     esac
 }
 i=0
-for k in $KEYS; do
+for k in $P3_KEYS; do
     i=$((i+1))
     v="$(val_of "$k")"; p="$(free_port)"
     if [ -z "$p" ]; then bad "P3 $k 无空闲端口"; continue; fi

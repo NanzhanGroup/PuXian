@@ -95,8 +95,12 @@ ports_in_file() { # $1=file -> 每行一个端口号（排序去重）
   { grep -hoE "$PORT_RE_ADDR" "$1" 2>/dev/null
     grep -hoE "$PORT_RE_CALL" "$1" 2>/dev/null
     grep -hoE "$PORT_RE_OPT"  "$1" 2>/dev/null
-  } | grep -oE '[0-9]{2,5}$' | sort -n -u
+  } | grep -oE '(^|[^0-9A-Za-z_])[0-9]{2,5}$' | grep -oE '[0-9]{2,5}$' | sort -n -u
 }
+#   ⚠️ 尾数前必须**词边界**（M456）：旧版 `grep -oE '[0-9]{2,5}$'` 会把错误码/标识符尾数当端口
+#      —— `px_serve opts 连 …（R1002` 里的 **R1002** 被取成端口 1002，与 m66_yaml 的 YAML 样例
+#      `port: 1002` 凑成「2 门共用未登记」的**假阳**。
+#      新口径：数字段前一个字符不能是 [0-9A-Za-z_]（`127.0.0.1:39001` 前导 `:` 仍命中，`R1002` 不再命中）。
 
 gate_dirs() { # 门 = examples/*/verify.sh 所在目录（相对 ROOT，排序 ⇒ 可复现）
   ( cd "$ROOT" && ls -d examples/*/verify.sh 2>/dev/null | sed 's|/verify.sh$||' | sort )
@@ -371,6 +375,14 @@ selftest() {
   # 用法：未知选项 ⇒ rc=2
   bash "$SELF" --frobnicate >/dev/null 2>&1; rc=$?
   chk "⑧ 未知选项 ⇒ rc=2" "$rc" "2"
+  # ⑫ 端口判据的「词边界」自证（M456）：错误码尾数不是端口，但真端口不能丢
+  local fa="$W/fixA.txt" fb="$W/fixB.txt" fc="$W/fixC.txt"
+  printf '# px_serve opts 连一个钩子都不收（R1002 不认识的键）\n' > "$fa"
+  printf 'port: 1002\n' > "$fb"
+  printf 'listen(127.0.0.1:39007)\n' > "$fc"
+  chk "⑫a 错误码 R1002 不算端口（旧脚本会取到 1002）" "$(ports_in_file "$fa" | tr '\n' ' ')" ""
+  chk "⑫b YAML 样例 port: 1002 仍算端口（防修过头）"      "$(ports_in_file "$fb" | tr '\n' ' ')" "1002 "
+  chk "⑫c 地址形式 127.0.0.1:39007 仍命中"                "$(ports_in_file "$fc" | tr '\n' ' ')" "39007 "
   echo "自证：通过 $ok / 失败 $ng"
   [ "$ng" = 0 ] || return 1
 }
