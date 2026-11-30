@@ -2978,9 +2978,12 @@ static void gc_install_handler(void) {
      * ⇒ 在这里真投一次自证（gc_stop_channel_ok）。 */
     g_gc_stw_ok = (_gc_sa_rc == 0) ? gc_stop_channel_ok() : 0;
     if (!g_gc_stw_ok) {
+        /* W14：无信号通道不再等于「不回收」——改走协作式安全点（VM 指令边界 /
+         *   分配出口 / I/O 返回 / 临界区出口）。只有「有线程始终不走到安全点」时才
+         *   退回「本轮跳过」（5s 兜底），这条消息说明的是**通道**，不是结果。 */
         const char *_m =
-            "[PuXian/gc] 本平台无 SIG_GC_STOP 投递通道（注册成功但投递不通）⇒ 并发 stop-the-world 不可用；"
-            "有活跃线程时 GC 将**跳过回收**（宁可漏回收，不可在活线程下扫描）。\n";
+            "[PuXian/gc] 本平台无 SIG_GC_STOP 投递通道（注册成功但投递不通）⇒ 并发 GC 改用协作式安全点"
+            "（VM 指令边界 / 分配出口 / I/O 返回 / 临界区出口）；若某线程始终不走到安全点，本轮才超时跳过（宁可漏回收）。\n";
         (void)write(2, _m, strlen(_m));
     }
     installed = 1;

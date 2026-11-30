@@ -1,0 +1,12 @@
+# W15 复现服务：纯 keep-alive HTTP 服务（不接受参数，固定端口）
+# 用途：测 Windows 侧 epoll 模拟的单实例 fd 上限（PX_EP_MAX_ITEM=256）
+#   客户端保持 N 条连接不放，每条发一次请求；超过上限的连接会被服务端关闭/超时。
+
+def handler(req):
+    return {"status": 200, "body": "ok", "headers": {"Content-Type": "text/plain", "Connection": "keep-alive"}}
+
+def main():
+    print("W15-SRV-READY")
+    http_serve(18091, handler)
+
+main()

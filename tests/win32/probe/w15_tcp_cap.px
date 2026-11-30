@@ -1,0 +1,26 @@
+# W15 判据件：裸 TCP accept 并发探针（把 HTTP/epoll 层从并发上限里摘出去）
+#   做法：监听 18092，每 accept 一个连接就 spawn 一个线程收一行、回一行、保持 3s。
+#   用法：w15_tcp_cap.exe            （客户端用 probe/w15_tcp_hold.py）
+#   判据：无关并发数，只要 accept 不返回错误；配合客户端统计「成功建立并往返」的条数。
+
+def serve_one(fd):
+    let line = tcp_recv(fd, 1024)
+    if len(line) > 0:
+        tcp_send(fd, "pong\n")
+    let t0 = now_ms()
+    while now_ms() - t0 < 3000:
+        let x = 1
+    tcp_close(fd)
+
+def main():
+    let lfd = tcp_listen(18092)
+    print("W15-TCP-READY")
+    var n = 0
+    while n < 2000:
+        let cfd = tcp_accept(lfd)
+        if cfd >= 0:
+            spawn serve_one(cfd)
+            n = n + 1
+    print("W15 TCP PROBE DONE", str(n))
+
+main()
