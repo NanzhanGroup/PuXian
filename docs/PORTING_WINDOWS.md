@@ -60,8 +60,12 @@ runtime/third_party/sqlite3/sqlite3-windows.o 4,957,319 B
 
 ## 2 还没证实的事（诚实边界 —— 别把上一节当「已支持 Windows」）
 
-- **没跑过**：本机无 wine（EPEL wine-core 8.0 缺 mesa-libOSMesa），
-  「双击是否打印 hello windows / 4950」是**待验**，不是已完成结论。
+- ~~**没跑过**~~ → **已验（2026-11-30，真机）**：`px-hello-windows.exe` 在 Windows 实机运行，
+  输出 `hello windows` / `4950`（`4950 = 1+2+…+99`，循环与整数语义正确），与本文预期值一致。
+  服务器侧另建了 wine 回归环境（zig 0.16.0 + 容器化 wine 8.0 + Xvfb），见 `docs/WIN_CROSS_ENV.md`。
+  ⚠️ **但垫片未入库**：全新克隆执行 `--target x86_64-windows` 会在 `poll.h` 处失败
+  （附录 A 那 19 个头 / 366 行不在仓库里）——「编译链已通」目前只在作者本机成立，
+  把它补进 `runtime/win32/shim/` 是 P0 的第一件事。
 - **没验过**：并发 GC、HTTP 服务、子进程在 Windows 上的语义。
   垫片里有一部分是「用空操作换编译通过」，见第 3 节 B 层。
 - **没做**：macOS 一次都没编过（但见 3.3：它比 Windows 容易得多）。
