@@ -24,5 +24,9 @@ tests/win32/w14_coop_check.sh      || rc=1
 tests/win32/w14_coop_check.sh --win || rc=1
 
 echo
+echo "########## ④ W18：epoll/套接字登记表容量边界（正控 + 负控 A/B）##########"
+tests/win32/run_w18_epcap.sh      || rc=1
+
+echo
 if [ "$rc" = 0 ]; then echo "run_all: ALL PASS"; else echo "run_all: FAILED"; fi
 exit "$rc"

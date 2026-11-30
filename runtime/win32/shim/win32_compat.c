@@ -477,23 +477,147 @@ static int px_wsa_to_errno(int e) {
     }
 }
 
-/* ---- 套接字句柄登记表：close() 要能区分 socket 与文件 ---- */
-#define PX_MAX_SOCK 4096
-static volatile LONG g_sock_used[PX_MAX_SOCK];
+/* ---- 套接字句柄登记表：close() 要能区分 socket 与文件 ----
+ * W18 修正：原来是 `g_sock_used[PX_MAX_SOCK=4096]` 按 **SOCKET 值** 直接索引。
+ *   wine 8.0 的 SOCKET 是步长 8 的真句柄（实测 srv[0]=64, srv[503]=4088,
+ *   srv[504]=4096, srv[599]=4856），于是第 505 个套接字起值 ≥ 4096 →
+ *   「不登记」→ px_is_sock() 恒 0 → 该套接字被当成文件：
+ *     · epoll_ctl 把它当管道（走 PeekNamedPipe，返回 EPOLLERR|EPOLLHUP）；
+ *     · close() 走 _close() 而不是 closesocket()（fd 泄漏 + 端口不释放）；
+ *     · send/recv 直接 ENOTSOCK。
+ *   即「并发一过 ~500 条连接，后一半连接静默变哑」，正是 W15/W17 高并发
+ *   不绿的真根因（与 epoll 的 fd 容量无关，见 docs/W18_EP_SCALE.md）。
+ * 现在：开放寻址哈希集合（int 键，键 = SOCKET 值），按需翻倍扩容，
+ *   SRWLOCK 保护；不再有「值域上限」。
+ * 负控：PX_SOCK_LEGACY=1 还原旧行为（值 ≥ PX_MAX_SOCK 不登记）⇒ W18 用例必须红。
+ */
+#define PX_MAX_SOCK     4096       /* 仅负控用：旧实现的值域上限 */
+#define PX_SOCK_MIN_CAP 512
+
+typedef struct {
+    int *key;      /* 存 fd+1，0 = 空槽 */
+    int cap;
+    int n;
+} px_sock_set;
+
+static px_sock_set g_sock_set;
+static SRWLOCK g_sock_lk = SRWLOCK_INIT;
+static volatile LONG g_sock_legacy = -1;
+
+static int px_sock_legacy(void) {
+    LONG v = g_sock_legacy;
+    if (v >= 0) return (int)v;
+    int d = (getenv("PX_SOCK_LEGACY") && atoi(getenv("PX_SOCK_LEGACY")) > 0) ? 1 : 0;
+    if (InterlockedCompareExchange(&g_sock_legacy, d, -1) != -1) return (int)g_sock_legacy;
+    return d;
+}
+
+static unsigned px_sock_hash(int v) {
+    unsigned h = (unsigned)v;
+    h ^= h >> 16; h *= 0x7feb352dU;
+    h ^= h >> 15; h *= 0x846ca68bU;
+    h ^= h >> 16;
+    return h;
+}
+
+/* 容量为 2 的幂；纯插入时在锁内调用 */
+static int px_sock_set_put(int v) {
+    if (!g_sock_set.cap) {
+        g_sock_set.cap = PX_SOCK_MIN_CAP;
+        g_sock_set.key = (int *)calloc((size_t)g_sock_set.cap, sizeof(int));
+        if (!g_sock_set.key) { g_sock_set.cap = 0; return -1; }
+    } else if ((g_sock_set.n + 1) * 2 >= g_sock_set.cap) {
+        int ncap = g_sock_set.cap * 2;
+        int *nk = (int *)calloc((size_t)ncap, sizeof(int));
+        if (!nk) return -1;
+        for (int i = 0; i < g_sock_set.cap; i++) {
+            if (!g_sock_set.key[i]) continue;
+            unsigned h = px_sock_hash(g_sock_set.key[i] - 1) & (unsigned)(ncap - 1);
+            while (nk[h]) h = (h + 1) & (unsigned)(ncap - 1);
+            nk[h] = g_sock_set.key[i];
+        }
+        free(g_sock_set.key);
+        g_sock_set.key = nk;
+        g_sock_set.cap = ncap;
+    }
+    unsigned mask = (unsigned)(g_sock_set.cap - 1);
+    unsigned h = px_sock_hash(v) & mask;
+    for (;;) {
+        int k = g_sock_set.key[h];
+        if (k == v + 1) return 0;              /* 已存在 */
+        if (k == 0) { g_sock_set.key[h] = v + 1; g_sock_set.n++; return 0; }
+        h = (h + 1) & mask;
+    }
+}
+
+static int px_sock_set_has(int v) {
+    if (!g_sock_set.cap || !g_sock_set.key) return 0;
+    unsigned mask = (unsigned)(g_sock_set.cap - 1);
+    unsigned h = px_sock_hash(v) & mask;
+    for (unsigned i = 0; i <= mask; i++) {
+        int k = g_sock_set.key[h];
+        if (k == 0) return 0;
+        if (k == v + 1) return 1;
+        h = (h + 1) & mask;
+    }
+    return 0;
+}
+
+/* 删除：开放寻址的「回填后搬移」实现，避免墓碑累积 */
+static int px_sock_set_del(int v) {
+    if (!g_sock_set.cap || !g_sock_set.key) return 0;
+    unsigned mask = (unsigned)(g_sock_set.cap - 1);
+    unsigned h = px_sock_hash(v) & mask;
+    unsigned hole = 0; int found = 0;
+    for (unsigned i = 0; i <= mask; i++) {
+        int k = g_sock_set.key[h];
+        if (k == 0) break;
+        if (k == v + 1) { hole = h; found = 1; break; }
+        h = (h + 1) & mask;
+    }
+    if (!found) return 0;
+    /* 向后搬移同一簇里「允许落在空洞位置」的键，直到遇到空槽 */
+    g_sock_set.key[hole] = 0;
+    unsigned j = (hole + 1) & mask;
+    while (g_sock_set.key[j]) {
+        unsigned home = px_sock_hash(g_sock_set.key[j] - 1) & mask;
+        /* 判断 home 是否在 (hole, j] 的循环区间内；是则可搬到 hole */
+        int movable = (hole <= j) ? (home <= hole || home > j)
+                                  : (home <= hole && home > j);
+        if (movable) {
+            g_sock_set.key[hole] = g_sock_set.key[j];
+            g_sock_set.key[j] = 0;
+            hole = j;
+        }
+        j = (j + 1) & mask;
+    }
+    g_sock_set.n--;
+    return 1;
+}
 
 static int px_sock_register(SOCKET s) {
     int v = (int)(INT_PTR)s;                 /* 句柄有效值恒在 32 位内 */
-    if (v < 0 || v >= PX_MAX_SOCK) return v; /* 极端情况：不登记，close 走 closesocket 兜底 */
-    InterlockedExchange(&g_sock_used[v], 1);
+    if (v < 0) return v;
+    if (px_sock_legacy() && v >= PX_MAX_SOCK) return v;   /* 负控：旧行为 */
+    AcquireSRWLockExclusive(&g_sock_lk);
+    px_sock_set_put(v);
+    ReleaseSRWLockExclusive(&g_sock_lk);
     return v;
 }
 static int px_sock_unregister(int fd) {
-    if (fd < 0 || fd >= PX_MAX_SOCK) return -1;
-    return InterlockedExchange(&g_sock_used[fd], 0) == 1 ? 1 : 0;
+    if (fd < 0) return -1;
+    if (px_sock_legacy() && fd >= PX_MAX_SOCK) return -1;
+    AcquireSRWLockExclusive(&g_sock_lk);
+    int r = px_sock_set_del(fd);
+    ReleaseSRWLockExclusive(&g_sock_lk);
+    return r;
 }
 static int px_is_sock(int fd) {
-    if (fd < 0 || fd >= PX_MAX_SOCK) return 0;
-    return g_sock_used[fd] == 1;
+    if (fd < 0) return 0;
+    AcquireSRWLockShared(&g_sock_lk);
+    int r = px_sock_set_has(fd);
+    ReleaseSRWLockShared(&g_sock_lk);
+    return r;
 }
 
 /* ============================================================
@@ -1078,13 +1202,18 @@ int poll(struct pollfd *fds, nfds_t n, int timeout_ms) {
  *
  * 覆盖：EPOLLIN / EPOLLOUT / EPOLLERR / EPOLLHUP / EPOLLRDHUP（LT）
  * 限制：① EPOLLET 被接受但按 LT 处理——不会漏事件，只可能重复通知；
- *       ② 单实例最多 256 个 fd；③ 套接字走 WSAPoll（真等待、不空转），
- *         管道/控制台走 PeekNamedPipe，有管道时把等待切成 ≤10ms 片
- *         （Windows 没有「管道可读」的可等待对象，只能轮询）。
+ *       ② 单实例 fd 数不再固定为 256：注册表按需堆分配扩容（默认上限
+ *          65536，环境变量 PX_EP_ITEMS 可收紧）。W18 自证：WSAPoll 本身在
+ *          wine/Windows 下没有 64/256 的 fd 硬限（1024 也正常，见
+ *          tests/win32/probe/w18_pollcap.c）；旧的卡点是定长数组 →
+ *          epoll_ctl ADD 超 256 直接 ENOSPC，连接登记失败就永远等不到事件；
+ *       ③ 套接字走 WSAPoll（真等待、不空转），管道/控制台走 PeekNamedPipe，
+ *          有管道时把等待切成 ≤10ms 片（Windows 没有「管道可读」的可等待对象）。
  * ============================================================ */
-#define PX_EP_MAX_INST   32
-#define PX_EP_MAX_ITEM   256
-#define PX_EP_BASE       0x6E000000   /* 伪 fd 基址：与 CRT/socket fd 不会相撞 */
+#define PX_EP_MAX_INST        32
+#define PX_EP_MIN_ITEM        256        /* 首个分片大小（也是旧上限，负控用） */
+#define PX_EP_ABS_MAX_ITEMS   65536      /* 硬上限：防野指针/DoS 式暴涨 */
+#define PX_EP_BASE            0x6E000000 /* 伪 fd 基址：与 CRT/socket fd 不会相撞 */
 
 typedef struct {
     int fd;
@@ -1096,12 +1225,15 @@ typedef struct {
 
 typedef struct {
     int used;
-    px_ep_item it[PX_EP_MAX_ITEM];
+    int cap;            /* it 的容量（0 = 未分配） */
+    int nused;          /* 已登记条目数 */
+    px_ep_item *it;     /* 堆分配，按需翻倍 */
 } px_ep_inst;
 
 static px_ep_inst g_ep_inst[PX_EP_MAX_INST];
 static CRITICAL_SECTION g_ep_cs;
 static volatile LONG g_ep_cs_init = 0;
+static volatile LONG g_ep_limit = -1;
 
 static void px_ep_lock(void) {
     if (InterlockedCompareExchange(&g_ep_cs_init, 1, 0) == 0)
@@ -1110,6 +1242,20 @@ static void px_ep_lock(void) {
 }
 static void px_ep_unlock(void) { LeaveCriticalSection(&g_ep_cs); }
 
+/* 单实例条目上限：默认 PX_EP_ABS_MAX_ITEMS，可用 PX_EP_ITEMS 收紧（负控） */
+static int px_ep_item_limit(void) {
+    LONG v = g_ep_limit;
+    if (v >= 0) return (int)v;
+    int d = PX_EP_ABS_MAX_ITEMS;
+    const char *e = getenv("PX_EP_ITEMS");
+    if (e) {
+        int x = atoi(e);
+        if (x > 0 && x <= PX_EP_ABS_MAX_ITEMS) d = x;
+    }
+    if (InterlockedCompareExchange(&g_ep_limit, d, -1) != -1) return (int)g_ep_limit;
+    return d;
+}
+
 static px_ep_inst *px_ep_get_locked(int epfd) {
     int i = epfd - PX_EP_BASE;
     if (i < 0 || i >= PX_EP_MAX_INST) return NULL;
@@ -1117,13 +1263,31 @@ static px_ep_inst *px_ep_get_locked(int epfd) {
     return &g_ep_inst[i];
 }
 
+/* 保证容量 ≥ need；到上限返回 NULL */
+static px_ep_item *px_ep_reserve(px_ep_inst *ep, int need) {
+    if (need <= ep->cap && ep->it) return ep->it;
+    int limit = px_ep_item_limit();
+    int ncap = ep->cap > 0 ? ep->cap : PX_EP_MIN_ITEM;
+    while (ncap < need && ncap < limit) ncap = (ncap > limit / 2) ? limit : ncap * 2;
+    if (ncap < need) return NULL;                    /* 超上限 */
+    px_ep_item *ni = (px_ep_item *)realloc(ep->it, sizeof(px_ep_item) * (size_t)ncap);
+    if (!ni) return NULL;
+    if (ncap > ep->cap)
+        memset(ni + ep->cap, 0, sizeof(px_ep_item) * (size_t)(ncap - ep->cap));
+    ep->it = ni;
+    ep->cap = ncap;
+    return ni;
+}
+
 int epoll_create1(int flags) {
     (void)flags;
     px_ep_lock();
     for (int i = 0; i < PX_EP_MAX_INST; i++) {
         if (!g_ep_inst[i].used) {
-            memset(&g_ep_inst[i], 0, sizeof(g_ep_inst[i]));
-            g_ep_inst[i].used = 1;
+            g_ep_inst[i].used  = 1;
+            g_ep_inst[i].cap   = 0;
+            g_ep_inst[i].nused = 0;
+            g_ep_inst[i].it    = NULL;
             px_ep_unlock();
             return PX_EP_BASE + i;
         }
@@ -1140,19 +1304,29 @@ int epoll_ctl(int epfd, int op, int fd, struct epoll_event *ev) {
     if (!ep) { px_ep_unlock(); errno = EBADF; return -1; }
 
     int slot = -1;
-    for (int i = 0; i < PX_EP_MAX_ITEM; i++)
+    for (int i = 0; i < ep->cap; i++)
         if (ep->it[i].used && ep->it[i].fd == fd) { slot = i; break; }
 
     if (op == EPOLL_CTL_ADD) {
         if (slot >= 0) { px_ep_unlock(); errno = EEXIST; return -1; }
-        for (int i = 0; i < PX_EP_MAX_ITEM; i++)
+        /* 有空槽先复用，否则扩容（扩容在第 nused 个位置后追加） */
+        for (int i = 0; i < ep->cap; i++)
             if (!ep->it[i].used) { slot = i; break; }
-        if (slot < 0) { px_ep_unlock(); errno = ENOSPC; return -1; }
-        ep->it[slot].used   = 1;
-        ep->it[slot].fd     = fd;
+        if (slot < 0) {
+            slot = ep->nused;
+            if (!px_ep_reserve(ep, slot + 1)) {
+                int lim = px_ep_item_limit();
+                px_ep_unlock();
+                errno = (ep->nused >= lim) ? ENOSPC : ENOMEM;
+                return -1;
+            }
+        }
+        ep->it[slot].used    = 1;
+        ep->it[slot].fd      = fd;
         ep->it[slot].is_sock = px_is_sock(fd);
-        ep->it[slot].events = ev ? ev->events : 0;
-        ep->it[slot].u64    = ev ? ev->data.u64 : 0;
+        ep->it[slot].events  = ev ? ev->events : 0;
+        ep->it[slot].u64     = ev ? ev->data.u64 : 0;
+        ep->nused++;
         if (ev && (ev->events & EPOLLET))
             px_win_shim_note("epoll(EPOLLET)", "Windows 侧按水平触发模拟：不漏事件，但可能重复通知");
         px_ep_unlock();
@@ -1168,6 +1342,7 @@ int epoll_ctl(int epfd, int op, int fd, struct epoll_event *ev) {
     if (op == EPOLL_CTL_DEL) {
         if (slot < 0) { px_ep_unlock(); errno = ENOENT; return -1; }
         ep->it[slot].used = 0;
+        if (ep->nused > 0) ep->nused--;
         px_ep_unlock();
         return 0;
     }
@@ -1209,6 +1384,45 @@ static unsigned int px_ep_probe_handle(int fd, unsigned int want) {
     return got;
 }
 
+/* 每线程的快照缓冲（避免每次 epoll_wait 都 malloc；WSAPoll 的 fd 数在
+ * wine/Windows 下没有 64/256 硬限 —— W18 实测 1024 正常） */
+typedef struct {
+    WSAPOLLFD *pfds;
+    int *pidx;
+    unsigned long long *pdat;
+    int *pfdv;
+    unsigned long long *pdatv;
+    unsigned int *pewant;
+    int cap;
+} px_ep_scratch;
+static __thread px_ep_scratch t_eps;
+
+static int px_ep_scratch_need(int n) {
+    if (t_eps.cap >= n) return 0;
+    int nc = t_eps.cap > 0 ? t_eps.cap : PX_EP_MIN_ITEM;
+    while (nc < n) nc *= 2;
+    WSAPOLLFD *a = (WSAPOLLFD *)realloc(t_eps.pfds, sizeof(WSAPOLLFD) * (size_t)nc);
+    if (!a) return -1;
+    t_eps.pfds = a;
+    int *b = (int *)realloc(t_eps.pidx, sizeof(int) * (size_t)nc);
+    if (!b) return -1;
+    t_eps.pidx = b;
+    unsigned long long *c = (unsigned long long *)realloc(t_eps.pdat, sizeof(unsigned long long) * (size_t)nc);
+    if (!c) return -1;
+    t_eps.pdat = c;
+    int *d = (int *)realloc(t_eps.pfdv, sizeof(int) * (size_t)nc);
+    if (!d) return -1;
+    t_eps.pfdv = d;
+    unsigned long long *e = (unsigned long long *)realloc(t_eps.pdatv, sizeof(unsigned long long) * (size_t)nc);
+    if (!e) return -1;
+    t_eps.pdatv = e;
+    unsigned int *f = (unsigned int *)realloc(t_eps.pewant, sizeof(unsigned int) * (size_t)nc);
+    if (!f) return -1;
+    t_eps.pewant = f;
+    t_eps.cap = nc;
+    return 0;
+}
+
 int epoll_wait(int epfd, struct epoll_event *evs, int maxev, int timeout_ms) {
     if (!evs || maxev <= 0) { errno = EINVAL; return -1; }
     int infinite = (timeout_ms < 0);
@@ -1216,31 +1430,33 @@ int epoll_wait(int epfd, struct epoll_event *evs, int maxev, int timeout_ms) {
     ULONGLONG deadline = t0 + (ULONGLONG)timeout_ms;
 
     for (;;) {
-        WSAPOLLFD pfds[PX_EP_MAX_ITEM];
-        int pidx[PX_EP_MAX_ITEM];
-        unsigned long long pdat[PX_EP_MAX_ITEM];
-        int pfdv[PX_EP_MAX_ITEM], pdat2_idx[PX_EP_MAX_ITEM];
-        unsigned int pewant[PX_EP_MAX_ITEM];
         int np = 0, npipe = 0;
 
         px_ep_lock();
         px_ep_inst *ep = px_ep_get_locked(epfd);
         if (!ep) { px_ep_unlock(); errno = EBADF; return -1; }
-        for (int i = 0; i < PX_EP_MAX_ITEM; i++) {
+        int need = ep->nused > 0 ? ep->nused : 1;
+        px_ep_unlock();
+        if (px_ep_scratch_need(need) != 0) { errno = ENOMEM; return -1; }
+
+        px_ep_lock();
+        ep = px_ep_get_locked(epfd);
+        if (!ep) { px_ep_unlock(); errno = EBADF; return -1; }
+        for (int i = 0; i < ep->cap; i++) {
             if (!ep->it[i].used) continue;
             if (ep->it[i].is_sock) {
-                pfds[np].fd = (SOCKET)(uintptr_t)ep->it[i].fd;
-                pfds[np].events = 0;
-                if (ep->it[i].events & (EPOLLIN | EPOLLRDHUP)) pfds[np].events |= POLLIN;
-                if (ep->it[i].events & EPOLLOUT)                pfds[np].events |= POLLOUT;
-                pfds[np].revents = 0;
-                pidx[np] = i;
-                pdat[np] = ep->it[i].u64;
+                t_eps.pfds[np].fd = (SOCKET)(uintptr_t)ep->it[i].fd;
+                t_eps.pfds[np].events = 0;
+                if (ep->it[i].events & (EPOLLIN | EPOLLRDHUP)) t_eps.pfds[np].events |= POLLIN;
+                if (ep->it[i].events & EPOLLOUT)                t_eps.pfds[np].events |= POLLOUT;
+                t_eps.pfds[np].revents = 0;
+                t_eps.pidx[np] = i;
+                t_eps.pdat[np] = ep->it[i].u64;
                 np++;
             } else {
-                pfdv[npipe]        = ep->it[i].fd;
-                pewant[npipe]      = ep->it[i].events;
-                pdat2_idx[npipe]   = i;
+                t_eps.pfdv[npipe]    = ep->it[i].fd;
+                t_eps.pewant[npipe]  = ep->it[i].events;
+                t_eps.pdatv[npipe]   = ep->it[i].u64;
                 npipe++;
             }
         }
@@ -1257,7 +1473,7 @@ int epoll_wait(int epfd, struct epoll_event *evs, int maxev, int timeout_ms) {
         }
 
         if (np > 0) {
-            int pr = WSAPoll(pfds, (ULONG)np, (slice == 0 && npipe == 0) ? 0 : slice);
+            int pr = WSAPoll(t_eps.pfds, (ULONG)np, (slice == 0 && npipe == 0) ? 0 : slice);
             if (pr == SOCKET_ERROR) { errno = px_wsa_to_errno(WSAGetLastError()); return -1; }
         } else if (slice != 0) {
             Sleep(slice < 0 ? 1 : (slice > 10 ? 10 : slice));
@@ -1265,16 +1481,16 @@ int epoll_wait(int epfd, struct epoll_event *evs, int maxev, int timeout_ms) {
 
         int out = 0;
         for (int k = 0; k < np && out < maxev; k++) {
-            if (!pfds[k].revents) continue;
-            evs[out].events   = px_ep_from_poll(pfds[k].revents);
-            evs[out].data.u64 = pdat[k];
+            if (!t_eps.pfds[k].revents) continue;
+            evs[out].events   = px_ep_from_poll(t_eps.pfds[k].revents);
+            evs[out].data.u64 = t_eps.pdat[k];
             out++;
         }
         for (int k = 0; k < npipe && out < maxev; k++) {
-            unsigned int got = px_ep_probe_handle(pfdv[k], pewant[k]);
+            unsigned int got = px_ep_probe_handle(t_eps.pfdv[k], t_eps.pewant[k]);
             if (!got) continue;
             evs[out].events   = got;
-            evs[out].data.u64 = ep->it[pdat2_idx[k]].u64;
+            evs[out].data.u64 = t_eps.pdatv[k];
             out++;
         }
         if (out > 0) return out;
