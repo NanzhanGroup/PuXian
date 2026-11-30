@@ -28,5 +28,13 @@ echo "########## ④ W18：epoll/套接字登记表容量边界（正控 + 负�
 tests/win32/run_w18_epcap.sh      || rc=1
 
 echo
+echo "########## ⑤ W19：按 fd/信号号索引的定长数组（正控 + 负控 PX_NB_LEGACY）##########"
+tests/win32/run_w19_fdidx.sh      || rc=1
+
+echo
+echo "########## ⑥ W19：keep-alive 空闲连接不占 worker（700×3 正控 + 负控 PX_EV_OFF）##########"
+tests/win32/run_w19_evloop.sh     || rc=1
+
+echo
 if [ "$rc" = 0 ]; then echo "run_all: ALL PASS"; else echo "run_all: FAILED"; fi
 exit "$rc"

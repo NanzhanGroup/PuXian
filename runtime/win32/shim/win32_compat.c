@@ -1628,23 +1628,65 @@ int ftruncate(int fd, off_t len) {
     return 0;
 }
 
-/* fcntl：只实现 F_GETFL / F_SETFL（O_NONBLOCK 走 FIONBIO） */
-#define PX_MAX_FD 4096
-static volatile LONG g_nonblock[PX_MAX_FD];
+/* fcntl：只实现 F_GETFL / F_SETFL（O_NONBLOCK 走 FIONBIO）
+ * W19 修正：原实现 `g_nonblock[PX_MAX_FD=4096]` **按 fd 值直接索引**（与 W18 的
+ *   g_sock_used[4096] 同一类缺陷）。wine 的 SOCKET 是步长 8 的真句柄（64,72,…4096,4856），
+ *   ⇒ 第 ~505 个并发套接字起 fd ≥ 4096：F_SETFL 返 EBADF（不置 O_NONBLOCK）、
+ *   F_GETFL 也返 EBADF。后果：事件循环接管的高并发连接里，后一半**仍是阻塞 fd**，
+ *   px_fd_nonblock 静默失败，TLS/续读路径的「EAGAIN 即重试」判断全部失准。
+ *   修法：标志位表改**按需扩容**（fd 作下标，容量随 fd 翻倍；SRWLOCK 保护扩容，
+ *   读路径只在锁内取一个字节）。`PX_NB_LEGACY=1` 还原旧行为（仅负控自证用）。 */
+static unsigned char *g_nonblock = NULL;
+static int g_nonblock_cap = 0;
+static SRWLOCK g_nb_lk = SRWLOCK_INIT;
+static volatile LONG g_nb_legacy = -1;
+
+static int px_nb_legacy(void) {
+    LONG v = g_nb_legacy;
+    if (v >= 0) return (int)v;
+    const char *e = getenv("PX_NB_LEGACY");
+    LONG d = (e && e[0] && e[0] != '0') ? 1 : 0;
+    if (InterlockedCompareExchange(&g_nb_legacy, d, -1) != -1) return (int)g_nb_legacy;
+    return (int)d;
+}
+
+/* 保证容量 ≥ fd+1；调用方持写锁 */
+static int px_nb_ensure(int fd) {
+    if (fd < g_nonblock_cap) return 0;
+    int ncap = g_nonblock_cap ? g_nonblock_cap : 4096;
+    while (ncap <= fd) ncap *= 2;
+    unsigned char *n = (unsigned char *)realloc(g_nonblock, (size_t)ncap);
+    if (!n) return -1;
+    memset(n + g_nonblock_cap, 0, (size_t)(ncap - g_nonblock_cap));
+    g_nonblock = n;
+    g_nonblock_cap = ncap;
+    return 0;
+}
 
 int fcntl(int fd, int cmd, ...) {
     va_list ap;
     va_start(ap, cmd);
     int arg = va_arg(ap, int);
     va_end(ap);
+    int legacy = px_nb_legacy();
     switch (cmd) {
     case F_GETFL:
-        if (fd < 0 || fd >= PX_MAX_FD) { errno = EBADF; return -1; }
-        return (g_nonblock[fd] == 1) ? O_NONBLOCK : 0;
+        if (fd < 0 || (legacy && fd >= 4096)) { errno = EBADF; return -1; }
+        {
+            int nb = 0;
+            AcquireSRWLockShared(&g_nb_lk);
+            if (fd < g_nonblock_cap) nb = g_nonblock[fd];
+            ReleaseSRWLockShared(&g_nb_lk);
+            return nb ? O_NONBLOCK : 0;
+        }
     case F_SETFL: {
-        if (fd < 0 || fd >= PX_MAX_FD) { errno = EBADF; return -1; }
+        if (fd < 0 || (legacy && fd >= 4096)) { errno = EBADF; return -1; }
         int nb = (arg & O_NONBLOCK) ? 1 : 0;
-        InterlockedExchange(&g_nonblock[fd], nb);
+        int ok = 0;
+        AcquireSRWLockExclusive(&g_nb_lk);
+        if (fd < g_nonblock_cap || px_nb_ensure(fd) == 0) { g_nonblock[fd] = (unsigned char)nb; ok = 1; }
+        ReleaseSRWLockExclusive(&g_nb_lk);
+        if (!ok) { errno = ENOMEM; return -1; }
         if (px_is_sock(fd)) {
             u_long mode = nb ? 1 : 0;
             if (ioctlsocket((SOCKET)(INT_PTR)fd, FIONBIO, &mode) != 0) {
@@ -2151,7 +2193,7 @@ int sigismember(const sigset_t *s, int sig) {
  * SetConsoleCtrlHandler（Windows 唯一能「接住」外部中断的入口）；
  * 其余信号（SIGALRM/SIGUSR1…）没有投递通道，接受注册但永不触发。
  * ⇒ 并发 GC 的 STW（靠 SIGRTMIN 停线程）仍不可用，runtime 走单线程回收。 */
-static void (*g_px_sig_handlers[8])(int);
+static void (*g_px_sig_handlers[64])(int);
 
 static BOOL WINAPI px_win_ctrl_handler(DWORD type) {
     int sig = -1;
@@ -2163,7 +2205,7 @@ static BOOL WINAPI px_win_ctrl_handler(DWORD type) {
     case CTRL_SHUTDOWN_EVENT: sig = SIGTERM; break;
     default: return FALSE;
     }
-    void (*h)(int) = (sig >= 0 && sig < 8) ? g_px_sig_handlers[sig] : NULL;
+    void (*h)(int) = (sig >= 0 && sig < 64) ? g_px_sig_handlers[sig] : NULL;
     if (!h) return FALSE;                 /* 未注册：走默认（终止） */
     if (h == SIG_IGN) return TRUE;        /* 忽略：拦下，不终止 */
     if (h == SIG_DFL) { ExitProcess((UINT)1); return TRUE; }
@@ -2172,11 +2214,16 @@ static BOOL WINAPI px_win_ctrl_handler(DWORD type) {
 }
 
 int sigaction(int sig, const struct sigaction *act, struct sigaction *old) {
-    if (sig < 0 || sig > 7) {
-        px_win_shim_note("sigaction", "该信号在 Windows 上无投递通道（接受注册但永不触发）");
-        if (old) memset(old, 0, sizeof(*old));
-        return 0;                          /* POSIX：合法信号的注册一律返回 0 */
+    /* W19 修正：原表 `g_px_sig_handlers[8]` 按信号号索引 ⇒ SIGTERM(15)/SIGBREAK(21)
+     *   一律落在「不登记」分支，文档里「SIGINT/SIGBREAK/SIGTERM → SetConsoleCtrlHandler
+     *   真接住」实际只有 SIGINT 成立。现按 0..63 登记；只有这三个有投递通道。 */
+    if (sig < 0 || sig > 63) {
+        px_win_shim_warn("sigaction", "信号号超出 0..63");
+        errno = EINVAL;
+        return -1;
     }
+    if (!(sig == SIGINT || sig == SIGTERM || sig == SIGBREAK))
+        px_win_shim_note("sigaction", "该信号在 Windows 上无投递通道（接受注册但永不触发）");
     if (old) old->sa_handler = g_px_sig_handlers[sig];
     if (act) {
         g_px_sig_handlers[sig] = act->sa_handler;
@@ -2267,7 +2314,7 @@ int pthread_getattr_np(pthread_t tid, pthread_attr_t *attr) {
  * ============================================================ */
 #define PX_SP_MAX_SLOT   32
 #define PX_SP_MAX_ACT    16
-#define PX_PROC_MAX      64
+#define PX_PROC_MAX      64    /* 兼容旧名：仅作初始容量参考（表已按需扩容） */
 
 enum { PX_FA_DUP2 = 1, PX_FA_OPEN = 2, PX_FA_CLOSE = 3, PX_FA_CHDIR = 4 };
 
@@ -2278,7 +2325,11 @@ typedef struct { int used; pid_t pid; HANDLE h; } px_proc_ent;
 
 static px_sp_fa  g_sp_fa[PX_SP_MAX_SLOT];
 static px_sp_at  g_sp_at[PX_SP_MAX_SLOT];
-static px_proc_ent g_procs[PX_PROC_MAX];
+/* W19：进程表由定长 64 改为**按需扩容**。旧行为在表满时先 CreateProcess 成功、
+ *   再因为登记失败 CloseHandle 返 EAGAIN ⇒ 子进程变成没人 wait 的孤儿（更坏）。
+ *   现在表按 64 起翻倍；真 OOM 才失败（那时子进程按「登记失败」路径收尾）。 */
+static px_proc_ent *g_procs = NULL;
+static int g_procs_cap = 0;
 static CRITICAL_SECTION g_sp_cs;
 static volatile LONG g_sp_cs_init = 0;
 
@@ -2479,23 +2530,37 @@ static int px_sp_resolve(const char *file, char *out, size_t cap) {
 static void px_proc_lock(void) { px_sp_lock(); }
 static void px_proc_unlock(void) { px_sp_unlock(); }
 
+/* 调用方持锁：保证容量 ≥ n（翻倍增长） */
+static int px_proc_reserve(int n) {
+    if (n <= g_procs_cap) return 0;
+    int ncap = g_procs_cap ? g_procs_cap : 64;
+    while (ncap < n) ncap *= 2;
+    px_proc_ent *np = (px_proc_ent *)realloc(g_procs, sizeof(px_proc_ent) * (size_t)ncap);
+    if (!np) return -1;
+    memset(np + g_procs_cap, 0, sizeof(px_proc_ent) * (size_t)(ncap - g_procs_cap));
+    g_procs = np;
+    g_procs_cap = ncap;
+    return 0;
+}
+
 static int px_proc_register(HANDLE h, pid_t pid) {
     px_proc_lock();
-    for (int i = 0; i < PX_PROC_MAX; i++) {
-        if (!g_procs[i].used) {
-            g_procs[i].used = 1;
-            g_procs[i].pid = pid;
-            g_procs[i].h = h;
-            px_proc_unlock();
-            return 0;
-        }
+    int slot = -1;
+    for (int i = 0; i < g_procs_cap; i++)
+        if (!g_procs[i].used) { slot = i; break; }
+    if (slot < 0) {
+        slot = g_procs_cap;
+        if (px_proc_reserve(slot + 1) != 0) { px_proc_unlock(); return -1; }
     }
+    g_procs[slot].used = 1;
+    g_procs[slot].pid = pid;
+    g_procs[slot].h = h;
     px_proc_unlock();
-    return -1;
+    return 0;
 }
 
 static int px_proc_find(pid_t pid) {
-    for (int i = 0; i < PX_PROC_MAX; i++)
+    for (int i = 0; i < g_procs_cap; i++)
         if (g_procs[i].used && g_procs[i].pid == pid) return i;
     return -1;
 }

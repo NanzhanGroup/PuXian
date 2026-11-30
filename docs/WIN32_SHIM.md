@@ -61,7 +61,7 @@ rt_cache_compile 复制 .c 时扁平化；垫片**头文件不进缓存目录**�
 | `getcwd` / `chdir` | `_wgetcwd` / `_wchdir` | 输出 UTF-8 且 `/` 分隔 |
 | `opendir` / `readdir` / `closedir` | `_wopendir` / `_wreaddir` + UTF-8 回填 | 文件名按 UTF-8 返回，中文名不再变 `?` |
 | `flock` | **`LockFileEx`** | 进程退出即释放，语义与 flock(2) 一致（PID 锁可用）；W12 双实例实测 |
-| `fcntl` | 只 `F_GETFL/F_SETFL` | `O_NONBLOCK` 走 `ioctlsocket(FIONBIO)` |
+| `fcntl` | 只 `F_GETFL/F_SETFL` | `O_NONBLOCK` 走 `ioctlsocket(FIONBIO)`。**W19**：标志位表由 `g_nonblock[4096]`（按 fd 值索引，第 ~505 个套接字起静默 EBADF）改成按需扩容字节表；`PX_NB_LEGACY=1` 还原旧行为 |
 | `gmtime_r` / `localtime_r` / `timegm` | `*_s` / `_mkgmtime` | — |
 | `strptime` | 自实现子集 | 未识别转换符**返回 NULL**，不猜 |
 | `getline` / `strndup` / `asprintf` / `vasprintf` / `dprintf` / `strcasestr` | 自实现 | — |
@@ -121,7 +121,7 @@ rt_cache_compile 复制 .c 时扁平化；垫片**头文件不进缓存目录**�
 | API | 状态 | 做法 / 限制 |
 |---|---|---|
 | `poll` / 套接字全族 | ✅ 真实现 | TCP 双向收发实测通过 |
-| `epoll_create1` / `epoll_ctl` / `epoll_wait` | ✅ **真实现**（0.1.0 起） | 套接字走 `WSAPoll`（真等待、零空转），管道/控制台走 `PeekNamedPipe`；**水平触发**语义，`EPOLLET` 被接受但按 LT 处理（不漏事件，可能重复通知）；单实例 ≤256 fd；伪 fd 基址 `0x6E000000`，不与 CRT/socket fd 相撞 |
+| `epoll_create1` / `epoll_ctl` / `epoll_wait` | ✅ **真实现**（0.1.0 起；容量 W18 起按需扩容） | 套接字走 `WSAPoll`（真等待、零空转），管道/控制台走 `PeekNamedPipe`；**水平触发**语义，`EPOLLET` 被接受但按 LT 处理（不漏事件，可能重复通知）；登记表堆分配（首个分片 256，硬上限 65536，`PX_EP_ITEMS` 可收紧）；伪 fd 基址 `0x6E000000`，不与 CRT/socket fd 相撞。**W19 起 runtime 的 keep-alive 事件循环在 Windows 上真的启用**（`http_serve/px_serve` 的空闲连接不再占 worker；唤醒通道用回环 socketpair） |
 | `eventfd` / `signalfd` | ❌ 仍为桩 | runtime 未用；需要时用 socketpair 造唤醒通道 |
 | `syscall`（futex） | ❌ 显式桩 | 并发 GC 的 STW 因此不启用（走单线程回收） |
 
@@ -159,7 +159,7 @@ rt_cache_compile 复制 .c 时扁平化；垫片**头文件不进缓存目录**�
 | `getcontext` | ✅ **真实现** | `RtlCaptureContext` → 按 glibc x86_64 的 `REG_*` 顺序填 `gregs[]`（RIP/RSP/RBP + 通用寄存器） |
 | `pthread_getattr_np` | ✅ **真实现（仅当前线程）** | 从 TEB 取 `StackBase/StackLimit`；其他线程 TEB 不可达 ⇒ 返回 -1，调用方跳过 |
 | `backtrace` 家族 | ✅ **真实现** | `RtlCaptureStackBackTrace`；`backtrace_symbols` 给地址文本（无 PDB 符号化） |
-| `sigaction` | ⚠️ **部分实现** | `SIGINT/SIGBREAK/SIGTERM` → `SetConsoleCtrlHandler`（能真接住 Ctrl-C/关闭事件）；其余信号接受注册但**永不触发** |
+| `sigaction` | ⚠️ **部分实现** | `SIGINT/SIGBREAK/SIGTERM` → `SetConsoleCtrlHandler`（能真接住 Ctrl-C/关闭事件）。**W19**：登记表由 `[8]`（按信号号索引 ⇒ SIGTERM(15)/SIGBREAK(21) 从未登记）扩到 0..63，三个控制信号现在都能读回；其余信号接受注册但**永不触发** |
 | `setrlimit` | ⚠️ **部分实现** | `RLIMIT_AS` → Job Object 的 `JOB_OBJECT_LIMIT_PROCESS_MEMORY`（失败则**响亮返错**，不假装生效）；`RLIMIT_NOFILE/RLIMIT_CORE` 恒成功（Windows 无对应硬限） |
 | `fork` | ❌ 显式桩（**不可实现**） | 要复制地址空间，Windows 无等价物。但 runtime 的 spawn 快路径走 `posix_spawnp`，成功即不碰 fork |
 | `setcontext` / `swapcontext` / `sigaltstack` / `sigsuspend` | ❌ 显式桩 | 换栈恢复 / 备用信号栈在 Windows 上不存在 |

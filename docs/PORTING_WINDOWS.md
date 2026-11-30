@@ -148,6 +148,10 @@ runtime/win32/shim/linux/futex.h
 
 ## 3 缺口四层（按「卡在哪一步」分类，而不是按文件）
 
+> ⚠️ **本节是 2026-11-30 的调研原文**，状态已大幅推进。**逐条现在的状态看
+> `docs/W19_PORT_GAPS.md`**（W19 对账表：每行给判据/代码位置 + 「必须修 / 永久差异」二分）。
+> 本节保留原文是为了留住「当时怎么想的」；下面的「现状对照」小节随每轮更新。
+
 ### 3.1 A 层：编译期缺口（**已由垫片掩盖，但每一处都要真实现**）
 
 垫片当前补掉的符号（这是实测清单，不是估计）：
@@ -196,7 +200,7 @@ runtime/win32/shim/linux/futex.h
 |---|---|---|
 | `sigaction` | ⚠️ 部分：`SIGINT/SIGBREAK/SIGTERM` → `SetConsoleCtrlHandler` 真接住；其余信号「注册成功但永不触发」（W13 起 GC 用「真投一次」自证，不再信返回值） | — |
 | `getcontext` | ✅ 真实现：`RtlCaptureContext` → glibc 顺序 `gregs[]` | `rip=0x1400056a6 rsp=… rbp=…` |
-| `epoll_*` | ✅ 真实现：`WSAPoll` + `PeekNamedPipe` 模拟水平触发（**不是 IOCP**，调用点零改动）。IOCP 设计稿见 `docs/IOCP_DESIGN.md`（**未立项**，触发条件已写明） | 服务面已可用：`p4_http_server` 全绿、`w08_afunix` 7/7；限制：`WSAPoll` 单实例 ≤256 fd、`epoll_wait` 为 O(n) 重扫 |
+| `epoll_*` | ✅ 真实现：`WSAPoll` + `PeekNamedPipe` 模拟水平触发（**不是 IOCP**，调用点零改动）。**W19 起服务面真的启用事件循环**（此前 Windows 走 `#else` 空操作 ⇒ 空闲 keep-alive 占住 worker）。IOCP 设计稿见 `docs/IOCP_DESIGN.md`（**未立项**，触发条件已写明） | 服务面已可用：`p4_http_server` 全绿、`w08_afunix` 7/7、`w19_evloop` 700×3 全绿；限制：`epoll_wait` 为 O(n) 重扫（700 fd ≈7ms/次），登记表上限 65536（W18 起不再 256） |
 | `fork` / `posix_spawnp` | `posix_spawnp` ✅ 真实现（`CreateProcess` + 句柄列表 + 管道重定向）；`fork` ❌ 无等价物 | `os_capture` rc/stdout/stderr/退出码全对 |
 | `flock` / `fcntl` | ✅ `flock` → `LockFileEx`；`fcntl` 只 `F_GETFL/F_SETFL` | — |
 | `termios` / `ioctl` | ✅ `GetConsoleMode` / `PeekNamedPipe` | — |
@@ -231,8 +235,8 @@ s3 4 · sha256 4 · zip 2 · tz 2 · env 3 · file 3 · ed25519 3 · bus 3 · �
 |---|---|---|---|
 | **A 纯计算** | 不碰内核对象：str/bytes/json/regex/base64/hex/base32/aes/rsa/ed25519/sha/hmac/zlib/zip/xml/时间日期/字典列表/math | 大约一半以上 | 直接编，零改动 |
 | **B 文件与进程** | file_/dir_/os_/env/exec/stat/rename/chmod/cwd/argv/exit/sleep | 数十 | 走 Win32 API 映射（`_stat64`/`CreateFile`/`FindFirstFile`），**注意路径分隔符与 UTF-16** |
-| **C 网络与服务** | tcp_/udp_/http_/ws_/tls_/session_/s3_/sqlite_/mysql_/bus_/quic|h3 | 数十 | 必须 IOCP；TLS 走 mbedtls（已有 windows 静态库）；QUIC 无（见 D） |
-| **D 无实现** | onnx（依赖 onnxruntime 面） | 9 | Windows 上直接按「不支持」响亮报错，不要静默降级 |
+| **C 网络与服务** | tcp_/udp_/http_/ws_/tls_/session_/s3_/sqlite_/mysql_/bus_/quic|h3 | 数十 | ~~必须 IOCP~~ **实测：WSAPoll 模拟 epoll 够用**（W08 起，W19 起 keep-alive 空闲连接交事件循环）；TLS 走 mbedtls（已有 windows 静态库）；QUIC 无（见 D）；IOCP 是性能项（`docs/IOCP_DESIGN.md`，未立项） |
+| **D 无实现** | ~~onnx（依赖 onnxruntime 面）~~ **更正：onnx 是纯 C 实现**（`runtime/onnx_proto.c/onnx_tensor.c/onnx_ops.c`，不链 onnxruntime） | 9 | QUIC(quic_/h3_) 是唯一真缺件（默认 `--no-quic`）；onnx 在 Windows 上「可编」，**性能/算子覆盖待真机实测** |
 
 ### 3.4 D 层：外部 C 库
 

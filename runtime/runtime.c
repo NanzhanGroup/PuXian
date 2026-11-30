@@ -24015,7 +24015,12 @@ static void fserve_ensure(void) {
 //   任意态收尾（close/超时/HUP）必经 FREE，防 fd 复用后串扰旧上下文。
 // S1 落地本内核（ConnCtx 表 + 状态机 + 事件循环线程 + 接口）；http_conn_worker 请求级接入在
 // B-S2、SSE 在 B-S3（见 docs/M88_PLAN.md §三）。未接入前事件循环不启动、行为零变化。
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
+// W19：事件驱动 keep-alive 内核上 Windows —— 垫片的 epoll_* 已按 WSAPoll/PeekNamedPipe
+//   真实现（W08/W18：登记表开放寻址哈希 + 按需扩容），调用点零改动。此前 Windows 走
+//   `#else` 空操作 ⇒ 空闲 keep-alive 连接**占住 worker 直到 15s 空闲超时**，并发超过
+//   池大小（Windows 默认 64）后新连接只能等上一批客户端的 think time 结束（700 突发
+//   t_r1 p50≈3s，Linux 同用例 p50=1ms）。这里把同一份内核接上，保留 `#else` 给其余平台。
 #include <sys/epoll.h>
 // M88-B-S3：SSE 长连接事件化辅助（实现在 SSE 服务端区）——事件循环断开检测 + 统一关闭清理
 static int sse_idle_should_close(int fd);
@@ -24373,7 +24378,7 @@ static void px_conn_pend_put(int fd, const char* data, int n) {
     fprintf(stderr, "[px-conn] pend_put 连续 4 轮撞并发变更，本次余留字节未能发布（fd=%d n=%d)\n", fd, n);
 }
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
 // 事件循环唤醒（注册/摘除/关闭后写一字节，epoll_wait 立即醒来重算）
 static void px_ev_wake(void) {
     if (g_ev_wakew >= 0) {
@@ -24665,13 +24670,28 @@ static void* px_ev_loop(void* arg) {
 // 懒启动事件循环（首个 px_evc_idle_put 前置调用；幂等）
 static void px_ev_ensure(void) {
     if (g_ev_epfd >= 0) return;
+    // W19 负控开关：PX_EV_OFF=1 明确关掉事件循环（连接回落到「占住 worker」的原路径）。
+    //   判据自检用：关掉后 700 keep-alive 突发的 t_r1 必须退回 ~3s（否则说明用例没测到）。
+    {
+        static int off = -1;
+        if (off < 0) { const char* v = getenv("PX_EV_OFF"); off = (v && v[0] && v[0] != '0') ? 1 : 0; }
+        if (off) return;
+    }
     pthread_mutex_lock(&g_conn_mu);
     if (g_ev_epfd < 0) {
         if (getenv("PX_EV_DIAG") && atoi(getenv("PX_EV_DIAG")) > 0) g_ev_diag = 1;
         int epfd = epoll_create1(0);
         if (epfd >= 0) {
             int p[2];
-            if (pipe(p) == 0) {
+#ifdef _WIN32
+            // W19：Windows 走回环 socketpair 而非 CRT _pipe —— 垫片 epoll_wait 只有「套接字走
+            //   WSAPoll 真等待」是零空转路径；混入管道会把等待切成 ≤10ms 片，每片一次 WSAPoll
+            //   全扫（700 fd ≈ 7ms/片）⇒ 事件循环空转吃满一核。
+            int wmade = (socketpair(AF_UNIX, SOCK_STREAM, 0, p) == 0);
+#else
+            int wmade = (pipe(p) == 0);
+#endif
+            if (wmade) {
                 px_fd_nonblock(p[0]); px_fd_nonblock(p[1]);
                 struct epoll_event ev;
                 memset(&ev, 0, sizeof(ev));
