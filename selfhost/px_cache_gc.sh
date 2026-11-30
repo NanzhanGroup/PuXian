@@ -12,8 +12,12 @@
 #   P2 上限生效：回收后 buildcache ≤ MAX_BUILD_MB、rtcache ≤ MAX_RT_MB；否则 rc=4
 #   P3 正在用的键不碰：mtime 在 YOUNG_MIN 分钟内的键跳过
 #   P4 只删「目录形键」（32 位 / 16 位十六进制名）；bin、.semmap 等非键项一律不动
+#   P5 有裕度：目标 = 上限 - HEADROOM_MB，且收工后**重新实测**；仍超上限时再收一趟（至多 3 趟）
+#      （缺陷 1002 · 2026-11-29 23:24：旧口径「正好收到上限」⇒ 并发编译在回收期间写出的
+#       增量不计入内部计数，收工实测 12017.7MB > 12000MB，只超 0.15% 就 rc=4 叫人工）
 #   N1 负控：3 个过期键 + 1 个年轻键 ⇒ 只删过期键
 #   N2 负控：上限不可达 ⇒ rc=4（不许「删不动当成功」）
+#   N4 负控：收到「上限-裕度」而非「正好上限」
 #
 # 内部单位一律 KB（du -sm 对小于 1MB 的目录取整为 0，会把判据变哑）。
 #
@@ -26,6 +30,7 @@ REPO=${PX_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}   # 按脚本�
 MAX_BUILD_MB=${MAX_BUILD_MB:-6000}
 MAX_RT_MB=${MAX_RT_MB:-5000}
 YOUNG_MIN=${YOUNG_MIN:-120}
+HEADROOM_MB=${HEADROOM_MB:-300}   # 裕度（缺陷 1002）：目标=上限-裕度，留给回收期间的并发增量
 MODE=apply
 
 while [ $# -gt 0 ]; do
@@ -99,11 +104,54 @@ selftest() {
   else
     echo "❌ N3 期望保 key1111 删 key2222 且 rc=4（实际 rc=$rc3）"; rc=2
   fi
+  # N4（缺陷 1002）：有裕度 —— 收到「上限-裕度」而不是「正好等于上限」。
+  #   期望：10 键×2MB=20MB，MAX=8MB、HEADROOM=4MB ⇒ 目标 4MB（留 2 键），rc=0。
+  #   若裕度被忽略（旧口径）⇒ 停在 8MB（留 4 键）⇒ 本项判红。
+  local T3; T3=$(mktemp -d /tmp/pxcachegc3.XXXXXX) || { echo "❌ N4 夹具创建失败"; rc=2; }
+  if [ -n "${T3:-}" ]; then
+    mkdir -p "$T3/.rtcache/bin" "$T3/.buildcache"; touch "$T3/.rtcache/.semmap"
+    local kk i
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      kk=$(printf '%032x' "$i"); mkdir -p "$T3/.buildcache/$kk"
+      dd if=/dev/zero of="$T3/.buildcache/$kk/o" bs=1M count=2 2>/dev/null
+      touch -t "$old" "$T3/.buildcache/$kk" "$T3/.buildcache/$kk/o"
+    done
+    MAX_BUILD_MB=8 MAX_RT_MB=9999 YOUNG_MIN=120 HEADROOM_MB=4 PX_KEEP_KEY= _run_gc "$T3" quiet >/dev/null 2>&1
+    local rc4=$?
+    local sz3; sz3=$(( $(dir_kb "$T3/.buildcache") / 1024 ))
+    if [ "$rc4" = 0 ] && [ "$sz3" -le 4 ]; then
+      echo "✅ N4 裕度生效（收到 ${sz3}MB ≤ 目标 8-4=4MB，而非卡在 8MB）"
+    else
+      echo "❌ N4 期望 rc=0 且 ≤4MB，实际 rc=$rc4 size=${sz3}MB"; rc=2
+    fi
+    rm -rf "$T3"
+  fi
+
+
   rm -rf "$T2"
 
   [ $rc = 0 ] && echo "SELFTEST-OK" || echo "SELFTEST-FAIL"
   return $rc
 }
+
+# ── 单趟回收（$1=目录 $2=键名十六进制位数 $3=目标KB $4=保护键）──
+#    输出 "removed freed 最终KB"：最终KB 是**本趟结束时重新实测**的值（不信累计值）
+_sweep() {
+  local D="$1" HEXN="$2" target="$3" keep="$4"
+  local cur; cur=$(dir_kb "$D")
+  local removed=0 freed=0 kb d
+  if [ "$cur" -gt "$target" ]; then
+    while IFS= read -r d; do
+      [ "$cur" -le "$target" ] && break
+      [ -n "$keep" ] && [ "$(basename "$d")" = "$keep" ] && continue
+      kb=$(dir_kb "$d")
+      rm -rf "$d" && { cur=$((cur - kb)); removed=$((removed+1)); freed=$((freed+kb)); }
+    done < <(find "$D" -maxdepth 1 -type d -regextype posix-extended -regex ".*/[0-9a-f]{$HEXN}" \
+               -mmin +"$YOUNG_MIN" -printf '%T@ %p\n' 2>/dev/null | sort -n | cut -d' ' -f2- 2>/dev/null)
+  fi
+  echo "$removed $freed $cur"
+}
+
 
 # ── 真回收（$1=repo $2=quiet）────────────────────────────────
 _run_gc() {
@@ -114,27 +162,35 @@ _run_gc() {
   local keep="${PX_KEEP_KEY:-}"
 
   local bkb rkb; bkb=$(dir_kb "$B"); rkb=$(dir_kb "$RT")
-  [ -z "$Q" ] && log "before: buildcache=$(mb "$bkb")MB rtcache=$(mb "$rkb")MB keep=${keep:-none}"
+  [ -z "$Q" ] && log "before: buildcache=$(mb "$bkb")MB rtcache=$(mb "$rkb")MB keep=${keep:-none} headroom=${HEADROOM_MB}MB"
 
   local max_b=$(( MAX_BUILD_MB * 1024 )) max_r=$(( MAX_RT_MB * 1024 ))
-  local removed=0 freed=0 kb
+  local hr=$(( HEADROOM_MB * 1024 ))
+  local tgt_b=$(( max_b - hr )); [ "$tgt_b" -lt 0 ] && tgt_b=0
+  local tgt_r=$(( max_r - hr )); [ "$tgt_r" -lt 0 ] && tgt_r=0
+  local removed=0 freed=0 pass=0 prev=-1 out r f rest
 
-  if [ "$MODE" != check ] && [ "$bkb" -gt "$max_b" ]; then
-    while IFS= read -r d; do
-      [ "$bkb" -le "$max_b" ] && break
-      kb=$(dir_kb "$d"); rm -rf "$d" && { bkb=$((bkb - kb)); removed=$((removed+1)); freed=$((freed+kb)); }
-    done < <(find "$B" -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9a-f]{32}$' \
-             -mmin +"$YOUNG_MIN" -printf '%T@ %p\n' 2>/dev/null | sort -n | cut -d' ' -f2-)
+  # P5（缺陷 1002）：目标=上限-裕度；收工后**重新实测**，仍超上限⇒再收一趟（至多 3 趟，无进展即停）。
+  #   旧口径「正好收到上限」把回收期间的并发增量漏在计数外 ⇒ 收工实测回到上限之上，
+  #   误报「可删键不足，需人工」（2026-11-29 23:24 实况 12017.7/12000MB，只超 0.15%）。
+  if [ "$MODE" != check ]; then
+    while [ "$pass" -lt 3 ]; do
+      pass=$((pass+1))
+      if [ "$bkb" -gt "$tgt_b" ]; then
+        out=$(_sweep "$B" 32 "$tgt_b" ""); r=${out%% *}; rest=${out#* }; f=${rest%% *}; bkb=${rest##* }
+        removed=$((removed+r)); freed=$((freed+f))
+      fi
+      if [ "$rkb" -gt "$tgt_r" ]; then
+        out=$(_sweep "$RT" 16 "$tgt_r" "$keep"); r=${out%% *}; rest=${out#* }; f=${rest%% *}; rkb=${rest##* }
+        removed=$((removed+r)); freed=$((freed+f))
+      fi
+      bkb=$(dir_kb "$B"); rkb=$(dir_kb "$RT")        # 实测复核，不信累计值
+      if [ "$bkb" -le "$max_b" ] && [ "$rkb" -le "$max_r" ]; then break; fi
+      [ "$removed" = "$prev" ] && break               # 本趟无进展 ⇒ 可删键确实不足
+      prev=$removed
+    done
   fi
 
-  if [ "$MODE" != check ] && [ "$rkb" -gt "$max_r" ]; then
-    while IFS= read -r d; do
-      [ "$rkb" -le "$max_r" ] && break
-      [ -n "$keep" ] && [ "$(basename "$d")" = "$keep" ] && continue
-      kb=$(dir_kb "$d"); rm -rf "$d" && { rkb=$((rkb - kb)); removed=$((removed+1)); freed=$((freed+kb)); }
-    done < <(find "$RT" -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9a-f]{16}$' \
-             -mmin +"$YOUNG_MIN" -printf '%T@ %p\n' 2>/dev/null | sort -n | cut -d' ' -f2-)
-  fi
 
   local rc=0
   [ -d "$RT/bin" ]    || { echo "P1-FAIL: .rtcache/bin 缺失"; rc=1; }
