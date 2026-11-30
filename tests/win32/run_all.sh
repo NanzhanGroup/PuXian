@@ -52,5 +52,13 @@ echo "########## ⑩ W22：px_serve route 分支（handler 协程拆段）并发
 tests/win32/run_w22_route.sh      || rc=1
 
 echo
+echo "########## ⑪ W23：px_serve vhost 分支（docroot 覆盖 / handler 拆段 / NULL 回退续管道）##########"
+tests/win32/run_w23_vhost.sh     || rc=1
+
+echo
+echo "########## ⑫ W23：px_serve 段1 中间件（CORS 预检 204 / 内置限流 429）##########"
+tests/win32/run_w23_mw.sh        || rc=1
+
+echo
 if [ "$rc" = 0 ]; then echo "run_all: ALL PASS"; else echo "run_all: FAILED"; fi
 exit "$rc"

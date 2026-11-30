@@ -1,0 +1,19 @@
+# W23 探针：px_serve 的中间件段1（CORS 预检 / 内置限流）—— keep-alive 并发回归
+#   端口取 W23_MW_PORT（默认 18098）｜ docroot=/work/w23_site
+#   opts.rate_limit.max 取环境变量 W23_RATE_MAX（默认 100000000 ⇒ 等于不拦，专测分支开销；
+#   设成 20 时专测 429 精确性：第 21 次起 429）。
+#   段1 的两个短路分支（CORS 204 / 限流 429）都在 worker 内同步完成 ⇒ 仍须证明
+#   「响应后空闲 keep-alive 由事件循环释放 worker」（正控快 / PX_EV_OFF=1 负控慢）。
+def main():
+    port = 18098
+    p = env("W23_MW_PORT")
+    if p != null:
+        port = int(p)
+    rmax = 100000000
+    r = env("W23_RATE_MAX")
+    if r != null:
+        rmax = int(r)
+    print("W23-MW-READY port=" + str(port) + " rmax=" + str(rmax))
+    px_serve(port, "/work/w23_site", 10000, {"rate_limit": {"max": rmax, "window_sec": 60}})
+
+main()

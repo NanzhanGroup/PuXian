@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# ============================================================
+# tests/win32/run_w23_vhost.sh —— W23：px_serve 的 vhost 分支（Host 头路由）并发回归
+# ------------------------------------------------------------
+# 背景（docs/W23_VHOST_MW.md）：W22 只覆盖 route 分支（kind=0 拆段）。vhost 是另一条
+#   完全独立的拆段路径：
+#     段1（px_http_dispatch）：px_vhost_resolve(host) → 命中 handler 且 async_ok →
+#       px_pxserve_defer(kind=1) 把 handler 帧协程化，worker 释放；
+#     段2（px_conn_worker stage==2）：handler 返回非 null → px_vhost_respond；
+#       返回 null → px_vhost_docroot_store(vroot) + px_http_dispatch(skip_pre=1) 续管道
+#       （跳过 CORS/限流/vhost 段1，直接 route+静态）——「NULL 回退」这条只有 vhost 有。
+#   判据（正控 + PX_EV_OFF 负控 + 前提自证）：
+#     ① 前提自证（内容而非仅 200）：site.test→SITE-A（docroot 覆盖）、h.test→VHOST-HANDLER、
+#        n.test→SITE-N（handler 返回 null 后回退 docroot）、unknown.test→SITE-N（默认站点）、
+#        stat.test 报告 n_calls=2 ⇒ 证明 n.test 的响应确实「先跑了 handler 再回退」，
+#        不是「没命中 vhost 直接给默认站点」。
+#     ② h.test 700 keep-alive：ok=700 且 t_r1 p99 < 1500ms
+#     ③ n.test 700 keep-alive（NULL 回退续管道）：ok=700 且 t_r1 p99 < 1500ms
+#     ④ 负控（PX_EV_OFF=1）：h.test / n.test 的 t_r1 p50 ≥ 2000ms（空闲 keep-alive 重新占住 worker）
+# 退出码：0 通过 / 1 不通过 / 2 环境错
+# ============================================================
+set -u
+cd "$(dirname "$0")/../.." || exit 1
+IMG="${PXWIN_IMAGE:-localhost/wine-px:8.0}"
+OUT=tests/win32/build
+CN="w23vh_$$"
+PORT=18097
+mkdir -p "$OUT"
+
+command -v podman >/dev/null 2>&1 || { echo "缺 podman（环境错）" >&2; exit 2; }
+podman image exists "$IMG" || { echo "缺镜像 $IMG（环境错）" >&2; exit 2; }
+command -v python3 >/dev/null 2>&1 || { echo "缺 python3（环境错）" >&2; exit 2; }
+if ss -ltn 2>/dev/null | grep -q ":$PORT "; then
+  echo "端口 $PORT 已被占用 —— 环境错" >&2; exit 2
+fi
+cur_lim="$(ulimit -n)"; [ "${cur_lim:-0}" -lt 4096 ] && ulimit -n 4096 2>/dev/null
+
+# docroot（build/ 不入库，脚本自建；容器里 build 挂成 /work）
+SITE=tests/win32/probe/build
+mkdir -p "$SITE/w23_site_n" "$SITE/w23_site_a"
+printf 'SITE-N' > "$SITE/w23_site_n/index.txt"          # 默认站点 + n.test 回退目标
+printf 'SITE-A' > "$SITE/w23_site_a/index.txt"          # site.test 的 docroot 覆盖
+PROBE="python3 tests/win32/probe/w23_mw_timing.py"
+
+echo "── 编译 w23 vhost 探针服务 ───────────────────────────"
+./tools/px build --target x86_64-windows tests/win32/probe/w23_pxserve_vhost.px \
+  >"$OUT/w23_vhost.build.log" 2>&1 \
+  || { echo "编译失败（见 $OUT/w23_vhost.build.log）" >&2; tail -5 "$OUT/w23_vhost.build.log" >&2; exit 2; }
+tail -1 "$OUT/w23_vhost.build.log"
+
+cleanup() { podman rm -f "$CN" >/dev/null 2>&1; }
+trap cleanup EXIT
+
+start_srv() {   # $1 = 额外 -e 参数（可空）
+  podman rm -f "$CN" >/dev/null 2>&1
+  podman run -d --name "$CN" --network host --entrypoint wine \
+    -e WINEDEBUG=-all -e LANG=C.UTF-8 -e PX_SERVE_DIAG=1 $1 \
+    -v "$PWD/tests/win32/probe/build:/work" --workdir /work \
+    "$IMG" w23_pxserve_vhost.exe >/dev/null || return 1
+  for _ in $(seq 1 80); do
+    # 双重条件：READY 之后还须看到 px_serve 真绑定成功（docroot 行）。探针的 READY 打印在
+    # px_serve 之前 ⇒ 只看 READY 会把「端口被旧容器占住、bind 失败退出」误判成就绪。
+    if podman logs "$CN" 2>&1 | grep -q "W23-VHOST-READY" &&
+       podman logs "$CN" 2>&1 | grep -q "普贤应用服务器 docroot="; then
+      [ "$(podman inspect -f '{{.State.Running}}' "$CN" 2>/dev/null)" = "true" ] && return 0
+    fi
+    sleep 0.5
+  done
+  echo "服务未就绪；日志：" >&2; podman logs "$CN" 2>&1 | tail -5 >&2; return 1
+}
+field() { awk "/^$1 /{for(i=1;i<=NF;i++) if(\$i ~ /^$2=/){sub(\"$2=\",\"\",\$i); print \$i}}"; }
+okof()  { sed -n 's/^N=.*ok=\([0-9]*\).*/\1/p'; }
+
+fail=0
+echo "── ① 前提自证：Host 头路由 + NULL 回退（内容断言） ──"
+start_srv "" || exit 2
+for spec in "site.test:SITE-A" "h.test:VHOST-HANDLER" "n.test:SITE-N" "unknown.test:SITE-N" "stat.test:n_calls=2"; do
+  h="${spec%%:*}"; want="${spec#*:}"
+  out="$($PROBE 1 "$PORT" /index.txt --host "$h" --expect-body "$want" 2>&1)"
+  if printf '%s' "$out" | grep -q '^N=1 elapsed=.* ok=1 bad=0'; then
+    echo "   ✓ $(printf '%-14s' "$h") → $want"
+  else
+    echo "   ✗ $(printf '%-14s' "$h") 期望 body=$want；实收：$(printf '%s' "$out" | sed -n '1p;/^tags/p' | tr '\n' ' ')"
+    fail=1
+  fi
+done
+echo "   （n.test 走 handler 返回 null → 回退 docroot；stat.test 的 n_calls=2 自证该 handler 真被执行过）"
+
+echo "── ② h.test 700 keep-alive（handler 拆段 kind=1）────────"
+OUT1="$($PROBE 700 "$PORT" /index.txt --host h.test --expect-body VHOST-HANDLER 2>&1)"
+printf '%s\n' "$OUT1" | grep -E '^N=|^t_r1 ' | sed 's/^/   /'
+ok=$(printf '%s\n' "$OUT1" | okof); p99=$(printf '%s\n' "$OUT1" | field t_r1 p99)
+[ "${ok:-0}" = "700" ] || { echo "   ✗ h.test ok=$ok（应 700）"; fail=1; }
+[ "${p99:-99999}" -lt 1500 ] || { echo "   ✗ h.test t_r1 p99=${p99}ms ≥ 1500ms"; fail=1; }
+
+echo "── ③ n.test 700 keep-alive（NULL 回退续管道 skip_pre=1）"
+OUT2="$($PROBE 700 "$PORT" /index.txt --host n.test --expect-body SITE-N 2>&1)"
+printf '%s\n' "$OUT2" | grep -E '^N=|^t_r1 ' | sed 's/^/   /'
+ok=$(printf '%s\n' "$OUT2" | okof); p99=$(printf '%s\n' "$OUT2" | field t_r1 p99)
+[ "${ok:-0}" = "700" ] || { echo "   ✗ n.test ok=$ok（应 700）"; fail=1; }
+[ "${p99:-99999}" -lt 1500 ] || { echo "   ✗ n.test t_r1 p99=${p99}ms ≥ 1500ms"; fail=1; }
+cleanup
+
+echo "── ④ 负控 PX_EV_OFF=1（两条 vhost 路径各 700）───────"
+start_srv "-e PX_EV_OFF=1" || exit 2
+for spec in "h.test:VHOST-HANDLER" "n.test:SITE-N"; do
+  h="${spec%%:*}"; want="${spec#*:}"
+  OUTN="$($PROBE 700 "$PORT" /index.txt --host "$h" --expect-body "$want" 2>&1)"
+  p50n=$(printf '%s\n' "$OUTN" | field t_r1 p50)
+  printf '   %-8s %s\n' "$h" "$(printf '%s\n' "$OUTN" | grep -E '^t_r1 ' | sed 's/^ *//')"
+  if [ "${p50n:-0}" -lt 2000 ]; then
+    echo "   ✗ 负控没变红（$h t_r1 p50=${p50n}ms < 2000ms）"; fail=1
+  else
+    echo "   ✓ 负控变红（$h p50=${p50n}ms）⇒ 该分支空闲 keep-alive 确由事件循环释放 worker"
+  fi
+done
+cleanup
+trap - EXIT
+
+echo "═══════════════════════════════════════════════════════"
+if [ "$fail" = 0 ]; then echo "W23-VHOST PASSED"; exit 0; fi
+echo "W23-VHOST FAILED"; exit 1
