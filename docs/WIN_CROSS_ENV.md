@@ -17,7 +17,7 @@
 | 运行器 | podman 5.8.2（daemonless，无常驻服务） | `podman` |
 | 镜像 | `localhost/wine-px:8.0`（2.18 GB）= Debian 12.15 + wine 8.0 + mingw-w64 gcc 12 + 已初始化 prefix | — |
 | GUI | Xvfb 1.20.11，`:99`，1280x800x24 | `/usr/bin/Xvfb` |
-| 入口 | `pxwin`（v2.0） | `/usr/local/bin/pxwin` |
+| 入口 | `pxwin`（0.1.0） | `/usr/local/bin/pxwin` |
 
 > zig 版本与 `docs/PORTING_WINDOWS.md` §1 记录的 **0.16.0 / clang 21 完全一致** ——
 > 同一套工具链，不是等价替代品。
@@ -55,6 +55,7 @@ pxwin --winfo                 # 当前 X 窗口树（确认 GUI 窗口真的出�
 pxwin --xvfb status|start|stop
 pxwin --shell                 # 进容器 bash
 pxwin --info                  # wine / gcc / zig / prefix 状态
+pxwin --version               # pxwin 自身版本（0.1.0；规则：0.<minor>.<patch>，每段 0..999）
 PXWIN_DEBUG=1 pxwin app.exe   # wine 详细日志
 ```
 
