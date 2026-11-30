@@ -1,6 +1,6 @@
 @echo off
 rem ============================================================
-rem  px.cmd -- PuXian (普贤) Windows development driver  v0.1.0
+rem  px.cmd -- PuXian (普贤) Windows development driver  v0.3.0
 rem ------------------------------------------------------------
 rem  Goal (docs/PORTING_WINDOWS.md, objective B): one command to build/run .px on Windows.
 rem  This is the Windows counterpart of tools/px (bash), core paths only:
@@ -27,7 +27,7 @@ rem  437/936 depending on the system, so a UTF-8 batch file with Chinese text
 rem  prints mojibake (verified under wine). ASCII output is codepage-proof.
 rem ============================================================
 setlocal EnableExtensions EnableDelayedExpansion
-set "PX_VERSION=0.2.0"
+set "PX_VERSION=0.3.0"
 
 set "PXROOT=%~dp0"
 if "%PXROOT:~-1%"=="\" set "PXROOT=%PXROOT:~0,-1%"
