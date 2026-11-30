@@ -1,0 +1,20 @@
+# M455 判据体 ②：非 serve 程序 + 高频心跳（PX_GC_MAX_INTERVAL_MS=300）
+# 判据：GC 多轮介入（含心跳线程发起）期间，dict/list/字符串结果必须逐次一致。
+# 期望输出：sum=212172 / keys=997
+var d = {}
+var i = 0
+var sum = 0
+while (i < 20000):
+    var k = str(i % 997)
+    d[k] = i
+    var l = [i, k, str(i * 2)]
+    sum = sum + l[0] % 7 + len(l[1]) + len(l[2])
+    if i % 500 == 0:
+        sleep_us(100000)
+    i = i + 1
+var keys = 0
+for kk in d:
+    keys = keys + 1
+print("sum=" + str(sum))
+print("keys=" + str(keys))
+print("STRESS-DONE")

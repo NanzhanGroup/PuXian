@@ -1,0 +1,16 @@
+# M455 判据体 ①：非 serve 单线程程序 —— 造垃圾 → 空闲
+# 判据：空闲期心跳必须把垃圾收掉并把空 slab 页归还 OS（RSS 掉 60% 以上）。
+# 负控：PX_GC_MAX_INTERVAL_MS=0（不起心跳）⇒ RSS 钉住不动（= 报障现场）。
+var i = 0
+var keep = ""
+while (i < 200):
+    var s = ""
+    var j = 0
+    while (j < 1000):
+        s = s + "D"
+        j = j + 1
+    keep = keep + "x"
+    i = i + 1
+print("BUILD-DONE")
+sleep_us(15000000)
+print("IDLE-DONE")

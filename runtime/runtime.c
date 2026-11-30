@@ -1502,6 +1502,20 @@ static long long g_gc_max_interval_ms = 0;   // 0 = 关闭时间触发
 static long long g_gc_time_floor = 0;        // 时间触发所需的最小垃圾量（自上次 GC 的分配字节）
 static long long g_gc_time_check_at = 0;     // 下次取时钟的分配水位（省掉「每次分配都取时钟」）
 static volatile int g_gc_idle_reclaim = 0;   // 1 = 上次 GC 后仍有非头空 slab 待归还 ⇒ 空闲也可推进
+// ==================== M455（缺陷 1003）：空闲追赶预算 ====================
+// 病灶（清歌 2026-11-30 报障 · 本机复现）：页归还要求**连续 SLAB_FREE_STREAK(4) 轮**都观测到空 slab，
+//   而空闲期没有分配、也就没有轮次 ⇒ 间隔判据（默认 30s）意味着「4 轮 = 2 分钟」。
+//   ⇒ 给「空闲 + 零分配 + 仍有空 slab 待归还」加一份追赶预算：每轮 200ms 粒度，最多 8 轮；
+//     一旦有分配活动就把预算补满（下次再空闲还能追赶），预算耗尽则回落到常规间隔。
+//   为什么必须有上限：heap 大时单轮 GC 是 O(heap)，无上限追赶 = 空闲期持续烧 CPU。
+#define GC_IDLE_CATCHUP_MS 200LL
+#define GC_IDLE_CATCHUP_ROUNDS 8
+static volatile int g_gc_idle_budget = GC_IDLE_CATCHUP_ROUNDS;
+// M455：最后一次「大量分配」的采样时刻（分配路径每 256KiB 采样一次，钟读极便宜）。
+//   用途 = 静止判定：非 serve 程序「分配停止 ≥200ms」时立即回收已积累的垃圾，
+//   而不是等 30s 间隔 —— 否则一次流量爆发后 RSS 要钉 30s（报障现场是钉死不落）。
+#define GC_IDLE_QUIESCE_MS 200LL
+static volatile long long g_gc_last_alloc_ms = 0;
 // ==================== M318：存活集字节（自适应软上限的输入） ====================
 // 来历：M317 把 GC「何时跑」补齐了（时间 + 增量），但**字节判据仍是硬编码 512MiB**，
 //   于是「高水位 = min(512MiB, 速率 × 间隔)」这条公式里那个 512MiB 成了唯一的死旋钮。
@@ -1514,6 +1528,7 @@ static long long g_gc_live_bytes = 0;
 static long long g_gcs_time_runs = 0;        // M317：因时间/增量判据而跑的轮数（观测用）
 static long long g_gcs_idle_runs = 0;        // M317：其中由**空闲心跳**（px_gc_poll）发起的轮数
 static long long g_gcs_tick_wakeups = 0;     // M317：GC 心跳线程的唤醒次数（判据「心跳真的在跳」）
+static long long g_gcs_stw_runs = 0;         // M455：真正暂停到 ≥1 个线程的轮数（判据「STW 路径被走到」）
 
 // 单调毫秒。COARSE 走 vDSO 共享页（~5ns，精度 ~4ms）——间隔判据是 60s 量级，精度无影响。
 static long long gc_now_ms(void) {
@@ -2043,6 +2058,7 @@ static void gc_init_env(void) {
         g_gc_time_floor = GC_TIME_FLOOR_BYTES_DEFAULT;
     }
     g_gc_last_ms = gc_now_ms();
+    g_gc_last_alloc_ms = g_gc_last_ms;   // M455：静止判定基准初始化（0 会被当成「从未分配」）
     g_gc_time_check_at = 0;
     const char* inl = getenv("PX_GC_INLINE");
     if (inl && inl[0] == '1') g_gc_force_inline = 1;
@@ -2224,13 +2240,14 @@ static void gcs_dump(const char* why) {
     //   来历：晨曦 2026-10-21 明确提的 P1 —— 修前 dump 里没有 alloc/trigger 两行，
     //   只能靠「首次 GC 落点」反推阈值，而落点受其它分配影响、波动可达 ±35%。
     n = gcs_put(b, n, (int)sizeof(b),
-                "[px-gc-stats] heap alloc_since_gc=%lldB trigger_bytes=%lldB max_interval_ms=%lld time_runs=%lld idle_runs=%lld idle_reclaim=%d tick=%lld\n",
+                "[px-gc-stats] heap alloc_since_gc=%lldB trigger_bytes=%lldB max_interval_ms=%lld time_runs=%lld idle_runs=%lld idle_reclaim=%d tick=%lld stw=%lld\n",
                 (long long)__atomic_load_n(&g_alloc_bytes, __ATOMIC_RELAXED),
                 (long long)g_gc_trigger_bytes, (long long)g_gc_max_interval_ms,
                 (long long)__atomic_load_n(&g_gcs_time_runs, __ATOMIC_RELAXED),
                 (long long)__atomic_load_n(&g_gcs_idle_runs, __ATOMIC_RELAXED),
                 (int)__atomic_load_n(&g_gc_idle_reclaim, __ATOMIC_RELAXED),
-                (long long)__atomic_load_n(&g_gcs_tick_wakeups, __ATOMIC_RELAXED));
+                (long long)__atomic_load_n(&g_gcs_tick_wakeups, __ATOMIC_RELAXED),
+                (long long)__atomic_load_n(&g_gcs_stw_runs, __ATOMIC_RELAXED));
     // M317（缺陷 551）：slab 分配器的占用真相 —— 回答「平台态那几十 MB 到底是活数据、还是留着不用的页」。
     //   判据：map_bytes（已向 OS 要的总量）vs free_slots（空闲槽）vs fully_empty（可归还的整块）。
     //   ⚠️ 只在 dump 时取 g_slab_mu（持 g_slab_mu 的线程被 gc_block_stop 保护、不会被暂停 ⇒ 无死锁）。
@@ -2321,13 +2338,33 @@ void px_gc_poll(void) {
         //   此处补一条判据：距离上次 GC 已过间隔，且「有新垃圾」或「还有空 slab 待归还」⇒ 跑一轮。
         if (g_gc_max_interval_ms <= 0) return;
         int idle = __atomic_load_n(&g_gc_idle_reclaim, __ATOMIC_RELAXED);
-        if (!idle && __atomic_load_n(&g_alloc_bytes, __ATOMIC_RELAXED) < g_gc_time_floor) return;
-        if (gc_now_ms() - g_gc_last_ms < g_gc_max_interval_ms) return;
+        long long ab = __atomic_load_n(&g_alloc_bytes, __ATOMIC_RELAXED);
+        if (!idle && ab < g_gc_time_floor) return;
+        // M455（缺陷 1003）：非 serve 程序的两条新判据（serve/spawn 程序一字不动，保持原行为）：
+        //   ① 静止判定：分配停止 ≥200ms 且有 ≥floor 的垃圾 ⇒ 立刻回收（不等 30s 间隔）。
+        //      现场形态：一次流量爆发后 RSS 钉在 179MB 不动 15s（实测本机复现）。
+        //   ② 页归还追赶：零分配 + 仍有空 slab 待归还 ⇒ 200ms 粒度把 SLAB_FREE_STREAK 轮次补齐。
+        int idle_run = 0;
+        long long interval = g_gc_max_interval_ms;
+        if (g_active_threads <= 0) {
+            long long la = __atomic_load_n(&g_gc_last_alloc_ms, __ATOMIC_RELAXED);
+            if (idle && ab == 0) idle_run = 1;
+            else if (ab >= g_gc_time_floor && la > 0 && gc_now_ms() - la >= GC_IDLE_QUIESCE_MS) idle_run = 1;
+            if (idle_run && __atomic_load_n(&g_gc_idle_budget, __ATOMIC_RELAXED) > 0)
+                interval = GC_IDLE_CATCHUP_MS;
+        }
+        if (gc_now_ms() - g_gc_last_ms < interval) return;
         pthread_mutex_lock(&g_gc_mu);
         if (!g_gc_pending) {
             g_gc_pending = 1;
             __atomic_fetch_add(&g_gcs_time_runs, 1, __ATOMIC_RELAXED);
             __atomic_fetch_add(&g_gcs_idle_runs, 1, __ATOMIC_RELAXED);
+            if (idle_run) {
+                int b = __atomic_load_n(&g_gc_idle_budget, __ATOMIC_RELAXED);
+                if (b > 0) __atomic_store_n(&g_gc_idle_budget, b - 1, __ATOMIC_RELAXED);
+            } else {
+                __atomic_store_n(&g_gc_idle_budget, GC_IDLE_CATCHUP_ROUNDS, __ATOMIC_RELAXED);
+            }
         }
         pthread_mutex_unlock(&g_gc_mu);
     }
@@ -2368,11 +2405,38 @@ static void* gc_tick_thread(void* argp) {
 static void px_gc_tick_start(void) {
     if (__atomic_exchange_n(&g_gc_tick_started, 1, __ATOMIC_SEQ_CST)) return;
     pthread_t t;
-    if (pthread_create(&t, NULL, gc_tick_thread, NULL) != 0) {
+    pthread_attr_t at;
+    pthread_attr_t* atp = NULL;
+    // M455：心跳线程只做「读几个原子量 + 必要时发起 GC」⇒ 128KB 栈足够；
+    //   默认 8MB 虚拟栈对每个 CLI 小进程都是 VmSize 记账上的浪费。
+    if (pthread_attr_init(&at) == 0) {
+        if (pthread_attr_setstacksize(&at, 128 * 1024) == 0) atp = &at;
+    }
+    int rc = pthread_create(&t, atp, gc_tick_thread, NULL);
+    if (atp) pthread_attr_destroy(&at);
+    if (rc != 0) {
         __atomic_store_n(&g_gc_tick_started, 0, __ATOMIC_SEQ_CST);   // 失败允许下次再试
         return;
     }
     pthread_detach(t);
+}
+
+// ==================== M455（缺陷 1003）：心跳前移到运行时初始化 ====================
+// 病灶（清歌 2026-11-30 报障 · 本机复现）：px_gc_tick_start 只在两条 serve 路径被调用
+//   （fserve_ensure / bi_px_serve）⇒ 任何**不经过 serve** 的长驻程序（裸 tcp 循环、
+//   队列 worker、coro 服务、长跑计算）没有心跳 ⇒ px_gc_poll 永不调用 ⇒
+//   ① 空闲期没有轮次 ⇒ 空 slab 的 empty_streak 到不了 SLAB_FREE_STREAK(4) ⇒ 页永不归还（RSS 钉死）；
+//   ② 空闲期 PX_GC_STATS 周期汇总不打印（没有安全点）。
+// 为什么不是「也放进 worker 循环」：两套池要改两处（易漂移）；且 fserve worker 空闲时会
+//   注销 GC 槽（F3-fix 防长锁窗口），让它醒来自救会把「注销」语义搅乱。
+// 本函数在 px_register_builtins() 末尾调用（单线程、任何 GC 之前）⇒ 覆盖全部产物：
+//   编译产物 / pxi / pxvm / 工具链。PX_GC_MAX_INTERVAL_MS<=0 ⇒ 不起线程（保持旧行为，可证零线程）。
+static void px_gc_tick_boot(void) {
+    // 顺序铁律：先在本线程（主线程）完成 gc_init_env —— 它把**调用者**注册为主线程槽位；
+    //   若由心跳线程首次触发，主线程会被漏注册 ⇒ STW 时扫不到主线程栈/VM 帧 ⇒ 漏标 UAF。
+    if (!g_gc_env_inited) gc_init_env();
+    if (g_gc_max_interval_ms <= 0) return;   // 显式关闭时间触发 ⇒ 不起线程（负控据此判「确实没起」）
+    px_gc_tick_start();
 }
 
 static void gc_debug(const char* fmt, ...) {
@@ -2787,7 +2851,28 @@ d265_done:
 // M105-S3：fork 后子进程继承父线程 TLS → 复位软屏蔽层栈（防「父进程恰在软屏蔽临界区
 //   fork」致子进程永久处于 skip 态：不再屏蔽信号、也不上报暂停）。子进程不再持有父进程的
 //   锁与线程，故仅复位 TLS 计数。
+// M455（缺陷 1003）：心跳线程常驻 ⇒ fork 前必须把 GC/分配器锁摆平。
+//   为什么：fork 只复制调用线程，子进程若继承一把「被消失的线程持有」的互斥锁 ⇒ 永久死锁。
+//   心跳线程会短暂持有 g_gc_mu（GC 全程）与 g_slab_mu（sweep 末尾归还页）。
+//   prepare 按既有锁序取这两把（px_gc_collect 里就是 g_gc_mu → g_slab_mu），
+//   parent/child 各自解锁（POSIX：子进程继承锁状态，解锁合法）。
+//   ⚠️ prepare 里**不得** gc_block_stop：若屏蔽暂停信号，STW 等不到本线程 ⇒ 5s 兜底跳过；
+//     不屏蔽时，信号处理器会在 prepare 等锁期间把它正常暂停（无死锁，见下）：
+//     GC 执行者持 g_gc_mu → prepare 等它 → 信号来、handler 挂起本线程 → GC 完成解锁
+//     → 唤醒本线程 → prepare 拿到锁 → fork 继续。
+static void gc_atfork_prepare(void) {
+    pthread_mutex_lock(&g_gc_mu);
+    pthread_mutex_lock(&g_slab_mu);
+}
+static void gc_atfork_parent(void) {
+    pthread_mutex_unlock(&g_slab_mu);
+    pthread_mutex_unlock(&g_gc_mu);
+}
+
 static void gc_atfork_child(void) {
+    // 子进程：解锁继承自父的 GC/分配器锁（见 gc_atfork_prepare 注释）
+    pthread_mutex_unlock(&g_slab_mu);
+    pthread_mutex_unlock(&g_gc_mu);
     g_gcs_depth = 0;
     g_gcs_skip = 0;
     g_gc_crit = 0;
@@ -2807,7 +2892,7 @@ static void gc_install_handler(void) {
     sa.sa_flags = SA_SIGINFO | SA_RESTART;  // SA_RESTART：被信号打断的系统调用自动重启
     sigemptyset(&sa.sa_mask);
 #ifndef _WIN32
-    pthread_atfork(NULL, NULL, gc_atfork_child);   // M105-S3：fork 子进程复位软屏蔽层栈
+    pthread_atfork(gc_atfork_prepare, gc_atfork_parent, gc_atfork_child);   // M455：+prepare/parent（锁摆平）；M105-S3：child 复位软屏蔽栈
 #endif
     sigaction(SIG_GC_STOP, &sa, NULL);
     installed = 1;
@@ -2827,7 +2912,11 @@ static void gc_install_handler(void) {
 //   免锁：与信号处理器同款只读 g_threads（executor 正持 g_gc_mu 等暂停，此处取锁必死锁）。
 static void gc_pause_if_requested(void) {
     if (!g_gc_stop_in_progress) return;       // 绝大多数分配止步于此：一次 volatile 读
-    if (g_active_threads <= 0) return;        // 无并发 GC（单线程）⇒ 无人等本线程
+    // M455（缺陷 1003）：原判据 `g_active_threads <= 0 ⇒ return` 已删。
+    //   它的原意是「无并发 GC ⇒ 无人等本线程」，但在「单线程程序 + 心跳线程发起 STW」下
+    //   g_active_threads 恒为 0，而**确实有人在等**（g_gc_stop_in_progress==1）。
+    //   留着它 ⇒ 软屏蔽临界区出口不补发信号 ⇒ 只能等 executor 的 200us 重发循环，
+    //   密集临界区下会拖到 5s 兜底（= 本轮放弃 sweep，漏回收）。上一行已足够。
     if (!g_threads) return;
     pthread_t me = pthread_self();
     if (g_gc_executor && pthread_equal(g_gc_executor, me)) return;   // GC 执行者不自暂停
@@ -3439,6 +3528,24 @@ static void px_dbg_obj_refs(const void* obj) {
     (void)write(2, "[PX_GC_DBG] 溯源结束（无输出 = 无任何帧槽指向它）\n", 46);
 }
 
+// M455（缺陷 1003）：STW 判据从「有 spawn 线程」改为「有其它已注册线程」。
+//   旧判据 g_active_threads > 0 只在 px_spawn / serve 池 worker 时成立。心跳线程**刻意不注册**
+//   （它是 GC 发起者），于是「单线程程序 + 心跳线程发起 GC」时 g_active_threads==0 ⇒
+//   走单线程快路径 ⇒ 主线程明明在跑、却没被暂停就 mark/sweep ⇒ 并发改堆，必崩。
+//   正确判据 = 「除我之外，是否还有已注册线程（它们可能正在跑 px 代码）」：
+//     · 主线程 inline GC：我是主线程，无其它线程 ⇒ 单线程快路径（零行为变化）
+//     · 心跳线程发起：主线程已注册 ⇒ 走 STW 并发路径（暂停主线程后 mark/sweep）
+static int gc_has_other_threads(pthread_t me) {
+    if (!g_threads) return 0;
+    for (int i = 0; i < g_thread_cap; i++) {
+        GCThreadInfo* ti = &g_threads[i];
+        if (!ti->in_use || (uintptr_t)ti->tid == 0) continue;
+        if (pthread_equal(ti->tid, me)) continue;
+        return 1;
+    }
+    return 0;
+}
+
 void px_gc_collect(void) {
     // M11 修复④：GC 执行期间屏蔽自己的 SIG_GC_STOP——防止上一轮"延迟信号"
     // 在本轮 GC 执行中投递（handler 会自旋等 epoch，而 epoch 只有本线程能推进
@@ -3463,8 +3570,19 @@ void px_gc_collect(void) {
         return;
     }
 
-    if (g_active_threads > 0) {
+    // M455（门/负控装置）：PX_GC_STW_LEGACY=1 ⇒ 沿用旧判据（只看 spawn 线程数）。
+    //   为什么要这个开关：新判据的正确性只能靠「旧判据会坏」来证 —— 否则门只能断言
+    //   「代码里写了 gc_has_other_threads」（静态存在性，无牙）。
+    //   生产档不设该变量 ⇒ 一行不执行。
+    static int stw_legacy = -1;
+    if (stw_legacy < 0) {
+        const char* e = getenv("PX_GC_STW_LEGACY");
+        stw_legacy = (e && e[0] == '1') ? 1 : 0;
+    }
+    int gc_concurrent = stw_legacy ? (g_active_threads > 0) : gc_has_other_threads(pthread_self());
+    if (gc_concurrent) {
         // ===== M11 并发路径：stop-the-world =====
+        // M455：判据已由 g_active_threads>0 改为「有其它已注册线程」（见 gc_has_other_threads 注释）。
         // M55/P0（issue#2）：暂停线程前先持 g_globals_mu。若在暂停线程后才取锁，
         // 会等一个"临界区内被信号暂停、持锁未释放"的线程 → 死锁/GC 空转。先取锁
         // （此刻线程均正常执行，持锁者会跑完释放，无暂停干扰）→ 再 stop-the-world
@@ -3545,6 +3663,7 @@ void px_gc_collect(void) {
             px_futex_wait(&g_paused_count, pc, 200);   // 200us
         }
         if (g_gc_stats_on) _gcs_stop = gc_mono_us() - _gcs_t0 - _gcs_lock;   // M312：握手
+        if (g_paused_count > 0) __atomic_fetch_add(&g_gcs_stw_runs, 1, __ATOMIC_RELAXED);   // M455：STW 轮次观测
         long long _gcs_mk0 = g_gc_stats_on ? gc_mono_us() : 0;                // M312-B：mark 细分基准
         if (g_gc_stats_on) _gcs_thr = g_paused_count;   // M312-C：暂停线程数（此处才代表 STW 规模）
         // 3) 标记
@@ -4218,7 +4337,9 @@ static void gc_register(LXObject* o, long long est) {
     if (!need && g_gc_max_interval_ms > 0 && g_alloc_bytes >= g_gc_time_floor &&
         g_alloc_bytes >= g_gc_time_check_at) {
         g_gc_time_check_at = g_alloc_bytes + (256LL << 10);
-        if (gc_now_ms() - g_gc_last_ms >= g_gc_max_interval_ms) {
+        long long _now = gc_now_ms();
+        g_gc_last_alloc_ms = _now;   // M455：静止判定的基准（心跳据此在分配停止 200ms 后回收）
+        if (_now - g_gc_last_ms >= g_gc_max_interval_ms) {
             need = 1;
             __atomic_fetch_add(&g_gcs_time_runs, 1, __ATOMIC_RELAXED);
         }
@@ -14724,6 +14845,10 @@ void px_register_builtins(void) {
     //   在 `px build` 产物里 `R1001 未定义变量: 'zlib_compress'`（默认与 --full 皆然）。
     px_ffi_publish_globals();
     g_gc_frozen = 0;   // M170（缺陷 189）：建表完成，恢复回收
+    // M455（缺陷 1003）：心跳线程前移到运行时初始化 —— 不再只服务 serve 路径。
+    //   单线程、任何 GC 之前调用 ⇒ gc_init_env 在本线程把主线程注册为主槽位，然后起心跳。
+    //   PX_GC_MAX_INTERVAL_MS<=0 ⇒ 不起（保持旧行为；门用这条做负控）。
+    px_gc_tick_boot();
 }
 
 // gc() → int：强制运行一次垃圾回收（与解释器 gc() 双模式一致）

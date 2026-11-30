@@ -1,0 +1,24 @@
+# M455 判据体 ③：裸 tcp 循环（不经过 px_serve/fserve —— 正是此前没有心跳的形态）
+# 判据：心跳的 STW 暂停信号会打断 accept/recv，服务必须照常应答（EINTR 恰当重试），不误判失败。
+var port = 18298
+var pe = env("M455_PORT")
+if pe != "":
+    port = int(pe)
+var body = ""
+var i = 0
+while (i < 7168):
+    body = body + "A"
+    i = i + 1
+var resp = "HTTP/1.1 200 OK\r\nContent-Length: 7168\r\nConnection: close\r\n\r\n" + body
+var lfd = tcp_listen(port)
+print("READY " + str(port))
+var n = 0
+while (true):
+    var c = tcp_accept(lfd)
+    var req = tcp_recv(c, 4096)
+    if req != "":
+        tcp_send(c, resp)
+        n = n + 1
+        if n % 50 == 0:
+            print("served=" + str(n))
+    tcp_close(c)

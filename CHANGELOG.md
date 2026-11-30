@@ -1,3 +1,79 @@
+## M455（2026-11-30）：GC 心跳覆盖面 + 页归还 —— 非 serve 长驻程序不再「RSS 钉死」（缺陷 1003）
+
+> **一句话**：心跳线程此前只在两条 serve 路径起（`fserve_ensure` / `bi_px_serve`），
+> **任何不经过 serve 的长驻程序（裸 tcp 循环 / 队列 worker / coro 服务）根本没有 GC 心跳**
+> ⇒ 空闲期没有轮次 ⇒ 空 slab 的 `empty_streak` 到不了 `SLAB_FREE_STREAK(4)` ⇒ 页永不归还。
+> 本机复现：造 179,628kB 垃圾后静置 8s，RSS **179,628 → 179,628 kB（一动不动）**；
+> 修后同一装置 **179,628 → 5,848 kB**（8s 内归还 96.7%）。
+
+**用户令**：2026-11-30 19:05「继续 M455，自主立项，自主决策，自主迭代」。
+**来历**：清歌 2026-11-30 报障（`/data/autodrive/20261130-px-gc-report.md`）。
+
+### ① F1 · 心跳前移到运行时初始化（`runtime/runtime.c`）
+
+```c
+static void px_gc_tick_boot(void) {
+    if (!g_gc_env_inited) gc_init_env();      // 顺序铁律：主线程必须由主线程自己注册
+    if (g_gc_max_interval_ms <= 0) return;    // 显式关闭 ⇒ 不起线程（负控据此判「确实没起」）
+    px_gc_tick_start();                       // 128KB 栈的 detached 线程，1 次/秒唤醒
+}
+```
+
+调用点 = `px_register_builtins()` 末尾（单线程、任何 GC 之前）⇒ 覆盖**全部产物**：
+编译产物 / pxi / pxvm / 工具链。`PX_GC_MAX_INTERVAL_MS<=0` 保持旧行为（零线程、零时间触发）。
+
+### ② F2 · 非 serve 程序的「静止判定 + 空闲追赶」
+
+修前间隔判据是 30s 一刀切：一次流量爆发后垃圾要等 30s 才收（现场是等不到，直接钉死）。
+
+```
+静止判定：分配停止 ≥200ms 且 garbage ≥ PX_GC_TIME_FLOOR_BYTES ⇒ 下一次心跳立即回收
+空闲追赶：零分配 + 仍有非头空 slab 待归还 ⇒ 200ms 粒度补轮次（预算 8 轮，有分配即补满）
+范围限制：只在 g_active_threads <= 0（非 serve/spawn）时启用 ⇒ serve 路径一字不动
+```
+
+### ③ STW 判据：`g_active_threads > 0` → 「有其它已注册线程」
+
+心跳线程**刻意不注册**（它是 GC 发起者）。旧判据下「单线程程序 + 心跳发起 GC」时
+`g_active_threads==0` ⇒ 走单线程快路径 ⇒ **主线程不被暂停就 mark/sweep** ⇒ 并发改堆。
+现在用 `gc_has_other_threads(pthread_self())`：主线程 inline GC 仍走快路径（零行为变化），
+心跳发起时主线程已注册 ⇒ 走 STW。同步删掉 `gc_pause_if_requested` 里的 `g_active_threads<=0` 早退
+（它的原意「无人等我」已被 `g_gc_stop_in_progress` 覆盖；留着会让软屏蔽出口不补发信号）。
+
+### ④ fork 安全：atfork prepare/parent 摆平两把锁
+
+心跳线程常驻后，`fork` 可能继承「被消失线程持有」的 `g_gc_mu` / `g_slab_mu` ⇒ 子进程永久死锁。
+新增 `gc_atfork_prepare`（按既有锁序取 g_gc_mu → g_slab_mu）+ `gc_atfork_parent`，
+`gc_atfork_child` 里解锁（POSIX：子进程继承锁状态，解锁合法）。
+**不屏蔽暂停信号**：屏蔽会让 STW 等不到本线程 ⇒ 5s 兜底跳过；不屏蔽时 handler 会在等锁期间正常暂停。
+
+### ⑤ F3 · 观测：非 serve 程序空闲也能看读数
+
+`gcs_maybe_periodic()` 挂在 `px_gc_poll` 上 ⇒ 心跳一起，空闲期 `PX_GC_STATS` 周期汇总自然恢复。
+dump 的 heap 行新增 `stw=N`（真正暂停到 ≥1 个线程的轮数）—— 这是「STW 路径被走到」的唯一直接观测。
+
+### ⑥ 门（+1：338 → 339）：`m455_gc_heartbeat`（20 条断言，全带负控/前提自证）
+
+```
+C1 静态锚点 ×5    tick_boot 调用 1 次 · gc_has_other_threads 定义/使用各 1 · 负控开关在位 · 旧判据已不在入口
+C2 心跳覆盖       非 serve 程序空闲 15s：tick ≥ 5（实 15）
+C3 页归还（核心） 造 179MB 垃圾后空闲 8s：RSS ≤ 40%（实 5,848 / 179,628）
+C4 前提自证       runs ≥ 3 且 stw ≥ 1（实 runs=4 stw=4 —— 4 轮全是心跳发起并真暂停了主线程）
+N1 负控（无心跳） PX_GC_MAX_INTERVAL_MS=0 ⇒ tick=0 且 RSS 8s 后仍 ≥90%（实 179,736 不动）
+N2 负控（旧判据） PX_GC_STW_LEGACY=1 ⇒ stw=0（心跳仍在跑 tick=15，只是不暂停）
+C5 正确性         高频心跳（300ms）下 sum=212172 keys=997 逐次一致，rc=0
+C6 裸 tcp × STW   200ms 间隔下 100 次请求全部 200/7168，服务不亡，RSS ≤60MB
+```
+
+### ⑦ 诚实边界（不假装闭环）
+
+- `PX_GC_STW_LEGACY=1`（旧判据）在本机两套负载下跑 **8 次全对**（未崩溃）——
+  所以本门的负控用的是「**stw=0**」这个可观测事实（证明判据开关与计数在位），
+  **不是**「旧判据必崩」。旧判据的危险是原理性的（不暂停就 mark/sweep），不是随时能触发的。
+- `fork` 后子进程**不会**自动获得心跳（`g_gc_tick_started` 已置位；exec 型子进程会重新 boot）。
+  非 exec 的 fork 子进程维持旧行为（无空闲追赶）。
+- 页归还依赖 slab 的 `empty_streak` 机制（连续 4 轮）——本改动只补轮次，不改归还语义。
+
 ## 运维补丁（2026-11-30 · 缺陷 1002）：缓存回收「卡在极限上」被并发增量顶回上限 ⇒ 误报「可删键不足」（待并入下一里程碑）
 
 > **一句话**：旧口径「正好收到上限就停」+ 内部按删除当时 du 累减，回收期间并发编译写进年轻键（P3 保护）的增量不在计数里 ⇒ 收工实测必然越线，误报「可删键不足，需人工」。

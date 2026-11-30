@@ -2768,3 +2768,17 @@ gate_timeout m454_ci_pipefail 300
 run m454_ci_pipefail bash selfhost/check_ci_pipefail.sh
 gate_timeout m454_bootstrap_manifest 300
 run m454_bootstrap_manifest bash packaging/check_bootstrap_manifest.sh --self-test
+
+step "M455：GC 心跳覆盖面 + 页归还（缺陷 1003）"
+#   用户令 2026-11-30 19:05「继续 M455，自主立项，自主决策，自主迭代」。
+#   来历：清歌 2026-11-30 报「非 serve 长驻模块没有 GC 心跳 ⇒ 时间/增量触发与空闲推进全失效 ⇒
+#     RSS 钉死」（本机复现：造 179MB 垃圾后静置 15s，RSS 一动不动；px_serve 静态路径不成立）。
+#   F1 心跳前移到 px_register_builtins（覆盖全部产物；MAX_INTERVAL_MS<=0 不起，负控用）
+#   F2 非 serve 程序的静止判定（分配停 ≥200ms 即回收）+ 空闲追赶（200ms 粒度、上限 8 轮）
+#   F3 空闲期 PX_GC_STATS 周期汇总随心跳恢复（同一安全点）
+#   STW 判据 g_active_threads>0 → 「有其它已注册线程」（心跳线程不注册，否则主线程不被暂停就 mark/sweep）
+#   fork 安全：atfork prepare/parent 摆平 g_gc_mu + g_slab_mu（心跳线程常驻后子进程不再可能继承死锁）
+#   门 20 条断言：C1 静态锚点 · C2 心跳 tick≥5 · C3 页归还 RSS≤40% · C4 stw≥1 前提自证 ·
+#     N1 关心跳 tick=0 且 RSS 钉住 · N2 旧判据 stw=0 · C5 高频心跳正确性 · C6 裸 tcp 在 STW 下照常应答
+gate_timeout m455_gc_heartbeat 600
+run m455_gc_heartbeat bash selfhost/check_m455_gc_heartbeat.sh
