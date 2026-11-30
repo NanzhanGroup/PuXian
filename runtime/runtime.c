@@ -237,12 +237,100 @@ static void px_io_set_nodelay(int fd) {
 //   信号到达即返回 EINTR；调用方（各 serve 循环）据此自查 g_px_stop。
 //   100ms 超时上限：即使信号被 defer 或来自别的线程，循环也能在 100ms 内看到 g_px_stop。
 #define PX_ACCEPT_POLL_MS 100
+// W17：accept 原语内部细分计数（仅 PX_SERVE_DIAG=1 自增；区分「poll 没报可读」与「accept 报 EAGAIN」）
+static volatile long long g_w17_poll_to = 0;        // poll 超时返回（100ms 到点，队列仍空）
+static volatile long long g_w17_poll_eintr = 0;     // poll 被信号打断
+static volatile long long g_w17_acc_eagain = 0;     // POLLIN 后 accept 仍 EWOULDBLOCK（竞态/内核未就绪）
+static volatile long long g_w17_acc_errto = 0;      // accept 非 EAGAIN 错误（真失败）
+static volatile long long g_w17_poll_rdy = 0;       // poll 报可读次数
+static volatile long long g_w17_acall_ms_max = 0;   // 单次 accept() 系统调用耗时峰值（ms）
+static volatile long long g_w17_acall_ms_total = 0; // accept() 系统调用累计耗时（ms）
+static volatile long long g_w17_probe_hit = 0;      // 兜底探测**命中**次数（= poll 假阴性的实证）
+static int g_w17_adbg = -1;
+static int w17_adbg(void) {
+    if (g_w17_adbg < 0) { const char* v = getenv("PX_SERVE_DIAG"); g_w17_adbg = (v && atoi(v) > 0) ? 1 : 0; }
+    return g_w17_adbg;
+}
+static int px_io_accept_probe_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char* v = getenv("PX_ACCEPT_PROBE");
+        if (v) on = atoi(v) > 0 ? 1 : 0;
+#if defined(_WIN32)
+        else on = 1;      // Windows（含 wine）：poll/WSAPoll 对 listen socket 假阴性 ⇒ 默认兜底
+#else
+        else on = 0;      // Linux：poll 语义可靠（真源），不做多余系统调用
+#endif
+    }
+    return on;
+}
+// W17（2026-12-01）：**poll 假阴性兜底**——实测（wine 8.0）在 500 突发时
+//   poll(listen_fd, POLLIN, 100ms) 连续返回 0（约 3.9s / 38 个周期），而同一时刻
+//   accept() 只用 6ms 就取到连接（见 docs/W17_ACCEPT_STALL.md 分段计数表）。
+//   ⇒ poll 说「没连接」不等于真没有；只信 poll 会让 accept 循环**空转 100ms 挡位**，
+//   内核完成队列被灌满（ss Recv-Q 顶到 backlog 128）后开始丢连接。
+//   兜底：poll 超时后做**一次**非阻塞 accept 探测（临时 FIONBIO，取完复原）。
+//   Linux 侧默认关（poll 可信），Windows 侧默认开；PX_ACCEPT_PROBE=0/1 可强制覆盖（负控用）。
+static int px_io_accept_oneshot(int fd, struct sockaddr* sa, socklen_t* sl) {
+    int fl = fcntl(fd, F_GETFL);
+    if (fl < 0) return -2;                       // 拿不到标志 ⇒ 不探测（保守）
+    if (!(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    int r = accept(fd, sa, sl);
+    int e = errno;
+    if (!(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl);   // 复原（不留行为变更）
+    errno = e;
+    return r;
+}
 static int px_io_accept_impl(int fd, struct sockaddr* sa, socklen_t* sl) {
+#if defined(_WIN32)
+    // ==================== W17（2026-12-01）：Windows 侧 accept = 「一次 poll 唤醒 + 连续排空」 ====================
+    // 实测（wine 8.0，docs/W17_ACCEPT_STALL.md）：500 突发下 poll_rdy == accepted（每个连接都要一次 poll），
+    //   而 accept() 系统调用累计只用 9ms / 482 次（≈0.02ms），**poll() 单次约 6ms**（WSAPoll 走 wineserver
+    //   往返）⇒ 接入吞吐被钉在 ~160/s，500 条要 3s+，内核完成队列（listen backlog 128）打满后开始丢连接
+    //   （SS Recv-Q 顶到 128、客户端 connect/读超时、r1_fail）。裸 TCP 探针全绿正因为它不是「一连接一 poll」。
+    // 修法：监听 fd 置非阻塞，**一次 poll 唤醒后连续 accept 直到 EAGAIN**，把 poll 调用次数从「每连接一次」
+    //   降到「每轮突发一次」。语义不变：EINTR 重试、g_px_stop 100ms 内可见、EAGAIN 视作排空完毕。
+    // 开关 PX_ACCEPT_DRAIN=0 回到旧行为（负控用）；Linux 不走本分支（poll 约 1µs，无此成本）。
+    {
+        static int drain = -1;
+        if (drain < 0) { const char* v = getenv("PX_ACCEPT_DRAIN"); drain = v ? (atoi(v) > 0) : 1; }
+        if (drain) {
+            int fl = fcntl(fd, F_GETFL);
+            if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl | O_NONBLOCK);   // 幂等（shim 走 FIONBIO）
+            for (;;) {
+                int r = accept(fd, sa, sl);
+                if (r >= 0) { px_io_set_nodelay(r); return r; }
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    // 排空完毕 ⇒ 等下一轮；poll 只在这里出现（每轮突发一次，不再是每连接一次）
+                    struct pollfd p;
+                    p.fd = fd; p.events = POLLIN; p.revents = 0;
+                    int pr = poll(&p, 1, PX_ACCEPT_POLL_MS);
+                    if (pr < 0) {
+                        if (w17_adbg()) __atomic_fetch_add(&g_w17_poll_eintr, 1, __ATOMIC_RELAXED);
+                        if (errno == EINTR && !g_px_stop) continue;
+                        return -1;
+                    }
+                    if (pr == 0) {
+                        if (w17_adbg()) __atomic_fetch_add(&g_w17_poll_to, 1, __ATOMIC_RELAXED);
+                        if (g_px_stop) return -1;
+                        continue;
+                    }
+                    if (w17_adbg()) __atomic_fetch_add(&g_w17_poll_rdy, 1, __ATOMIC_RELAXED);
+                    continue;   // 可读 ⇒ 回头继续排空
+                }
+                if (w17_adbg()) __atomic_fetch_add(&g_w17_acc_errto, 1, __ATOMIC_RELAXED);
+                return -1;
+            }
+        }
+    }
+#endif
     for (;;) {
         struct pollfd p;
         p.fd = fd; p.events = POLLIN; p.revents = 0;
         int pr = poll(&p, 1, PX_ACCEPT_POLL_MS);   // 裸 poll：px_io_poll 会吞 EINTR 重试，这里必须看见
         if (pr < 0) {
+            if (w17_adbg()) __atomic_fetch_add(&g_w17_poll_eintr, 1, __ATOMIC_RELAXED);
             // M376-r2（m256_eintr 红）：EINTR 必须是「重试」而不是「失败」——
             //   GC 暂停 / 定时器信号打断 poll 时连接仍在队列里，返回 -1 会让
             //   bi_px_serve 打 "net: accept 失败" 并退出循环（探针挂死）。
@@ -253,13 +341,45 @@ static int px_io_accept_impl(int fd, struct sockaddr* sa, socklen_t* sl) {
         if (pr == 0) {
             // M376-r2：超时分支持 g_px_stop —— 注释原来写「让上层有机会看到」，
             //   但写的是 continue ⇒ 队列为空时死循环，上层永远看不到，进程只能被 kill -9。
+            if (w17_adbg()) __atomic_fetch_add(&g_w17_poll_to, 1, __ATOMIC_RELAXED);   // W17
+            // W17：poll 超时 = 「可能只是假阴性」⇒ 探测一次真队列（见 px_io_accept_probe_on 注释）
+            if (px_io_accept_probe_on() && !g_px_stop) {
+                int r2 = px_io_accept_oneshot(fd, sa, sl);
+                if (r2 >= 0) {
+                    if (w17_adbg()) __atomic_fetch_add(&g_w17_probe_hit, 1, __ATOMIC_RELAXED);
+                    px_io_set_nodelay(r2);
+                    return r2;
+                }
+                if (r2 == -1 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                    if (w17_adbg()) __atomic_fetch_add(&g_w17_acc_errto, 1, __ATOMIC_RELAXED);
+                    return -1;      // 真错误（EMFILE 等）交给上层，与 poll 报错同一处置
+                }
+            }
             if (g_px_stop) return -1;
             continue;
         }
+        if (w17_adbg()) __atomic_fetch_add(&g_w17_poll_rdy, 1, __ATOMIC_RELAXED);
+        struct timespec ta, tb;
+        int ti = w17_adbg();
+        if (ti) clock_gettime(CLOCK_MONOTONIC, &ta);
         int r = accept(fd, sa, sl);
+        if (ti) {
+            clock_gettime(CLOCK_MONOTONIC, &tb);
+            long long d = (long long)(tb.tv_sec - ta.tv_sec) * 1000 + (tb.tv_nsec - ta.tv_nsec) / 1000000;
+            if (d < 0) d = 0;
+            __atomic_fetch_add(&g_w17_acall_ms_total, d, __ATOMIC_RELAXED);
+            if (d > __atomic_load_n(&g_w17_acall_ms_max, __ATOMIC_RELAXED))
+                __atomic_store_n(&g_w17_acall_ms_max, d, __ATOMIC_RELAXED);
+        }
         if (r >= 0) { px_io_set_nodelay(r); return r; }
-        if (errno == EAGAIN || errno == EWOULDBLOCK) continue;  // 竞态：POLLIN 后被别的线程取走
-        if (errno != EINTR) return r;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            if (w17_adbg()) __atomic_fetch_add(&g_w17_acc_eagain, 1, __ATOMIC_RELAXED);   // W17
+            continue;  // 竞态：POLLIN 后被别的线程取走
+        }
+        if (errno != EINTR) {
+            if (w17_adbg()) __atomic_fetch_add(&g_w17_acc_errto, 1, __ATOMIC_RELAXED);    // W17
+            return r;
+        }
     }
 }
 int px_io_accept(int fd, struct sockaddr* sa, socklen_t* sl) {
@@ -23630,8 +23750,23 @@ static const char* px_file_content_type(const char* path) {
 #define FSERVE_KIND_PXSERVE 2   // M99：px_serve 连接（keep-alive 空闲交 IDLE，事件循环照看）
 #endif
 #define FSERVE_DEFAULT_WORKERS 256
+// W17（2026-12-01）：Windows 侧默认池 = 64，而不是 256。
+//   实测（wine 8.0，500 条 keep-alive 突发，tests/win32/probe/w17_timing.py）：
+//     池 64  → 500/500 ok，单 job 均值 1.8ms，全程 3.5s
+//     池 128 → 500/500 ok，单 job 均值 515ms，全程 4.6s
+//     池 192 → 500/500 ok，单 job 均值 523ms，全程 4.2s
+//     池 256 → 465/500（35 条 30s 无响应），单 job 均值 751ms
+//   机制：wine 下每次 socket 系统调用都要过 wineserver 往返，线程越多排队越长；
+//   CPU 全程空闲（%st 24% / us 3%），故瓶颈是「等 wineserver」不是算力。
+//   Linux 同一用例 500/500、单 job 0.8ms、inflight 峰值仅 22（256 个 worker 根本不排队），
+//   所以默认值按平台分叉；PX_SERVE_WORKERS 仍可覆盖（负控：=256 必须变红）。
+#if defined(_WIN32)
+#define FSERVE_DEFAULT_WORKERS_PLATFORM 64
+#else
+#define FSERVE_DEFAULT_WORKERS_PLATFORM FSERVE_DEFAULT_WORKERS
+#endif
 #define FSERVE_QUEUE_CAP 16384        // 环形队列容量（job 8B → 128KB 背压缓冲）
-typedef struct { int fd; int kind; } FServeJob;
+typedef struct { int fd; int kind; long long t_enq; } FServeJob;   // W17：t_enq 仅诊断用（入队时刻）
 static pthread_t* g_fserve_threads = NULL;
 static FServeJob* g_fserve_queue = NULL;
 static int g_fserve_qcap = 0;
@@ -23640,6 +23775,51 @@ static int g_fserve_workers = 0;
 static int g_fserve_inited = 0;
 static pthread_mutex_t g_fserve_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_fserve_cond = PTHREAD_COND_INITIALIZER;
+// W17（2026-12-01）：**生产者专用条件变量**。
+//   原实现：worker 每取走一个 job 就 `pthread_cond_broadcast(&g_fserve_cond)`
+//   （注释「唤醒阻塞在 push 的 accept 线程」）——可 g_fserve_cond 同时是
+//   **全部 worker 的等待队列**，一次 broadcast 要叫醒 256~512 个线程。
+//   实测（wine 8.0）：每 dequeue 的唤醒成本 ≈ 18ms（256 worker）/ 75ms（512 worker），
+//   accept 线程 8~22s 卡在 fserve_push 里 ⇒ 内核完成队列打满、连接被丢
+//   （docs/W17_ACCEPT_STALL.md §4 表）。Linux 上同调用 ~100µs，故长期未被发现。
+//   修法：空位通知走独立 pcond，且**只在真有生产者阻塞时**才 signal（O(1)，无唤醒风暴）。
+static pthread_cond_t g_fserve_pcond = PTHREAD_COND_INITIALIZER;
+static int g_fserve_pwait = 0;      // 阻塞在「队列满」上的生产者个数（持 g_fserve_mu 读写）
+
+// ==================== W17：接入路径分段计数（PX_SERVE_DIAG=1 开启） ====================
+// 目的：把「HTTP 突发掉连接」拆成两段可判定的量——
+//   accepted：accept() 已成功返回的连接数（内核已完成握手、已交到进程手里）
+//   started ：worker 已从环形队列取走并开始处理的连接数
+// 判据：突发放 N 条后
+//   accepted < N            ⇒ 瓶颈在 accept 侧（px_io_accept 的 poll 唤醒/吞吐）
+//   started << accepted     ⇒ 瓶颈在投递侧（worker 池容量 / 队列）
+// 默认全关（g_w17_diag==0 时 counter 也不自增，走零开销分支）；开启只多打印，不改行为。
+static volatile long long g_w17_accepted = 0;
+static volatile long long g_w17_started = 0;
+static volatile long long g_w17_accept_err = 0;
+static volatile int g_w17_qdepth_max = 0;
+static volatile long long g_w17_acc_ms_total = 0;   // accept 调用累计耗时（ms）
+static volatile long long g_w17_acc_ms_max = 0;     // 单次 accept 最长耗时（ms）
+static volatile long long g_w17_out_ms_total = 0;   // accept 之外（投递/记账）累计耗时（ms）
+// W17-b：worker 侧分段（判据：wait=入队→取走；job=取走→处理返回；inflight=同时占用 worker 的 job 数）
+static volatile long long g_w17_jobs = 0;
+static volatile long long g_w17_wait_ms_total = 0;
+static volatile long long g_w17_wait_ms_max = 0;
+static volatile long long g_w17_job_ms_total = 0;
+static volatile long long g_w17_job_ms_max = 0;
+static volatile long long g_w17_inflight = 0;
+static volatile long long g_w17_inflight_max = 0;
+static long long px_ev_now_ms(void);   // W17：定义在本段之后（事件循环时间源），此处前置声明
+static int g_w17_diag = -1;     // -1=未判定 0=关 1=开
+static int g_w17_rep_started = 0;
+
+static int w17_on(void) {
+    if (g_w17_diag < 0) {
+        const char* v = getenv("PX_SERVE_DIAG");
+        g_w17_diag = (v && atoi(v) > 0) ? 1 : 0;
+    }
+    return g_w17_diag;
+}
 
 static LXValue sse_conn_worker(LXValue* args, int nargs, void* ctx);  // M88-S2：池 dispatch 前向
 
@@ -23686,12 +23866,33 @@ static void* fserve_worker(void* arg) {
         FServeJob job = g_fserve_queue[g_fserve_head];
         g_fserve_head = (g_fserve_head + 1) % g_fserve_qcap;
         g_fserve_count--;
-        pthread_cond_broadcast(&g_fserve_cond);   // 唤醒阻塞在 push 的 accept 线程
+        if (g_w17_diag == 1) __atomic_fetch_add(&g_w17_started, 1, __ATOMIC_RELAXED);   // W17：worker 起跑点
+        long long w17_t0 = 0;
+        if (g_w17_diag == 1) {
+            w17_t0 = px_ev_now_ms();
+            long long wt = w17_t0 - job.t_enq; if (wt < 0) wt = 0;
+            __atomic_fetch_add(&g_w17_wait_ms_total, wt, __ATOMIC_RELAXED);
+            if (wt > __atomic_load_n(&g_w17_wait_ms_max, __ATOMIC_RELAXED))
+                __atomic_store_n(&g_w17_wait_ms_max, wt, __ATOMIC_RELAXED);
+            long long inf = __atomic_add_fetch(&g_w17_inflight, 1, __ATOMIC_RELAXED);
+            if (inf > __atomic_load_n(&g_w17_inflight_max, __ATOMIC_RELAXED))
+                __atomic_store_n(&g_w17_inflight_max, inf, __ATOMIC_RELAXED);
+        }
+        // W17：只唤醒「真的在等空位」的生产者；原来是 cond_broadcast ⇒ 叫醒全部 worker（wine 下唤醒风暴）
+        if (g_fserve_pwait > 0) pthread_cond_signal(&g_fserve_pcond);
         pthread_mutex_unlock(&g_fserve_mu);
         fserve_gc_reg(1);   // F3-fix：取到 job → 注册 GC 槽（处理中持 px 对象，需 GC 根）
         LXValue arg = px_int(job.fd);
         if (job.kind == FSERVE_KIND_SSE) sse_conn_worker(&arg, 1, NULL);
         else http_conn_worker(&arg, 1, NULL);
+        if (g_w17_diag == 1) {
+            long long jd = px_ev_now_ms() - w17_t0; if (jd < 0) jd = 0;
+            __atomic_fetch_add(&g_w17_job_ms_total, jd, __ATOMIC_RELAXED);
+            if (jd > __atomic_load_n(&g_w17_job_ms_max, __ATOMIC_RELAXED))
+                __atomic_store_n(&g_w17_job_ms_max, jd, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&g_w17_jobs, 1, __ATOMIC_RELAXED);
+            __atomic_fetch_sub(&g_w17_inflight, 1, __ATOMIC_RELAXED);
+        }
         px_gc_poll();       // ISSUE28-B1：请求间安全点回收（本 worker 仍注册，空闲前跑 GC）
         fserve_gc_reg(0);   // F3-fix：处理完 → 注销（回 cond_wait 空闲，不参与 GC 暂停）
     }
@@ -23701,24 +23902,68 @@ static void* fserve_worker(void* arg) {
 // 队列满时阻塞等待空位（背压）：调用方为 accept 线程；绝不 exit
 static void fserve_push(int fd, int kind) {
     pthread_mutex_lock(&g_fserve_mu);
-    while (g_fserve_count >= g_fserve_qcap) { px_gc_block_enter(); pthread_cond_wait(&g_fserve_cond, &g_fserve_mu); px_gc_block_leave(); }   // W14
+    while (g_fserve_count >= g_fserve_qcap) {
+        g_fserve_pwait++;                                  // W17：登记「有生产者在等空位」
+        px_gc_block_enter();
+        pthread_cond_wait(&g_fserve_pcond, &g_fserve_mu);   // W17：等空位走 pcond（worker 回条件变量分离）
+        px_gc_block_leave();
+        g_fserve_pwait--;
+    }
     g_fserve_queue[g_fserve_tail].fd = fd;
     g_fserve_queue[g_fserve_tail].kind = kind;
+    g_fserve_queue[g_fserve_tail].t_enq = (g_w17_diag == 1) ? px_ev_now_ms() : 0;
     g_fserve_tail = (g_fserve_tail + 1) % g_fserve_qcap;
     g_fserve_count++;
+    if (g_w17_diag == 1 && g_fserve_count > g_w17_qdepth_max) g_w17_qdepth_max = g_fserve_count;   // W17：队列高水位
     pthread_cond_signal(&g_fserve_cond);
     pthread_mutex_unlock(&g_fserve_mu);
 }
 
 // 懒初始化：首个 serve 入口调用时建池（幂等；持 g_fserve_mu 下创建，worker 启动后
 // 阻塞在 cond_wait 内部释放本锁 → 无死锁）
+// W17：周期打印（仅 PX_SERVE_DIAG=1 启动该线程）；1s 一行，便于对齐客户端压测时间窗
+static void* w17_reporter(void* arg) {
+    (void)arg;
+    for (;;) {
+        struct pollfd z; memset(&z, 0, sizeof(z)); z.fd = -1;
+        px_io_poll(&z, 0, 1000);
+        fprintf(stderr, "[w17] accepted=%lld started=%lld accept_err=%lld qmax=%d "
+                        "poll_to=%lld poll_eintr=%lld poll_rdy=%lld acc_eagain=%lld acc_errto=%lld "
+                        "acc_ms=%lld acc_ms_max=%lld acall_ms=%lld acall_ms_max=%lld probe_hit=%lld out_ms=%lld "
+                        "jobs=%lld wait_ms=%lld wait_ms_max=%lld job_ms=%lld job_ms_max=%lld inflight_max=%lld\n",
+                __atomic_load_n(&g_w17_accepted, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_started, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_accept_err, __ATOMIC_RELAXED),
+                g_w17_qdepth_max,
+                __atomic_load_n(&g_w17_poll_to, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_poll_eintr, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_poll_rdy, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_acc_eagain, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_acc_errto, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_acc_ms_total, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_acc_ms_max, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_acall_ms_total, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_acall_ms_max, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_probe_hit, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_out_ms_total, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_jobs, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_wait_ms_total, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_wait_ms_max, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_job_ms_total, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_job_ms_max, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_w17_inflight_max, __ATOMIC_RELAXED));
+        fflush(stderr);
+    }
+    return NULL;
+}
+
 static void fserve_ensure(void) {
     // M261（缺陷 464）：**两阶段** —— 参数解析在两处 xcalloc **之前**（都不持锁），
     //   锁内只剩「复核 + 发布」或「复核失败 ⇒ 释放备货」。修前两处 xcalloc 落在
     //   g_fserve_mu 临界区内：OOM ⇒ 隔离点无法回卷（线程持锁）⇒ _exit(1) 服务中断
     //   （M127 → M128 → 439 同一条线的第四次）。
     if (g_fserve_inited) return;
-    int workers = FSERVE_DEFAULT_WORKERS;
+    int workers = FSERVE_DEFAULT_WORKERS_PLATFORM;
     const char* we = getenv("PX_SERVE_WORKERS");
     if (we) {
         int w = atoi(we);
@@ -23750,6 +23995,12 @@ static void fserve_ensure(void) {
     if (th) xfree(th);   // 复核失败（他线程已建池）⇒ 释放备货
     if (fq) xfree(fq);
     px_gc_tick_start();   // M317（缺陷 551）：空闲 GC 心跳（见该函数注释）
+    // W17：诊断上报线程（默认不开；只打印不改行为）
+    if (w17_on() && !g_w17_rep_started) {
+        g_w17_rep_started = 1;
+        pthread_t rt;
+        if (pthread_create(&rt, NULL, w17_reporter, NULL) == 0) pthread_detach(rt);
+    }
 }
 
 // http_serve(port, handler)：阻塞 accept 循环（Go 风格），连接交池 worker 处理
@@ -24509,10 +24760,33 @@ static LXValue bi_http_serve(LXValue* args, int nargs, void* ctx) {
     }
     // M88-S2：接入连接线程池（取代每连接 px_spawn——高并发不再因 spawn 槽满而 exit）
     fserve_ensure();
+    long long t_prev = 0;
+    if (g_w17_diag == 1) t_prev = px_ev_now_ms();
     for (;;) {
         int cfd = px_io_accept(sfd, NULL, NULL);   // M256（缺陷 456）
-        if (cfd < 0) { if (g_px_stop) break; continue; }   // M376（缺陷 659）：停止时跳出，不再永久阻塞
+        if (g_w17_diag == 1) {
+            long long t1 = px_ev_now_ms();
+            long long d = t1 - t_prev;
+            if (d < 0) d = 0;
+            __atomic_fetch_add(&g_w17_acc_ms_total, d, __ATOMIC_RELAXED);
+            if (d > __atomic_load_n(&g_w17_acc_ms_max, __ATOMIC_RELAXED))
+                __atomic_store_n(&g_w17_acc_ms_max, d, __ATOMIC_RELAXED);
+            t_prev = t1;
+        }
+        if (cfd < 0) {
+            if (g_px_stop) break;                                   // M376（缺陷 659）：停止时跳出，不再永久阻塞
+            if (g_w17_diag == 1) __atomic_fetch_add(&g_w17_accept_err, 1, __ATOMIC_RELAXED);   // W17：accept 侧失败
+            continue;
+        }
+        if (g_w17_diag == 1) __atomic_fetch_add(&g_w17_accepted, 1, __ATOMIC_RELAXED);          // W17：accept 已受理
         fserve_push(cfd, FSERVE_KIND_HTTP);
+        if (g_w17_diag == 1) {
+            long long t2 = px_ev_now_ms();
+            long long d = t2 - t_prev;
+            if (d < 0) d = 0;
+            __atomic_fetch_add(&g_w17_out_ms_total, d, __ATOMIC_RELAXED);
+            t_prev = t2;
+        }
     }
     close(sfd);   // M376：break 后收尾（「不可达」不再成立）
     return px_null();

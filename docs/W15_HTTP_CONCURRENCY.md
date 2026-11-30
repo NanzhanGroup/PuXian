@@ -1,5 +1,11 @@
 # W15 · Windows 侧 HTTP 突发接入：实测与定性
 
+> **⚠️ 后续（W17，2026-12-01）：本文结论已被细分并推翻一半 —— 见 `docs/W17_ACCEPT_STALL.md`。**
+> 一句话：`≈468 陡降点` **不是** backlog，也**不是** accept 吞吐；accept 侧确有一个独立缺陷
+> （wine 下 poll 对 listen socket 假阴性 + 一连接一次 poll，已修），但 34 条丢连接的真正根因是
+> **fserve worker 池 256 在 wine 下越过临界点**（单条 job 从 1.8ms 劣化到 751ms，CPU 却全程空闲）。
+> 修法：Windows 默认池 64 + accept 排空；500 突发现已 500/500 全绿，700 仍红（待 WSAPoll 分片）。
+
 > 状态：**已定位并隔离，未改代码**（2026-12-01）
 > 结论一句话：**不是「并发上限」，是「一次性突发接入 + backlog 128」在 wine 下丢连接。**
 > 需要真机复核：真 Windows 的 `listen()` 完成队列行为与 wine 不同，数字可能不一样。
