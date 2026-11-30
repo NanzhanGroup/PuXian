@@ -228,6 +228,20 @@ static void px_io_set_nodelay(int fd) {
     int on = 1;
     (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));  // 失败不致命（非 TCP / 受限）
 }
+// W21（2026-12-01）：**Windows 的 accept() 出的套接字继承监听套接字的非阻塞标志**（Linux/BSD 不继承，
+//   POSIX 只保证 `accept` 返回的是「不与监听套接字共享文件状态标志」的新描述符 —— 阻塞性由内核默认）。
+//   而 W17 在 Windows 侧的 accept 实现把 listen fd 置 O_NONBLOCK 做「一次唤醒连续排空」⇒ 不在出口复位的话，
+//   每条新连接都是**非阻塞**的；px_serve 的连接读取把 EWOULDBLOCK 当成读失败 ⇒ 连接被静默关闭。
+//   实测（wine 8.0，w21_pxserve_server + 700 keep-alive 齐发）：
+//     修前 Windows  ok=14/700（其余 connect 成功、请求无响应、读到 EOF）；Linux 同用例 700/700。
+//   修法：accept 成功后显式复位为阻塞（与 Linux 语义一致；后续需要非阻塞的地方各自 px_fd_nonblock）。
+static void px_io_accepted_blocking(int fd) {
+#ifdef _WIN32
+    fcntl(fd, F_SETFL, 0);      // shim：F_SETFL 0 ⇒ 清 O_NONBLOCK / FIONBIO=0
+#else
+    (void)fd;                   // POSIX：accepted socket 不继承 O_NONBLOCK，无需动作
+#endif
+}
 // M376（缺陷 659）：accept 前先 poll —— 裸 accept 在 glibc（BSD 语义）下被 SA_RESTART
 //   自动重启，信号打断**不会**让它返回 ⇒ 原实现只能靠信号处理器 shutdown(listen_fd)
 //   才能从 accept 挣脱；而 shutdown 使此后 accept 立即失败，主循环随即 break → close(sfd)
@@ -299,7 +313,7 @@ static int px_io_accept_impl(int fd, struct sockaddr* sa, socklen_t* sl) {
             if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl | O_NONBLOCK);   // 幂等（shim 走 FIONBIO）
             for (;;) {
                 int r = accept(fd, sa, sl);
-                if (r >= 0) { px_io_set_nodelay(r); return r; }
+                if (r >= 0) { px_io_set_nodelay(r); px_io_accepted_blocking(r); return r; }
                 if (errno == EINTR) continue;
                 if (errno == EAGAIN || errno == EWOULDBLOCK) {
                     // 排空完毕 ⇒ 等下一轮；poll 只在这里出现（每轮突发一次，不再是每连接一次）
@@ -348,6 +362,7 @@ static int px_io_accept_impl(int fd, struct sockaddr* sa, socklen_t* sl) {
                 if (r2 >= 0) {
                     if (w17_adbg()) __atomic_fetch_add(&g_w17_probe_hit, 1, __ATOMIC_RELAXED);
                     px_io_set_nodelay(r2);
+                    px_io_accepted_blocking(r2);
                     return r2;
                 }
                 if (r2 == -1 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
@@ -371,7 +386,7 @@ static int px_io_accept_impl(int fd, struct sockaddr* sa, socklen_t* sl) {
             if (d > __atomic_load_n(&g_w17_acall_ms_max, __ATOMIC_RELAXED))
                 __atomic_store_n(&g_w17_acall_ms_max, d, __ATOMIC_RELAXED);
         }
-        if (r >= 0) { px_io_set_nodelay(r); return r; }
+        if (r >= 0) { px_io_set_nodelay(r); px_io_accepted_blocking(r); return r; }
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             if (w17_adbg()) __atomic_fetch_add(&g_w17_acc_eagain, 1, __ATOMIC_RELAXED);   // W17
             continue;  // 竞态：POLLIN 后被别的线程取走

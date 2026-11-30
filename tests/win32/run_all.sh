@@ -36,5 +36,13 @@ echo "########## ⑥ W19：keep-alive 空闲连接不占 worker（700×3 正控 
 tests/win32/run_w19_evloop.sh     || rc=1
 
 echo
+echo "########## ⑦ W20：2000 并发档池曲线（正控 + 池 512 拐点 + 负控 PX_EV_OFF）##########"
+tests/win32/run_w20_pool.sh       || rc=1
+
+echo
+echo "########## ⑧ W21：px_serve / SSE 首次事件化（各 正控 + 负控 PX_EV_OFF）##########"
+tests/win32/run_w21_kinds.sh      || rc=1
+
+echo
 if [ "$rc" = 0 ]; then echo "run_all: ALL PASS"; else echo "run_all: FAILED"; fi
 exit "$rc"
