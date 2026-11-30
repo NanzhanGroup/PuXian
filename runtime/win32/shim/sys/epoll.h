@@ -1,12 +1,9 @@
-/* shim/sys/epoll.h —— 显式桩：无等价物，P2 换 IOCP
- * epoll_create1/epoll_ctl/epoll_wait 全返回 -1（errno=ENOSYS）并各打一条
- * 一次性警告，**禁止静默降级**（文档 §5 第 9 条）。 */
+/* shim/sys/epoll.h —— epoll 语义由 WSAPoll + PeekNamedPipe 模拟（水平触发）
+ * epoll_create1/epoll_ctl/epoll_wait 均为**真实现**（见 win32_compat.c 第 4 节）：
+ *   套接字走 WSAPoll（真等待），管道/控制台走 PeekNamedPipe；EPOLLET 按 LT 处理。
+ * 限制：单实例 ≤256 fd；不支持 eventfd/signalfd。 */
 #ifndef PX_WIN_SHIM_SYS_EPOLL_H
 #define PX_WIN_SHIM_SYS_EPOLL_H
 #include "pxcompat.h"
-typedef union epoll_data { void *ptr; int fd; unsigned int u32; unsigned long long u64; } epoll_data_t;
-struct epoll_event { unsigned int events; epoll_data_t data; };
-int epoll_create1(int flags);
-int epoll_ctl(int epfd, int op, int fd, struct epoll_event *ev);
-int epoll_wait(int epfd, struct epoll_event *evs, int maxev, int timeout_ms);
+/* 类型与原型都在 pxcompat.h（实现文件只包含它，必须能见到完整定义） */
 #endif

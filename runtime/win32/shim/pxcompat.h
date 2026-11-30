@@ -14,10 +14,12 @@
 //
 // 分档（与文档 §3.3 对齐）：
 //   A 纯计算    —— 零改动（不需要垫片）
-//   B 文件/进程 —— 本文件用 Win32 映射实现（真实现 / 部分显式桩）
+//   B 文件/进程 —— 本文件用 Win32 映射实现（真实现）
 //   C 网络/服务 —— 套接字走 winsock 映射（真实现：句柄+errno 映射）；
-//                  epoll / eventfd / signalfd 为显式桩（P2 换 IOCP）
-//   D 无实现    —— fork/exec/posix_spawnp/getcontext/sigaltstack 为显式桩
+//                  epoll 用 WSAPoll+PeekNamedPipe 模拟水平触发（真实现）；
+//                  eventfd / signalfd 仍为显式桩
+//   D 无实现    —— fork（复制地址空间）/ setcontext / swapcontext / sigaltstack
+//                  为显式桩；posix_spawnp、getcontext、kill、backtrace 已真实现
 //
 // 变更历史：2026-11-30 首版（此前该垫片只存在于东月本机、未入库，
 //           导致 --target x86_64-windows 在干净克隆上编不过）。
@@ -369,9 +371,30 @@ int posix_spawnattr_init(void *attr);
 int posix_spawnattr_destroy(void *attr);
 int posix_spawnattr_setpgroup(void *attr, pid_t pgroup);
 int posix_spawnattr_setflags(void *attr, short flags);
+int posix_spawn_file_actions_addchdir_np(void *fa, const char *path);
 #ifndef POSIX_SPAWN_SETPGROUP
 #define POSIX_SPAWN_SETPGROUP 0x02
 #endif
+/* 进程等待/资源限制的常量与结构放在**本文件**：win32_compat.c 的
+ * waitpid / setrlimit 实现要用到它们（sys/wait.h、sys/resource.h 侧同守卫）。 */
+#ifndef PX_WAIT_CONSTS_DEFINED
+#define PX_WAIT_CONSTS_DEFINED
+#ifndef WNOHANG
+#define WNOHANG 1
+#endif
+#endif
+#ifndef PX_RLIMIT_DEFINED
+#define PX_RLIMIT_DEFINED
+#ifndef RLIMIT_AS
+#define RLIMIT_AS     9
+#define RLIMIT_CORE   4
+#define RLIMIT_NOFILE 7
+#define RLIMIT_CPU    0
+#define RLIM_INFINITY (~0ULL)
+#endif
+struct rlimit { unsigned long long rlim_cur, rlim_max; };
+#endif
+
 long  sysconf(int name);
 int   getrusage(int who, void *usage);
 int   setrlimit(int resource, const void *rl);
@@ -488,6 +511,22 @@ int ioctl(int fd, unsigned long req, ...);
 #define EPOLL_CTL_DEL 2
 #define EPOLL_CTL_MOD 3
 #endif
+
+/* epoll 类型放在**本文件**：win32_compat.c 只包含 pxcompat.h，
+ * 而实现签名里要用到 struct epoll_event（sys/epoll.h 侧同守卫，不会重复定义）。 */
+#ifndef PX_EPOLL_TYPES_DEFINED
+#define PX_EPOLL_TYPES_DEFINED
+typedef union epoll_data {
+    void *ptr;
+    int fd;
+    unsigned int u32;
+    unsigned long long u64;
+} epoll_data_t;
+struct epoll_event { unsigned int events; epoll_data_t data; };
+#endif
+int epoll_create1(int flags);
+int epoll_ctl(int epfd, int op, int fd, struct epoll_event *ev);
+int epoll_wait(int epfd, struct epoll_event *evs, int maxev, int timeout_ms);
 
 /* ============================================================
  * 10. poll（C 层）—— 真实现：套接字走 WSAPoll，管道走 PeekNamedPipe

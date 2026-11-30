@@ -187,6 +187,25 @@ runtime/win32/shim/linux/futex.h
 | `fork` 语义 | — | **POSIX fork 在 Windows 上无等价物**：`gc_atfork_child` 那条路径要按「spawn 即新进程」重构（runtime.c:2809 现有 `#ifndef _WIN32` 正是这一处） | GC 软屏蔽层栈复位 |
 | `TRYENTER` 用 `setjmp/longjmp` | 编得过 | mingw 的 `setjmp` 与 SEH 交互须实测（异常穿帧） | `try/catch` 语义 |
 
+**现状对照（2026-12-01 补齐后，逐行对应上表）**
+
+| 面 | 现状 | 实测 |
+|---|---|---|
+| `sigaction` | ⚠️ 部分：`SIGINT/SIGBREAK/SIGTERM` → `SetConsoleCtrlHandler` 真接住；其余信号注册但永不触发 | — |
+| `getcontext` | ✅ 真实现：`RtlCaptureContext` → glibc 顺序 `gregs[]` | `rip=0x1400056a6 rsp=… rbp=…` |
+| `epoll_*` | ✅ 真实现：`WSAPoll` + `PeekNamedPipe` 模拟水平触发（**不是 IOCP**，调用点零改动） | 套接字/管道就绪均返回 1 |
+| `fork` / `posix_spawnp` | `posix_spawnp` ✅ 真实现（`CreateProcess` + 句柄列表 + 管道重定向）；`fork` ❌ 无等价物 | `os_capture` rc/stdout/stderr/退出码全对 |
+| `flock` / `fcntl` | ✅ `flock` → `LockFileEx`；`fcntl` 只 `F_GETFL/F_SETFL` | — |
+| `termios` / `ioctl` | ✅ `GetConsoleMode` / `PeekNamedPipe` | — |
+| `mmap` | ✅ `VirtualAlloc` / `MapViewOfFile` / `VirtualProtect` | GC 10 万次分配与 Linux 同结果 |
+| `poll` | ✅ `WSAPoll`（套接字）+ `PeekNamedPipe`（管道）；**补了管道 EOF→POLLHUP** | `os_capture` 不再挂死 |
+| `AF_UNIX` | 桩（未验证 Win10 1803+ 真实现） | — |
+| `setrlimit` | ⚠️ 部分：`RLIMIT_AS` → Job Object（失败则响亮返错） | — |
+| `TRYENTER` / `setjmp` | 编得过；穿帧行为仍**未实测** | 待补 |
+
+服务端面不再「缺」：`examples/p4_http_server.px`（GET/query/POST/404/JSON/HEAD/multipart/URL 解码/中文路径）
+在 Windows 产物上整套断言通过，与 Linux 产物同一套判据。
+
 > 自有 runtime 代码里，平台条件编译**总共只有 1 处**（`runtime.c:2809` 的 `#ifndef _WIN32`，包住 `pthread_atfork`）。
 > 也就是说：**移植面从来没有被设计过，现在是从零建立。**
 

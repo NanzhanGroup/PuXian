@@ -623,7 +623,7 @@ rt_cache_compile() {
     # Windows 交叉：把垫片目录放到 -I 最前（必须早于 mingw sysroot，否则
     # <poll.h>/<sys/epoll.h>/<ucontext.h> 等 POSIX 头在 mingw 里根本不存在）。
     if [ "${PX_TARGET_WIN:-0}" = 1 ]; then
-        common="-I\"$RT_DIR/win32/shim\" $common -D_WIN32_WINNT=0x0601"
+        common="-I\"$RT_DIR/win32/shim\" $common -D_WIN32_WINNT=0x0601 -DPX_SPAWN_HAVE_CHDIR=1"
     fi
     local m
     for m in quic sqlite ws zip xml aes rsa ed25519 img font route zlib h2 onnx; do
@@ -1351,7 +1351,7 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         -I\"$sqlite_dir\" -I\"$RT_DIR/third_party/zlib/include\"$lto_flag$([ "$gcs" = 1 ] && echo " -ffunction-sections -fdata-sections")"
     # Windows 交叉：用户程序 C 与 runtime .o 必须同一套头/宏（ABI 一致）
     if [ "${PX_TARGET_WIN:-0}" = 1 ]; then
-        common_def="-I\"$RT_DIR/win32/shim\" $common_def -D_WIN32_WINNT=0x0601"
+        common_def="-I\"$RT_DIR/win32/shim\" $common_def -D_WIN32_WINNT=0x0601 -DPX_SPAWN_HAVE_CHDIR=1"
     fi
     local m2
     for m2 in quic sqlite ws zip xml aes rsa ed25519 img font route zlib h2 onnx; do

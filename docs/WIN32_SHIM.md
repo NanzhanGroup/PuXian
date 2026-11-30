@@ -74,25 +74,34 @@ rt_cache_compile 复制 .c 时扁平化；垫片**头文件不进缓存目录**�
 `errno == EAGAIN / EINTR / ECONNRESET` 的判断。每个入口都把 WSA 错误翻成 errno
 （`WSAEWOULDBLOCK → EAGAIN`，注意 mingw 的 `EWOULDBLOCK=140` 与 `EAGAIN=11` 并不相等）。
 
-### C 档 · 服务面 —— 部分真实现 / 部分显式桩
+### C 档 · 服务面 —— 真实现（WSAPoll 模拟 epoll，不是 IOCP）
 
-| API | 状态 |
-|---|---|
-| `poll` / 套接字全族 | ✅ 真实现（实测 TCP 双向收发） |
-| `epoll_create1` / `epoll_ctl` / `epoll_wait` | ❌ **显式桩**（返回 -1 + 一次告警）。IOCP 是**不同模型**，P2 单独立项 |
-| `syscall`（futex） | ❌ 显式桩 —— 并发 GC 的 STW 因此不启用 |
+| API | 状态 | 做法 / 限制 |
+|---|---|---|
+| `poll` / 套接字全族 | ✅ 真实现 | TCP 双向收发实测通过 |
+| `epoll_create1` / `epoll_ctl` / `epoll_wait` | ✅ **真实现**（0.1.0 起） | 套接字走 `WSAPoll`（真等待、零空转），管道/控制台走 `PeekNamedPipe`；**水平触发**语义，`EPOLLET` 被接受但按 LT 处理（不漏事件，可能重复通知）；单实例 ≤256 fd；伪 fd 基址 `0x6E000000`，不与 CRT/socket fd 相撞 |
+| `eventfd` / `signalfd` | ❌ 仍为桩 | runtime 未用；需要时用 socketpair 造唤醒通道 |
+| `syscall`（futex） | ❌ 显式桩 | 并发 GC 的 STW 因此不启用（走单线程回收） |
 
-### D 档 · 无实现 —— 显式桩，且**必须响**
+> 为什么不是 IOCP：runtime 的事件循环是「取一次就绪集合」的 LT 模型，IOCP 是完成端口
+> （每投递一次完成包），语义不同、要改调用点。用 WSAPoll 模拟**观测语义**，
+> 调用点零改动；真要 IOCP 是 P2 的独立改造项。
 
-| API | 行为 |
-|---|---|
-| `fork` / `waitpid` / `posix_spawnp` / `posix_spawn_file_actions_*` | 返回 -1 + 告警；P1 用 `CreateProcess` 替代 |
-| `sigaction` / `sigprocmask` / `sigaltstack` / `sigsuspend` / `kill` | 返回 -1 / 空操作。**并发 GC 的 STW 不存在** ⇒ runtime 走单线程回收 |
-| `getcontext` / `setcontext` / `swapcontext` | 返回 -1；GC 退化为只扫自身 C 栈（`ucontext_t` 结构仍按 glibc 顺序保留，供静态代码编译） |
-| `pthread_getattr_np` | 返回 -1 ⇒ 线程栈扫描自动跳过（不越界） |
-| `setrlimit` | 返回 -1 —— 沙箱 `memory_mb` 在 Windows 上**不生效**，必须响亮失败 |
-| `backtrace` 家族 | 空实现（无符号化意义） |
-| `fchmod` / `chown` | 成功空操作（Windows 无 POSIX 权限模型） |
+### D 档 · 无实现 —— 显式桩（其余已转真实现）
+
+| API | 状态 | 说明 |
+|---|---|---|
+| `posix_spawnp` / `posix_spawn_file_actions_*` / `posix_spawnattr_*` | ✅ **真实现**（0.1.0 起） | → `CreateProcessA`；`adddup2`→`STARTUPINFO.hStd*`，`addopen`→`CreateFileA`，`addclose`→`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 精确放行，`addchdir_np`→`lpCurrentDirectory`，`envp`→双 NUL 环境块 |
+| `waitpid` | ✅ **真实现** | 句柄表登记 + `WaitForSingleObject`；`WNOHANG` 支持；退出码按 `(code&0xff)<<8` 编码，`WEXITSTATUS` 与 Linux 一致 |
+| `kill` | ✅ **真实现（部分）** | `sig 0` = `OpenProcess` 存在性探测；`SIGKILL/SIGTERM/SIGINT` = `TerminateProcess`；其余信号号 `EINVAL`（不假装投递成功） |
+| `getcontext` | ✅ **真实现** | `RtlCaptureContext` → 按 glibc x86_64 的 `REG_*` 顺序填 `gregs[]`（RIP/RSP/RBP + 通用寄存器） |
+| `pthread_getattr_np` | ✅ **真实现（仅当前线程）** | 从 TEB 取 `StackBase/StackLimit`；其他线程 TEB 不可达 ⇒ 返回 -1，调用方跳过 |
+| `backtrace` 家族 | ✅ **真实现** | `RtlCaptureStackBackTrace`；`backtrace_symbols` 给地址文本（无 PDB 符号化） |
+| `sigaction` | ⚠️ **部分实现** | `SIGINT/SIGBREAK/SIGTERM` → `SetConsoleCtrlHandler`（能真接住 Ctrl-C/关闭事件）；其余信号接受注册但**永不触发** |
+| `setrlimit` | ⚠️ **部分实现** | `RLIMIT_AS` → Job Object 的 `JOB_OBJECT_LIMIT_PROCESS_MEMORY`（失败则**响亮返错**，不假装生效）；`RLIMIT_NOFILE/RLIMIT_CORE` 恒成功（Windows 无对应硬限） |
+| `fork` | ❌ 显式桩（**不可实现**） | 要复制地址空间，Windows 无等价物。但 runtime 的 spawn 快路径走 `posix_spawnp`，成功即不碰 fork |
+| `setcontext` / `swapcontext` / `sigaltstack` / `sigsuspend` | ❌ 显式桩 | 换栈恢复 / 备用信号栈在 Windows 上不存在 |
+| `fchmod` / `chown` | ✅ 成功空操作 | Windows 无 POSIX 权限模型 |
 
 > **告警分两档**：
 > `px_win_shim_warn()` 默认打印（功能会坏）；
@@ -107,7 +116,7 @@ rt_cache_compile 复制 .c 时扁平化；垫片**头文件不进缓存目录**�
 |---|---|---|---|
 | 文件时间精度 | `st_mtim` 纳秒 | `st_mtime` 秒 | `mtime_ns` 末 9 位恒 0 |
 | 并发 GC | 信号中断 + ucontext 扫描 | 无 → 单线程回收 | 多线程下回收时机不同；STW 不存在 |
-| 进程模型 | `fork` + `exec` | 仅 `exec*`（CRT，替换当前映像） | `exec_sh` / 管道式子进程不可用 |
+| 进程模型 | `fork` + `exec` | `posix_spawnp` → `CreateProcess`（`fork` 无等价物） | 子进程/捕获/退出码可用；`fork` 本身不可用 |
 | 权限位 | 完整 mode | 只有只读位 | `chmod` 基本无效 |
 | 文本/二进制 | 无区别 | 有区别 | 已由 `open`/`fopen` 强制二进制统一 |
 | stdio 换行 | `\n` | 输出 `\r\n` | 控制台显示正确；**逐字节对拍需归一化行尾** |
@@ -128,3 +137,40 @@ PX_WIN_SHIM_DEBUG=1 pxwin examples/build/hello
 ```
 
 **判据（P0-C1）**：同一份 `.px`，Linux 产物与 Windows 产物输出一致（行尾归一化后逐字节相等）。
+
+---
+
+## 5 本轮补齐的实测证据（2026-12-01）
+
+环境：zig 0.16.0 交叉编译 + 容器 wine 8.0（`pxwin 0.1.0`）。
+
+| 用例 | 覆盖 | 结果 |
+|---|---|---|
+| `shimtest.exe`（垫片直测） | epoll 套接字就绪 / epoll 管道就绪 / spawn+文件重定向 / spawn+管道捕获 / getcontext / backtrace / setrlimit | **ALL-PASS（fails=0）** |
+| `os_capture`（PuXian 层） | `cmd.exe /c echo`：stdout、stderr、退出码 7 | `rc=0 out=hi` / `err=boom` / `rc3=7` ✅ |
+| `examples/p4_http_server.px` | GET 路由 / query / POST form / 404 / JSON 头 / HEAD / multipart / URL 解码 / 中文路径 | **P4 HTTP SERVER TESTS PASSED** ✅（Linux 与 Windows 同一套断言） |
+| GC 压力对拍 | 10 万次 `[i, i*2, "s"+str(i)]` 分配 | Linux `15000438890` = Windows `15000438890` ✅ |
+| `pxc.exe --emit-c` | Windows 上的自举编译器 | 与 Linux 宿主产出的 C **逐字节一致**（仅 CRLF 差异）✅ |
+
+### 这轮踩到并修掉的三个真 bug（都写进了 README 的坑位表）
+
+1. **spawn 泄漏句柄 ⇒ 父进程等 EOF 永久挂死**
+   `DuplicateHandle`/`CreateFile` 造出的标准句柄副本在 `CreateProcess` 之后没关，
+   父进程自己攥着管道写端 ⇒ 读端永远等不到 `ERROR_BROKEN_PIPE`，`os_capture` 直接卡死。
+   （表现：`px_sub.exe` 在 wine 里静默无输出、CPU 空转。）
+
+2. **管道 EOF 未映射成 POLLHUP ⇒ poll 空转**
+   `PeekNamedPipe` 在写端关闭后返回 FALSE，旧实现把它当「不是管道」，POLLIN 永不就绪。
+   修法：`ERROR_BROKEN_PIPE / ERROR_PIPE_NOT_CONNECTED / ERROR_HANDLE_EOF`
+   → `POLLIN|POLLHUP`（epoll 侧同理给 `EPOLLIN|EPOLLHUP`）。
+
+3. **非阻塞 connect 的错误码口径**
+   winsock 的 `WSAEWOULDBLOCK` 在 `connect` 上表示「连接进行中」= POSIX `EINPROGRESS`，
+   而不是 `EAGAIN`。旧映射按通用规则翻成 `EAGAIN`，runtime 的 HTTP 客户端
+   `if (rc < 0 && errno != EINPROGRESS)` 判成失败 ⇒ `http_get` 报「连接失败 (11)」。
+
+### 版本规则
+
+工具脚本（`pxwin` 等）版本号一律 **`0.<minor>.<patch>`**，每段 0..999；
+不出现 `1.0` / `2.0` 这类大版本号。首个 0.x 版本为 `0.1.0`。
+

@@ -11,13 +11,13 @@
 
 ```
 shim/pxcompat.h        总垫片：类型/常量/宏/对外声明。**唯一平台条件编译入口**
-shim/win32_compat.c    全部实现（真实现 60 项 / 显式桩 18 项）
+shim/win32_compat.c    全部实现（真实现 76 项 / 显式桩 9 项）
 shim/poll.h            struct pollfd 来自 winsock2.h；补 nfds_t 与 poll()
 shim/signal.h          `#include_next` 转发到 mingw 真头（**不引入 pxcompat.h**，防包含环）
-shim/ucontext.h        类型在 pxcompat.h；getcontext 为显式桩
-shim/spawn.h           posix_spawn* 类型与声明（全部显式桩）
+shim/ucontext.h        类型在 pxcompat.h；getcontext 为**真实现**（RtlCaptureContext）
+shim/spawn.h           posix_spawn* 类型与声明（**真实现**：CreateProcess + 句柄列表）
 shim/termios.h         termios 结构 + B9600..B921600 等速率常量
-shim/execinfo.h        backtrace 家族声明（空实现）
+shim/execinfo.h        backtrace 家族声明（**真实现**：RtlCaptureStackBackTrace）
 shim/netdb.h           getaddrinfo 家族转 ws2tcpip
 shim/arpa/inet.h       inet_pton/ntop 转 ws2tcpip
 shim/netinet/in.h      地址结构与常量
@@ -27,8 +27,8 @@ shim/sys/un.h          sockaddr_un
 shim/sys/ioctl.h       FIONREAD
 shim/sys/mman.h        mmap 家族（真实现）
 shim/sys/wait.h        WNOHANG/WIFEXITED 等宏（无 fork）
-shim/sys/resource.h    rlimit 结构与 RLIMIT_*（setrlimit 为显式桩）
-shim/sys/epoll.h       epoll 三函数（显式桩，P2 换 IOCP）
+shim/sys/resource.h    rlimit 结构与 RLIMIT_*（setrlimit：RLIMIT_AS → Job Object）
+shim/sys/epoll.h       epoll 三函数（**真实现**：WSAPoll + PeekNamedPipe 模拟水平触发）
 shim/sys/syscall.h     SYS_futex 占位
 shim/sys/poll.h        转发 poll.h
 shim/linux/futex.h     FUTEX_* 常量
@@ -47,6 +47,15 @@ shim/linux/futex.h     FUTEX_* 常量
 4. **`struct pollfd` 不要重定义** —— `winsock2.h:1192` 已有 `typedef struct pollfd …`。
 5. **`open`/`fopen` 必须强制二进制** —— CRT 文本模式会改写 `\n`，毁掉 zip/TLS/PNG。
 6. **`mkdir` 是宏** —— POSIX 双参 vs mingw 单参，用 `#define mkdir(p,m) _mkdir(p)` 吸收。
+7. **spawn 之后必须关父侧的句柄副本** —— `DuplicateHandle`/`CreateFile` 造出的
+   `hStdInput/Output/Error` 若不关，父进程自己攥着管道写端 ⇒ 读端永远等不到 EOF
+   （实测 `os_capture` 静默挂死）。用 `hs_owned[3]` 记账，`CreateProcess` 后统一关。
+8. **管道写端关闭要映射成 `POLLIN|POLLHUP`** —— `PeekNamedPipe` 在写端关闭后返回 FALSE，
+   若当成「不是管道」，POLLIN 永不就绪 ⇒ `poll()` 空转、调用方卡死。
+   `ERROR_BROKEN_PIPE / ERROR_PIPE_NOT_CONNECTED / ERROR_HANDLE_EOF` 都要识别。
+9. **非阻塞 `connect` 的 `WSAEWOULDBLOCK` = `EINPROGRESS`，不是 `EAGAIN`** ——
+   通用映射规则会把 `WSAEWOULDBLOCK` 翻成 `EAGAIN`，而 runtime 的 HTTP 客户端按
+   `errno != EINPROGRESS` 判失败 ⇒ 连接一律被判失败。`px_win_connect` 里单独特判。
 
 ## 标「真实现」还是「桩」的规矩
 

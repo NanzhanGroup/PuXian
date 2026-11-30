@@ -151,7 +151,16 @@ int px_win_listen(int fd, int backlog) {
     PX_SOCK_CALL2(listen, listen, backlog);
 }
 int px_win_connect(int fd, const struct sockaddr *a, int len) {
-    PX_SOCK_CALL2(connect, connect, a, len);
+    int rc = connect((SOCKET)(uintptr_t)fd, a, len);
+    if (rc == 0) return 0;
+    int e = WSAGetLastError();
+    /* POSIX 的非阻塞连接语义：winsock 用 WSAEWOULDBLOCK 表示「连接进行中」，
+     * 对应 errno 的 **EINPROGRESS**（不是 EAGAIN）。runtime 的 HTTP 客户端按
+     * `errno != EINPROGRESS` 判失败 ⇒ 这里必须按 POSIX 口径翻，否则非阻塞
+     * connect 一律被当成连接失败（实测：http_get 报「连接失败 (11)」）。 */
+    if (e == WSAEWOULDBLOCK || e == WSAEINPROGRESS) { errno = EINPROGRESS; return -1; }
+    errno = px_wsa_to_errno(e);
+    return -1;
 }
 int px_win_send(int fd, const void *buf, size_t n, int flags) {
     if (!px_is_sock(fd)) { errno = ENOTSOCK; return -1; }
@@ -263,6 +272,11 @@ fail:
 static int px_fd_readable_pipe(HANDLE h) {
     DWORD avail = 0;
     if (PeekNamedPipe(h, NULL, 0, NULL, &avail, NULL)) return avail > 0 ? 1 : 0;
+    DWORD e = GetLastError();
+    /* 写端已关 = 读到 EOF（Linux 的 POLLIN|POLLHUP）：
+     * 不这样映射，父进程等管道 EOF 时会**永久空转**（实测 os_capture 挂死）。 */
+    if (e == ERROR_BROKEN_PIPE || e == ERROR_PIPE_NOT_CONNECTED || e == ERROR_HANDLE_EOF)
+        return -2;
     return -1;                                 /* 不是管道 */
 }
 
@@ -332,7 +346,12 @@ int poll(struct pollfd *fds, nfds_t n, int timeout_ms) {
                 if (ft == FILE_TYPE_PIPE) {
                     int r = px_fd_readable_pipe(h);
                     if (r > 0 && (fds[i].events & POLLIN)) { fds[i].revents |= POLLIN; ready++; }
-                    else if (r < 0 && (fds[i].events & POLLOUT)) { fds[i].revents |= POLLOUT; ready++; }
+                    else if (r == -2) {
+                        /* 写端已关：读端「可读」+ HUP，read() 立刻返回 0 ⇒ 上层能看见 EOF */
+                        if (fds[i].events & POLLIN) fds[i].revents |= POLLIN;
+                        fds[i].revents |= POLLHUP;
+                        ready++;
+                    } else if (r < 0 && (fds[i].events & POLLOUT)) { fds[i].revents |= POLLOUT; ready++; }
                 } else {
                     /* 磁盘文件：读写恒就绪（与 Linux 的普通文件语义一致） */
                     fds[i].revents = fds[i].events & (POLLIN | POLLOUT);
@@ -348,25 +367,218 @@ int poll(struct pollfd *fds, nfds_t n, int timeout_ms) {
 }
 
 /* ============================================================
- * 4. epoll（【显式桩】P2 换 IOCP）
+ * 4. epoll（【真实现】WSAPoll + PeekNamedPipe 级联，水平触发）
+ * ------------------------------------------------------------
+ * 为什么不用 IOCP：runtime 的事件循环是「取一次就绪集合」的 LT 模型
+ * （epoll_wait 返回可读/可写列表），IOCP 是完成端口（每投递一次完成包），
+ * 语义不同、要改调用点。这里用 WSAPoll 把 epoll 的**观测语义**模拟出来，
+ * 调用点零改动。
+ *
+ * 覆盖：EPOLLIN / EPOLLOUT / EPOLLERR / EPOLLHUP / EPOLLRDHUP（LT）
+ * 限制：① EPOLLET 被接受但按 LT 处理——不会漏事件，只可能重复通知；
+ *       ② 单实例最多 256 个 fd；③ 套接字走 WSAPoll（真等待、不空转），
+ *         管道/控制台走 PeekNamedPipe，有管道时把等待切成 ≤10ms 片
+ *         （Windows 没有「管道可读」的可等待对象，只能轮询）。
  * ============================================================ */
+#define PX_EP_MAX_INST   32
+#define PX_EP_MAX_ITEM   256
+#define PX_EP_BASE       0x6E000000   /* 伪 fd 基址：与 CRT/socket fd 不会相撞 */
+
+typedef struct {
+    int fd;
+    int is_sock;
+    unsigned int events;
+    unsigned long long u64;
+    int used;
+} px_ep_item;
+
+typedef struct {
+    int used;
+    px_ep_item it[PX_EP_MAX_ITEM];
+} px_ep_inst;
+
+static px_ep_inst g_ep_inst[PX_EP_MAX_INST];
+static CRITICAL_SECTION g_ep_cs;
+static volatile LONG g_ep_cs_init = 0;
+
+static void px_ep_lock(void) {
+    if (InterlockedCompareExchange(&g_ep_cs_init, 1, 0) == 0)
+        InitializeCriticalSection(&g_ep_cs);
+    EnterCriticalSection(&g_ep_cs);
+}
+static void px_ep_unlock(void) { LeaveCriticalSection(&g_ep_cs); }
+
+static px_ep_inst *px_ep_get_locked(int epfd) {
+    int i = epfd - PX_EP_BASE;
+    if (i < 0 || i >= PX_EP_MAX_INST) return NULL;
+    if (!g_ep_inst[i].used) return NULL;
+    return &g_ep_inst[i];
+}
+
 int epoll_create1(int flags) {
     (void)flags;
-    px_win_shim_warn("epoll_create1", "Windows 无 epoll；IOCP 是不同模型，需改造而非替换");
-    errno = ENOSYS;
+    px_ep_lock();
+    for (int i = 0; i < PX_EP_MAX_INST; i++) {
+        if (!g_ep_inst[i].used) {
+            memset(&g_ep_inst[i], 0, sizeof(g_ep_inst[i]));
+            g_ep_inst[i].used = 1;
+            px_ep_unlock();
+            return PX_EP_BASE + i;
+        }
+    }
+    px_ep_unlock();
+    errno = EMFILE;
     return -1;
 }
+
 int epoll_ctl(int epfd, int op, int fd, struct epoll_event *ev) {
-    (void)epfd; (void)op; (void)fd; (void)ev;
-    px_win_shim_warn("epoll_ctl", "同上（P2 施工项，见文档 §4 阶段 P2）");
-    errno = ENOSYS;
+    if (fd < 0) { errno = EBADF; return -1; }
+    px_ep_lock();
+    px_ep_inst *ep = px_ep_get_locked(epfd);
+    if (!ep) { px_ep_unlock(); errno = EBADF; return -1; }
+
+    int slot = -1;
+    for (int i = 0; i < PX_EP_MAX_ITEM; i++)
+        if (ep->it[i].used && ep->it[i].fd == fd) { slot = i; break; }
+
+    if (op == EPOLL_CTL_ADD) {
+        if (slot >= 0) { px_ep_unlock(); errno = EEXIST; return -1; }
+        for (int i = 0; i < PX_EP_MAX_ITEM; i++)
+            if (!ep->it[i].used) { slot = i; break; }
+        if (slot < 0) { px_ep_unlock(); errno = ENOSPC; return -1; }
+        ep->it[slot].used   = 1;
+        ep->it[slot].fd     = fd;
+        ep->it[slot].is_sock = px_is_sock(fd);
+        ep->it[slot].events = ev ? ev->events : 0;
+        ep->it[slot].u64    = ev ? ev->data.u64 : 0;
+        if (ev && (ev->events & EPOLLET))
+            px_win_shim_note("epoll(EPOLLET)", "Windows 侧按水平触发模拟：不漏事件，但可能重复通知");
+        px_ep_unlock();
+        return 0;
+    }
+    if (op == EPOLL_CTL_MOD) {
+        if (slot < 0) { px_ep_unlock(); errno = ENOENT; return -1; }
+        ep->it[slot].events = ev ? ev->events : 0;
+        ep->it[slot].u64    = ev ? ev->data.u64 : 0;
+        px_ep_unlock();
+        return 0;
+    }
+    if (op == EPOLL_CTL_DEL) {
+        if (slot < 0) { px_ep_unlock(); errno = ENOENT; return -1; }
+        ep->it[slot].used = 0;
+        px_ep_unlock();
+        return 0;
+    }
+    px_ep_unlock();
+    errno = EINVAL;
     return -1;
 }
+
+static unsigned int px_ep_from_poll(short re) {
+    unsigned int e = 0;
+    if (re & (POLLIN | POLLRDNORM | POLLPRI)) e |= EPOLLIN;
+    if (re & (POLLOUT | POLLWRNORM))          e |= EPOLLOUT;
+    if (re & POLLERR)                          e |= EPOLLERR;
+    if (re & POLLHUP)                          e |= EPOLLHUP;
+    if (re & POLLNVAL)                         e |= EPOLLERR | EPOLLHUP;
+    return e;
+}
+
+/* 管道/控制台/普通文件的就绪探测（Windows 无「可读」内核事件，只能问） */
+static unsigned int px_ep_probe_handle(int fd, unsigned int want) {
+    unsigned int got = 0;
+    HANDLE h = (HANDLE)_get_osfhandle(fd);
+    if (h == INVALID_HANDLE_VALUE) return EPOLLERR | EPOLLHUP;
+    if (want & EPOLLIN) {
+        DWORD avail = 0;
+        if (PeekNamedPipe(h, NULL, 0, NULL, &avail, NULL)) {
+            if (avail > 0) got |= EPOLLIN;
+        } else {
+            DWORD e = GetLastError();
+            if (e == ERROR_BROKEN_PIPE || e == ERROR_PIPE_NOT_CONNECTED || e == ERROR_HANDLE_EOF) {
+                got |= EPOLLIN | EPOLLHUP;     /* 写端已关：可读 + HUP（read 返回 0） */
+            } else {
+                /* 非管道（磁盘文件/控制台）：读恒就绪，与 Linux 普通文件语义一致 */
+                got |= EPOLLIN;
+            }
+        }
+    }
+    if (want & EPOLLOUT) got |= EPOLLOUT;
+    return got;
+}
+
 int epoll_wait(int epfd, struct epoll_event *evs, int maxev, int timeout_ms) {
-    (void)epfd; (void)evs; (void)maxev; (void)timeout_ms;
-    px_win_shim_warn("epoll_wait", "同上（P2 施工项）");
-    errno = ENOSYS;
-    return -1;
+    if (!evs || maxev <= 0) { errno = EINVAL; return -1; }
+    int infinite = (timeout_ms < 0);
+    ULONGLONG t0 = GetTickCount64();
+    ULONGLONG deadline = t0 + (ULONGLONG)timeout_ms;
+
+    for (;;) {
+        WSAPOLLFD pfds[PX_EP_MAX_ITEM];
+        int pidx[PX_EP_MAX_ITEM];
+        unsigned long long pdat[PX_EP_MAX_ITEM];
+        int pfdv[PX_EP_MAX_ITEM], pdat2_idx[PX_EP_MAX_ITEM];
+        unsigned int pewant[PX_EP_MAX_ITEM];
+        int np = 0, npipe = 0;
+
+        px_ep_lock();
+        px_ep_inst *ep = px_ep_get_locked(epfd);
+        if (!ep) { px_ep_unlock(); errno = EBADF; return -1; }
+        for (int i = 0; i < PX_EP_MAX_ITEM; i++) {
+            if (!ep->it[i].used) continue;
+            if (ep->it[i].is_sock) {
+                pfds[np].fd = (SOCKET)(uintptr_t)ep->it[i].fd;
+                pfds[np].events = 0;
+                if (ep->it[i].events & (EPOLLIN | EPOLLRDHUP)) pfds[np].events |= POLLIN;
+                if (ep->it[i].events & EPOLLOUT)                pfds[np].events |= POLLOUT;
+                pfds[np].revents = 0;
+                pidx[np] = i;
+                pdat[np] = ep->it[i].u64;
+                np++;
+            } else {
+                pfdv[npipe]        = ep->it[i].fd;
+                pewant[npipe]      = ep->it[i].events;
+                pdat2_idx[npipe]   = i;
+                npipe++;
+            }
+        }
+        px_ep_unlock();
+
+        int slice;
+        if (infinite) {
+            slice = npipe ? 10 : -1;
+        } else {
+            long long left = (long long)(deadline - GetTickCount64());
+            if (left < 0) left = 0;
+            slice = (int)(left > 0x7fffffff ? 0x7fffffff : left);
+            if (npipe && slice > 10) slice = 10;
+        }
+
+        if (np > 0) {
+            int pr = WSAPoll(pfds, (ULONG)np, (slice == 0 && npipe == 0) ? 0 : slice);
+            if (pr == SOCKET_ERROR) { errno = px_wsa_to_errno(WSAGetLastError()); return -1; }
+        } else if (slice != 0) {
+            Sleep(slice < 0 ? 1 : (slice > 10 ? 10 : slice));
+        }
+
+        int out = 0;
+        for (int k = 0; k < np && out < maxev; k++) {
+            if (!pfds[k].revents) continue;
+            evs[out].events   = px_ep_from_poll(pfds[k].revents);
+            evs[out].data.u64 = pdat[k];
+            out++;
+        }
+        for (int k = 0; k < npipe && out < maxev; k++) {
+            unsigned int got = px_ep_probe_handle(pfdv[k], pewant[k]);
+            if (!got) continue;
+            evs[out].events   = got;
+            evs[out].data.u64 = ep->it[pdat2_idx[k]].u64;
+            out++;
+        }
+        if (out > 0) return out;
+        if (timeout_ms == 0) return 0;
+        if (!infinite && GetTickCount64() >= deadline) return 0;
+    }
 }
 
 /* ============================================================
@@ -965,11 +1177,42 @@ int sigismember(const sigset_t *s, int sig) {
     if (!s || sig < 0 || sig > 63) { errno = EINVAL; return -1; }
     return (s->__bits[sig / (8 * sizeof(px_sigword))] >> (sig % (8 * sizeof(px_sigword)))) & 1UL;
 }
+/* 【部分实现】sigaction：把 SIGINT/SIGBREAK/SIGTERM 挂到
+ * SetConsoleCtrlHandler（Windows 唯一能「接住」外部中断的入口）；
+ * 其余信号（SIGALRM/SIGUSR1…）没有投递通道，接受注册但永不触发。
+ * ⇒ 并发 GC 的 STW（靠 SIGRTMIN 停线程）仍不可用，runtime 走单线程回收。 */
+static void (*g_px_sig_handlers[8])(int);
+
+static BOOL WINAPI px_win_ctrl_handler(DWORD type) {
+    int sig = -1;
+    switch (type) {
+    case CTRL_C_EVENT:        sig = SIGINT;  break;
+    case CTRL_BREAK_EVENT:    sig = SIGBREAK; break;
+    case CTRL_CLOSE_EVENT:
+    case CTRL_LOGOFF_EVENT:
+    case CTRL_SHUTDOWN_EVENT: sig = SIGTERM; break;
+    default: return FALSE;
+    }
+    void (*h)(int) = (sig >= 0 && sig < 8) ? g_px_sig_handlers[sig] : NULL;
+    if (!h) return FALSE;                 /* 未注册：走默认（终止） */
+    if (h == SIG_IGN) return TRUE;        /* 忽略：拦下，不终止 */
+    if (h == SIG_DFL) { ExitProcess((UINT)1); return TRUE; }
+    h(sig);
+    return TRUE;
+}
+
 int sigaction(int sig, const struct sigaction *act, struct sigaction *old) {
-    (void)sig; (void)act; (void)old;
-    px_win_shim_note("sigaction", "无 POSIX 信号模型 ⇒ 并发 GC 的 STW 不可用，runtime 走单线程回收");
-    errno = ENOSYS;
-    return -1;
+    if (sig < 0 || sig > 7) {
+        px_win_shim_note("sigaction", "该信号在 Windows 上无投递通道（接受注册但永不触发）");
+        if (old) memset(old, 0, sizeof(*old));
+        return 0;                          /* POSIX：合法信号的注册一律返回 0 */
+    }
+    if (old) old->sa_handler = g_px_sig_handlers[sig];
+    if (act) {
+        g_px_sig_handlers[sig] = act->sa_handler;
+        SetConsoleCtrlHandler(px_win_ctrl_handler, TRUE);
+    }
+    return 0;
 }
 int sigprocmask(int how, const sigset_t *set, sigset_t *old) {
     (void)how; (void)set;
@@ -984,45 +1227,524 @@ int sigaltstack(const stack_t *ss, stack_t *old) {
 }
 int sigsuspend(const sigset_t *mask) { (void)mask; errno = ENOSYS; return -1; }
 /* raise() 由 mingw 的 signal.h 提供（ANSI），此处不重复定义 */
-int kill(int pid, int sig) {
-    if (sig == 0) return 0;                       /* 存在性探测：恒「存在」 */
-    px_win_shim_warn("kill", "Windows 无 POSIX 信号；请用 TerminateProcess 或控制台事件");
-    (void)pid;
-    errno = ENOSYS;
-    return -1;
-}
+static int px_proc_kill(pid_t pid, int sig);   /* 定义见第 9 节（进程） */
 
+int kill(int pid, int sig) { return px_proc_kill((pid_t)pid, sig); }
+
+/* 【真实现】getcontext：RtlCaptureContext 拿到完整 CONTEXT，按 glibc x86_64
+ * 的 REG_* 顺序填进 gregs[]（gc 的保守扫描只读 RSP/RBP/RIP 与通用寄存器）。
+ * setcontext/swapcontext 仍不可实现（Windows 无换栈恢复语义）⇒ 显式桩。 */
 int getcontext(ucontext_t *uc) {
-    if (uc) memset(uc, 0, sizeof(*uc));
-    px_win_shim_note("getcontext", "无法保存寄存器上下文 ⇒ GC 只扫自身 C 栈（runtime 已有该回退）");
-    errno = ENOSYS;
-    return -1;
+    if (!uc) { errno = EINVAL; return -1; }
+    memset(uc, 0, sizeof(*uc));
+    CONTEXT c;
+    RtlCaptureContext(&c);
+    uc->uc_mcontext.gregs[REG_R8]  = (greg_t)c.R8;
+    uc->uc_mcontext.gregs[REG_R9]  = (greg_t)c.R9;
+    uc->uc_mcontext.gregs[REG_R10] = (greg_t)c.R10;
+    uc->uc_mcontext.gregs[REG_R11] = (greg_t)c.R11;
+    uc->uc_mcontext.gregs[REG_R12] = (greg_t)c.R12;
+    uc->uc_mcontext.gregs[REG_R13] = (greg_t)c.R13;
+    uc->uc_mcontext.gregs[REG_R14] = (greg_t)c.R14;
+    uc->uc_mcontext.gregs[REG_R15] = (greg_t)c.R15;
+    uc->uc_mcontext.gregs[REG_RDI] = (greg_t)c.Rdi;
+    uc->uc_mcontext.gregs[REG_RSI] = (greg_t)c.Rsi;
+    uc->uc_mcontext.gregs[REG_RBP] = (greg_t)c.Rbp;
+    uc->uc_mcontext.gregs[REG_RBX] = (greg_t)c.Rbx;
+    uc->uc_mcontext.gregs[REG_RDX] = (greg_t)c.Rdx;
+    uc->uc_mcontext.gregs[REG_RAX] = (greg_t)c.Rax;
+    uc->uc_mcontext.gregs[REG_RCX] = (greg_t)c.Rcx;
+    uc->uc_mcontext.gregs[REG_RSP] = (greg_t)c.Rsp;
+    uc->uc_mcontext.gregs[REG_RIP] = (greg_t)c.Rip;
+    uc->uc_mcontext.gregs[REG_EFL] = (greg_t)c.EFlags;
+    return 0;
 }
 int setcontext(const ucontext_t *uc) { (void)uc; errno = ENOSYS; return -1; }
 int swapcontext(ucontext_t *o, const ucontext_t *n) { (void)o; (void)n; errno = ENOSYS; return -1; }
 
+/* 【真实现】pthread_getattr_np：当前线程可从 TEB 读到真实栈界（StackBase/
+ * StackLimit）；其他线程的 TEB 不可达 ⇒ 返回 -1，调用方跳过其栈扫描。 */
 int pthread_getattr_np(pthread_t tid, pthread_attr_t *attr) {
-    (void)tid; (void)attr;
-    errno = ENOSYS;
-    return -1;   /* ⇒ gc_scan_thread_stack 拿不到边界即跳过（不误扫、不越界） */
+    if (!attr) { errno = EINVAL; return -1; }
+    if (!pthread_equal(tid, pthread_self())) {
+        px_win_shim_note("pthread_getattr_np", "只能查当前线程栈界（其他线程 TEB 不可达）⇒ 跳过该线程栈扫描");
+        errno = ENOSYS;
+        return -1;
+    }
+    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+    size_t size = (size_t)((char *)tib->StackBase - (char *)tib->StackLimit);
+    if (pthread_attr_init(attr) != 0) { errno = ENOMEM; return -1; }
+    pthread_attr_setstack(attr, (void *)tib->StackLimit, size);
+    return 0;
 }
 
 /* ============================================================
  * 9. 进程（【显式桩】D 层）
  * ============================================================ */
+/* ============================================================
+ * 9. 进程（【真实现】CreateProcess；fork 无等价物 ⇒ 显式桩）
+ * ------------------------------------------------------------
+ * POSIX spawn → Win32 的对应关系：
+ *   file_actions adddup2(fd,0/1/2) → STARTUPINFO.hStd{Input,Output,Error}
+ *   file_actions addopen           → CreateFileA（可继承句柄）
+ *   file_actions addclose          → 由 PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+ *                                    只放行三个标准句柄（其余一律不继承）
+ *   file_actions addchdir_np       → CreateProcess 的 lpCurrentDirectory
+ *   attr setpgroup/flags           → CREATE_NEW_PROCESS_GROUP
+ *   envp                           → "K=V\0K=V\0\0" 环境块
+ * fork 要复制地址空间，Windows 无等价物；但 runtime 的 spawn 快路径
+ * （posix_spawnp）一旦成功就不会走 fork，所以子进程面是可用的。
+ * ============================================================ */
+#define PX_SP_MAX_SLOT   32
+#define PX_SP_MAX_ACT    16
+#define PX_PROC_MAX      64
+
+enum { PX_FA_DUP2 = 1, PX_FA_OPEN = 2, PX_FA_CLOSE = 3, PX_FA_CHDIR = 4 };
+
+typedef struct { int type; int fd; int newfd; char *path; int oflag; } px_sp_act;
+typedef struct { int used; int n; px_sp_act act[PX_SP_MAX_ACT]; } px_sp_fa;
+typedef struct { int used; pid_t pgroup; short flags; } px_sp_at;
+typedef struct { int used; pid_t pid; HANDLE h; } px_proc_ent;
+
+static px_sp_fa  g_sp_fa[PX_SP_MAX_SLOT];
+static px_sp_at  g_sp_at[PX_SP_MAX_SLOT];
+static px_proc_ent g_procs[PX_PROC_MAX];
+static CRITICAL_SECTION g_sp_cs;
+static volatile LONG g_sp_cs_init = 0;
+
+static void px_sp_lock(void) {
+    if (InterlockedCompareExchange(&g_sp_cs_init, 1, 0) == 0)
+        InitializeCriticalSection(&g_sp_cs);
+    EnterCriticalSection(&g_sp_cs);
+}
+static void px_sp_unlock(void) { LeaveCriticalSection(&g_sp_cs); }
+
+/* ---- file_actions：句柄即 1 起的槽号（posix_spawn_file_actions_t 只有 4 字节） ---- */
+int posix_spawn_file_actions_init(void *p) {
+    if (!p) return EINVAL;
+    px_sp_lock();
+    int idx = -1;
+    for (int i = 0; i < PX_SP_MAX_SLOT; i++) if (!g_sp_fa[i].used) { idx = i; break; }
+    if (idx < 0) { px_sp_unlock(); return ENOMEM; }
+    memset(&g_sp_fa[idx], 0, sizeof(g_sp_fa[idx]));
+    g_sp_fa[idx].used = 1;
+    px_sp_unlock();
+    *(int *)p = idx + 1;
+    return 0;
+}
+int posix_spawn_file_actions_destroy(void *p) {
+    if (!p) return EINVAL;
+    int idx = *(int *)p - 1;
+    if (idx < 0 || idx >= PX_SP_MAX_SLOT) return EINVAL;
+    px_sp_lock();
+    for (int i = 0; i < g_sp_fa[idx].n; i++) free(g_sp_fa[idx].act[i].path);
+    memset(&g_sp_fa[idx], 0, sizeof(g_sp_fa[idx]));
+    px_sp_unlock();
+    *(int *)p = 0;
+    return 0;
+}
+static px_sp_fa *px_sp_fa_of(const void *p) {
+    if (!p) return NULL;
+    int idx = *(const int *)p - 1;
+    if (idx < 0 || idx >= PX_SP_MAX_SLOT || !g_sp_fa[idx].used) return NULL;
+    return &g_sp_fa[idx];
+}
+static int px_sp_push(int type, void *p, int fd, int newfd, const char *path, int oflag) {
+    px_sp_fa *fa = px_sp_fa_of(p);
+    if (!fa) return EINVAL;
+    char *dup = NULL;
+    if (path) {
+        size_t n = strlen(path) + 1;
+        dup = (char *)malloc(n);
+        if (!dup) return ENOMEM;
+        memcpy(dup, path, n);
+    }
+    px_sp_lock();
+    if (fa->n >= PX_SP_MAX_ACT) { px_sp_unlock(); free(dup); return EAGAIN; }
+    px_sp_act *a = &fa->act[fa->n++];
+    a->type = type; a->fd = fd; a->newfd = newfd; a->path = dup; a->oflag = oflag;
+    px_sp_unlock();
+    return 0;
+}
+int posix_spawn_file_actions_adddup2(void *p, int fd, int newfd) {
+    return px_sp_push(PX_FA_DUP2, p, fd, newfd, NULL, 0);
+}
+int posix_spawn_file_actions_addclose(void *p, int fd) {
+    return px_sp_push(PX_FA_CLOSE, p, fd, -1, NULL, 0);
+}
+int posix_spawn_file_actions_addopen(void *p, int fd, const char *path, int oflag, mode_t mode) {
+    (void)mode;
+    if (!path) return EINVAL;
+    return px_sp_push(PX_FA_OPEN, p, fd, fd, path, oflag);
+}
+int posix_spawn_file_actions_addchdir_np(void *p, const char *path) {
+    if (!path) return EINVAL;
+    return px_sp_push(PX_FA_CHDIR, p, -1, -1, path, 0);
+}
+
+/* ---- attrs ---- */
+int posix_spawnattr_init(void *p) {
+    if (!p) return EINVAL;
+    px_sp_lock();
+    int idx = -1;
+    for (int i = 0; i < PX_SP_MAX_SLOT; i++) if (!g_sp_at[i].used) { idx = i; break; }
+    if (idx < 0) { px_sp_unlock(); return ENOMEM; }
+    memset(&g_sp_at[idx], 0, sizeof(g_sp_at[idx]));
+    g_sp_at[idx].used = 1;
+    px_sp_unlock();
+    *(int *)p = idx + 1;
+    return 0;
+}
+int posix_spawnattr_destroy(void *p) {
+    if (!p) return EINVAL;
+    int idx = *(int *)p - 1;
+    if (idx < 0 || idx >= PX_SP_MAX_SLOT) return EINVAL;
+    px_sp_lock();
+    memset(&g_sp_at[idx], 0, sizeof(g_sp_at[idx]));
+    px_sp_unlock();
+    *(int *)p = 0;
+    return 0;
+}
+static px_sp_at *px_sp_at_of(const void *p) {
+    if (!p) return NULL;
+    int idx = *(const int *)p - 1;
+    if (idx < 0 || idx >= PX_SP_MAX_SLOT || !g_sp_at[idx].used) return NULL;
+    return &g_sp_at[idx];
+}
+int posix_spawnattr_setpgroup(void *p, pid_t pgroup) {
+    px_sp_at *at = px_sp_at_of(p);
+    if (!at) return EINVAL;
+    at->pgroup = pgroup;
+    return 0;
+}
+int posix_spawnattr_setflags(void *p, short flags) {
+    px_sp_at *at = px_sp_at_of(p);
+    if (!at) return EINVAL;
+    at->flags = flags;
+    return 0;
+}
+
+/* ---- 命令行拼装（MSVCRT 引号规则） ---- */
+static int px_sp_build_cmdline(char *const argv[], char **out) {
+    size_t cap = 256, len = 0;
+    char *b = (char *)malloc(cap);
+    if (!b) return -1;
+    for (int i = 0; argv && argv[i]; i++) {
+        const char *s = argv[i];
+        size_t need = strlen(s) * 2 + 8;
+        while (len + need + 2 > cap) {
+            cap *= 2;
+            char *nb = (char *)realloc(b, cap);
+            if (!nb) { free(b); return -1; }
+            b = nb;
+        }
+        if (i) b[len++] = ' ';
+        int quote = (*s == 0);
+        for (const char *q = s; *q && !quote; q++)
+            if (*q == ' ' || *q == '\t' || *q == '"') quote = 1;
+        if (!quote) {
+            size_t l = strlen(s);
+            memcpy(b + len, s, l);
+            len += l;
+        } else {
+            b[len++] = '"';
+            const char *q = s;
+            while (*q) {
+                size_t bs = 0;
+                while (*q == '\\') { bs++; q++; }
+                if (*q == '"') {
+                    for (size_t k = 0; k < bs * 2 + 1; k++) b[len++] = '\\';
+                    b[len++] = '"';
+                    q++;
+                } else if (*q == 0) {
+                    for (size_t k = 0; k < bs * 2; k++) b[len++] = '\\';
+                } else {
+                    for (size_t k = 0; k < bs; k++) b[len++] = '\\';
+                    b[len++] = *q++;
+                }
+            }
+            b[len++] = '"';
+        }
+    }
+    b[len] = 0;
+    *out = b;
+    return 0;
+}
+
+/* ---- 环境块（POSIX envp → Windows 双 NUL 块） ---- */
+static char *px_sp_build_env(char *const envp[], size_t *outlen) {
+    size_t cap = 4096, len = 0;
+    char *b = (char *)malloc(cap);
+    if (!b) return NULL;
+    for (int i = 0; envp && envp[i]; i++) {
+        size_t l = strlen(envp[i]) + 1;
+        while (len + l + 2 > cap) {
+            cap *= 2;
+            char *nb = (char *)realloc(b, cap);
+            if (!nb) { free(b); return NULL; }
+            b = nb;
+        }
+        memcpy(b + len, envp[i], l);
+        len += l;
+    }
+    b[len++] = 0;
+    *outlen = len;
+    return b;
+}
+
+/* ---- 可执行文件定位：带分隔符按原样，否则查 PATH + .exe ---- */
+static int px_sp_resolve(const char *file, char *out, size_t cap) {
+    if (strchr(file, '/') || strchr(file, '\\')) {
+        snprintf(out, cap, "%s", file);
+        return 0;
+    }
+    char full[MAX_PATH * 2];
+    DWORD n = SearchPathA(NULL, file, ".exe", (DWORD)sizeof(full), full, NULL);
+    if (n == 0 || n >= sizeof(full)) return -1;
+    snprintf(out, cap, "%s", full);
+    return 0;
+}
+
+/* ---- 子进程登记（waitpid / kill 靠它找句柄） ---- */
+static void px_proc_lock(void) { px_sp_lock(); }
+static void px_proc_unlock(void) { px_sp_unlock(); }
+
+static int px_proc_register(HANDLE h, pid_t pid) {
+    px_proc_lock();
+    for (int i = 0; i < PX_PROC_MAX; i++) {
+        if (!g_procs[i].used) {
+            g_procs[i].used = 1;
+            g_procs[i].pid = pid;
+            g_procs[i].h = h;
+            px_proc_unlock();
+            return 0;
+        }
+    }
+    px_proc_unlock();
+    return -1;
+}
+
+static int px_proc_find(pid_t pid) {
+    for (int i = 0; i < PX_PROC_MAX; i++)
+        if (g_procs[i].used && g_procs[i].pid == pid) return i;
+    return -1;
+}
+
+/* kill：Windows 没有可投递的信号，只有「终止进程」。
+ *   sig==0      → 存在性探测（OpenProcess(SYNCHRONIZE)）
+ *   SIGKILL/TERM/INT → TerminateProcess（子进程用已登记的句柄，其余现开）
+ * 其余信号号 → EINVAL（不假装投递成功）。 */
+static int px_proc_kill(pid_t pid, int sig) {
+    if (pid <= 0) { errno = ESRCH; return -1; }
+
+    px_proc_lock();
+    int slot = px_proc_find(pid);
+    HANDLE h = (slot >= 0) ? g_procs[slot].h : NULL;
+    px_proc_unlock();
+
+    if (sig == 0) {
+        if (h) return 0;
+        HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+        if (!hp) { errno = ESRCH; return -1; }
+        CloseHandle(hp);
+        return 0;
+    }
+    if (sig == 9 || sig == 15 || sig == 2) {
+        if (h && TerminateProcess(h, 1)) return 0;
+        HANDLE hp = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
+        if (!hp) { errno = ESRCH; return -1; }
+        BOOL ok = TerminateProcess(hp, 1);
+        CloseHandle(hp);
+        if (ok) return 0;
+        errno = EPERM;
+        return -1;
+    }
+    px_win_shim_note("kill", "Windows 没有可投递的信号：SIGINT/SIGTERM/SIGKILL 一律按「终止进程」处理");
+    errno = EINVAL;
+    return -1;
+}
+
 pid_t fork(void) {
-    px_win_shim_warn("fork", "Windows 无 fork；等价物是 CreateProcess（P1 施工项）");
+    px_win_shim_warn("fork", "fork 要复制地址空间，Windows 无等价物；请走 posix_spawnp（已实现）");
     errno = ENOSYS;
     return -1;
 }
-pid_t waitpid(pid_t pid, int *st, int opt) { (void)pid; (void)st; (void)opt; errno = ENOSYS; return -1; }
+
+pid_t waitpid(pid_t pid, int *st, int options) {
+    if (pid <= 0) { errno = ECHILD; return -1; }   /* 不支持 waitpid(-1)：与 runtime 的约定一致 */
+    px_proc_lock();
+    int slot = px_proc_find(pid);
+    if (slot < 0) { px_proc_unlock(); errno = ECHILD; return -1; }
+    HANDLE h = g_procs[slot].h;
+    px_proc_unlock();
+
+    DWORD wr;
+    if (options & WNOHANG) {
+        wr = WaitForSingleObject(h, 0);
+        if (wr == WAIT_TIMEOUT) return 0;
+    } else {
+        wr = WaitForSingleObject(h, INFINITE);
+    }
+    if (wr != WAIT_OBJECT_0) { errno = ECHILD; return -1; }
+    DWORD code = 0;
+    GetExitCodeProcess(h, &code);
+    if (st) *st = (int)((code & 0xffu) << 8);
+    px_proc_lock();
+    CloseHandle(h);
+    memset(&g_procs[slot], 0, sizeof(g_procs[slot]));
+    px_proc_unlock();
+    return pid;
+}
+
 /* exec 家族：用 mingw CRT 的实现（见 pxcompat.h 说明），此处不定义 */
-int posix_spawnp(pid_t *pid, const char *file, const void *fa, const void *at,
+int posix_spawnp(pid_t *pid, const char *file, const void *fa_p, const void *at_p,
                  char *const argv[], char *const envp[]) {
-    (void)pid; (void)file; (void)fa; (void)at; (void)argv; (void)envp;
-    px_win_shim_warn("posix_spawnp", "同上；P1 用 CreateProcess + 句柄继承替代");
-    errno = ENOSYS;
-    return -1;
+    if (!pid || !file) return EINVAL;
+
+    char exe[MAX_PATH * 2];
+    if (px_sp_resolve(file, exe, sizeof(exe)) != 0) return ENOENT;
+
+    px_sp_fa *fa = px_sp_fa_of(fa_p);
+    px_sp_at *at = px_sp_at_of(at_p);
+
+    char *cmdline = NULL;
+    if (px_sp_build_cmdline(argv, &cmdline) != 0) return ENOMEM;
+
+    size_t envlen = 0;
+    char *envblk = NULL;
+    if (envp) {
+        envblk = px_sp_build_env(envp, &envlen);
+        if (!envblk) { free(cmdline); return ENOMEM; }
+    }
+
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = NULL;
+    sa.bInheritHandle = TRUE;
+
+    STARTUPINFOEXA si;
+    ZeroMemory(&si, sizeof(si));
+    si.StartupInfo.cb = sizeof(STARTUPINFOEXA);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+
+    HANDLE hs[3];
+    hs[0] = GetStdHandle(STD_INPUT_HANDLE);
+    hs[1] = GetStdHandle(STD_OUTPUT_HANDLE);
+    hs[2] = GetStdHandle(STD_ERROR_HANDLE);
+
+    char *cwd = NULL;
+    int rc = 0;
+    int hs_owned[3] = { 0, 0, 0 };   /* 自己复制/打开的句柄：spawn 之后必须关掉，
+                                      * 否则父侧留着管道写端 ⇒ 读端永远等不到 EOF */
+
+    if (fa) {
+        for (int i = 0; i < fa->n && rc == 0; i++) {
+            px_sp_act *a = &fa->act[i];
+            if (a->type == PX_FA_DUP2) {
+                if (a->newfd < 0 || a->newfd > 2) continue;
+                HANDLE src = (HANDLE)_get_osfhandle(a->fd);
+                if (src == INVALID_HANDLE_VALUE) { rc = EBADF; break; }
+                HANDLE dup = NULL;
+                if (!DuplicateHandle(GetCurrentProcess(), src, GetCurrentProcess(),
+                                     &dup, 0, TRUE, DUPLICATE_SAME_ACCESS)) { rc = EMFILE; break; }
+                if (hs_owned[a->newfd]) CloseHandle(hs[a->newfd]);
+                hs[a->newfd] = dup;
+                hs_owned[a->newfd] = 1;
+            } else if (a->type == PX_FA_OPEN) {
+                if (a->newfd < 0 || a->newfd > 2) continue;
+                DWORD acc, disp;
+                if (a->oflag & O_APPEND)        acc = FILE_APPEND_DATA;
+                else if (a->oflag & O_RDWR)     acc = GENERIC_READ | GENERIC_WRITE;
+                else if (a->oflag & O_WRONLY)   acc = GENERIC_WRITE;
+                else                            acc = GENERIC_READ;
+                if (a->oflag & O_CREAT) disp = (a->oflag & O_EXCL) ? CREATE_NEW : OPEN_ALWAYS;
+                else                    disp = OPEN_EXISTING;
+                HANDLE fh = CreateFileA(a->path, acc, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                        &sa, disp, FILE_ATTRIBUTE_NORMAL, NULL);
+                if (fh == INVALID_HANDLE_VALUE) { rc = ENOENT; break; }
+                if (hs_owned[a->newfd]) CloseHandle(hs[a->newfd]);
+                hs[a->newfd] = fh;
+                hs_owned[a->newfd] = 1;
+            } else if (a->type == PX_FA_CHDIR) {
+                cwd = a->path;
+            }
+            /* PX_FA_CLOSE：由下方的 HANDLE_LIST 精确放行，无需单条处理 */
+        }
+    }
+
+    SIZE_T attr_size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
+    LPPROC_THREAD_ATTRIBUTE_LIST alist = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attr_size);
+    if (alist && InitializeProcThreadAttributeList(alist, 1, 0, &attr_size)) {
+        HANDLE inh[3];
+        int ninh = 0;
+        for (int i = 0; i < 3; i++)
+            if (hs[i] && hs[i] != INVALID_HANDLE_VALUE) inh[ninh++] = hs[i];
+        /* 精确放行：只有三个标准句柄进子进程。失败则退回「继承全部可继承句柄」，
+         * 并去掉 EXTENDED 标志（老系统/wine 对 STARTUPINFOEX 支持不全）。 */
+        if (UpdateProcThreadAttribute(alist, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                      inh, sizeof(HANDLE) * (SIZE_T)ninh, NULL, NULL)) {
+            si.lpAttributeList = alist;
+        } else {
+            px_win_shim_note("posix_spawn(句柄列表)", "UpdateProcThreadAttribute 失败 ⇒ 退回继承全部可继承句柄");
+            si.lpAttributeList = NULL;
+        }
+    } else {
+        si.lpAttributeList = NULL;
+    }
+
+    si.StartupInfo.hStdInput  = hs[0];
+    si.StartupInfo.hStdOutput = hs[1];
+    si.StartupInfo.hStdError  = hs[2];
+    si.StartupInfo.cb = si.lpAttributeList ? sizeof(STARTUPINFOEXA) : sizeof(STARTUPINFOA);
+
+    DWORD flags = si.lpAttributeList ? EXTENDED_STARTUPINFO_PRESENT : 0;
+    if (at && (at->flags & POSIX_SPAWN_SETPGROUP)) flags |= CREATE_NEW_PROCESS_GROUP;
+
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
+    if (getenv("PX_WIN_SHIM_DEBUG")) {
+        fprintf(stderr, "[PuXian/win32:spawn] exe=%s flags=0x%lx cwd=%s cmdline=%s\n",
+                exe, (unsigned long)flags, cwd ? cwd : "(inherit)",
+                cmdline ? cmdline : "(null)");
+        fflush(stderr);
+    }
+    BOOL ok = CreateProcessA(exe, cmdline, NULL, NULL, TRUE, flags,
+                             envblk, cwd, &si.StartupInfo, &pi);
+
+    /* 父侧不再需要子进程用的句柄副本：不关会让管道读端等不到 EOF */
+    for (int i = 0; i < 3; i++)
+        if (hs_owned[i]) CloseHandle(hs[i]);
+
+    if (si.lpAttributeList) {
+        DeleteProcThreadAttributeList(si.lpAttributeList);
+    }
+    if (alist) free(alist);
+    if (envblk) free(envblk);
+    free(cmdline);
+
+    if (!ok) {
+        DWORD e = GetLastError();
+        fprintf(stderr, "[PuXian/win32] posix_spawnp 失败：exe=%s GetLastError=%lu cmdline=%s\n",
+                exe, (unsigned long)e, cmdline ? cmdline : "(null)");
+        fflush(stderr);
+        switch (e) {
+        case ERROR_FILE_NOT_FOUND:
+        case ERROR_PATH_NOT_FOUND:  rc = ENOENT; break;
+        case ERROR_ACCESS_DENIED:   rc = EACCES; break;
+        case ERROR_NOT_ENOUGH_MEMORY:
+        case ERROR_OUTOFMEMORY:     rc = ENOMEM; break;
+        default:                    rc = EINVAL; break;
+        }
+        return rc;
+    }
+    CloseHandle(pi.hThread);
+    if (px_proc_register(pi.hProcess, (pid_t)pi.dwProcessId) != 0) {
+        CloseHandle(pi.hProcess);
+        return EAGAIN;
+    }
+    *pid = (pid_t)pi.dwProcessId;
+    return 0;
 }
 pid_t setsid(void) { return getpid(); }
 uid_t getuid(void)  { return 0; }
@@ -1044,18 +1766,8 @@ int unsetenv(const char *name) {
 int setuid(uid_t uid) { (void)uid; return 0; }   /* 无 POSIX 用户模型：恒成功 */
 int setgid(gid_t gid) { (void)gid; return 0; }
 
-/* POSIX spawn 的文件动作/属性：全部显式桩（fork/exec 语义不可映射） */
-int posix_spawn_file_actions_init(void *fa) { (void)fa; return 0; }
-int posix_spawn_file_actions_destroy(void *fa) { (void)fa; return 0; }
-int posix_spawn_file_actions_adddup2(void *fa, int fd, int nfd) { (void)fa; (void)fd; (void)nfd; return 0; }
-int posix_spawn_file_actions_addclose(void *fa, int fd) { (void)fa; (void)fd; return 0; }
-int posix_spawn_file_actions_addopen(void *fa, int fd, const char *p, int of, mode_t m) {
-    (void)fa; (void)fd; (void)p; (void)of; (void)m; return 0;
-}
-int posix_spawnattr_init(void *a) { (void)a; return 0; }
-int posix_spawnattr_destroy(void *a) { (void)a; return 0; }
-int posix_spawnattr_setpgroup(void *a, pid_t p) { (void)a; (void)p; return 0; }
-int posix_spawnattr_setflags(void *a, short f) { (void)a; (void)f; return 0; }
+/* POSIX spawn 的文件动作/属性：**真实现**，见本节开头的
+ * posix_spawn_file_actions_* / posix_spawnattr_*（句柄为 1 起的槽号）。 */
 
 long sysconf(int name) {
     SYSTEM_INFO si;
@@ -1078,11 +1790,56 @@ int getrusage(int who, void *usage) {
     if (usage) memset(usage, 0, 144);   /* struct rusage 大小；字段全 0 */
     return 0;
 }
-int setrlimit(int resource, const void *rl) {
-    (void)resource; (void)rl;
-    px_win_shim_warn("setrlimit", "Windows 无 RLIMIT_AS 等价物；沙箱内存上限不生效");
-    errno = ENOSYS;
-    return -1;
+/* setrlimit：【部分真实现】
+ *   RLIMIT_AS   → Job Object 的 JOB_OBJECT_LIMIT_PROCESS_MEMORY（Win8+ 可嵌套；
+ *                 wine/已有作业里 AssignProcessToJobObject 失败时**响亮失败**）
+ *   RLIMIT_NOFILE / RLIMIT_CORE → Windows 无对应硬限，恒成功（CRT fd 表规模
+ *                 由 _setmaxstdio 控制，不受此限）
+ *   其余        → ENOSYS（不假装生效） */
+int setrlimit(int resource, const void *rlp) {
+    const struct rlimit *rl = (const struct rlimit *)rlp;
+    switch (resource) {
+    case RLIMIT_NOFILE:
+    case RLIMIT_CORE:
+        return 0;
+    case RLIMIT_AS: {
+        if (!rl) { errno = EINVAL; return -1; }
+        static HANDLE job = NULL;
+        if (!job) {
+            job = CreateJobObjectA(NULL, NULL);
+            if (!job) {
+                px_win_shim_warn("setrlimit(RLIMIT_AS)", "CreateJobObject 失败：沙箱内存上限未生效");
+                errno = ENOSYS;
+                return -1;
+            }
+        }
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION li;
+        ZeroMemory(&li, sizeof(li));
+        if (rl->rlim_cur == RLIM_INFINITY || rl->rlim_cur == 0) {
+            li.BasicLimitInformation.LimitFlags = 0;          /* 无上限 */
+            li.ProcessMemoryLimit = 0;
+        } else {
+            li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+            li.ProcessMemoryLimit = (SIZE_T)rl->rlim_cur;
+        }
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li))) {
+            px_win_shim_warn("setrlimit(RLIMIT_AS)", "SetInformationJobObject 失败：沙箱内存上限未生效");
+            errno = ENOSYS;
+            return -1;
+        }
+        if (li.BasicLimitInformation.LimitFlags &&
+            !AssignProcessToJobObject(job, GetCurrentProcess())) {
+            px_win_shim_warn("setrlimit(RLIMIT_AS)",
+                             "AssignProcessToJobObject 失败（进程已在不可嵌套的作业中）：内存上限未生效");
+            errno = ENOSYS;
+            return -1;
+        }
+        return 0;
+    }
+    default:
+        errno = ENOSYS;
+        return -1;
+    }
 }
 int mkfifo(const char *path, mode_t mode) { (void)path; (void)mode; errno = ENOSYS; return -1; }
 int chroot(const char *p) { (void)p; errno = ENOSYS; return -1; }
@@ -1169,9 +1926,36 @@ long syscall(long num, ...) {
     errno = ENOSYS;
     return -1;
 }
-int backtrace(void **buf, int size) { (void)buf; (void)size; return 0; }
-char **backtrace_symbols(void *const *buf, int size) { (void)buf; (void)size; return NULL; }
-void backtrace_symbols_fd(void *const *buf, int size, int fd) { (void)buf; (void)size; (void)fd; }
+/* 【真实现】backtrace：RtlCaptureStackBackTrace 直接抓返回地址栈
+ * （符号化另需 DbgHelp + PDB，这里只给地址，够诊断用）。 */
+int backtrace(void **buf, int size) {
+    if (!buf || size <= 0) return 0;
+    return (int)RtlCaptureStackBackTrace(1, (ULONG)size, buf, NULL);
+}
+char **backtrace_symbols(void *const *buf, int size) {
+    if (!buf || size <= 0) return NULL;
+    char **out = (char **)malloc(sizeof(char *) * (size_t)size);
+    if (!out) return NULL;
+    for (int i = 0; i < size; i++) {
+        char tmp[32];
+        snprintf(tmp, sizeof(tmp), "%p", buf[i]);
+        out[i] = _strdup(tmp);
+        if (!out[i]) {
+            for (int k = 0; k < i; k++) free(out[k]);
+            free(out);
+            return NULL;
+        }
+    }
+    return out;
+}
+void backtrace_symbols_fd(void *const *buf, int size, int fd) {
+    if (!buf || size <= 0) return;
+    for (int i = 0; i < size; i++) {
+        char tmp[48];
+        int n = snprintf(tmp, sizeof(tmp), "%p\n", buf[i]);
+        if (n > 0) _write(fd, tmp, (unsigned)n);
+    }
+}
 
 /* ============================================================
  * 12. 时区偏移（runtime.h 的 PX_TM_GMTOFF 后端）——【真实现】
