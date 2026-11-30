@@ -56,6 +56,20 @@ shim/linux/futex.h     FUTEX_* 常量
 9. **非阻塞 `connect` 的 `WSAEWOULDBLOCK` = `EINPROGRESS`，不是 `EAGAIN`** ——
    通用映射规则会把 `WSAEWOULDBLOCK` 翻成 `EAGAIN`，而 runtime 的 HTTP 客户端按
    `errno != EINPROGRESS` 判失败 ⇒ 连接一律被判失败。`px_win_connect` 里单独特判。
+10. **`read()/write()` 在 Windows 上不认套接字 fd** —— POSIX 里这组调用同时管文件与
+   套接字（`unix_connect()` 返回的 fd 就是靠它们收发的），而 CRT 的 `_read/_write`
+   只认文件句柄 ⇒ 对 socket 直接 `EBADF`。修法：`runtime.h` 的 `PX_IO_READ/PX_IO_WRITE`
+   （Windows 走 `px_win_read/px_win_write`，按 fd 类型分派到 `recv/send`）。
+   **不要**用函数式宏 `#define write(...)` 去改：`PxHttpOut` 有成员 `write`，
+   `o->write(...)` 会被宏一起改坏（实测 3 处编译错）。
+11. **`SO_RCVTIMEO / SO_SNDTIMEO` 的单位不同** —— POSIX 是 `struct timeval`，
+   winsock 是 **`DWORD` 毫秒**。直接透传会把 180 秒变成 180 毫秒（`tv_sec` 恰好是
+   第一个 DWORD）⇒ 本地 unix 套接字「首次请求成功、之后全部 `ETIMEDOUT(138)`」。
+   垫片在这两个选项上做双向换算。
+12. **AF_UNIX 不是处处都有** —— Windows 10 1803+ 原生支持，但 wine / Win7 / Win8
+   返回 `WSAEAFNOSUPPORT(10047)`。垫片内置「回环 + 端口文件」降级档（详见
+   `docs/WIN32_SHIM.md` §2「C+ 档」），并支持 `PX_WIN_UNIX=native` 强制原生
+   以便把「降级」与「写坏」区分开。
 
 ## 标「真实现」还是「桩」的规矩
 

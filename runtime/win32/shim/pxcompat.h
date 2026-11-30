@@ -468,6 +468,9 @@ int px_win_shutdown(int fd, int how);
 int px_win_getpeername(int fd, struct sockaddr *a, int *len);
 int px_win_getsockname(int fd, struct sockaddr *a, int *len);
 int px_win_socketpair(int domain, int type, int proto, int sv[2]);
+/* W08：read/write 按 fd 类型分派（套接字 → recv/send，文件 → _read/_write） */
+int px_win_read(int fd, void *buf, size_t n);
+int px_win_write(int fd, const void *buf, size_t n);
 
 /* ============================================================
  * 8. 终端（B 层）—— 部分真实现（控制台），其余显式桩

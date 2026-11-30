@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <sys/un.h>   /* W08：struct sockaddr_un（AF_UNIX「路径即地址」） */
 
 /* ============================================================
  * 0. 诊断
@@ -63,6 +64,21 @@ __attribute__((constructor)) static void px_win_ctor(void) {
     px_win_wsa_startup();
 }
 
+/* W08：mingw 的 errno.h 在部分版本里没有这几个 POSIX 名字 —— 补兜底值，
+ * 保证 px_wsa_to_errno 的映射表在任何 mingw 上都能编过。 */
+#ifndef EAFNOSUPPORT
+#define EAFNOSUPPORT 102
+#endif
+#ifndef ENOTCONN
+#define ENOTCONN 107
+#endif
+#ifndef EOPNOTSUPP
+#define EOPNOTSUPP 129
+#endif
+#ifndef ENOPROTOOPT
+#define ENOPROTOOPT 109
+#endif
+
 /* WSA 错误 → errno。runtime 的 `errno == EAGAIN` 判断依赖这一步。 */
 static int px_wsa_to_errno(int e) {
     switch (e) {
@@ -89,6 +105,10 @@ static int px_wsa_to_errno(int e) {
     case WSAEACCES:         return EACCES;
     case WSAEFAULT:         return EFAULT;
     case WSAESHUTDOWN:      return EPIPE;
+    case WSAEAFNOSUPPORT:   return EAFNOSUPPORT;   /* W08：AF_UNIX 不可用（wine/老系统） */
+    case WSAENOTCONN:       return ENOTCONN;
+    case WSAEOPNOTSUPP:     return EOPNOTSUPP;
+    case WSAENOPROTOOPT:    return ENOPROTOOPT;
     case WSASYSNOTREADY:    return ENOSYS;
     case WSANOTINITIALISED: return ENOSYS;
     default:                return EIO;
@@ -115,17 +135,206 @@ static int px_is_sock(int fd) {
 }
 
 /* ============================================================
+ * 1b. AF_UNIX（W08）—— 原生优先，缺失时「回环 + 端口文件」
+ * ------------------------------------------------------------
+ * 已证实的事实：
+ *   · Windows 10 1803+ 的 winsock **原生支持** AF_UNIX（SOCKADDR_UN）；
+ *   · wine 8.0 / Win7 / Win8 / Server 2012 **不支持** ——
+ *     socket(AF_UNIX, SOCK_STREAM, 0) 直接 WSAEAFNOSUPPORT(10047)
+ *     （本机 wine 8.0 实测：10047，见 tests/win32/w08_afunix.px 的日志）。
+ * 于是两档：
+ *   原生档：路径绝对化后直接交给 winsock；
+ *   降级档：底层换成 AF_INET 回环 —— bind() 时把实际端口写进 path
+ *           指向的「端口文件」，connect() 时从该文件读端口。对外
+ *           语义仍是「文件路径即地址」，**runtime 一行不用改**。
+ * 端口文件（纯文本，可直接 cat）：
+ *   #PUXI-UNIX-EMU 1 <stream|dgram> <port> <pid>
+ * 强制档：PX_WIN_UNIX=auto(默认) | native | emu
+ *   `native` 在 wine 上会**响亮失败**（不是静默降级），用来确认
+ *   「降级档确实是被迫走的，而不是把原生档写坏了」。
+ * ============================================================ */
+#define PX_UNIX_TAB     256
+#define PX_UNIX_PATHBUF 512
+
+typedef struct {
+    int  fdkey;          /* 0 = 空槽；否则 fd+1 */
+    int  emu;            /* 1 = 降级档（底层是 AF_INET） */
+    int  dgram;          /* 1 = SOCK_DGRAM */
+    char path[108];      /* 绑定的 socket 路径（绝对化后） */
+} PxUnixSlot;
+
+static PxUnixSlot g_unix_tab[PX_UNIX_TAB];
+static SRWLOCK    g_unix_lk = SRWLOCK_INIT;
+static int        g_unix_native = -1;   /* -1 未探测 / 0 不支持 / 1 支持 */
+
+static unsigned px_unix_hash(int fd) { return (unsigned)(fd * 2654435761u) % PX_UNIX_TAB; }
+
+static PxUnixSlot *px_unix_slot_get(int fd) {
+    if (fd < 0) return NULL;
+    PxUnixSlot *r = NULL;
+    AcquireSRWLockShared(&g_unix_lk);
+    unsigned h = px_unix_hash(fd);
+    for (unsigned i = 0; i < PX_UNIX_TAB; i++) {
+        PxUnixSlot *s = &g_unix_tab[(h + i) % PX_UNIX_TAB];
+        if (s->fdkey == 0) break;
+        if (s->fdkey == fd + 1) { r = s; break; }
+    }
+    ReleaseSRWLockShared(&g_unix_lk);
+    return r;
+}
+static PxUnixSlot *px_unix_slot_alloc(int fd, int emu, int dgram) {
+    if (fd < 0) return NULL;
+    PxUnixSlot *r = NULL;
+    AcquireSRWLockExclusive(&g_unix_lk);
+    unsigned h = px_unix_hash(fd);
+    for (unsigned i = 0; i < PX_UNIX_TAB; i++) {
+        PxUnixSlot *s = &g_unix_tab[(h + i) % PX_UNIX_TAB];
+        if (s->fdkey == fd + 1) { r = s; break; }
+        if (s->fdkey == 0) { memset(s, 0, sizeof *s); s->fdkey = fd + 1; r = s; break; }
+    }
+    if (r) { r->emu = emu; r->dgram = dgram; }
+    ReleaseSRWLockExclusive(&g_unix_lk);
+    return r;
+}
+static void px_unix_slot_free(int fd) {
+    PxUnixSlot *s = px_unix_slot_get(fd);
+    if (!s) return;
+    AcquireSRWLockExclusive(&g_unix_lk);
+    s->fdkey = 0; s->emu = 0; s->dgram = 0; s->path[0] = '\0';
+    ReleaseSRWLockExclusive(&g_unix_lk);
+}
+static void px_unix_slot_setpath(int fd, const char *path) {
+    PxUnixSlot *s = px_unix_slot_get(fd);
+    if (!s) s = px_unix_slot_alloc(fd, 1, 0);
+    if (!s) return;
+    AcquireSRWLockExclusive(&g_unix_lk);
+    snprintf(s->path, sizeof s->path, "%s", path);
+    ReleaseSRWLockExclusive(&g_unix_lk);
+}
+
+/* 原生 AF_UNIX 是否可用（一次探测；PX_WIN_UNIX 可强制） */
+static int px_unix_native_ok(void) {
+    if (g_unix_native >= 0) return g_unix_native;
+    const char *force = getenv("PX_WIN_UNIX");
+    if (force && strcmp(force, "emu") == 0) { g_unix_native = 0; return 0; }
+    if (force && strcmp(force, "native") == 0) { g_unix_native = 1; return 1; }
+    if (px_win_wsa_startup() != 0) { g_unix_native = 0; return 0; }
+    SOCKET probe = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (probe == INVALID_SOCKET) {
+        g_unix_native = 0;
+        px_win_shim_note("AF_UNIX(原生)",
+            "本机 winsock 不支持 AF_UNIX（需 Win10 1803+；wine/Win7/Win8 均无）→ 自动降级为「回环 + 端口文件」，对外语义不变");
+    } else {
+        closesocket(probe);
+        g_unix_native = 1;
+        px_win_shim_note("AF_UNIX(原生)", "winsock 原生支持，走 SOCKADDR_UN");
+    }
+    return g_unix_native;
+}
+
+/* 从 sockaddr_un 取路径并绝对化（相对路径按**当前工作目录**解析，
+ * 与 Linux 语义一致；两个进程若 CWD 不同，相对路径本来就不同 —— 不是差异）。 */
+static int px_unix_resolve(const struct sockaddr *a, int len, char *out, size_t cap) {
+    (void)len;
+    if (!a) { errno = EINVAL; return -1; }
+    const struct sockaddr_un *ua = (const struct sockaddr_un *)a;
+    if (ua->sun_path[0] == '\0') {
+        /* Linux 抽象命名空间（首字节 NUL）：Windows 无对应物，**不许静默** */
+        px_win_shim_warn("AF_UNIX 抽象命名空间",
+                         "Windows 无抽象命名空间（@name），请改用文件路径");
+        errno = EAFNOSUPPORT;
+        return -1;
+    }
+    char abs[PX_UNIX_PATHBUF];
+    if (_fullpath(abs, ua->sun_path, (int)sizeof abs) == NULL) {
+        snprintf(abs, sizeof abs, "%s", ua->sun_path);
+    }
+    if (strlen(abs) >= cap) { errno = ENAMETOOLONG; return -1; }
+    snprintf(out, cap, "%s", abs);
+    return 0;
+}
+
+/* 降级档：bind 到回环 + 写端口文件 */
+static int px_unix_emu_bind(int fd, const char *path, int dgram) {
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sa.sin_port = 0;
+    if (bind((SOCKET)(INT_PTR)fd, (struct sockaddr *)&sa, sizeof sa) != 0) {
+        errno = px_wsa_to_errno(WSAGetLastError());
+        return -1;
+    }
+    int l = (int)sizeof sa;
+    if (getsockname((SOCKET)(INT_PTR)fd, (struct sockaddr *)&sa, &l) != 0) {
+        errno = px_wsa_to_errno(WSAGetLastError());
+        return -1;
+    }
+    int port = ntohs(sa.sin_port);
+    FILE *f = fopen(path, "wb");   /* 二进制：避免 CRT 文本模式改写 */
+    if (!f) return -1;             /* errno 已由 fopen 置位 */
+    fprintf(f, "#PUXI-UNIX-EMU 1 %s %d %d\n",
+            dgram ? "dgram" : "stream", port, (int)GetCurrentProcessId());
+    fclose(f);
+    return 0;
+}
+
+/* 降级档：从端口文件取目标端口 */
+static int px_unix_emu_target(const char *path, int *port, int *dgram) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { errno = ENOENT; return -1; }        /* 与 Linux connect 不存在的 *.sock 一致 */
+    char line[160], proto[16];
+    int p = 0, pid = 0, got = 0;
+    if (fgets(line, (int)sizeof line, f)) {
+        if (sscanf(line, "#PUXI-UNIX-EMU %*d %15s %d %d", proto, &p, &pid) == 3 &&
+            p > 0 && p < 65536) got = 1;
+    }
+    fclose(f);
+    if (!got) { errno = ECONNREFUSED; return -1; } /* 不是端口文件：响亮失败，不猜 */
+    *port = p;
+    *dgram = (strcmp(proto, "dgram") == 0);
+    return 0;
+}
+
+/* 降级档：把「路径」伪装回 sockaddr_un 交给调用方（runtime 靠
+ * ss_family == AF_UNIX 判断「这是 unix 连接」，原生档/降级档必须一致） */
+static int px_unix_fill_addr(struct sockaddr *a, int *len, const char *path) {
+    if (!a || !len) return 0;
+    if (*len < (int)sizeof(struct sockaddr_un)) { *len = (int)sizeof(struct sockaddr_un); return 0; }
+    struct sockaddr_un ua;
+    memset(&ua, 0, sizeof ua);
+    ua.sun_family = AF_UNIX;
+    snprintf(ua.sun_path, sizeof ua.sun_path, "%s", path);
+    memcpy(a, &ua, sizeof ua);
+    *len = (int)sizeof ua;
+    return 0;
+}
+
+/* ============================================================
  * 2. 套接字入口（【真实现】winsock + errno 映射）
  * ============================================================ */
 int px_win_socket(int domain, int type, int proto) {
     if (px_win_wsa_startup() != 0) { errno = ENOSYS; return -1; }
+    /* W08：AF_UNIX —— 原生不可用（wine / Win7 / Win8）时降级为 AF_INET 回环 */
+    int is_unix = (domain == AF_UNIX);
+    if (is_unix && !px_unix_native_ok()) {
+        int t = (type == SOCK_DGRAM) ? SOCK_DGRAM : SOCK_STREAM;
+        SOCKET s2 = socket(AF_INET, t, 0);
+        if (s2 == INVALID_SOCKET) { errno = px_wsa_to_errno(WSAGetLastError()); return -1; }
+        int f2 = px_sock_register(s2);
+        px_unix_slot_alloc(f2, 1, t == SOCK_DGRAM);
+        return f2;
+    }
     SOCKET s = socket(domain, type, proto);
     if (s == INVALID_SOCKET) { errno = px_wsa_to_errno(WSAGetLastError()); return -1; }
-    return px_sock_register(s);
+    int fd = px_sock_register(s);
+    if (is_unix) px_unix_slot_alloc(fd, 0, type == SOCK_DGRAM);  /* 原生档也留槽：getsockname 要回 sockaddr_un */
+    return fd;
 }
 
 int px_win_close(int fd) {
     if (px_is_sock(fd)) {
+        px_unix_slot_free(fd);     /* W08：AF_UNIX 槽位随 fd 一起回收 */
         px_sock_unregister(fd);
         if (closesocket((SOCKET)(INT_PTR)fd) != 0) {
             errno = px_wsa_to_errno(WSAGetLastError());
@@ -145,12 +354,66 @@ int px_win_close(int fd) {
     } while (0)
 
 int px_win_bind(int fd, const struct sockaddr *a, int len) {
-    PX_SOCK_CALL2(bind, bind, a, len);
+    if (!px_is_sock(fd)) { errno = ENOTSOCK; return -1; }
+    /* W08：AF_UNIX —— 降级档写端口文件；原生档路径绝对化后交给 winsock */
+    PxUnixSlot *sl = px_unix_slot_get(fd);
+    if (sl) {
+        char path[PX_UNIX_PATHBUF];
+        if (px_unix_resolve(a, len, path, sizeof path) != 0) return -1;
+        if (sl->emu) {
+            if (px_unix_emu_bind(fd, path, sl->dgram) != 0) return -1;
+        } else {
+            struct sockaddr_un ua;
+            memset(&ua, 0, sizeof ua);
+            ua.sun_family = AF_UNIX;
+            snprintf(ua.sun_path, sizeof ua.sun_path, "%s", path);
+            if (bind((SOCKET)(INT_PTR)fd, (struct sockaddr *)&ua, (int)sizeof ua) != 0) {
+                errno = px_wsa_to_errno(WSAGetLastError());
+                return -1;
+            }
+        }
+        px_unix_slot_setpath(fd, path);
+        return 0;
+    }
+    int rc = bind((SOCKET)(INT_PTR)fd, a, len);
+    if (rc != 0) errno = px_wsa_to_errno(WSAGetLastError());
+    return rc;
 }
 int px_win_listen(int fd, int backlog) {
     PX_SOCK_CALL2(listen, listen, backlog);
 }
 int px_win_connect(int fd, const struct sockaddr *a, int len) {
+    /* W08：AF_UNIX —— 降级档从端口文件取端口，原生档路径绝对化 */
+    PxUnixSlot *sl = px_unix_slot_get(fd);
+    if (sl) {
+        char path[PX_UNIX_PATHBUF];
+        if (px_unix_resolve(a, len, path, sizeof path) != 0) return -1;
+        int rc2;
+        if (sl->emu) {
+            int port = 0, dg = 0;
+            if (px_unix_emu_target(path, &port, &dg) != 0) return -1;
+            struct sockaddr_in sa;
+            memset(&sa, 0, sizeof sa);
+            sa.sin_family = AF_INET;
+            sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            sa.sin_port = htons((unsigned short)port);
+            rc2 = connect((SOCKET)(INT_PTR)fd, (struct sockaddr *)&sa, (int)sizeof sa);
+        } else {
+            struct sockaddr_un ua;
+            memset(&ua, 0, sizeof ua);
+            ua.sun_family = AF_UNIX;
+            snprintf(ua.sun_path, sizeof ua.sun_path, "%s", path);
+            rc2 = connect((SOCKET)(INT_PTR)fd, (struct sockaddr *)&ua, (int)sizeof ua);
+        }
+        if (rc2 != 0) {
+            int e2 = WSAGetLastError();
+            if (e2 == WSAEWOULDBLOCK || e2 == WSAEINPROGRESS) { errno = EINPROGRESS; return -1; }
+            errno = px_wsa_to_errno(e2);
+            return -1;
+        }
+        px_unix_slot_setpath(fd, path);
+        return 0;
+    }
     int rc = connect((SOCKET)(uintptr_t)fd, a, len);
     if (rc == 0) return 0;
     int e = WSAGetLastError();
@@ -174,13 +437,53 @@ int px_win_recv(int fd, void *buf, size_t n, int flags) {
     if (rc < 0) errno = px_wsa_to_errno(WSAGetLastError());
     return rc;
 }
+/* W08 附带修：`read()/write()` 在 POSIX 上对**套接字**与**文件**是同一组调用
+ *   （`unix_connect()` 返回的 fd 就是靠 read/write 收发的）。而 Windows 的
+ *   CRT `_read/_write` 不认套接字句柄 ⇒ `write(sockfd, …)` 直接 EBADF。
+ *   实测症状：AF_UNIX 服务端/客户端一旦走 read/write（而不是 send/recv）
+ *   就静默失败（http_unix 报「连接关闭」、裸 unix_connect 写不出去）。
+ *   这里按 fd 类型分派，**不改变**文件路径的行为。 */
+int px_win_read(int fd, void *buf, size_t n) {
+    if (px_is_sock(fd)) {
+        int rc = recv((SOCKET)(INT_PTR)fd, (char *)buf, (int)n, 0);
+        if (rc == SOCKET_ERROR) { errno = px_wsa_to_errno(WSAGetLastError()); return -1; }
+        return rc;
+    }
+    return _read(fd, buf, (unsigned int)n);
+}
+int px_win_write(int fd, const void *buf, size_t n) {
+    if (px_is_sock(fd)) {
+        int rc = send((SOCKET)(INT_PTR)fd, (const char *)buf, (int)n, 0);
+        if (rc == SOCKET_ERROR) { errno = px_wsa_to_errno(WSAGetLastError()); return -1; }
+        return rc;
+    }
+    return _write(fd, buf, (unsigned int)n);
+}
 int px_win_accept(int fd, struct sockaddr *a, int *len) {
     if (!px_is_sock(fd)) { errno = ENOTSOCK; return -1; }
+    /* W08：降级档 —— 回环 accept 后把「路径」伪装回 sockaddr_un（与原生档同形） */
+    PxUnixSlot *sl = px_unix_slot_get(fd);
+    if (sl && sl->emu) {
+        SOCKET s2 = accept((SOCKET)(INT_PTR)fd, NULL, NULL);
+        if (s2 == INVALID_SOCKET) { errno = px_wsa_to_errno(WSAGetLastError()); return -1; }
+        int nfd2 = px_sock_register(s2);
+        char p2[108];
+        p2[0] = '\0';
+        AcquireSRWLockShared(&g_unix_lk);
+        snprintf(p2, sizeof p2, "%s", sl->path);
+        ReleaseSRWLockShared(&g_unix_lk);
+        px_unix_slot_alloc(nfd2, 1, sl->dgram);
+        px_unix_slot_setpath(nfd2, p2);
+        px_unix_fill_addr(a, len, p2);
+        return nfd2;
+    }
     int l = len ? *len : 0;
     SOCKET s = accept((SOCKET)(INT_PTR)fd, a, len ? &l : NULL);
     if (len) *len = l;
     if (s == INVALID_SOCKET) { errno = px_wsa_to_errno(WSAGetLastError()); return -1; }
-    return px_sock_register(s);
+    int nfd = px_sock_register(s);
+    if (sl) px_unix_slot_alloc(nfd, 0, sl->dgram);   /* 原生档：继承「这是 unix 套接字」标记 */
+    return nfd;
 }
 int px_win_sendto(int fd, const void *buf, size_t n, int flags,
                   const struct sockaddr *a, int len) {
@@ -200,12 +503,45 @@ int px_win_recvfrom(int fd, void *buf, size_t n, int flags,
 }
 int px_win_setsockopt(int fd, int lvl, int opt, const void *val, int len) {
     if (!px_is_sock(fd)) { errno = ENOTSOCK; return -1; }
+    /* W08 附带修：SO_RCVTIMEO / SO_SNDTIMEO 的单位不同 ——
+     *   POSIX：struct timeval{sec,usec}（runtime 按这个写，见 bi_http_unix 的 180s）
+     *   winsock：**DWORD 毫秒**
+     * 直接透传的后果：tv_sec=2 被 winsock 当成 2 **毫秒** ⇒ 本地 unix 套接字请求
+     * 几乎必然 ETIMEDOUT(138)（实测：http_unix 首次成功后全部超时）。 */
+    if (lvl == SOL_SOCKET && (opt == SO_RCVTIMEO || opt == SO_SNDTIMEO) &&
+        val && len >= (int)sizeof(struct timeval)) {
+        const struct timeval *tv = (const struct timeval *)val;
+        DWORD ms = 0;
+        if (tv->tv_sec > 0 || tv->tv_usec > 0) {
+            long long t = (long long)tv->tv_sec * 1000LL + (long long)tv->tv_usec / 1000LL;
+            if (t <= 0) t = 1;                    /* winsock 的 0 = 永不超时，POSIX 的 0 = 无超时同理，但 ≥1 更安全 */
+            if (t > 0x7FFFFFFFLL) t = 0x7FFFFFFFLL;
+            ms = (DWORD)t;
+        }
+        int rc = setsockopt((SOCKET)(INT_PTR)fd, lvl, opt, (const char *)&ms, (int)sizeof ms);
+        if (rc != 0) errno = px_wsa_to_errno(WSAGetLastError());
+        return rc;
+    }
     int rc = setsockopt((SOCKET)(INT_PTR)fd, lvl, opt, (const char *)val, len);
     if (rc != 0) errno = px_wsa_to_errno(WSAGetLastError());
     return rc;
 }
 int px_win_getsockopt(int fd, int lvl, int opt, void *val, int *len) {
     if (!px_is_sock(fd)) { errno = ENOTSOCK; return -1; }
+    if (lvl == SOL_SOCKET && (opt == SO_RCVTIMEO || opt == SO_SNDTIMEO) &&
+        val && len && *len >= (int)sizeof(struct timeval)) {
+        DWORD ms = 0;
+        int l2 = (int)sizeof ms;
+        if (getsockopt((SOCKET)(INT_PTR)fd, lvl, opt, (char *)&ms, &l2) != 0) {
+            errno = px_wsa_to_errno(WSAGetLastError());
+            return -1;
+        }
+        struct timeval *tv = (struct timeval *)val;
+        tv->tv_sec = (long)(ms / 1000u);
+        tv->tv_usec = (long)((ms % 1000u) * 1000u);
+        *len = (int)sizeof(struct timeval);
+        return 0;
+    }
     int rc = getsockopt((SOCKET)(INT_PTR)fd, lvl, opt, (char *)val, len);
     if (rc != 0) errno = px_wsa_to_errno(WSAGetLastError());
     return rc;
@@ -218,12 +554,16 @@ int px_win_shutdown(int fd, int how) {
 }
 int px_win_getpeername(int fd, struct sockaddr *a, int *len) {
     if (!px_is_sock(fd)) { errno = ENOTSOCK; return -1; }
+    PxUnixSlot *sl = px_unix_slot_get(fd);
+    if (sl && sl->path[0]) return px_unix_fill_addr(a, len, sl->path);
     int rc = getpeername((SOCKET)(INT_PTR)fd, a, len);
     if (rc != 0) errno = px_wsa_to_errno(WSAGetLastError());
     return rc;
 }
 int px_win_getsockname(int fd, struct sockaddr *a, int *len) {
     if (!px_is_sock(fd)) { errno = ENOTSOCK; return -1; }
+    PxUnixSlot *sl = px_unix_slot_get(fd);
+    if (sl && sl->path[0]) return px_unix_fill_addr(a, len, sl->path);
     int rc = getsockname((SOCKET)(INT_PTR)fd, a, len);
     if (rc != 0) errno = px_wsa_to_errno(WSAGetLastError());
     return rc;

@@ -1,0 +1,130 @@
+# ============================================================
+# W08 · AF_UNIX 在 Windows 上的可用性（原生档 / 降级档都要能跑）
+# 目的：PORTING_WINDOWS §3.2「AF_UNIX 是桩」→ 变成真实现。
+#       判据 = 与 Linux 输出逐字节一致（tests/win32/run_win32_tests.sh）。
+# 覆盖：unix 流式套接字的 bind/listen/accept/connect、HTTP 请求应答、
+#       404、POST 体回显（含中文）、20 KB 大响应、路径不存在（ENOENT）、
+#       相对路径解析、unlink 后同路径重建。
+# 备注：Windows 侧若无原生 AF_UNIX（wine / Win7 / Win8），垫片走
+#       「回环 + 端口文件」降级档，对外语义仍是「文件路径即地址」，
+#       因此本测试在 Linux 与 Windows 上输出必须**完全一致**。
+# ============================================================
+
+const SOCK = "w08_afunix.sock"
+
+var ok = 0
+var fail = 0
+
+def report(name, cond, detail):
+    if cond:
+        print("PASS " + name + " " + detail)
+        ok = ok + 1
+    else:
+        print("FAIL " + name + " " + detail)
+        fail = fail + 1
+
+def handler(req):
+    let p = str(req["path"])
+    if p == "/ping":
+        return {"status": 200, "headers": {"Content-Type": "text/plain"}, "body": "pong"}
+    if p == "/echo":
+        return {"status": 200, "headers": {"Content-Type": "text/plain"}, "body": str(req["body"])}
+    if p == "/big":
+        return {"status": 200, "headers": {"Content-Type": "text/plain"}, "body": "x" * 20000}
+    return {"status": 404, "headers": {"Content-Type": "text/plain"}, "body": "nf"}
+
+def serve():
+    http_serve_unix(SOCK, handler)
+
+def wait_sock(p):
+    var w = 0
+    while file_stat(p) == null and w < 500:
+        sleep(10)
+        w = w + 1
+    return file_stat(p) != null
+
+def msg_of(r):
+    if type(r) == "result" and r.is_err():
+        return str(r.err())
+    return ""
+
+def get_retry(path, tries):
+    # 降级档里「端口文件已写、listen 尚未完成」之间有一个极短窗口
+    var i = 0
+    var r = null
+    while i < tries:
+        r = http_unix(SOCK, path, "GET", null, {}, {"timeout_ms": 2000})
+        if type(r) == "dict" and int(r["status"]) > 0:
+            return r
+        sleep(20)
+        i = i + 1
+    return r
+
+# ---- 0. 清场：上次异常退出的残留（Linux 是 socket 文件，Windows 降级档是普通文件） ----
+if file_stat(SOCK) != null:
+    remove(SOCK)
+
+# ---- 1. 服务端起在**相对路径**上（验证相对路径按 CWD 解析，与 Linux 同义） ----
+spawn serve()
+let ready = wait_sock(SOCK)
+report("0 套接字就绪", ready, "path=" + SOCK)
+if not ready:
+    print("── ok=0 fail=1")
+    exit(1)
+
+# ---- 2. GET 基本请求 ----
+let r1 = get_retry("/ping", 100)
+var s1 = 0
+var b1 = ""
+if type(r1) == "dict":
+    s1 = int(r1["status"])
+    b1 = str(r1["body"])
+report("1 GET /ping", s1 == 200 and b1 == "pong", "status=" + str(s1) + " body=" + b1)
+
+# ---- 3. POST 体回显（含中文：验证 UTF-8 原样过套接字） ----
+let r2 = http_unix(SOCK, "/echo", "POST", "hello-普贤", {"Content-Type": "text/plain"},
+                   {"timeout_ms": 2000})
+var s2 = 0
+var b2 = ""
+if type(r2) == "dict":
+    s2 = int(r2["status"])
+    b2 = str(r2["body"])
+report("2 POST /echo", s2 == 200 and b2 == "hello-普贤", "status=" + str(s2) + " body=" + b2)
+
+# ---- 4. 404 ----
+let r3 = http_unix(SOCK, "/nope", "GET", null, {}, {"timeout_ms": 2000})
+var s3 = 0
+if type(r3) == "dict":
+    s3 = int(r3["status"])
+report("3 GET /nope", s3 == 404, "status=" + str(s3))
+
+# ---- 5. 大响应体（20 KB：跨多次 read，验证两档的分片语义） ----
+let r4 = http_unix(SOCK, "/big", "GET", null, {}, {"timeout_ms": 5000})
+var n4 = -1
+if type(r4) == "dict":
+    n4 = len(str(r4["body"]))
+report("4 GET /big", n4 == 20000, "body_len=" + str(n4))
+
+# ---- 6. 路径不存在：立即失败 + errno=ENOENT(2)（Linux connect 语义） ----
+let r5 = http_unix("w08_no_such.sock", "/ping", "GET", null, {}, {"timeout_ms": 1000})
+let e5 = os_errno()
+report("5 路径不存在", msg_of(r5) != "" and e5 == 2, "errno=" + str(e5))
+
+# ---- 7. unlink 后同路径重建：新监听必须能起来并正常应答 ----
+if file_stat(SOCK) != null:
+    remove(SOCK)
+spawn serve()
+let ready2 = wait_sock(SOCK)
+let r6 = get_retry("/ping", 200)
+var s6 = 0
+if type(r6) == "dict":
+    s6 = int(r6["status"])
+report("6 unlink 后重建", ready2 and s6 == 200, "ready=" + str(ready2) + " status=" + str(s6))
+
+# ---- 收尾 ----
+if file_stat(SOCK) != null:
+    remove(SOCK)
+print("── ok=" + str(ok) + " fail=" + str(fail))
+if fail > 0:
+    exit(1)
+exit(0)

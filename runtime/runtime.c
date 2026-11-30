@@ -131,10 +131,10 @@ void px_io_sleep_ms(int64_t ms) { px_io_sleep_ns(ms * 1000000LL); }
 void px_io_sleep_us(int64_t us) { px_io_sleep_ns(us * 1000LL); }
 
 ssize_t px_io_read(int fd, void* buf, size_t n) {
-    for (;;) { ssize_t r = read(fd, buf, n); if (r >= 0 || errno != EINTR) return r; }
+    for (;;) { ssize_t r = PX_IO_READ(fd, buf, n); if (r >= 0 || errno != EINTR) return r; }
 }
 ssize_t px_io_write(int fd, const void* buf, size_t n) {
-    for (;;) { ssize_t r = write(fd, buf, n); if (r >= 0 || errno != EINTR) return r; }
+    for (;;) { ssize_t r = PX_IO_WRITE(fd, buf, n); if (r >= 0 || errno != EINTR) return r; }
 }
 ssize_t px_io_recv(int fd, void* buf, size_t n, int flags) {
     for (;;) { ssize_t r = recv(fd, buf, n, flags); if (r >= 0 || errno != EINTR) return r; }

@@ -67,6 +67,8 @@ rt_cache_compile 复制 .c 时扁平化；垫片**头文件不进缓存目录**�
 | `ioctl(FIONREAD)` | `ioctlsocket` / `PeekNamedPipe` | 其余 `ENOTTY` |
 | `tcgetattr` / `tcsetattr` / `cfmakeraw` | `GetConsoleMode` / `SetConsoleMode` | 串口波特率仅记录 |
 | `socket`/`bind`/`listen`/`accept`/`connect`/`send`/`recv`/`setsockopt`/`shutdown`/`getpeername` | **winsock + errno 映射** | 见下节 |
+| `read` / `write`（套接字 fd） | **按 fd 类型分派**（0.1.0 起） | POSIX 上 `read/write` 同时管文件与套接字；Windows 的 CRT `_read/_write` 不认套接字句柄（EBADF）。见 §2 末尾「W08」 |
+| `setsockopt(SO_RCVTIMEO/SO_SNDTIMEO)` | **`struct timeval` → `DWORD` 毫秒**（0.1.0 起） | 单位不同，直传会把「2 秒」变成「2 毫秒」 |
 | `socketpair` | 回环 TCP 对 | 真双向 |
 | `close` | 分派：套接字 → `closesocket`，文件 → `_close` | 句柄登记表 |
 
@@ -86,6 +88,26 @@ rt_cache_compile 复制 .c 时扁平化；垫片**头文件不进缓存目录**�
 > 为什么不是 IOCP：runtime 的事件循环是「取一次就绪集合」的 LT 模型，IOCP 是完成端口
 > （每投递一次完成包），语义不同、要改调用点。用 WSAPoll 模拟**观测语义**，
 > 调用点零改动；真要 IOCP 是 P2 的独立改造项。
+
+### C+ 档 · AF_UNIX（W08，0.1.0 起）—— 原生优先，缺失时自动降级
+
+| 项 | 状态 | 做法 |
+|---|---|---|
+| `socket(AF_UNIX, SOCK_STREAM/DGRAM)` | ✅ **真实现（两档）** | Windows 10 1803+ 的 winsock 原生支持 `SOCKADDR_UN`；不支持时（**wine 8.0 / Win7 / Win8 / Server 2012**，实测 `WSAEAFNOSUPPORT=10047`）自动降级为「回环 + 端口文件」 |
+| `bind` / `connect` / `accept` / `getsockname` / `getpeername` | ✅ 两档同形 | 降级档：`bind` 时把回环端口写进 path 指向的**端口文件**，`connect` 时从该文件读端口；`getsockname/getpeername/accept` 一律回填 `sockaddr_un` —— 调用方看到的仍是「路径即地址」 |
+| 路径语义 | ✅ 与 Linux 同义 | 相对路径按**当前工作目录**解析（`_fullpath`）；长度上限沿用 `sun_path[108]` |
+| 抽象命名空间（首字节 `\0` / `@name`） | ❌ 显式失败 | Windows 无对应物 ⇒ `EAFNOSUPPORT` + **响亮告警**（不静默） |
+| 强制开关 | `PX_WIN_UNIX=auto(默认) / native / emu` | `native` 在 wine 上会**响亮失败** —— 用来证明「降级档是被迫走的，不是把原生档写坏了」 |
+
+端口文件格式（可 `cat`，出问题时一眼看出谁在监听、监听哪一端口）：
+
+```
+#PUXI-UNIX-EMU 1 stream 51234 1234
+```
+
+> 为什么必须有降级档：**wine 8.0 没有 AF_UNIX**（实测 10047），而它正是本项目的回归环境；
+> Win7/Win8 存量机器同理。降级档让「同一份源码、同一套判据」在这两者上都成立，
+> 代价是 socket 文件变成一个**普通文本文件**（见 §3）。
 
 ### D 档 · 无实现 —— 显式桩（其余已转真实现）
 
@@ -120,6 +142,9 @@ rt_cache_compile 复制 .c 时扁平化；垫片**头文件不进缓存目录**�
 | 权限位 | 完整 mode | 只有只读位 | `chmod` 基本无效 |
 | 文本/二进制 | 无区别 | 有区别 | 已由 `open`/`fopen` 强制二进制统一 |
 | stdio 换行 | `\n` | 输出 `\r\n` | 控制台显示正确；**逐字节对拍需归一化行尾** |
+| AF_UNIX 套接字文件 | `S_IFSOCK` 特殊文件 | 原生档：Windows socket 文件；**降级档：普通文本文件（内容是端口）** | `ls -l` 类型不同；端口文件可被误读/误删（删掉后新连接报 `ENOENT`，与 Linux 删 socket 文件同义） |
+| AF_UNIX 路径不存在 | `connect` → `ENOENT(2)` | 同（降级档读不到端口文件也返回 `ENOENT`） | 一致 |
+| `SO_RCVTIMEO` 单位 | `timeval` | winsock 是 `DWORD` 毫秒 → 由垫片转换 | 上层写法不变 |
 
 ---
 
@@ -169,8 +194,39 @@ PX_WIN_SHIM_DEBUG=1 pxwin examples/build/hello
    而不是 `EAGAIN`。旧映射按通用规则翻成 `EAGAIN`，runtime 的 HTTP 客户端
    `if (rc < 0 && errno != EINPROGRESS)` 判成失败 ⇒ `http_get` 报「连接失败 (11)」。
 
-### 版本规则
+### W08 · AF_UNIX 实测（2026-12-01，wine 8.0 = 降级档）
 
+判据：`tests/win32/w08_afunix.px` 在 Linux 与 Windows 上输出**逐字节一致**（行尾归一化后）。
+
+```
+PASS 0 套接字就绪 path=w08_afunix.sock
+PASS 1 GET /ping status=200 body=pong
+PASS 2 POST /echo status=200 body=hello-普贤
+PASS 3 GET /nope status=404
+PASS 4 GET /big body_len=20000
+PASS 5 路径不存在 errno=2
+PASS 6 unlink 后重建 ready=true status=200
+── ok=7 fail=0
+```
+
+**这一轮又抓到两个真 bug（都是「静默错」型，Linux 上永远看不见）：**
+
+4. **`write()/read()` 对套接字 fd 直接 EBADF**
+   POSIX 上 `read/write` 同时管文件与套接字（`unix_connect()` 的文档就是「用 read/write 收发」），
+   而 Windows 的 CRT `_read/_write` 只认文件句柄。修前：AF_UNIX 上 `write(fd,…)` 恒 `-1`，
+   `http_unix` 报「连接关闭」，裸 `unix_connect` 一个字节都发不出去。
+   修法：`runtime.h` 增加 `PX_IO_READ/PX_IO_WRITE` 单一入口（Linux 直连 `read/write`，
+   Windows 走**按 fd 类型分派**的 `px_win_read/px_win_write`），`runtime.c` 只在
+   `px_io_read/px_io_write` 两处改用该入口 —— 核心逻辑仍不见 `#ifdef`。
+
+5. **`SO_RCVTIMEO` 单位错位：`timeval` 被当成毫秒**
+   runtime 写的是 POSIX `struct timeval{180,0}`（180 秒），winsock 读的是**第一个 DWORD**
+   ⇒ `tv_sec=180` 变成 **180 毫秒**、`tv_sec=2` 变成 **2 毫秒**。
+   症状极隐蔽：本地 unix 套接字**第一次**请求能成（数据已在缓冲），之后全部
+   `ETIMEDOUT(138)`。修法：垫片在 `setsockopt/getsockopt` 上对这两个选项做
+   `timeval ⇄ DWORD 毫秒` 转换。
+
+### 版本规则
 工具脚本（`pxwin` 等）版本号一律 **`0.<minor>.<patch>`**，每段 0..999；
 不出现 `1.0` / `2.0` 这类大版本号。首个 0.x 版本为 `0.1.0`。
 

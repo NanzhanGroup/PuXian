@@ -183,7 +183,7 @@ runtime/win32/shim/linux/futex.h
 | `termios` / `ioctl(FIONREAD/TIOCGWINSZ)` | 空操作 | `GetConsoleMode` / `PeekNamedPipe` | 终端交互、管道可读字节数 |
 | `mmap` → `VirtualAlloc` | 语义未验证 | 需要核对 `mprotect`/`munmap` 与 GC 页管理的组合（GC 页面按 4K/64K 粒度？） | GC 堆行为 |
 | `poll` → `WSAPoll` | 可用但有已知缺陷 | Windows <10 1809 的 `WSAPoll` 在 closed-socket 上报错；建议直接上 IOCP 或 `select`+`WSAEventSelect` | 网络面 |
-| `AF_UNIX` | 桩 | Win10 1803+ 有真 `AF_UNIX`（`win32` 路径字符串）；老系统降级到命名管道 | 本地 IPC（`ws-push-*` 一类） |
+| `AF_UNIX` | ✅ **已实现（W08，2026-12-01）** | Win10 1803+ 走 winsock 原生 `SOCKADDR_UN`；wine/Win7/Win8（实测 `WSAEAFNOSUPPORT=10047`）自动降级为「回环 + 端口文件」，**对外仍是路径即地址**（细节见 `docs/WIN32_SHIM.md` §2「C+ 档」） | 本地 IPC（`ws-push-*` 一类） |
 | `fork` 语义 | — | **POSIX fork 在 Windows 上无等价物**：`gc_atfork_child` 那条路径要按「spawn 即新进程」重构（runtime.c:2809 现有 `#ifndef _WIN32` 正是这一处） | GC 软屏蔽层栈复位 |
 | `TRYENTER` 用 `setjmp/longjmp` | 编得过 | mingw 的 `setjmp` 与 SEH 交互须实测（异常穿帧） | `try/catch` 语义 |
 

@@ -57,12 +57,26 @@ int64_t px_win_local_gmtoff(void);
 #endif
 #endif
 
+// read/write 的 fd 语义：POSIX 上**同一组调用**同时支持套接字与文件
+// （`unix_connect()` 返回的 fd 就是靠 read/write 收发的）。Windows 的 CRT
+// `_read/_write` 不认套接字句柄（对 socket fd 直接 EBADF）⇒ Windows 下改走
+// 「按 fd 类型分派」的实现（套接字 → recv/send，文件 → _read/_write）。
+// 实测症状（未修时）：AF_UNIX 上 write(fd,…) 恒 -1、http_unix 报「连接关闭」。
+#ifndef PX_IO_READ
+#ifdef _WIN32
+#define PX_IO_READ(fd, buf, n)  px_win_read((fd), (buf), (n))
+#define PX_IO_WRITE(fd, buf, n) px_win_write((fd), (buf), (n))
+#else
+#define PX_IO_READ(fd, buf, n)  read((fd), (buf), (n))
+#define PX_IO_WRITE(fd, buf, n) write((fd), (buf), (n))
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 // ==================== 值类型 ====================
-
 typedef enum {
     PX_NULL = 0,
     PX_BOOL,
