@@ -15,6 +15,8 @@ selfhost/cases_bad/build/
 selfhost/cases_ok/build/
 tools/build/
 stdlib/build/
+# Windows / 跨平台回归用例产物（W01 起）
+tests/*/build/
 
 # M45 演示应用动态生成物（verify.sh 每次重建）
 examples/m45_pkgdemo/app/
@@ -78,3 +80,5 @@ examples/m267_perf/_s5_incoming/
 # 本机跑门时的临时产物（不是源码）
 /srv.pid
 /cli.out
+# Windows 回归跑批器的中间产物（日志/输出/diff）
+tests/win32/.out/

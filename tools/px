@@ -1207,6 +1207,13 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
 
     local c_path="$build_dir/$base.c"
     local out_path="$build_dir/$base"
+    # W03：Windows 目标产物补 .exe 后缀 —— 否则 `px build --target x86_64-windows`
+    #   产出 build/hello（无后缀），拷到 Windows 上双击不认、wine 也按扩展名走 PE
+    #   加载器；用户必须手动改名才能用。后缀只由 target 决定（不猜 cc），
+    #   保证 --print-plan 与实际落盘一致。
+    case "${target:-}" in
+        *windows*) out_path="$out_path.exe" ;;
+    esac
 
     # ── M425（缺陷 866）：**产物缓存** —— 同一份源码重复构建白付 ~1.3 s ────────────
     #   实测（2026-11-20 本机 · 3 行程序连跑 5 次）：1251/1345/1371/1372/1623 ms，
