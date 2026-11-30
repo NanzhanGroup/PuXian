@@ -129,9 +129,16 @@ else
 fi
 wait "$P" 2>/dev/null
 tick=$(dump_field "$L" tick); runs=$(dump_field "$L" runs); stw=$(dump_field "$L" stw)
+irec=$(dump_field "$L" idle_reclaim)
 ckn "C2 非 serve 程序有心跳（tick ≥ 5，实 $tick）" "${tick:-0}" ">=" "5"
-ckn "C4a 空闲期 GC 轮次 ≥ 3（实 $runs）" "${runs:-0}" ">=" "3"
+# M455-fix（缺陷 1004 判据同步）：原判据是「空闲期轮次 ≥ 3」，那是按「归还要数 4 轮 streak」写的。
+#   空闲回收改成状态驱动后，**一轮收垃圾 + 一轮归还页**就收工（本机实测 runs=2）；
+#   再多跑几轮不再是产品需要，断言轮次只会把「更省的实现」判成红。
+#   判据改成意图等价且**更硬**的三条：≥2 轮 · ≥1 轮真 STW · **收工时已无待归还空 slab**。
+#   C4c 的负控 = N1c（无心跳时 idle_reclaim 恒 1）⇒ 这条不是空断言。
+ckn "C4a 空闲期 GC 轮次 ≥ 2（实 $runs；空闲回收一轮即归还，不再需要 4 轮）" "${runs:-0}" ">=" "2"
 ckn "C4b 至少 1 轮真暂停了主线程（stw ≥ 1，实 $stw）" "${stw:-0}" ">=" "1"
+ckn "C4c 收工时无待归还空 slab（idle_reclaim=0，实 ${irec:-?}）" "${irec:-1}" "=" "0"
 
 # ── N1 负控：关掉心跳（= 修前行为）⇒ RSS 钉住 + tick=0 ──
 L=$OUT/idle_off.log
@@ -147,6 +154,10 @@ else
 fi
 wait "$P" 2>/dev/null
 ck "N1b 无心跳时 tick=0" "$(dump_field "$L" tick)" "0"
+# N1c：无心跳 ⇒ **没有人推进归还轮次**（runs=0）。这是 C4c 的前提对照：
+#   C4c 判「收工时 idle_reclaim=0」只有在**真的跑过回收**时才有意义，
+#   所以这条负控证明「没跑 = 也没人算那个位」，不会把空位当绿。
+ck "N1c 无心跳时 GC 轮次=0（没人推进归还）" "$(dump_field "$L" runs)" "0"
 
 # ── N2 负控：旧 STW 判据 ⇒ 永不暂停线程（stw=0）──
 L=$OUT/idle_legacy.log
