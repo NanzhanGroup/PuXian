@@ -15,7 +15,7 @@
 | W04 | try/catch 穿帧实测 | 验 `setjmp/longjmp` 跨 SEH 帧不静默失效 | 6 组用例 Linux/Windows 输出逐字节一致 | ✅ 已完成 | 见下 |
 | W05 | 产物后缀 .exe | `--target *windows*` 产物带 `.exe` | `build/<name>.exe` 存在且 `file` 认 PE32+ | ✅ 已完成 | 见下 |
 | W06 | 回归跑批器 | 一条命令跑全 Windows 用例并与 Linux 对拍 | `tests/win32/run_win32_tests.sh` 全绿 | ✅ 已完成 | 见下 |
-| W07 | Windows 工具链 | `pxi.exe` + PowerShell 驱动，Windows 上一条命令编译/运行 | wine 下 `px.ps1 build/run` 跑通示例 | 🚧 进行中 | — |
+| W07 | Windows 工具链 | `pxc.exe` / `pxi.exe` + `px.cmd` 驱动 + 打包，Windows 上一条命令编译/运行 | wine + 真 Windows 版 mingw 下 `px.cmd build/run/doctor` 全绿，产物与 Linux 输出逐字节一致 | ✅ 已完成 | 见下 |
 | W08 | AF_UNIX | 真实现（Win10 1803+）+ 不支持时显式报错 | 二选一：roundtrip 通过 / 明确 EAFNOSUPPORT | ⏳ 待立项 | — |
 | W09 | IOCP 服务面 | epoll → IOCP（P2） | 1000 并发 × 10k 请求零失败 | ⏳ 待立项（大） | — |
 
@@ -47,3 +47,65 @@
 - `tests/win32/run_win32_tests.sh`：逐用例「Linux 编+跑」→「Windows 编+wine 跑」→
   归一化 CRLF → `diff`。附加两条负控保护：退出码必须相等、**双边输出不得同时为空**
   （防止「两边都什么都没打印」被当成一致）。
+
+## W07 · Windows 工具链（2026-12-01 · 进行中）
+
+**目标**：在 Windows 上「一条命令」编译与运行 `px` 程序 —— 这是 B 目标（在 Windows 上用 PuXian 开发）
+的最后一公里。此前 `pxc.exe` 已能在 Windows 上跑（W03），但用户还得自己拼 `emit-c → cc → link` 三条命令。
+
+**交付物**（`tools/win32/`）：
+
+| 文件 | 作用 |
+|---|---|
+| `px.cmd` | Windows 侧驱动：`build` / `run` / `doctor` / `version`。纯 ASCII 输出（见下「坑 1」） |
+| `build_pxi_win.sh` | 交叉构建解释器 `pxi.exe`（`--full`，泛化分派件必须全模块） |
+| `make_wintool_pkg.sh` | 打 `dist/PuXianWin-<ver>-x86_64.zip`（12.1 MB，解压 34 MB） |
+| `PKG_README.txt` | 面向用户的使用说明（含「只需一个 C 编译器」的分档） |
+
+包内结构：`px.cmd` + `bin/{pxc,pxi}.exe` + `include/`（runtime.h / vm.h / arch*.h / shim/）
++ `lib/`（27 个运行时 .o + mbedtls/zlib/sqlite 静态库 + `objs.rsp` 链接清单）。
+
+**为什么用 `.cmd` 而不是 `.ps1`**：PowerShell 默认执行策略（RemoteSigned）会拦住下载来的
+脚本，用户得先 `Set-ExecutionPolicy`；`.cmd` 双击即用。附带好处：wine 的 cmd 能跑它 ⇒
+Windows 侧驱动脚本在 Linux 构建服务器上**可回归**。
+
+**已验证**（wine 8.0 的 cmd.exe + **真 Windows 版 mingw**（winlibs gcc 16，跑在 wine 里））：
+
+```
+px.cmd doctor            → compiler OK / interp OK / runtime OK / c compiler OK → verdict OK
+px.cmd run hello.px      → HELLO, 普贤            （与 Linux 侧逐字节一致）
+px.cmd build hello.px    → build OK 3,610,338 B   PE32+ x86-64
+  └─ 产物运行            → HELLO, 普贤            （与本机 Linux 输出一致）
+px.cmd build w01_trycatch.px → build OK 3,613,940 B
+  └─ 产物运行            → W01 TRY/CATCH ALL PASSED（6 组全过）
+px.cmd version           → px.cmd 0.1.0 / pxc 0.2.454 / pxi 0.2.454
+```
+
+含 `-full` 语义的全量运行时（27 个 .o + mbedtls/zlib/sqlite 静态库）打包进 zip 后仍可用，
+用户侧无需重编运行时（省 1-2 分钟首次编译）。
+
+**验证覆盖到哪里（诚实边界）**：`build` 全流程（`pxc --emit-c` → `cc -c` → `cc 链接 @objs.rsp`）
+已在 **wine 里的 Windows 版 gcc.exe** 上真实跑通，产物是 PE32+ 且行为与 Linux 一致。
+仍未覆盖的只有两件：① 真 Windows 机器上的首次运行（用户侧验收）；② SmartScreen / 杀软对
+未签名 exe 的拦截（属签名问题，不是功能问题）。
+
+### 本轮踩到的坑（都会复发，写下来）
+
+1. **`cmd.exe` 的代码页**：px.cmd 最初用中文消息 + UTF-8 文件，在 wine 的 cmd 里全是乱码
+   （`t����� C ���t��n+`）。cmd 默认 437/936，不认 UTF-8 无 BOM 脚本。⇒ **批处理消息一律
+   ASCII**，中文放进 README（浏览器/记事本正常显示）。
+2. **zig 在 wine 里编不了 C**：`zig version` 能跑，但 `zig cc` 报
+   `failed to delete temporary directory ... Unexpected` → `CacheCheckFailed`
+   —— wine 8.0 的目录删除/文件锁语义与 zig 的缓存校验不兼容。**这是 wine 的限制，不是
+   PuXian 的**；真 Windows 上 zig cc 正常。
+   ⇒ 想在服务器侧验 build 全链路，改用 **winlibs 的真 Windows 版 mingw**（`gcc.exe` 在
+   wine 下可跑）：装在 `/opt/mingwwin/mingw64/bin`，`pxwin --cmd` 自动挂进 `WINEPATH`。
+   注意 winlibs 的编译器名是 `gcc.exe`，不是 `x86_64-w64-mingw32-gcc`，所以容器内验证时
+   要 `PX_CC=gcc`（见坑 4）。
+3. **`for %%F in (...) do A & B` 的展开顺序**：最初写成
+   `for %%F in ("%SRC%") do set "SRCDIR=%%~dpF" & set "NAME=%%~nF"`，
+   `%%~nF` 被当成字面量 `%~nF` 塞进 `NAME`（生成 `%~nF.c`）。⇒ 用括号块分行写。
+4. **`where` 在 wine 里会找到 Linux 的 ELF**：wine 的 `Z:` 映射整个 `/`，`where
+   x86_64-w64-mingw32-gcc` 命中了宿主 `/usr/bin` 的 Linux 版，紧接着执行就报
+   「Can't recognize ... as an internal or external command」。⇒ 容器内验证时用
+   `PX_CC` 显式指定，别依赖自动探测。

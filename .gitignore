@@ -82,3 +82,6 @@ examples/m267_perf/_s5_incoming/
 /cli.out
 # Windows 回归跑批器的中间产物（日志/输出/diff）
 tests/win32/.out/
+
+# Windows 工具包打出来的产物（tools/win32/make_wintool_pkg.sh）
+dist/

@@ -340,7 +340,13 @@ int     utimes(const char *path, const struct timeval tv[2]);
 /* ============================================================
  * 5. 进程与资源（D 层：无实现，全部显式桩）
  * ============================================================ */
+/* gcc 内建了 fork 的声明（int fork(void)），我们这里用 pid_t 形态声明会触发
+ * -Wbuiltin-declaration-mismatch。fork 在本平台是**显式桩**（永远返回 -1+ENOSYS），
+ * 声明形态无关语义 ⇒ 局部压掉这条噪音警告，别让它淹没真正的移植告警。 */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wbuiltin-declaration-mismatch"
 pid_t fork(void);
+#pragma GCC diagnostic pop
 pid_t waitpid(pid_t pid, int *status, int options);
 /* execv/execve/execvp 由 mingw CRT 提供（process.h，_CRTIMP 导入）——
  * 这里**不重复声明/定义**：否则会与 dllimport 声明冲突（-Winconsistent-dllimport），

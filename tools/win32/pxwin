@@ -22,6 +22,7 @@ pxwin — 容器化 wine 运行器
   pxwin --xvfb {start|stop|status}    管理无头 X 服务器（Xvfb :99，1280x800x24）
   pxwin --winfo                       列出当前 X 窗口树（确认 GUI 窗口是否真的出现）
   pxwin --build <源文件.c> [输出.exe]  用 x86_64-w64-mingw32-gcc 交叉编译（默认 a.exe）
+  pxwin --cmd <脚本.cmd> [参数...]     在 wine 的 cmd.exe 里跑 .cmd 脚本（Windows 侧驱动回归；有 /opt/zigwin 时自动挂载）
   pxwin --shell                       进入容器交互 bash
   pxwin --info                        查看镜像/工具链版本、Xvfb 状态
   pxwin --version                     查看 pxwin 自身版本
@@ -134,6 +135,38 @@ case "${1:-}" in
     echo "GUI 模式 · DISPLAY=${XDISP} · 窗口树用 'pxwin --winfo' 查看"
     exec "${RUN[@]}" --env "DISPLAY=${XDISP}" -v /tmp/.X11-unix:/tmp/.X11-unix:rw \
       -v "$dir":/work --workdir /work "$IMG" wine "$base" "$@"
+    ;;
+  --cmd)
+    # 在 wine 的 cmd.exe 里跑 .cmd 脚本（Windows 侧驱动脚本的回归入口）。
+    # 若宿主有 /opt/zigwin（zig 的 Windows 版），自动挂进去并加进 WINEPATH，
+    # 这样 `px build` 在容器里也能找到 C 编译器 —— 整条 Windows 开发链可验证。
+    shift
+    script="${1:-}"; [ -n "$script" ] || die "用法: pxwin --cmd <脚本.cmd> [参数...]"
+    shift
+    [ -f "$script" ] || die "找不到脚本: $script"
+    dir="$(cd "$(dirname "$script")" && pwd)"; base="$(basename "$script")"
+    EXTRA=(); ZIGMNT=()
+    if [ -d /opt/zigwin ]; then
+      EXTRA=(--env "WINEPATH=Z:\\opt\\zigwin\\zig-x86_64-windows-0.16.0")
+      ZIGMNT=(-v /opt/zigwin:/opt/zigwin)
+    fi
+    # 真 Windows 版 mingw（winlibs）：wine 里 zig cc 编不了（缓存目录删除语义不兼容），
+    # 要在容器内验证 px.cmd build 全链路就得用它。
+    if [ -d /opt/mingwwin/mingw64/bin ]; then
+      if [ ${#EXTRA[@]} -gt 0 ]; then
+        EXTRA+=(--env "WINEPATH=Z:\\opt\\mingwwin\\mingw64\\bin;Z:\\opt\\zigwin\\zig-x86_64-windows-0.16.0")
+      else
+        EXTRA+=(--env "WINEPATH=Z:\\opt\\mingwwin\\mingw64\\bin")
+      fi
+      ZIGMNT+=(-v /opt/mingwwin:/opt/mingwwin)
+    fi
+    # 宿主侧 PX_* 环境变量透传（PX_CC 等）—— 让「指定编译器」这条路径也能在容器里验证
+    for _v in $(compgen -v PX_ 2>/dev/null || env | sed -n 's/^\(PX_[A-Za-z0-9_]*\)=.*/\1/p'); do
+      case "$_v" in PXWIN_*) continue ;; esac
+      EXTRA+=(--env "$_v=${!_v}")
+    done
+    exec "${RUN[@]}" "${EXTRA[@]}" "${ZIGMNT[@]}" -v "$dir":/work --workdir /work \
+      "$IMG" wine cmd /c "$base" "$@"
     ;;
   -*)
     die "未知选项 $1（--help 查看用法）" ;;

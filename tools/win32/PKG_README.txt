@@ -1,0 +1,71 @@
+普贤 PuXian · Windows 开发工具包
+=================================
+
+版本：见 px.cmd version
+适用：Windows 10 / 11 x86_64（也在 wine 8.0 上回归验证过）
+
+一、这是什么
+------------
+在 Windows 上写 PuXian（.px）代码的完整闭环：
+
+  px build hello.px      →  build\hello.exe   （静态单文件，零依赖）
+  px run   hello.px      →  直接解释执行（改一行立刻看结果）
+  px doctor              →  自检环境
+
+包里已含：编译器 pxc.exe、解释器 pxi.exe、整份 Windows 运行时对象与静态库。
+你**不需要**自己编运行时，只需要一个能编 .c 的 C 编译器（见第二节）。
+
+二、唯一的额外依赖：一个 C 编译器（三选一）
+--------------------------------------------
+PuXian 的编译后端是 C（生成 C 源码 → 交 C 编译器 → 静态链接成 exe）。
+
+  1) zig（推荐，单文件绿色，无需安装）
+     · 下载 zig-windows-x86_64-<版本>.zip（ziglang.org/download）
+     · 解压到任意目录，把该目录加进 PATH
+     · px.cmd 会自动识别：zig cc -target x86_64-windows-gnu
+  2) MSYS2 + mingw-w64
+     · 装完后 x86_64-w64-mingw32-gcc 在 PATH 里即可，px.cmd 自动识别
+  3) 已经装了别的编译器
+     · set PX_CC=<你的编译器命令>
+       例：set PX_CC=clang --target=x86_64-windows-gnu
+
+只有 px build 需要它；px run 不需要。
+
+三、用法
+--------
+  px.cmd build hello.px              产物：hello 所在目录\build\hello.exe
+  px.cmd build hello.px -full        链接全量运行时（产物更大，任何 native 都可用）
+  px.cmd build hello.px -o app.exe   指定输出路径
+  px.cmd build hello.px -v           显示细节
+  px.cmd run hello.px arg1 arg2      解释执行并传参
+  px.cmd doctor                      自检
+  px.cmd version
+
+四、跑出来的 exe 长什么样
+-------------------------
+· 单个 .exe，静态链接，**不依赖任何 PuXian 运行时 DLL**
+· 依赖的系统 DLL 只有 WS2_32 与 UCRT（Win10 及以上自带）
+· 没有控制台窗口需求时也可当无界面程序用（GUI native 仍在建设中）
+
+五、已知边界（别当成 bug）
+--------------------------
+· `px build` 每次会重新把生成的 C 编一遍（秒级）；运行时对象是预编的，不重编
+· Windows 上 **没有** fork / exec：`exec_sh`、`os_capture` 走 posix_spawn（可用），
+  但 `fork` 语义不存在（Linux 专有）
+· 并发 GC 的「停世界」信号在 Windows 上不存在 ⇒ 走单线程回收，行为等价但时机不同
+· AF_UNIX 走的是本地回环实现（老系统/兼容性优先），与 Linux 的真 AF_UNIX 语义有细微差异
+· QUIC/HTTP3 在 Windows 侧默认裁剪（第三方库只有 Linux 版）
+
+六、出问题怎么查
+----------------
+1. `px.cmd doctor` —— 先看四行状态（compiler / interp / runtime / c compiler）
+2. 编译失败：把 `-v` 打开，看生成的 C 与编译器原始报错
+3. `px build` 报「找不到 C 编译器」：回到第二节
+4. 运行期报错：错误文本形如 `R1003: ...`，见 docs/ERROR_CODES.md
+
+七、这个包是怎么来的（可复现）
+------------------------------
+仓库 PuXianForWin 里：
+  tools/win32/build_pxc_win.sh     编 pxc.exe
+  tools/win32/build_pxi_win.sh     编 pxi.exe
+  tools/win32/make_wintool_pkg.sh  打这个 zip
