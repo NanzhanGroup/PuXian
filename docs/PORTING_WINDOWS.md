@@ -56,6 +56,49 @@ runtime/third_party/sqlite3/sqlite3-windows.o 4,957,319 B
 折叠 `cc=x86_64-w64-mingw32-gcc` + `lib-windows` 库布局 + 默认 `--no-quic`，
 缺工具链时直接给三条获取路径，并写明「CI 已用 zig cc」。
 
+### 1.1 垫片已入库 + 干净克隆可复现（2026-11-30 晚补记）
+
+> 上面那 19 个头 / 366 行原本**只存在于作者本机**，干净克隆编不过。
+> 已按同一份缺口清单重建并入仓，位置 `runtime/win32/shim/`。
+
+```
+runtime/win32/shim/pxcompat.h        总垫片：类型/常量/宏/声明（唯一平台条件编译入口）
+runtime/win32/shim/win32_compat.c    实现：真实现 60 项 / 显式桩 18 项（详见 docs/WIN32_SHIM.md）
+runtime/win32/shim/poll.h  signal.h  ucontext.h  spawn.h  termios.h  execinfo.h
+runtime/win32/shim/netdb.h  arpa/inet.h  netinet/{in,tcp}.h
+runtime/win32/shim/sys/{socket,un,ioctl,mman,wait,resource,epoll,syscall,poll}.h
+runtime/win32/shim/linux/futex.h
+```
+```
+干净克隆验证（/data/code/PuXianForWin，HEAD 上一提交即可复现）：
+  ./tools/px build --target x86_64-windows hello_win.px
+  → 编译成功: build/hello_win （1,940,480 字节）  PE32+ executable (console) x86-64
+  → wine 运行：hello windows / 4950          ✅ 与真机结果逐字节一致
+```
+与本文原记录的差异（都是**预期内**的）：
+```
+产物体积  1,940,480 B vs 原记 3,306,496 B —— zig 把调试信息拆到独立 .pdb（6.4 MB），
+          exe 本身是优化后体积；行为不受影响
+源码改动  由「2 行字面量」改为「2 个跨平台宏」——
+          runtime.c 的两处仍各只改 1 行，但宏本身承载 Linux/Windows 双分支：
+            PX_STAT_MTIME_NS(st)   Linux: st_mtim（纳秒） / Windows: st_mtime（秒）
+            PX_TM_GMTOFF(&lt)        Linux: tm_gmtoff       / Windows: px_win_local_gmtoff()
+          两者都定义在 runtime.h，**runtime.c 里不出现 #ifdef _WIN32**（纪律见 §5 第 8 条）
+条件编译  全仓 `_WIN32` 出现处：runtime.h 的 2 个宏定义块 + 原有 runtime.c:2809 的
+          pthread_atfork 一处。核心逻辑零分支 ✅
+```
+
+功能实测（wine 8.0 + 服务器无 GUI，均通过）：
+
+| # | 覆盖 | 结果 |
+|---|---|---|
+| T1 | 纯计算 + 循环 + print | `hello windows` / `4950` ✅ |
+| T2 | 列表/字典/字符串/递归/管道运算符/文件写读 | ✅（读回内容逐字节一致） |
+| T3 | GC 压测：10 万次 `[i, 2i]` 分配 | ✅ 1.86 s，结果 `900000` 正确 |
+| T5 | json_stringify/parse、now_ns、bytes、try-catch | ✅ 异常正确捕获 |
+| T6 | mkdir / write_file / file_stat / list_dir | ✅ size=3 / count=1 |
+| T7 | TCP：listen → connect → accept → send/recv（跨线程） | ✅ `ping`/`pong` 双向往返 |
+
 ---
 
 ## 2 还没证实的事（诚实边界 —— 别把上一节当「已支持 Windows」）
@@ -63,11 +106,12 @@ runtime/third_party/sqlite3/sqlite3-windows.o 4,957,319 B
 - ~~**没跑过**~~ → **已验（2026-11-30，真机）**：`px-hello-windows.exe` 在 Windows 实机运行，
   输出 `hello windows` / `4950`（`4950 = 1+2+…+99`，循环与整数语义正确），与本文预期值一致。
   服务器侧另建了 wine 回归环境（zig 0.16.0 + 容器化 wine 8.0 + Xvfb），见 `docs/WIN_CROSS_ENV.md`。
-  ⚠️ **但垫片未入库**：全新克隆执行 `--target x86_64-windows` 会在 `poll.h` 处失败
-  （附录 A 那 19 个头 / 366 行不在仓库里）——「编译链已通」目前只在作者本机成立，
-  把它补进 `runtime/win32/shim/` 是 P0 的第一件事。
-- **没验过**：并发 GC、HTTP 服务、子进程在 Windows 上的语义。
-  垫片里有一部分是「用空操作换编译通过」，见第 3 节 B 层。
+  ✅ **垫片已入库**（2026-11-30 晚）：`runtime/win32/shim/`，干净克隆可直接
+  `./tools/px build --target x86_64-windows`（见 §1.1 的复现记录与功能实测表）。
+- **没验过**：~~并发 GC~~ / ~~HTTP 服务~~ / 子进程在 Windows 上的语义。
+  更新（2026-11-30 晚）：**并发（spawn + chan + select）与 TCP 收发已在 wine 上跑通**；
+  并发 **GC 的 STW 仍不可用**（无信号/ucontext），走单线程回收路径；
+  HTTP 服务面与子进程（fork/exec）**仍未做** —— 它们是 P1/P2 的施工项。
 - **没做**：macOS 一次都没编过（但见 3.3：它比 Windows 容易得多）。
 
 ---

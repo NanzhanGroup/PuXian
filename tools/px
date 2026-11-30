@@ -89,6 +89,10 @@ PXLSP_BIN="$PXC_HOME/bootstrap/pxlsp"   # pxlsp 编译版（px lsp 用，M65-S2�
 PXCHECK_BIN="$PXC_HOME/bootstrap/pxcheck" # pxcheck 诊断器（pxlsp 子进程，M65-S2）
 PXMCP_BIN="$PXC_HOME/bootstrap/pxmcp"   # pxmcp 编译版（px mcp 用，M65-S4）
 RT_DIR="$PXC_HOME/runtime"
+# ---- Windows 交叉标记（2026-11-30，P0）----
+# 0=非 Windows；1=Windows（cc 名含 mingw/windows）。rt_src_files / rt_key /
+# rt_cache_compile / 链接分支都读它，避免在多处重复判 cc 名。
+PX_TARGET_WIN=0
 SELFHOST_VER="0.2.454"
 SELFHOST_MILESTONE="M-B9a"   # 自举内核血统标识（M87 起用户可见版本=RELEASE_VER，此标识留内部诊断用）
 
@@ -462,6 +466,23 @@ rt_src_files() {
             runtime_h3_qpack_dyn.c runtime_h3_qpack.h runtime_h3_qpack_tbl.h \
             runtime_h3_qpack_dyn.h"
     fi
+    # ---- Windows 交叉（2026-11-30，P0）：垫片随源码入缓存 ----
+    # 为什么把**头文件**也列进来：rt_key 是对 rt_src_files 的语义哈希，
+    #   垫片改一个字节就该冷缓存；只列 .c 会让「改了 pxcompat.h 却复用旧 .o」
+    #   静默发生（与 M439-1 注释不计入同一条纪律的反面：改动必须进键）。
+    # win32_compat.c 会被复制到缓存目录**扁平化**（basename），头文件同理，
+    #   真正的解析靠 -I$RT_DIR/win32/shim（绝对路径，见 rt_cache_compile）。
+    if [ "${PX_TARGET_WIN:-0}" = 1 ]; then
+        list="$list win32/shim/win32_compat.c win32/shim/pxcompat.h \
+            win32/shim/poll.h win32/shim/signal.h win32/shim/ucontext.h \
+            win32/shim/spawn.h win32/shim/termios.h win32/shim/execinfo.h \
+            win32/shim/netdb.h win32/shim/arpa/inet.h win32/shim/netinet/in.h \
+            win32/shim/netinet/tcp.h win32/shim/sys/socket.h win32/shim/sys/un.h \
+            win32/shim/sys/ioctl.h win32/shim/sys/mman.h win32/shim/sys/wait.h \
+            win32/shim/sys/resource.h win32/shim/sys/epoll.h \
+            win32/shim/sys/syscall.h win32/shim/sys/poll.h \
+            win32/shim/linux/futex.h"
+    fi
     echo "$list"
 }
 # ---- M439-1（缺陷 921）：**语义指纹** —— 注释不计入缓存键/源码链指纹 ----
@@ -543,8 +564,18 @@ rt_cache_compile() {
     local sqlite_dir="$RT_DIR/third_party/sqlite3"
     local f
     # 复制源（同目录相对 include 语义，对齐旧 copy_runtime 的 build_dir 布局）
+    # Windows 垫片（win32/shim/）：**只复制 .c**，头文件一律由 -I 直读。
+    #   为什么不能把垫片头复制进缓存目录（2026-11-30 实锤）：
+    #   shim/signal.h 用 `#include_next <signal.h>` 续接 mingw 的真头文件；
+    #   一旦它被扁平复制成 $dir/signal.h，而 -I$dir 又排在 -I$shim 之后，
+    #   第二次包含时**守卫已定义** ⇒ 整个文件（含 include_next）被跳过
+    #   ⇒ 真 signal.h 永远进不来 ⇒ SIGINT/sig_atomic_t 全部未定义。
     for f in $(rt_src_files "$cuts"); do
-        cp "$RT_DIR/$f" "$dir/" || return 1
+        case "$f" in
+            win32/*.h) continue ;;                       # 垫片头：-I 直读
+            *.c) cp "$RT_DIR/$f" "$dir/$(basename "$f")" || return 1 ;;   # .c 扁平化
+            *)   cp "$RT_DIR/$f" "$dir/" || return 1 ;;
+        esac
     done
     for f in miniz.c miniz_tinfl.c miniz_tdef.c miniz.h miniz_common.h \
              miniz_tinfl.h miniz_tdef.h miniz_export.h; do
@@ -589,6 +620,11 @@ rt_cache_compile() {
     local common="-O2 -pthread -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DEFAULT_FOREIGN_KEYS=1 \
         -I\"$dir\" -I\"$RT_DIR/third_party/miniz\" -I\"$mbedtls_inc\" \
         -I\"$sqlite_dir\" -I\"$zlib_inc\"$([ "$lto" = 1 ] && echo " -flto")$([ "$gcs" = 1 ] && echo " -ffunction-sections -fdata-sections")"
+    # Windows 交叉：把垫片目录放到 -I 最前（必须早于 mingw sysroot，否则
+    # <poll.h>/<sys/epoll.h>/<ucontext.h> 等 POSIX 头在 mingw 里根本不存在）。
+    if [ "${PX_TARGET_WIN:-0}" = 1 ]; then
+        common="-I\"$RT_DIR/win32/shim\" $common -D_WIN32_WINNT=0x0601"
+    fi
     local m
     for m in quic sqlite ws zip xml aes rsa ed25519 img font route zlib h2 onnx; do
         if cut_has "$cuts" "$m"; then
@@ -608,7 +644,9 @@ rt_cache_compile() {
     local _err; _err="$(px_cc_err_log)"
     for src in $srcs; do
         base="$(basename "$src" .c)"
-        if ! eval "$cc -c $common -o \"$dir/$base.o\" \"$dir/$src\"" 2>>"$_err"; then
+        # 源文件在缓存目录里是**扁平化**的（win32/shim/win32_compat.c → win32_compat.c），
+        # 故编译路径取 basename；其余（runtime.c / miniz.c）basename 与原名一致。
+        if ! eval "$cc -c $common -o \"$dir/$base.o\" \"$dir/$(basename "$src")\"" 2>>"$_err"; then
             echo "错误: runtime 预编译失败 $src（$cc）—— 日志 $_err" >&2
             tail -20 "$_err" >&2
             return 1
@@ -1110,6 +1148,8 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         fi
     fi
     # M61-S0：zlib 外部静态库 —— 显式 --zlib-lib 优先，否则按 cc 架构自动探测
+    # Windows 交叉标记在此落定（cc 已经过 --target / --cc 全部解析）
+    case "$cc" in *mingw*|*windows*) PX_TARGET_WIN=1 ;; *) PX_TARGET_WIN=0 ;; esac
     # M67-S5：多架构扩展（aarch64/armv7/riscv64 → lib-<arch>，缺省 lib 兼容）
     if [ "$zlib_lib" = "" ]; then
         case "$cc" in
@@ -1309,6 +1349,10 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
     local common_def="-O2 -pthread -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DEFAULT_FOREIGN_KEYS=1 \
         -I\"$cache_dir\" -I\"$RT_DIR/third_party/miniz\" -I\"$mbedtls_inc\" \
         -I\"$sqlite_dir\" -I\"$RT_DIR/third_party/zlib/include\"$lto_flag$([ "$gcs" = 1 ] && echo " -ffunction-sections -fdata-sections")"
+    # Windows 交叉：用户程序 C 与 runtime .o 必须同一套头/宏（ABI 一致）
+    if [ "${PX_TARGET_WIN:-0}" = 1 ]; then
+        common_def="-I\"$RT_DIR/win32/shim\" $common_def -D_WIN32_WINNT=0x0601"
+    fi
     local m2
     for m2 in quic sqlite ws zip xml aes rsa ed25519 img font route zlib h2 onnx; do
         if cut_has "$cuts" "$m2"; then
@@ -1384,6 +1428,15 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         cc_cmd="$cc_cmd \"$zlib_lib/libz.a\""
     fi
     cc_cmd="$cc_cmd -lm -ldl"
+    # Windows（mingw/zig cc）无 libdl，libm 已并入 CRT ⇒ 去掉这两个 -l，
+    # 否则链接期报 "unable to find library -ldl"。其余（-static/-pthread）保留。
+    if [ "${PX_TARGET_WIN:-0}" = 1 ]; then
+        cc_cmd="${cc_cmd% -lm -ldl}"
+        # Windows 系统导入库：winsock2（socket/select/WSAFDIsSet/ioctlsocket）
+        # + bcrypt（mbedtls 的熵源 BCryptGenRandom）。这两条是 Windows 产物的
+        # 最小依赖集，对应 PORTING_WINDOWS.md §1「依赖 DLL: WS2_32 + UCRT」。
+        cc_cmd="$cc_cmd -lws2_32 -lbcrypt"
+    fi
     local _err; _err="$(px_cc_err_log)"
     if ! eval "$cc_cmd" 2> "$_err"; then
         echo "编译失败: $out_path" >&2

@@ -18,6 +18,45 @@
                          //        否则参数表里的 struct sockaddr 会成为「原型作用域」的新类型 ⇒ 与
                          //        runtime.c 的定义冲突：conflicting types for 'px_io_recvfrom'）
 
+// ---- Windows 平台垫片（2026-11-30，P0）----------------------------------
+// 设计：**全仓唯一**的平台条件编译入口。核心逻辑（runtime.c / vm.c / coro.c）
+//   里不出现 #ifdef _WIN32，Windows 与 Linux 走同一份源码、同一套判据。
+//   -I<repo>/runtime/win32/shim 让 <poll.h>/<sys/epoll.h>/<ucontext.h> 等在
+//   mingw（无这些 POSIX 头）下解析到垫片；具体能力真/桩见 pxcompat.h。
+#ifdef _WIN32
+#include "pxcompat.h"
+#endif
+
+// 文件修改时间（纳秒）：Linux 用 struct stat 的 st_mtim；Windows 无该字段，
+// 只能退到秒级 st_mtime（精度损失已在 PORTING_WINDOWS.md §5 第 1 条登记）。
+#ifndef PX_STAT_MTIME_NS
+#ifdef _WIN32
+#define PX_STAT_MTIME_NS(st) ((int64_t)(st).st_mtime * 1000000000LL)
+#else
+#define PX_STAT_MTIME_NS(st) ((int64_t)(st).st_mtim.tv_sec * 1000000000LL + (int64_t)(st).st_mtim.tv_nsec)
+#endif
+#endif
+
+// 本机时区偏移（秒）：Linux 直接读 tm_gmtoff；Windows 用 GetTimeZoneInformation
+// 计算，注意 Bias 的符号与「UTC = local + bias」相反（§5 第 2 条）。
+#ifndef PX_TM_GMTOFF
+#ifdef _WIN32
+// 注意：函数签名里**不能出现 struct tm** —— runtime.h 早于 <time.h> 被包含，
+//   原型作用域里的 struct tm 会成为与真 struct tm 不同的类型（同下方 sockaddr 的坑）。
+//   故这里走「无参」入口，由实现自己 localtime + GetTimeZoneInformation。
+#define PX_TM_GMTOFF(tm) ((void)(tm), px_win_local_gmtoff())
+#ifdef __cplusplus
+extern "C" {
+#endif
+int64_t px_win_local_gmtoff(void);
+#ifdef __cplusplus
+}
+#endif
+#else
+#define PX_TM_GMTOFF(tm) ((int64_t)(tm)->tm_gmtoff)
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

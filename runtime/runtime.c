@@ -10081,7 +10081,7 @@ static LXValue bi_file_stat(LXValue* args, int nargs, void* ctx) {
     px_root_push_keep(d);   // 结果 dict 跨 px_dict_set/px_str_len 内部分配
     px_dict_set(d, "size", px_int((int64_t)st.st_size));
     px_dict_set(d, "mtime", px_int((int64_t)st.st_mtime));
-    px_dict_set(d, "mtime_ns", px_int((int64_t)st.st_mtim.tv_sec * 1000000000LL + (int64_t)st.st_mtim.tv_nsec));
+    px_dict_set(d, "mtime_ns", px_int(PX_STAT_MTIME_NS(st)));
     px_dict_set(d, "is_dir", px_bool(S_ISDIR(st.st_mode)));
     px_dict_set(d, "mode", px_int((int64_t)(st.st_mode & 07777)));
     // M390（清歌 PX-023）：补 `is_symlink` / `link_target` —— 修前只能 stat（跟随链接），
@@ -31654,7 +31654,7 @@ static int64_t px_local_off(void) {
     time_t t = time(NULL);
     struct tm lt;
     if (localtime_r(&t, &lt) == NULL) return 0;
-    return (int64_t)lt.tm_gmtoff;
+    return PX_TM_GMTOFF(&lt);
 }
 
 

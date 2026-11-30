@@ -77,7 +77,7 @@ pxwin examples/build/hello.exe
 | GUI 链路 | zig 编译的 Win32（MessageBox）程序 → wine + Xvfb → `xwininfo` 读到窗口 `"PuXian Wine GUI" 100x63+590+378` |
 | wine 内置 notepad | 窗口 `"Untitled - Notepad" 752x543` 正常创建 |
 
-## 5 已知缺口（**阻塞项**）
+## 5 已知缺口（~~**阻塞项**~~ → 已解决，2026-11-30 晚）
 
 **`--target x86_64-windows` 在全新克隆上跑不通 —— 垫片头文件没有入库。**
 
@@ -100,6 +100,11 @@ $ ./tools/px build --target x86_64-windows examples/hello.px
 runtime/win32/shim/          # 垫片头（-I 优先于 mingw sysroot）
 runtime/win32/README.md      # 每个头标注「真实现 / 临时桩 + 运行期必须报错」
 ```
+
+> **2026-11-30 晚更新：已按本清单重建并入仓**，实测干净克隆
+> `./tools/px build --target x86_64-windows` → `1,940,480 B PE32+`，
+> wine 运行输出 `hello windows` / `4950`。
+> 设计与逐项能力见 **`docs/WIN32_SHIM.md`**（本文第 5 节的清单只作历史记录保留）。
 
 zig 0.16.0 自带的 mingw 头（`/usr/lib/zig/libc/include/any-windows-any`，1463 个）缺失：
 
