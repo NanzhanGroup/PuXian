@@ -804,6 +804,31 @@ jobs:
           if [ $rc -eq 3 ]; then echo "⚠ m453_builtin_smoke ENV（缺 bootstrap/pxi rc=3）"; exit 0; fi
           if [ $rc -ne 0 ]; then echo "❌ m453_builtin_smoke rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m453_builtin_smoke PASS"
+      - name: m454_ci_pipefail（CI 管道退出码守卫 · M454 · 缺陷 977）
+        #   病象：`if ! bash … | tee` 的退出码是 tee 的 ⇒ 构建失败被吞成假绿
+        #   （job 141359252566：日志两行 ❌ 而 job success）。本门扫全仓 workflow 的
+        #   每个 `run: |` 块：含 `| tee` 必须有 pipefail，豁免须写理由；自带负控与规模锚点。
+        if: always()
+        run: |
+          set +e
+          bash selfhost/check_ci_pipefail.sh
+          rc=$?
+          if [ $rc -eq 3 ]; then echo "⚠ m454_ci_pipefail ENV（rc=3）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m454_ci_pipefail rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m454_ci_pipefail PASS"
+      - name: m454_bootstrap_manifest（发布件清单齐全门 · M454 · 缺陷 978）
+        #   aarch64 包长期缺 pxvm 而两道门全绿 —— 因为它们只验「存在的件」（缺件免检）。
+        #   本门按 git ls-files bootstrap/ 反查齐全性，缺一件即红并点名。
+        #   本 step 跑 --self-test（夹具包含「缺 pxvm ⇒ 必红」与「夹带 VM 轨件 ⇒ 必红」）；
+        #   真发布包由 release.yml 的 aarch64/x86 job 在打包前按同一口径判。
+        if: always()
+        run: |
+          set +e
+          bash packaging/check_bootstrap_manifest.sh --self-test
+          rc=$?
+          if [ $rc -eq 3 ]; then echo "⚠ m454_bootstrap_manifest ENV（rc=3）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m454_bootstrap_manifest rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m454_bootstrap_manifest PASS"
       - name: 端口残留扫描 · 门跑完不许留监听（M430 · 缺陷 879）
         #   修前实测：假门「起监听就退出」⇒ run_gates.sh 判 ✅、TSV 记 OK，而监听与孤儿留着。
         #   机制：门前缀 PUXIAN_GATE_MARK（进程树继承，孤儿化后 environ 仍带）⇒ 精确归属；
@@ -3024,7 +3049,10 @@ jobs:
         # M201：**件清单与 flag 只有一处**（`selfhost/build_native_tools.sh`）—— 原先本 job 与
         #   release.yml 各写一遍 12 件循环，而漂移的代价已实测（解释器件被自动裁剪 ⇒ 缺陷 241）。
         run: |
-          set -e
+          set -eo pipefail
+          # M454（缺陷 977）：原先只有 set -e —— 而 `if ! bash … | tee` 的退出码是 **tee** 的，
+          #   ⇒ 构建失败被吞成假绿（实测 job 141359252566：日志里两行 ❌ 而 job success）。
+          #   pipefail 让管道取最右非零退出码，失败才会真红。
           cp -f "$RUNNER_TEMP/nb/pxc" bootstrap/pxc
           if ! bash selfhost/build_native_tools.sh --dir bootstrap --no-check 2>&1 | tee "$RUNNER_TEMP/bnt.log"; then
             echo "::error::原生工具现编失败"; grep -E '❌' "$RUNNER_TEMP/bnt.log" | sed 's/^/::error::bnt /'; exit 1

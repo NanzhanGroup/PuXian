@@ -89,7 +89,7 @@ PXLSP_BIN="$PXC_HOME/bootstrap/pxlsp"   # pxlsp 编译版（px lsp 用，M65-S2�
 PXCHECK_BIN="$PXC_HOME/bootstrap/pxcheck" # pxcheck 诊断器（pxlsp 子进程，M65-S2）
 PXMCP_BIN="$PXC_HOME/bootstrap/pxmcp"   # pxmcp 编译版（px mcp 用，M65-S4）
 RT_DIR="$PXC_HOME/runtime"
-SELFHOST_VER="0.2.453"
+SELFHOST_VER="0.2.454"
 SELFHOST_MILESTONE="M-B9a"   # 自举内核血统标识（M87 起用户可见版本=RELEASE_VER，此标识留内部诊断用）
 
 # 用户可见版本号（M87：对齐 go/python 单版本号心智，一行、无括号长文案）。
@@ -870,7 +870,11 @@ resolve_pxvm_bin() {
     done
     echo "错误: 找不到 pxvm（运行 .pxe 的宿主程序）" >&2
     echo "  仓库内构建：./selfhost/build_pxvm.sh \$PXC_HOME/bootstrap/pxvm" >&2
-    echo "  rpm 安装包：/usr/share/puxian/bin/pxvm（v0.2.445 起随包分发）" >&2
+    echo "  rpm 安装包（x86_64）：/usr/share/puxian/bin/pxvm（v0.2.445 起随包分发）" >&2
+    # M454（缺陷 976）：旧文案只说 rpm，对 aarch64 用户是误导 —— aarch64 的 rpm 装不上，
+    #   而 aarch64 引导包自 v0.2.454 起才随包带 pxvm（更早的包内 12 件，缺 pxvm）。
+    echo "  aarch64：引导包 puxian-bootstrap-aarch64-* 自 v0.2.454 起随包带 pxvm；" >&2
+    echo "           更早的 aarch64 包需在 aarch64 机器上 ./selfhost/build_pxvm.sh 现编（v0.2.454 起该脚本可用）" >&2
     return 1
 }
 cmd_run_pxe() { # $1=.pxe [程序参数…]

@@ -1,3 +1,130 @@
+## M454（2026-11-30）：发布链三洞 —— aarch64 缺 pxvm / 管道吞退出码 / 缺件免检（缺陷 976、977、978）
+
+> **一句话**：用户报「pxvm 官方预编译只随 x86_64 RPM 分发」——实测更准确是
+> **x86_64 的主包与 RPM 都带 pxvm，aarch64 侧一件都没有**（自 v0.2.443 起每一个 aarch64 引导包）。
+> 根因不是「官方没做」，而是三段叠加：① `build_pxvm.sh` 在 aarch64 上取到**含 QUIC 对象**的缓存目录、
+> 却不给 QUIC 库 ⇒ 链接必失败；② 失败被 `if ! … | tee` 吞成**假绿**（job 141359252566 日志两行 ❌ 而 success）；
+> ③ 两道既有门只验「包里存在的件」⇒ **缺件免检**。三处都修了，并加了**两条新门**（含负控）。
+
+**用户令**：2026-11-30 05:23「那就试试呗」→ 15:05「继续 M454，自主立项，自主决策，自主迭代」。
+
+### ① 976 · `build_pxvm.sh` 无 QUIC 档的三处口径不一致（`selfhost/build_pxvm.sh`）
+
+修前链（都可复现）：
+
+```
+预热   "$PX" build --full tiny.px                    → 默认档（A）
+取档   SEM="$("$PX" rtcache)"                        → cuts **空** = 全量档（B）
+                                                    （A 与 B 不是同一档；B 目录里有 runtime_quic.o）
+链接   $CC … $OBJS … $QUIC_LIBS                      → aarch64 上 QUIC_LIBS="" ⇒ undefined reference
+                                                    ngtcp2_conn_writev_stream_versioned / SSL_CTX_free
+```
+
+修法（三处一起改，缺一处仍会复现）：
+
+```
+1 档位判定抽成 NQ_MODE（不再按 TA 临时判断）
+2 预热显式 --no-quic（NQ_MODE=1 时）⇒ 预热与取档同档
+3 取档显式 `px rtcache quic`  ⇒ 拿到真正剔除了 runtime_quic/h3 四件的那份对象目录
+4 对象集双保险：NQ_MODE=1 时 grep -v 掉 runtime_quic|runtime_h3|runtime_h3_qpack(_dyn).o
+5 前置断言：NQ_MODE=1 而取到的目录里仍有 QUIC 对象 ⇒ 立刻 rc=3，错误信息直指「取档口径」
+6 后置断言：NQ_MODE=1 的产物不许含 ngtcp2_/nghttp3_/SSL_ 符号
+```
+
+`--self-test`（**在 x86_64 上验 aarch64 的缺陷**，不依赖 arm 机器）：
+
+```
+S1 前提：全量档目录里确有 runtime_quic.o（证明「要剔」这件事存在）
+S2 前提：cuts=quic 的目录里没有 QUIC 对象
+S3 PXVM_NOQUIC=1 强制无 QUIC 档 ⇒ 链接成功（实测 4,658,888 B）
+S4 S3 产物 nm 无 QUIC 符号
+N1 负控：PXVM_NEGCTL_OLDPATH=1 复现旧路径（默认档预热 + 空 cuts 取档 + 不剔除 + 不给库）
+        ⇒ 必须链接失败
+N2 前提自证：N1 确实红在链接阶段（日志含 链接失败 / undefined reference）
+实测：6/6 绿。正控（默认 x86_64 档）不受影响：9,774,208 B · nm 有 1,190 个 QUIC/SSL 符号。
+```
+
+### ② 977 · CI 的 `if ! … | tee` 吞掉退出码（`.github/workflows/{release,ci}.yml`）
+
+```
+release.yml「现编全部 12 件原生工具」step：原先只有 set -e
+  ⇒ 管道退出码 = tee 的 ⇒ build_pxvm 失败而 step success（实测 job 141359252566）
+ci.yml 同一步骤同病
+修：两处 set -e → set -eo pipefail
+```
+
+新门 `selfhost/check_ci_pipefail.sh`（缺陷 977 的**结构性守卫**，不只是修这两处）：
+
+```
+C1 规模锚点：含 | tee 的 run 块 ≥ 6（实测当前 13 个；< 6 判红，防提取器坏成假绿）
+C2 每个含 | tee 的块必须有 pipefail；豁免必须写 `# PX-NO-PIPEFAIL: <非空理由>`（空理由不算）
+N1 负控：删掉某块的 pipefail 行 ⇒ 必红且指名 文件:行
+N2 前提自证：负控副本与正控确实不同
+自测 6/6 绿（含"空理由不豁免"这一条 —— 首版真踩了：正则 [[:space:]]* 越过换行把下一行首字当理由）
+```
+
+> 更正一处我先前口述的偏差：我早前说「三处 `| tee` 缺 pipefail（236/253/920）」。
+> 实测（同一提取器跑全仓 3 个 workflow）：236 与 920 **本来就有** pipefail，
+> 真正缺的只有 **release.yml:250** 与 **ci.yml:3026**（同一类步骤）。本轮的改动就是这两处。
+
+### ③ 978 · 缺件免检（新门 `packaging/check_bootstrap_manifest.sh`）
+
+两道既有门为什么看不见「缺 pxvm」：
+
+```
+selfhost/check_bin_portability.sh --arch aarch64 --require-static bootstrap/*
+  ⇒ 只遍历**包里存在的**件 ⇒ 「包内 12 件全部 aarch64 + 全静态」✅（少的那件不在遍历里）
+packaging/check_release_assets.sh
+  ⇒ 只核资产名 / sha256 ⇒ 包内容少一件它不知道
+```
+
+新门判据：
+
+```
+C0 规模锚点：期望清单 ≥ 13 件
+C1 期望的每一件都必须在（缺 ⇒ 红，逐件点名；**pxvm 单独点名并给修法**）
+C2 aarch64 档不许出现 VM 轨两件（pxc_vm / pxi_vm）—— 那是错架构陷阱（Exec format error）
+C3 不许有清单外的意外件
+C4 清单来源必须打印（git ls-files 还是内置清单）—— 不许静默
+输入：目录或 .tar.gz 均可（发布链真实输入是 tarball）
+自测 7/7 绿：x86 全 15 绿 / aarch64 13 绿 / 缺 pxvm 红且点名 / 夹带 pxc_vm 红且点名 /
+            空包红 / tar.gz 输入绿 / 前提自证（缺件样本确实少 1 件）
+```
+
+接入：
+
+```
+release.yml aarch64 job：打包**之前**对 bootstrap/ 跑 --arch aarch64（缺 pxvm 当场红，不再进入 tarball）
+release.yml x86 job / ci.yml：同口径对 bootstrap/ 跑一次
+```
+
+### ④ 顺带修的错误文案（`tools/px` resolve_pxvm_bin）
+
+```
+修前： "rpm 安装包：/usr/share/puxian/bin/pxvm（v0.2.445 起随包分发）"
+       —— 对 aarch64 用户是误导：aarch64 的 rpm 装不上，而他的 aarch64 引导包里根本没有 pxvm
+修后： 分架构说话 —— x86_64 rpm / aarch64 引导包（v0.2.454 起随包带）+ 更早的包怎么现编
+```
+
+### ⑤ 门与 CI
+
+```
+门 +2（336 → 338）
+  m454_ci_pipefail           selfhost/check_ci_pipefail.sh（6 条自测 + 全仓扫描）
+  m454_bootstrap_manifest    packaging/check_bootstrap_manifest.sh（7 条自测）
+ci.yml：+2 step（m454_ci_pipefail / m454_bootstrap_manifest）
+release.yml：aarch64 job 加「清单齐全门」step（打包前），x86 job 同口径一次；两处 pipefail
+版本：0.2.453 → 0.2.454（9 处字面量，bump_version.sh）；重烘 bootstrap/ 15 件
+```
+
+### ⑥ 诚实边界
+
+- aarch64 的**真实** arm 机器上没跑过（本仓无 arm 节点）；判据是「同一份对象集 + 没有 QUIC 库」
+  在 x86_64 上被负控复现出来 —— 这比「CI 上碰运气」硬，但仍不等于在 aarch64 上跑过一次。
+- `--self-test` 的 S3 在 x86_64 上链的是 **x86 库**（mbedtls/zlib/sqlite 各按 TA 取）；
+  aarch64 侧用的是 `lib-aarch64` 布局，本轮没有新增该布局的验证（既有 m168 可移植性门在管）。
+- 本条不涉及 Windows/macOS 移植（那是 `docs/PORTING_WINDOWS.md` 的调研，未开工）。
+
 ## M453（2026-11-30）：内建服务端缺陷面 —— import fail-closed / REQUEST 语义化 / MIME 单一源（缺陷 979、980、981、982、983）
 
 > **一句话**：用户报的 px-issues.html 7 项里，语言层 4 项本机全部复现并修掉：① `import` 解析失败

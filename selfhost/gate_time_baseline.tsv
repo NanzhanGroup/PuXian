@@ -44,8 +44,9 @@
 #   - chain-20261130-130820 = /data/gatevm/shard-20261130-130820/shard8.times.tsv（336 行）
 #   - preflight-20261130-100415 = /data/gatevm/preflight-20261130-100415.times.tsv（336 行）
 #   - preflight-20261130-123430 = /data/gatevm/preflight-20261130-123430.times.tsv（336 行）
+#   - bootstrap-m454 = /tmp/m454-bootstrap.tsv（2 行）
 #   - retain（只补缺）= /data/code/puxian/selfhost/gate_time_baseline.tsv
-# 生成时间：2026-11-30 15:00:18 +0800
+# 生成时间：2026-11-30 15:20:56 +0800
 #
 # 门名	秒	状态	来源
 bootstrap_prove	11	OK	chain-20261130-075925
@@ -339,6 +340,8 @@ m452_font	7	OK	chain-20261130-075925
 m452_font_smoke	0	OK	chain-20261130-075925
 m453_builtin	7	OK	chain-20261130-075925
 m453_builtin_smoke	0	OK	chain-20261130-075925
+m454_bootstrap_manifest	1	OK	bootstrap-m454
+m454_ci_pipefail	1	OK	bootstrap-m454
 m63_langfix	7	OK	chain-20261130-103817
 m64_fmt	1	OK	chain-20261130-075925
 m64_lint	0	OK	chain-20261130-075925

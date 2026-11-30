@@ -248,7 +248,10 @@ jobs:
         #   （已发布 aarch64 包实测：pxc 有 19 个 zlib_* 名字，pxi 0 个）⇒ 官方 zlib 包
         #   在解释轨完全不可用（= 第三方 PX-DEF-035）。
         run: |
-          set -e
+          set -eo pipefail
+          # M454（缺陷 977）：原先只有 set -e —— 而 `if ! bash … | tee` 的退出码是 **tee** 的，
+          #   ⇒ build_pxvm 在 aarch64 上链接失败（ngtcp2 未定义引用）却被判 success，
+          #     日志里两行 ❌ 而 job 绿（实测 job 141359252566）。pipefail 修这个。
           cp -f "$RUNNER_TEMP/nb/pxc" bootstrap/pxc
           if ! bash selfhost/build_native_tools.sh --dir bootstrap --no-check 2>&1 | tee "$RUNNER_TEMP/bnt.log"; then
             echo "::error::原生工具现编失败"; grep -E '❌' "$RUNNER_TEMP/bnt.log" | sed 's/^/::error::bnt /'; exit 1
@@ -284,6 +287,17 @@ jobs:
           fi
           cat "$RUNNER_TEMP/portability.log"
           echo "✅ 包内 $(ls bootstrap/* | wc -l) 件全部：aarch64 + 全静态（与 glibc 版本解耦）"
+
+      - name: 发布件清单齐全门（M454 · 缺陷 978：缺 pxvm 免检）
+        #   上一道门只验「包里**存在的**件」⇒ 少一件等于「没这件的判据」（v0.2.443 起每个
+        #   aarch64 包都缺 pxvm，两道门全绿）。本门按 git ls-files bootstrap/ 反查：
+        #   aarch64 期望 13 件（15 − VM 轨两件 pxc_vm/pxi_vm），缺一件即红并点名。
+        run: |
+          set -eo pipefail
+          if ! bash packaging/check_bootstrap_manifest.sh --arch aarch64 bootstrap 2>&1 | tee "$RUNNER_TEMP/mnf.log"; then
+            echo "::error::发布件清单不齐（缺陷 978）"
+            sed 's/^/::error::mnf /' "$RUNNER_TEMP/mnf.log"; exit 1
+          fi
 
       - name: 冒烟（**零参数**裸 px build + px run）
         run: |
@@ -588,6 +602,17 @@ jobs:
           chmod +x selfhost/check_bin_portability.sh
           bash selfhost/check_bin_portability.sh --self-test
           bash selfhost/check_bin_portability.sh --arch x86_64 --require-static bootstrap/*
+
+      - name: 发布件清单齐全门（M454 · 缺陷 978 · x86_64 口径）
+        #   x86_64 主包期望 15 件（含 VM 轨 pxc_vm/pxi_vm 与 pxvm）；少一件即红并点名。
+        #   bootstrap/ 来自检出（入库件），与 GPG 密钥是否配置无关 ⇒ **不加 if**，免得密钥
+        #   缺失时这道门被静默跳过（那正是缺陷 978 的教训：没跑到的判据等于没有）。
+        run: |
+          set -eo pipefail
+          if ! bash packaging/check_bootstrap_manifest.sh --arch x86_64 bootstrap 2>&1 | tee "$RUNNER_TEMP/mnf-x86.log"; then
+            echo "::error::发布件清单不齐（缺陷 978 · x86_64）"
+            sed 's/^/::error::mnf /' "$RUNNER_TEMP/mnf-x86.log"; exit 1
+          fi
 
       - name: 下载 el7 未签名 RPM 产物（rpm-build-7 构建，供本 job 代签）
         if: steps.gpgkey.outputs.ok == 'true'

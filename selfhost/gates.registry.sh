@@ -2754,3 +2754,17 @@ gate_timeout m453_builtin 600
 run m453_builtin bash selfhost/check_m453_builtin.sh
 gate_timeout m453_builtin_smoke 300
 run m453_builtin_smoke bash examples/m453_builtin/verify.sh
+
+step "M454：发布链三洞（976 aarch64 缺 pxvm / 977 管道吞退出码 / 978 缺件免检）"
+#   用户令 2026-11-30 15:05「继续 M454，自主立项，自主决策，自主迭代」。
+#   976 selfhost/build_pxvm.sh：无 QUIC 档三处口径不一致（默认档预热 + 空 cuts 取档 + 不给 QUIC 库）
+#       ⇒ 预热显式 --no-quic、取档 `px rtcache quic`、对象集剔除、前置/后置双断言；
+#       --self-test 在 x86_64 上用 PXVM_NOQUIC=1 强制档验（含负控 PXVM_REPRO_OLD=1 必红）
+#   977 CI `if ! … | tee` 吞退出码：release.yml / ci.yml 两处 set -e → set -eo pipefail；
+#       新门扫全仓 workflow：含 | tee 的 run 块必须 pipefail（豁免须带理由），含负控与规模锚点
+#   978 发布件清单齐全门：aarch64 包 13 件（不许夹带 VM 轨两件）· x86 15 件 · 缺 pxvm 单独点名
+#       两道既有门只验「存在的件」⇒ 缺件免检（M277 同族的另一种形态）
+gate_timeout m454_ci_pipefail 300
+run m454_ci_pipefail bash selfhost/check_ci_pipefail.sh
+gate_timeout m454_bootstrap_manifest 300
+run m454_bootstrap_manifest bash packaging/check_bootstrap_manifest.sh --self-test
