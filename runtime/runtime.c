@@ -1718,6 +1718,23 @@ static volatile int g_gc_pending = 0;
 static int g_gc_force_inline = 0;   // 调试/对拍：PX_GC_INLINE=1 强制请求热路径内联（还原 B1 前行为，验证 A/B）
 static int g_gc_env_inited = 0;
 static int g_gc_debug = 0;
+/* W13（2026-12-01）：本平台是否有「暂停其他线程」的通道（POSIX 实时信号 SIG_GC_STOP）。
+ *   Linux：sigaction 成功 ⇒ 1，并发 STW 路径原样。
+ *   Windows：sigaction(SIG_GC_STOP) 失败（垫片只映 SIGINT/SIGBREAK/SIGTERM）、
+ *            pthread_kill 返回 EINVAL ⇒ 0：**绝不在其他线程仍在跑时扫描/回收**
+ *            （否则就是 use-after-free），退化策略 = 有活跃线程时跳过本轮回收。
+ *   取向与既有 5s 兜底一致：宁可漏回收，不可误回收；区别是没有投递通道时
+ *   不必空等 5 秒，直接跳过（拿不到「等得到」的东西，等也没意义）。 */
+static int g_gc_stw_ok = 1;
+
+/* 能力探测用的两个标志（见 gc_stop_handler 顶部）。 */
+static volatile int g_gc_probe_mode = 0;
+static volatile int g_gc_probe_seen = 0;
+
+/* W13：真投一次 SIG_GC_STOP 给自己，确认「注册成功 == 真能投递」。
+ * 判据：pthread_kill 返回 0 **且**处理器真的被执行（seen=1）。二者缺一即视为无通道。
+ * 函数体放在 SIG_GC_STOP 定义之后（它要用这个常量）。 */
+static int gc_stop_channel_ok(void);
 
 // ==================== M312：GC 可观测性（PX_GC_STATS） ====================
 // 来历（晨曦 2026-10-18 生产报障 m18df8eb6a34c3d513e4e1d50）：Mahesvara 8 并发 keep-alive
@@ -1803,6 +1820,31 @@ static int g_active_threads = 0;   // spawn 活跃线程数（>0 时进入并发
 //   此后 g_threads/g_thread_cap 只读恒定 → 信号处理器 / GC 遍历读到的始终是同一稳定表，
 //   无 realloc/use-after-free 竞态面（比按需 ×2 扩容更稳，代价是默认 1024 槽 ≈1MB 常驻）。
 #define SIG_GC_STOP (SIGRTMIN + 2)   // 实时信号：暂停线程（可排队，不与用户信号冲突）
+
+static volatile int g_gc_stop_in_progress;   /* 定义在下方（GC 状态区）；此处前置声明供探测函数用 */
+
+/* W13：真投一次 SIG_GC_STOP 给自己，确认「注册成功 == 真能投递」。
+ * 判据：pthread_kill 返回 0 **且**处理器真的被执行（seen=1）；缺一即无通道。
+ * Windows 实测：sigaction 返回 0（垫片对任意合法信号都「接受注册」），
+ *   pthread_kill 却返回 ESRCH/EINVAL，处理器永不执行 —— 正是这条探测要抓的。 */
+static int gc_stop_channel_ok(void) {
+    /* 正在回收中不探测：此刻的真实暂停信号不能被探测分支抢走（否则该线程不暂停）。
+     * 初始化路径本就在无 GC 的启动期，正常不会命中这个分支。 */
+    if (g_gc_stop_in_progress) return 1;
+    g_gc_probe_seen = 0;
+    __sync_synchronize();
+    g_gc_probe_mode = 1;
+    __sync_synchronize();
+    int rc = pthread_kill(pthread_self(), SIG_GC_STOP);
+    for (int i = 0; i < 200 && !g_gc_probe_seen; i++) {   /* ≤20ms：正常一次就够 */
+        struct timespec ts;
+        ts.tv_sec = 0;
+        ts.tv_nsec = 100 * 1000;
+        nanosleep(&ts, NULL);
+    }
+    g_gc_probe_mode = 0;
+    return (rc == 0 && g_gc_probe_seen) ? 1 : 0;
+}
 typedef struct {
     pthread_t tid;
     int in_use;          // 槽位占用
@@ -2703,6 +2745,11 @@ static void gc_scan_stack(GCHash* set) {
 // 信号处理器：暂停当前线程直到 GC 完成
 static void gc_stop_handler(int sig, siginfo_t* si, void* ctx) {
     (void)sig; (void)si;
+    /* W13（2026-12-01）：能力探测分支 —— 只置标志立刻返回。
+     *   为什么要探测：Windows 上 sigaction(SIG_GC_STOP) **返回 0（合法注册）**，
+     *   但 pthread_kill 对 SIGRTMIN+2 返回 ESRCH/EINVAL 且永不投递。
+     *   只看 sigaction 返回值会得出「通道可用」的错误结论 ⇒ 必须真投一次。 */
+    if (g_gc_probe_mode && !g_gc_stop_in_progress) { g_gc_probe_seen = 1; return; }
     // M211（缺陷 285）：**信号处理器必须保持 errno 不变**（POSIX）。
     //   病灶：处理器内的任何调用（futex/pthread_self/...) 若改写 errno，则被本信号打断的
     //   系统调用（recv/accept/poll…）返回 EINTR 后，调用方的 `errno == EINTR` 判断失效
@@ -2809,7 +2856,18 @@ static void gc_install_handler(void) {
 #ifndef _WIN32
     pthread_atfork(NULL, NULL, gc_atfork_child);   // M105-S3：fork 子进程复位软屏蔽层栈
 #endif
-    sigaction(SIG_GC_STOP, &sa, NULL);
+    int _gc_sa_rc = sigaction(SIG_GC_STOP, &sa, NULL);
+    /* W13：**注册成功 ≠ 能投递**。Windows 的垫片对任意合法信号都返回 0
+     *（「接受注册但永不触发」），pthread_kill 对 SIGRTMIN+2 返回 ESRCH/EINVAL。
+     * 只信返回值会导致 GC 在活线程仍在跑时扫描并回收 ⇒ 随机 use-after-free。
+     * ⇒ 在这里真投一次自证（gc_stop_channel_ok）。 */
+    g_gc_stw_ok = (_gc_sa_rc == 0) ? gc_stop_channel_ok() : 0;
+    if (!g_gc_stw_ok) {
+        const char *_m =
+            "[PuXian/gc] 本平台无 SIG_GC_STOP 投递通道（注册成功但投递不通）⇒ 并发 stop-the-world 不可用；"
+            "有活跃线程时 GC 将**跳过回收**（宁可漏回收，不可在活线程下扫描）。\n";
+        (void)write(2, _m, strlen(_m));
+    }
     installed = 1;
 }
 
@@ -3464,6 +3522,20 @@ void px_gc_collect(void) {
     }
 
     if (g_active_threads > 0) {
+        if (!g_gc_stw_ok) {
+            /* W13：本平台没有暂停通道（Windows）⇒ 直接跳过本轮，**不空等 5 秒**、
+             * 也绝不在其他线程仍在跑时扫描（那会 use-after-free）。
+             * 活跃线程全部退出后（g_active_threads==0）自动回到单线程回收路径。 */
+            g_gc_skips++;
+            g_gc_epoch++;
+            g_gc_stop_in_progress = 0;
+            __sync_synchronize();
+            pthread_mutex_unlock(&g_gc_mu);
+            g_gc_executor = 0;
+            gc_unblock_stop(&gc_old);
+            if (g_gc_stats_on) gcs_report_run(gc_mono_us() - _gcs_t0, _gcs_lock, 0, 0, 0, 0, 0, 0, 0, 1, 0);
+            return;
+        }
         // ===== M11 并发路径：stop-the-world =====
         // M55/P0（issue#2）：暂停线程前先持 g_globals_mu。若在暂停线程后才取锁，
         // 会等一个"临界区内被信号暂停、持锁未释放"的线程 → 死锁/GC 空转。先取锁
@@ -3512,6 +3584,8 @@ void px_gc_collect(void) {
                 int rc = pthread_kill(ti->tid, SIG_GC_STOP);
                 if (g_gc_debug) { char dbg[96]; int dn = snprintf(dbg, sizeof(dbg), "[kill] tid=%lx rc=%d\n", (unsigned long)ti->tid, rc); (void)write(2, dbg, (size_t)dn); }
                 if (rc == 0 || (rc != 0 && errno == EAGAIN)) remain++;
+                else if (rc != 0 && errno != ESRCH) remain++;   /* W13：EINVAL/ENOSYS = 没有投递通道
+                                                                * ⇒ 该线程**没被暂停**，绝不能当成已暂停 */
                 /* ESRCH：线程已退出，忽略 */
             }
             if (remain == 0) break;

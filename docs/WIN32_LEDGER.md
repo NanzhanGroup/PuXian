@@ -16,8 +16,12 @@
 | W05 | 产物后缀 .exe | `--target *windows*` 产物带 `.exe` | `build/<name>.exe` 存在且 `file` 认 PE32+ | ✅ 已完成 | 见下 |
 | W06 | 回归跑批器 | 一条命令跑全 Windows 用例并与 Linux 对拍 | `tests/win32/run_win32_tests.sh` 全绿 | ✅ 已完成 | 见下 |
 | W07 | Windows 工具链 | `pxc.exe` / `pxi.exe` + `px.cmd` 驱动 + 打包，Windows 上一条命令编译/运行 | wine + 真 Windows 版 mingw 下 `px.cmd build/run/doctor` 全绿，产物与 Linux 输出逐字节一致 | ✅ 已完成 | 见下 |
-| W08 | AF_UNIX | 真实现（Win10 1803+）+ 不支持时显式报错 | 二选一：roundtrip 通过 / 明确 EAFNOSUPPORT | ⏳ 待立项 | — |
-| W09 | IOCP 服务面 | epoll → IOCP（P2） | 1000 并发 × 10k 请求零失败 | ⏳ 待立项（大） | — |
+| W08 | AF_UNIX | 真实现（Win10 1803+）+ 不支持时显式报错 | 二选一：roundtrip 通过 / 明确 EAFNOSUPPORT | ✅ 已完成 | `49406aae` |
+| W09 | IOCP 服务面 | epoll → IOCP（P2） | 1000 并发 × 10k 请求零失败 | 📐 设计稿（未立项实施） | `5d7f983f` |
+| W10 | 原生自举工具链 | 七个 exe + `px.cmd 0.2.0`（fmt/lint/test/lsp） | `pxlsp initialize` 与 Linux 逐字节一致 | ✅ 已完成 | `8076931e` |
+| W11 | 路径层 | UTF-8 → 宽路径 + 长路径 `\\?\` | `w11_paths.px` 两边逐字节一致；`longpath_prefix ≥ 1` | ✅ 已完成 | 本轮 |
+| W12 | flock 双实例 | `LockFileEx` 真互斥 + 负控 | 子进程被拒 EAGAIN；`PX_WIN_LOCK_NOP=1` 时必红 | ✅ 已完成 | 本轮 |
+| W13 | 并发 GC 停世界 | 无投递通道时不得「假装停住」 | 告警一行 + `w13_spawn_gc.px` 两边一致 + 跳过着数 | ✅ 已完成 | 本轮 |
 
 ## W04 · try/catch 穿帧（2026-12-01）
 
@@ -109,3 +113,63 @@ px.cmd version           → px.cmd 0.1.0 / pxc 0.2.454 / pxi 0.2.454
    x86_64-w64-mingw32-gcc` 命中了宿主 `/usr/bin` 的 Linux 版，紧接着执行就报
    「Can't recognize ... as an internal or external command」。⇒ 容器内验证时用
    `PX_CC` 显式指定，别依赖自动探测。
+
+## W11 · 路径层（2026-12-01 · 已完成）
+
+**为什么立项**：`PORTING_WINDOWS §4 P1` 的判据里写着「中文 / 空格 / >260 长路径各一例」，
+而这一格此前是**结构性缺口**：垫片全走 ANSI（`CreateFileA` / `fopen` / `_mkdir` / `opendir`），
+`.px` 里的 UTF-8 路径在非 936 代码页下会变成 `?`，`≥ MAX_PATH` 直接失败。
+
+**交付**（`runtime/win32/shim/`）：
+
+| 项 | 内容 |
+|---|---|
+| 单点转换 | `px_win_path_w()`：UTF-8 → 绝对宽路径 → 超长加 `\\?\`（UNC 走 `\\?\UNC\`） |
+| 回程规范化 | `px_win_norm_back()`：去前缀、`\`→`/`（保证 `.px` 里 `p + "/" + name` 跨平台一致） |
+| 改写调用面 | `open/fopen/stat/lstat/readlink/symlink/realpath/mkdir/mkdtemp/link/utimes` 全走 W 系列；新增 `remove/rmdir/rename/unlink/chmod/truncate/access/getcwd/chdir/opendir/readdir/closedir` 包装 |
+| 逃逸阀 | `PX_WIN_PATH_ANSI=1`（ANSI 语义）、`PX_WIN_NO_LONGPATH=1`（不加前缀） |
+| 自证 | `PX_WIN_PATH_DEBUG=1` → 退出打印 `utf8->utf16 / longpath_prefix / ansi_fallback` |
+
+**判据**：`tests/win32/w11_paths.px` 两边 28 行逐字节一致；前提自证 21 vs 0。
+
+**顺带修掉的真 bug**：
+1. `_wfopen(path, mode)` 的 mode 传了 `char*`（应 `wchar_t*`）⇒ `fopen` 恒失败、`errno=22`；
+2. `posix_spawnp` 的 `addopen` 用 `CreateFileA` ⇒ 子进程重定向到中文路径失败；
+3. 垫片宏必须排在**所有系统头之后**，否则 `unistd.h` 里 `truncate/getcwd/stat` 的**声明**
+   会被宏展开成调用（*function cannot return function type*）；
+4. **wine 的 Unix 代码页跟 locale 走**：容器不给 `LANG` 时中文路径必败而 `GetACP()` 仍报 1252
+   ⇒ `pxwin 0.2.0` 固定 `LANG=LC_ALL=C.UTF-8`（否则会误判成代码 bug）。
+
+**诚实边界**：wine **不强制** `MAX_PATH`，所以「关掉 `\\?\` ⇒ 用例变红」在 wine 上不成立 ——
+`>260` 这一格仍需**真机**做负控；wine 侧只做到「功能通过 + 前缀分支被走到」。
+
+## W12 · flock 双实例（2026-12-01 · 已完成）
+
+**判据**：父进程持锁 → `posix_spawnp` 起的**独立**子进程加锁必须被拒；负控打开后必须变红。
+
+```
+正常：parent lock OK → child lock REJECTED errno=11 → child exit 0 → RESULT: PASS
+负控：PX_WIN_LOCK_NOP=1 → child lock OK → child exit 3 → RESULT: FAIL（rc=1）
+```
+
+交付：`tests/win32/w12_lock_probe.c` + `tests/win32/run_w12_lock.sh`（一条命令跑正常档 + 负控）。
+为什么是 C 而不是 `.px`：`.px` 层没有 `flock` 原语，判据只能落在垫片上。
+
+## W13 · 并发 GC 的停世界（2026-12-01 · 已完成「不再误回收」这一半）
+
+**发现（P0 级，Windows 独有）**：`spawn` 活跃时 GC 走并发路径 → `pthread_kill(SIGRTMIN+2)`
+返回 **ESRCH** → 等待循环把它当「线程已退出」忽略 → `remain==0` → **没有任何线程被暂停，
+GC 却认为全员已停**。保守扫描掩盖了大部分情况，但活跃线程正在分配、尚未进根栈的对象会被误回收。
+更阴的是垫片的 `sigaction` 对任意合法信号都**返回 0**（「接受注册、永不触发」），
+所以「看返回值判断能力」也是错的。
+
+**修法**：
+1. `gc_stop_channel_ok()` 真发一次信号给自证（要求 `pthread_kill==0` **且** handler 真执行）；
+2. 无通道 ⇒ 有活跃线程时 `g_gc_skips++` 立即返回（不空等 5s、不在活线程下扫描），stderr 告警一次；
+3. 等待循环兜底：`rc != ESRCH` 的失败一律算「未暂停」（防止任何平台再出现「把失败当退出」）。
+
+**实测**：Windows 告警一行 + 结果与 Linux 一致（2.2s vs 0.43s）；全套 `PASS 4 / FAIL 0`。
+
+**未做（W14 候选）**：跳过回收只保证「不误回收」，没解决「多线程长跑内存增长」。
+正解为协作式安全点或 `SuspendThread` 桥；已量代价：4 线程挂起+恢复 **831 µs/轮**
+（`tests/win32/w13_stw_probe.c`，RIP 可读 800/800），每轮 GC 多付 0.8 ms，不能直接拿来当 STW。

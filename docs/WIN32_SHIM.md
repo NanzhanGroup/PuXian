@@ -49,14 +49,18 @@ rt_cache_compile 复制 .c 时扁平化；垫片**头文件不进缓存目录**�
 
 | API | 实现 | 备注 |
 |---|---|---|
-| `open` / `fopen` | **强制二进制** | CRT 默认文本模式会把 `\n`↔`\r\n`，会毁掉 zip/TLS/PNG；`stdout/stderr` **仍保持文本**（否则 Win32 控制台阶梯错行） |
+| `open` / `fopen` | **强制二进制 + 宽字符路径**（W11） | CRT 默认文本模式会把 `\n`↔`\r\n`，会毁掉 zip/TLS/PNG；`stdout/stderr` **仍保持文本**（否则 Win32 控制台阶梯错行）。路径一律走 `_wopen/_wfopen`（见下方「B+ 档」） |
 | `pread` / `pwrite` | `ReadFile/WriteFile` + OVERLAPPED | 真正的位置读写，线程安全 |
 | `fsync` / `fdatasync` | `_commit` | — |
 | `ftruncate` | `SetFilePointerEx` + `SetEndOfFile` | — |
-| `lstat` | `GetFileAttributesEx` | 秒级时间；reparse point → `S_IFLNK` |
-| `readlink` | **`/proc/self/exe` 特判** → `GetModuleFileNameA` | runtime 的 exe 路径探测零改动可用 |
-| `realpath` / `symlink` / `link` / `mkdir(p,m)` / `mkdtemp` | Win32 对应物 | `mkdir` 用宏吸收 POSIX 双参 |
-| `flock` | **`LockFileEx`** | 进程退出即释放，语义与 flock(2) 一致（PID 锁可用） |
+| `stat`（跟随链接） | `CreateFileW` + `GetFileInformationByHandle` | W11 起：宽路径、跟随 reparse point（对齐 Go `os.Stat`） |
+| `lstat` | `GetFileAttributesExW` | 秒级时间；reparse point → `S_IFLNK` |
+| `readlink` | **`/proc/self/exe` 特判** → `GetModuleFileNameW` | 其余走 `GetFinalPathNameByHandleW`；输出统一 `/` 分隔、去 `\\?\` |
+| `realpath` / `symlink` / `link` / `mkdir(p,m)` / `mkdtemp` | Win32 对应物（W 系列） | `realpath` 输出与 Linux 同形（`/` 分隔、绝对路径） |
+| `remove` / `rmdir` / `rename` / `unlink` / `chmod` / `truncate` / `access` | W 系列 / `_wchmod` / `_waccess` | `remove` 先删文件、再删空目录（POSIX 语义） |
+| `getcwd` / `chdir` | `_wgetcwd` / `_wchdir` | 输出 UTF-8 且 `/` 分隔 |
+| `opendir` / `readdir` / `closedir` | `_wopendir` / `_wreaddir` + UTF-8 回填 | 文件名按 UTF-8 返回，中文名不再变 `?` |
+| `flock` | **`LockFileEx`** | 进程退出即释放，语义与 flock(2) 一致（PID 锁可用）；W12 双实例实测 |
 | `fcntl` | 只 `F_GETFL/F_SETFL` | `O_NONBLOCK` 走 `ioctlsocket(FIONBIO)` |
 | `gmtime_r` / `localtime_r` / `timegm` | `*_s` / `_mkgmtime` | — |
 | `strptime` | 自实现子集 | 未识别转换符**返回 NULL**，不猜 |
@@ -75,6 +79,42 @@ rt_cache_compile 复制 .c 时扁平化；垫片**头文件不进缓存目录**�
 **套接字 errno 映射**是这一层的关键：winsock 只置 `WSAGetLastError`，而 runtime 遍布
 `errno == EAGAIN / EINTR / ECONNRESET` 的判断。每个入口都把 WSA 错误翻成 errno
 （`WSAEWOULDBLOCK → EAGAIN`，注意 mingw 的 `EWOULDBLOCK=140` 与 `EAGAIN=11` 并不相等）。
+
+### B+ 档 · 路径层（W11，2026-12-01）—— UTF-8 → 宽路径，**单点转换**
+
+为什么必须做：`.px` 源码里的路径是 **UTF-8 字节串**（Linux 语义），而 Windows 的 ANSI 系列
+（`CreateFileA` / `fopen` / `_mkdir` / `opendir`）按**当前代码页**解释这些字节 ——
+中文/日文路径在非 936 代码页下变成 `?`，≥ `MAX_PATH`(260) 直接 `ERROR_PATH_NOT_FOUND`。
+
+```
+调用点（UTF-8，不变） → px_win_path_w() → 绝对宽路径（超长加 \\?\） → Win32 W 系列
+                          ↑ 全仓唯一点的转换
+```
+
+| 环节 | 做法 |
+|---|---|
+| 编码 | `MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS)`；非法 UTF-8 退 `CP_ACP` 并记一次 note（不静默换码） |
+| 绝对化 | `GetFullPathNameW`；失败（相对路径本身超 260）则「cwd + path」拼接 |
+| 长路径 | 长度 ≥ `MAX_PATH-12` 自动加 `\\?\`；UNC 走 `\\?\UNC\`；同时把 `/` 换成 `\`（`\\?\` 关闭了归一化） |
+| 回程 | `px_win_norm_back()`：去 `\\?\` 前缀、`\` → `/`，保证 `.px` 里 `p + "/" + name` 跨平台一致 |
+| 逃逸阀 | `PX_WIN_PATH_ANSI=1`（退回 ANSI/相对语义）、`PX_WIN_NO_LONGPATH=1`（不加 `\\?\`） |
+| 自证 | `PX_WIN_PATH_DEBUG=1` → 退出时打印 `utf8->utf16 / longpath_prefix / ansi_fallback` 计数 |
+
+**判据**：`tests/win32/w11_paths.px`（中文+空格名、25 层 >260 字符、相对路径 + `chdir/getcwd`、
+不存在路径容错、删除后 `exists=false`），Linux/Windows 输出逐字节一致；
+正常跑 `longpath_prefix ≥ 1`、`PX_WIN_NO_LONGPATH=1` 时 `= 0`。
+
+**这一层踩到的四个坑（都写进 `runtime/win32/README.md`）**：
+
+1. **wine 的「Unix 代码页」跟着 locale 走**。容器里不给 `LANG`（C/POSIX）时，
+   `CreateDirectoryW(L"…中文…")` 返回 `ERROR_PATH_NOT_FOUND`，而 `GetACP()` 仍是 1252 ——
+   看起来像代码 bug。`pxwin 0.2.0` 起固定 `LANG=LC_ALL=C.UTF-8`。
+2. **`_wfopen` 的 mode 也是宽字符**。传 `char*` 编译期不报（`-Wincompatible-pointer-types` 只是警告），
+   运行期读错指针 ⇒ `fopen` 返 NULL、`errno=22`。
+3. **宏必须放在所有系统头之后**。否则 `unistd.h` 里 `truncate/getcwd/stat` 的**声明**
+   会被函数式宏展开成调用，报 *function cannot return function type*（本次实测踩到）。
+4. **wine 不强制 `MAX_PATH`** ⇒ 「关掉 `\\?\` ⇒ 用例变红」在 wine 上**不成立**，
+   那一格只能在真机上做负控；wine 上改用「前提自证」（计数）。
 
 ### C 档 · 服务面 —— 真实现（WSAPoll 模拟 epoll，不是 IOCP）
 
@@ -137,7 +177,10 @@ rt_cache_compile 复制 .c 时扁平化；垫片**头文件不进缓存目录**�
 | 项 | Linux | Windows | 影响 |
 |---|---|---|---|
 | 文件时间精度 | `st_mtim` 纳秒 | `st_mtime` 秒 | `mtime_ns` 末 9 位恒 0 |
-| 并发 GC | 信号中断 + ucontext 扫描 | 无 → 单线程回收 | 多线程下回收时机不同；STW 不存在 |
+| 并发 GC | 信号中断 + ucontext 扫描 | **无投递通道** ⇒ 有活跃线程时**跳过回收**（W13：不再「假装停住」） | 单线程 / 线程全部退出后照常回收；多线程长跑内存会增长（正解见 W14：协作式安全点） |
+| 路径编码 | UTF-8 字节直传内核 | UTF-8 → UTF-16 宽路径（W11） | 中文/空格/日文路径可用（此前非 936 代码页下变 `?`） |
+| 超长路径 | 无限制 | ≥ 248 自动加 `\\?\`（W11） | 可创建；但超长**相对**路径失去 `..` 归一化 |
+| `getcwd` / `realpath` 输出 | 原样 | 统一 `/` 分隔、去 `\\?\` | 与 Linux 同形，`.px` 拼路径不用分叉 |
 | 进程模型 | `fork` + `exec` | `posix_spawnp` → `CreateProcess`（`fork` 无等价物） | 子进程/捕获/退出码可用；`fork` 本身不可用 |
 | 权限位 | 完整 mode | 只有只读位 | `chmod` 基本无效 |
 | 文本/二进制 | 无区别 | 有区别 | 已由 `open`/`fopen` 强制二进制统一 |
@@ -253,6 +296,70 @@ pxlsp initialize 响应 256 字节        ← 与 Linux 版逐字节一致
 
 > 教训：**「控制台看着正常」不等于「字节流正确」**。凡是做协议（LSP / HTTP / 帧）的
 > 程序，标准流必须是二进制 —— 这条在 Linux 上根本不需要想，所以也最容易漏。
+
+### W11 · 路径层（2026-12-01）：中文名与 >260 长路径
+
+| 用例 | 结果 |
+|---|---|
+| `tests/win32/w11_paths.px` | Linux / Windows 输出 **28 行逐字节一致** |
+| 中文 + 空格（`w11_root/测试 目录/文件 名.txt`） | 写/读/追加/`file_stat`/`list_dir` 全通 |
+| 25 层深目录（相对路径 323 字符，绝对 >260） | `mkdir` / 写入 / 读回 / stat 全通 |
+| 前提自证 | 正常跑 `longpath_prefix=21`；`PX_WIN_NO_LONGPATH=1` → `0`（代码真被走到） |
+| 回归 | `hello` / `p4_http_server` / w01 / w08 全部保持绿 |
+
+### W12 · flock 双实例互斥（2026-12-01）
+
+`.px` 层没有 flock 原语，所以这是**垫片级 C 测试**（`tests/win32/w12_lock_probe.c` + `run_w12_lock.sh`）：
+
+```
+① 父进程 flock(EX|NB)        → lock OK
+② posix_spawnp 起独立子进程   → child: lock REJECTED errno=11 (EAGAIN)   ✅
+③ 负控 PX_WIN_LOCK_NOP=1     → child: lock OK ⇒ RESULT: FAIL（rc=1）      ✅ 判据自检成立
+```
+
+同时把 `posix_spawnp` 的 `addopen` 从 `CreateFileA` 换成 W 系列（子进程重定向到中文路径也能用）。
+
+### W13 · 并发 GC：Windows 上「假装停住了」是致命的（2026-12-01）
+
+**发现**（本轮最重的一条）：`spawn` 有活跃线程时触发 GC，runtime 走并发路径：
+
+```
+[gc] me=1 active=2
+[kill] tid=10 rc=3      ← mingw 的 pthread_kill(SIGRTMIN+2) 返回 ESRCH
+```
+
+而等待循环把 `rc != 0 && errno == ESRCH` 当「线程已退出」忽略 ⇒ `remain` 永远为 0
+⇒ **所有线程都没被暂停，GC 却认为全员已停，直接扫描并回收**。保守扫描能掩盖大部分情况，
+但活跃线程**正在分配、尚未进入根栈**的对象会被误回收 ⇒ 随机 use-after-free。
+
+更阴的是 `sigaction(SIG_GC_STOP)` 在垫片里**返回 0**（对任意合法信号「接受注册、永不触发」），
+所以「看返回值判断平台能力」也是错的。
+
+**修法（本轮已入库）**：
+
+1. **能力自证**：`gc_stop_channel_ok()` 真发一次 SIG_GC_STOP 给自己，要求
+   `pthread_kill==0` **且**处理器真的执行（`g_gc_probe_seen==1`）；缺一即 `g_gc_stw_ok=0`。
+   Linux 通过（STW 路径零变化），Windows 不通过。
+2. **无通道时立即跳过**：有活跃线程时直接 `g_gc_skips++` 返回，**不空等 5 秒**、
+   也绝不在活线程下扫描（取向与既有 5s 兜底一致：宁可漏回收，不可误回收）。
+3. **兜底**：等待循环里 `rc != 0 && errno != ESRCH`（EINVAL/ENOSYS）一律计入「仍未暂停」，
+   防止任何平台再出现「把失败当退出」的静默路径。
+4. **响亮告警**：首次触发时向 stderr 打一行说明，不静默。
+
+**实测**：
+
+```
+Windows：pxwin w13_spawn_gc.exe → 告警一行 + workers_sum 1590000.0 + W13 DONE（2.2s）
+Linux  ：/tests/win32/build/w13_spawn_gc → 同样输出（0.43s，STW 正常）
+tests/win32/run_win32_tests.sh → PASS 4 / FAIL 0
+```
+
+**遗留（W14，未做）**：跳过回收只解决「不能误回收」，没解决「多线程长跑内存增长」。
+正解是**协作式安全点**（分配慢路径轮询 + 事件等待）或 Windows 的
+`SuspendThread + GetThreadContext` 桥。本轮已给出代价实测：
+4 线程挂起+恢复 **831 µs/轮**（208 µs/线程，200 轮，RIP 可读 800/800），
+见 `tests/win32/w13_stw_probe.c` —— 每轮 GC 多付 0.8 ms，对高分配率场景不可忽略，
+所以不能直接拿 `SuspendThread` 当 STW。
 
 ### 版本规则
 工具脚本（`pxwin` 等）版本号一律 **`0.<minor>.<patch>`**，每段 0..999；

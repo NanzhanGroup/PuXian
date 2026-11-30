@@ -53,6 +53,9 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>     /* W11：truncate/chmod/access/getcwd 的原始声明必须先解析完，
+                        *      否则下面的同名宏会把它们的**声明**也展开成调用 */
+#include <dirent.h>     /* W11：DIR / struct dirent（opendir 家族） */
 #include <sys/time.h>
 #include <time.h>
 #include <errno.h>
@@ -109,11 +112,60 @@ typedef unsigned long long rlim_t;
 #define O_SYNC 0
 #endif
 
-/* mkdir：mingw 只有单参 `mkdir(path)`，POSIX 是双参 `mkdir(path, mode)`。
- * 宏转发到 _mkdir 让双参调用点零改动。 */
-#ifndef PX_WIN_MKDIR_MAPPED
-#define PX_WIN_MKDIR_MAPPED 1
-#define mkdir(path, mode) _mkdir(path)
+/* ============================================================
+ * 1b. 路径层（W11）：UTF-8 ↔ UTF-16 + 长路径（\\?\）
+ * ------------------------------------------------------------
+ * 为什么必须：.px 源码里的路径一律是 **UTF-8 字节串**（Linux 语义）。
+ *   Windows 的 ANSI 系列（`CreateFileA` / `fopen` / `_mkdir` / `opendir`）
+ *   按**当前代码页**解释这些字节：
+ *     · 中文/日文/带重音的路径在非 936 代码页下变成 '?' → 静静写错文件
+ *     · 路径 ≥ MAX_PATH(260) 直接失败（ERROR_PATH_NOT_FOUND）
+ *   ⇒ 所有路径型调用统一走「UTF-8 → 绝对宽路径 → Win32 W 系列」，
+ *     超长时自动加 `\\?\` 前缀（Win32 见到该前缀即关闭 260 截断）。
+ * 单点：`px_win_path_w()` —— 要改路径策略只改这一个函数
+ *      （与 §5 第 8 条同一条纪律：平台差异不外溢到 runtime.c）。
+ * 逃逸阀：`PX_WIN_PATH_ANSI=1` → 退回 ANSI / 相对路径语义。
+ *   **它只用于负控**：打开后 w11 用例必须变红，否则说明判据没在测转换。
+ * ============================================================ */
+wchar_t *px_win_path_w(const char *path);       /* malloc 的绝对宽路径；失败 NULL + errno */
+wchar_t *px_win_u8_to_w(const char *s);         /* malloc 的宽串（不绝对化，给 symlink target 用） */
+char    *px_win_w_to_u8(const wchar_t *w);      /* malloc 的 UTF-8 串 */
+
+int      px_win_mkdir(const char *path, int mode);
+int      px_win_remove(const char *path);
+int      px_win_rmdir(const char *path);
+int      px_win_rename(const char *from, const char *to);
+int      px_win_unlink(const char *path);
+int      px_win_stat(const char *path, struct stat *st);
+int      px_win_chmod(const char *path, int mode);
+int      px_win_truncate(const char *path, long long len);
+int      px_win_access(const char *path, int mode);
+char    *px_win_getcwd(char *buf, size_t n);
+int      px_win_chdir(const char *path);
+DIR     *px_win_opendir(const char *path);
+struct dirent *px_win_readdir(DIR *d);
+int      px_win_closedir(DIR *d);
+void     px_win_rewinddir(DIR *d);
+
+#ifndef PX_WIN_PATH_MAPPED
+#define PX_WIN_PATH_MAPPED 1
+/* mkdir：mingw 只有单参 `mkdir(path)`，POSIX 是双参 `mkdir(path, mode)`。 */
+#define mkdir(path, mode)   px_win_mkdir((path), (mode))
+#define remove(path)        px_win_remove(path)
+#define rmdir(path)         px_win_rmdir(path)
+#define rename(from, to)    px_win_rename((from), (to))
+#define unlink(path)        px_win_unlink(path)
+#define stat(path, st)      px_win_stat((path), (st))
+#define chmod(path, mode)   px_win_chmod((path), (mode))
+#define truncate(path, len) px_win_truncate((path), (long long)(len))
+#define access(path, mode)  px_win_access((path), (mode))
+#define getcwd(buf, n)      px_win_getcwd((buf), (n))
+#define chdir(path)         px_win_chdir(path)
+#define opendir(path)       px_win_opendir(path)
+#define readdir(d)          px_win_readdir(d)
+#define closedir(d)         px_win_closedir(d)
+#undef  rewinddir
+#define rewinddir(d)        px_win_rewinddir(d)
 #endif
 
 /* open：**强制二进制模式**。

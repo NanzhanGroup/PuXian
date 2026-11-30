@@ -85,3 +85,7 @@ tests/win32/.out/
 
 # Windows 工具包打出来的产物（tools/win32/make_wintool_pkg.sh）
 dist/
+
+# W11 路径用例的工作目录（测试运行时在仓库根创建）
+w11_root/
+w12_lock.lock

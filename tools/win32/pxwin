@@ -6,7 +6,7 @@
 #   0.1.0 首版 0.x：run / --gui（Xvfb 无头 GUI）/ --xvfb / --winfo / --build / --shell / --info
 set -uo pipefail
 
-PXWIN_VERSION="0.1.0"
+PXWIN_VERSION="0.2.0"
 IMG="${PXWIN_IMAGE:-localhost/wine-px:8.0}"
 XDISP="${PXWIN_DISPLAY:-:99}"
 XSCREEN="${PXWIN_SCREEN:-1280x800x24}"
@@ -84,7 +84,22 @@ RUN=(podman run --rm -i
      --entrypoint ""
      --env "WINEDEBUG=${WINEDEBUG_VAL}"
      --env WINEPREFIX=/root/.wine
+     # LANG/LC_ALL 必须给 UTF-8 区域：wine 的「Unix 代码页」是跟着 locale 走的。
+     # 默认 C/POSIX 时 wine 把宽字符文件名按 CP1252 落到宿主文件系统 ⇒
+     #   中文名直接 ERROR_PATH_NOT_FOUND(2)，而 GetACP() 仍是 1252（看不出端倪）。
+     # 实测（W11）：LANG 缺失 mkdir("w11_probe/中文 目录") 失败；C.UTF-8 下成功。
+     --env LANG=C.UTF-8
+     --env LC_ALL=C.UTF-8
      --env DISPLAY=)
+
+# 透传 PX_* 环境变量（垫片的运行时开关，如 PX_WIN_PATH_ANSI=1、PX_WIN_UNIX=native）。
+# 为什么需要：负控（negative control）要能一条命令打开「错误路径」，
+#   例如 PX_WIN_PATH_ANSI=1 时 w11 路径用例**必须变红** —— 否则判据等于没测。
+while IFS='=' read -r _k _v; do
+  case "$_k" in
+    PX_*) RUN+=(--env "$_k=$_v") ;;
+  esac
+done < <(env)
 
 case "${1:-}" in
   ""|-h|--help)

@@ -16,6 +16,8 @@
 #include <string.h>
 #include <errno.h>
 #include <sys/un.h>   /* W08：struct sockaddr_un（AF_UNIX「路径即地址」） */
+#include <dirent.h>   /* W11：DIR / struct dirent（opendir 家族的宽字符实现） */
+#include <wchar.h>    /* W11：wcslen / wcscpy / wcscat */
 
 /* ============================================================
  * 0. 诊断
@@ -44,6 +46,354 @@ void px_win_shim_note(const char *api, const char *why) {
  * ============================================================ */
 static volatile LONG g_wsa_state = 0;   /* 0=未启 1=已启 */
 
+/* ============================================================
+ * 0b. 路径层（W11）：UTF-8 ↔ UTF-16 + 长路径（\\?\）
+ * ------------------------------------------------------------
+ * 见 pxcompat.h §1b 的设计说明。这里是**唯一**的转换点：
+ *   调用点给的 UTF-8 路径 → px_win_path_w() → 绝对宽路径（超长加 \\?\\）
+ *   → Win32 W 系列 API。
+ * 纪律：本文件里**不再出现** A 系列（CreateFileA / GetFileAttributesExA /
+ *   _wopen 之外的 ANSI CRT），新增路径调用一律走这里。
+ * ============================================================ */
+
+static int px_win_ansi_mode(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char *v = getenv("PX_WIN_PATH_ANSI");
+        cached = (v && v[0] && strcmp(v, "0") != 0) ? 1 : 0;
+    }
+    return cached;
+}
+
+/* 负控 / 前提自证开关：关掉长路径前缀 ⇒ 长路径不再加 \\?\。
+ * ⚠️ 实测（wine 8.0）：**wine 不强制 MAX_PATH**（它直接映射 Unix 文件系统），
+ *   所以「关掉前缀 ⇒ 用例变红」在 wine 上**不成立**。这条判据只能在真机上做负控。
+ *   在 wine 上改用「前提自证」：PX_WIN_PATH_DEBUG=1 打印路径层计数，
+ *   正常跑 longpath_prefix ≥ 1、关掉后 = 0 ⇒ 证明这段代码真的被走到（而不是空转）。 */
+static int px_win_no_longpath(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char *v = getenv("PX_WIN_NO_LONGPATH");
+        cached = (v && v[0] && strcmp(v, "0") != 0) ? 1 : 0;
+    }
+    return cached;
+}
+
+/* 路径层计数（单线程测试用；计数不精确到竞态，只用于自证「代码被走到」） */
+static long px_path_conv_n, px_path_long_n, px_path_fallback_n;
+
+static void px_path_report(void) {
+    const char *v = getenv("PX_WIN_PATH_DEBUG");
+    if (!v || !v[0] || v[0] == '0') return;
+    fprintf(stderr, "[PuXian/win32] path: utf8->utf16=%ld longpath_prefix=%ld ansi_fallback=%ld\n",
+            px_path_conv_n, px_path_long_n, px_path_fallback_n);
+}
+
+/* UTF-8 → UTF-16（malloc，不绝对化）。非法 UTF-8 时退 CP_ACP 并记一次 note。 */
+wchar_t *px_win_u8_to_w(const char *s) {
+    if (!s) { errno = EINVAL; return NULL; }
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
+    UINT cp = CP_UTF8;
+    if (n <= 0) {
+        px_win_shim_note("path/utf8", "路径不是合法 UTF-8，按 ANSI 代码页解释");
+        cp = CP_ACP;
+        px_path_fallback_n++;
+        n = MultiByteToWideChar(CP_ACP, 0, s, -1, NULL, 0);
+    }
+    if (n <= 0) { errno = EINVAL; return NULL; }
+    wchar_t *w = (wchar_t *)malloc((size_t)n * sizeof(wchar_t));
+    if (!w) { errno = ENOMEM; return NULL; }
+    if (MultiByteToWideChar(cp, 0, s, -1, w, n) <= 0) { free(w); errno = EINVAL; return NULL; }
+    return w;
+}
+
+/* UTF-16 → UTF-8（malloc） */
+char *px_win_w_to_u8(const wchar_t *w) {
+    if (!w) { errno = EINVAL; return NULL; }
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    if (n <= 0) { errno = EINVAL; return NULL; }
+    char *s = (char *)malloc((size_t)n);
+    if (!s) { errno = ENOMEM; return NULL; }
+    if (WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL) <= 0) { free(s); errno = EINVAL; return NULL; }
+    return s;
+}
+
+/* 长路径加前缀。\\server\share → \\?\UNC\server\share；其余 → \\?\... */
+static wchar_t *px_win_prefix_long(const wchar_t *abs) {
+    size_t L = wcslen(abs);
+    wchar_t *p;
+    if (wcsncmp(abs, L"\\\\?\\", 4) == 0) return _wcsdup(abs);
+    if (wcsncmp(abs, L"\\\\", 2) == 0) {
+        p = (wchar_t *)malloc((L + 8) * sizeof(wchar_t));
+        if (!p) return NULL;
+        wcscpy(p, L"\\\\?\\UNC\\");
+        wcscat(p, abs + 2);
+    } else {
+        p = (wchar_t *)malloc((L + 5) * sizeof(wchar_t));
+        if (!p) return NULL;
+        wcscpy(p, L"\\\\?\\");
+        wcscat(p, abs);
+    }
+    /* \\?\ 关闭了 Win32 的路径归一化 ⇒ '/' 会被当成字面字符，必须换成 '\' */
+    for (wchar_t *q = p + 4; *q; q++) if (*q == L'/') *q = L'\\';
+    return p;
+}
+
+/* UTF-8 路径 → 绝对宽路径（超长自动 \\?\）。返回值由调用方 free。 */
+wchar_t *px_win_path_w(const char *path) {
+    if (!path) { errno = EINVAL; return NULL; }
+    px_path_conv_n++;
+    wchar_t *raw = px_win_u8_to_w(path);
+    if (!raw) return NULL;
+    if (px_win_ansi_mode()) return raw;          /* 负控档：保持相对 + 不加前缀 */
+
+    DWORD need = GetFullPathNameW(raw, 0, NULL, NULL);
+    wchar_t *abs = NULL;
+    if (need > 0) {
+        abs = (wchar_t *)malloc(((size_t)need + 1) * sizeof(wchar_t));
+        if (abs && GetFullPathNameW(raw, need, abs, NULL) == 0) { free(abs); abs = NULL; }
+    }
+    if (!abs) {
+        /* 相对路径本身已超 260：GetFullPathNameW 直接拒绝 ⇒ cwd + "\\" + raw。
+         * 注意 \\?\ 不做 . / .. 归一化 —— 该路径下的相对段由调用方保证已规范；
+         * 这是「超长相对路径」唯一失去的语义，已记入 WIN32_SHIM §3。 */
+        wchar_t cwd[2048];
+        DWORD cn = GetCurrentDirectoryW(2048, cwd);
+        if (cn == 0 || cn >= 2048) { free(raw); errno = ENOENT; return NULL; }
+        size_t need2 = wcslen(cwd) + 1 + wcslen(raw) + 1;
+        abs = (wchar_t *)malloc(need2 * sizeof(wchar_t));
+        if (!abs) { free(raw); errno = ENOMEM; return NULL; }
+        wcscpy(abs, cwd);
+        if (abs[0] && abs[wcslen(abs) - 1] != L'\\') wcscat(abs, L"\\");
+        wcscat(abs, raw);
+    }
+    free(raw);
+    if (wcslen(abs) < MAX_PATH - 12) return abs;
+    if (px_win_no_longpath()) return abs;        /* 负控档：不加 \\?\ */
+    {
+        wchar_t *p = px_win_prefix_long(abs);
+        free(abs);
+        if (!p) { errno = ENOMEM; return NULL; }
+        px_path_long_n++;
+        return p;
+    }
+}
+
+/* Windows 的宽路径 → .px 层可用的 UTF-8 路径：去 \\?\，斜杠统一成 '/'。
+ * 为什么要统一斜杠：.px 代码里 `p + "/" + name` 是按 '/' 拼的（Linux 语义），
+ *   若这里返回 '\\'，同一个 stdlib 函数在两边行为就分叉了。 */
+static char *px_win_norm_back(const wchar_t *w) {
+    wchar_t *tmp = _wcsdup(w);
+    if (!tmp) { errno = ENOMEM; return NULL; }
+    if (wcsncmp(tmp, L"\\\\?\\UNC\\", 8) == 0) {
+        memmove(tmp + 2, tmp + 8, (wcslen(tmp + 8) + 1) * sizeof(wchar_t));
+        tmp[0] = L'\\'; tmp[1] = L'\\';
+    } else if (wcsncmp(tmp, L"\\\\?\\", 4) == 0) {
+        memmove(tmp, tmp + 4, (wcslen(tmp + 4) + 1) * sizeof(wchar_t));
+    }
+    for (wchar_t *q = tmp; *q; q++) if (*q == L'\\') *q = L'/';
+    char *s = px_win_w_to_u8(tmp);
+    free(tmp);
+    return s;
+}
+
+static time_t px_win_filetime_to_time(FILETIME ft) {
+    ULARGE_INTEGER u;
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    return (time_t)((u.QuadPart - 116444736000000000ULL) / 10000000ULL);
+}
+
+int px_win_mkdir(const char *path, int mode) {
+    (void)mode;                                   /* Windows 无 POSIX 权限位 */
+    wchar_t *w = px_win_path_w(path);
+    if (!w) return -1;
+    BOOL ok = CreateDirectoryW(w, NULL);
+    DWORD e = ok ? 0 : GetLastError();
+    free(w);
+    if (ok) return 0;
+    errno = (e == ERROR_ALREADY_EXISTS) ? EEXIST
+          : (e == ERROR_PATH_NOT_FOUND || e == ERROR_FILE_NOT_FOUND) ? ENOENT
+          : (e == ERROR_ACCESS_DENIED) ? EACCES : EIO;
+    return -1;
+}
+
+int px_win_rmdir(const char *path) {
+    wchar_t *w = px_win_path_w(path);
+    if (!w) return -1;
+    BOOL ok = RemoveDirectoryW(w);
+    DWORD e = ok ? 0 : GetLastError();
+    free(w);
+    if (ok) return 0;
+    errno = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? ENOENT
+          : (e == ERROR_DIR_NOT_EMPTY) ? ENOTEMPTY
+          : (e == ERROR_ACCESS_DENIED) ? EACCES : EIO;
+    return -1;
+}
+
+int px_win_unlink(const char *path) {
+    wchar_t *w = px_win_path_w(path);
+    if (!w) return -1;
+    BOOL ok = DeleteFileW(w);
+    DWORD e = ok ? 0 : GetLastError();
+    free(w);
+    if (ok) return 0;
+    errno = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? ENOENT
+          : (e == ERROR_ACCESS_DENIED) ? EACCES : EIO;
+    return -1;
+}
+
+/* remove(3)：文件优先，失败再当空目录删（与 POSIX remove 一致） */
+int px_win_remove(const char *path) {
+    wchar_t *w = px_win_path_w(path);
+    if (!w) return -1;
+    if (DeleteFileW(w)) { free(w); return 0; }
+    DWORD e = GetLastError();
+    if (RemoveDirectoryW(w)) { free(w); return 0; }
+    DWORD e2 = GetLastError();
+    free(w);
+    DWORD e3 = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? e : e2;
+    errno = (e3 == ERROR_FILE_NOT_FOUND || e3 == ERROR_PATH_NOT_FOUND) ? ENOENT
+          : (e3 == ERROR_DIR_NOT_EMPTY) ? ENOTEMPTY
+          : (e3 == ERROR_ACCESS_DENIED) ? EACCES : EIO;
+    return -1;
+}
+
+int px_win_rename(const char *from, const char *to) {
+    wchar_t *a = px_win_path_w(from);
+    if (!a) return -1;
+    wchar_t *b = px_win_path_w(to);
+    if (!b) { free(a); return -1; }
+    /* MOVEFILE_REPLACE_EXISTING：对齐 rename(2) 的「目标已存在则覆盖」 */
+    BOOL ok = MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING);
+    DWORD e = ok ? 0 : GetLastError();
+    free(a); free(b);
+    if (ok) return 0;
+    errno = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? ENOENT
+          : (e == ERROR_ALREADY_EXISTS) ? EEXIST
+          : (e == ERROR_ACCESS_DENIED) ? EACCES : EIO;
+    return -1;
+}
+
+/* stat(2) 语义：**跟随**符号链接（.px 的 file_stat 明确对齐 Go os.Stat） */
+int px_win_stat(const char *path, struct stat *st) {
+    if (!path || !st) { errno = EINVAL; return -1; }
+    memset(st, 0, sizeof(*st));
+    wchar_t *w = px_win_path_w(path);
+    if (!w) return -1;
+    HANDLE h = CreateFileW(w, FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        errno = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? ENOENT
+              : (e == ERROR_ACCESS_DENIED) ? EACCES : EIO;
+        return -1;
+    }
+    BY_HANDLE_FILE_INFORMATION bi;
+    if (!GetFileInformationByHandle(h, &bi)) { CloseHandle(h); errno = EIO; return -1; }
+    CloseHandle(h);
+    st->st_mode = (bi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? (_S_IFDIR | 0755)
+                                                                  : (_S_IFREG | 0644);
+    st->st_size = (long long)(((ULONGLONG)bi.nFileSizeHigh << 32) | bi.nFileSizeLow);
+    st->st_mtime = px_win_filetime_to_time(bi.ftLastWriteTime);
+    st->st_atime = px_win_filetime_to_time(bi.ftLastAccessTime);
+    st->st_ctime = px_win_filetime_to_time(bi.ftCreationTime);
+    st->st_nlink = (unsigned short)bi.nNumberOfLinks;
+    return 0;
+}
+
+int px_win_chmod(const char *path, int mode) {
+    wchar_t *w = px_win_path_w(path);
+    if (!w) return -1;
+    int r = _wchmod(w, mode);
+    free(w);
+    return r;
+}
+
+int px_win_truncate(const char *path, long long len) {
+    wchar_t *w = px_win_path_w(path);
+    if (!w) return -1;
+    HANDLE h = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) { errno = ENOENT; return -1; }
+    LARGE_INTEGER li;
+    li.QuadPart = (LONGLONG)len;
+    BOOL ok = SetFilePointerEx(h, li, NULL, FILE_BEGIN) && SetEndOfFile(h);
+    CloseHandle(h);
+    if (!ok) { errno = EIO; return -1; }
+    return 0;
+}
+
+int px_win_access(const char *path, int mode) {
+    wchar_t *w = px_win_path_w(path);
+    if (!w) return -1;
+    int r = _waccess(w, mode);
+    free(w);
+    return r;
+}
+
+char *px_win_getcwd(char *buf, size_t n) {
+    if (!buf || n == 0) { errno = EINVAL; return NULL; }
+    wchar_t wbuf[4096];
+    if (!_wgetcwd(wbuf, 4096)) return NULL;
+    char *u8 = px_win_norm_back(wbuf);
+    if (!u8) return NULL;
+    if (strlen(u8) + 1 > n) { free(u8); errno = ERANGE; return NULL; }
+    strcpy(buf, u8);
+    free(u8);
+    return buf;
+}
+
+int px_win_chdir(const char *path) {
+    wchar_t *w = px_win_path_w(path);
+    if (!w) return -1;
+    int r = _wchdir(w);
+    free(w);
+    return r;
+}
+
+/* ---- 目录遍历：_wopendir/_wreaddir（宽字符）+ UTF-8 回填 ----
+ * DIR* 里装的是 mingw 的 _WDIR*，我们对 runtime 只当不透明指针用；
+ * readdir 每次都把宽文件名转成 UTF-8 填进自己的 struct dirent。 */
+DIR *px_win_opendir(const char *path) {
+    wchar_t *w = px_win_path_w(path);
+    if (!w) return NULL;
+    _WDIR *d = _wopendir(w);
+    free(w);
+    if (!d) {
+        errno = (errno == ENOENT) ? ENOENT : EIO;
+        return NULL;
+    }
+    return (DIR *)d;
+}
+
+static __thread struct dirent px_win_de;
+
+struct dirent *px_win_readdir(DIR *d) {
+    if (!d) { errno = EINVAL; return NULL; }
+    struct _wdirent *we = _wreaddir((_WDIR *)d);
+    if (!we) return NULL;
+    char *u8 = px_win_w_to_u8(we->d_name);
+    if (!u8) return NULL;
+    memset(&px_win_de, 0, sizeof(px_win_de));
+    strncpy(px_win_de.d_name, u8, sizeof(px_win_de.d_name) - 1);
+    px_win_de.d_namlen = (unsigned short)strlen(px_win_de.d_name);
+    free(u8);
+    return &px_win_de;
+}
+
+int px_win_closedir(DIR *d) {
+    if (!d) { errno = EINVAL; return -1; }
+    return _wclosedir((_WDIR *)d);
+}
+
+void px_win_rewinddir(DIR *d) {
+    if (d) _wrewinddir((_WDIR *)d);
+}
+
 int px_win_wsa_startup(void) {
     if (g_wsa_state == 1) return 0;
     if (InterlockedCompareExchange(&g_wsa_state, 2, 0) == 0) {
@@ -71,6 +421,9 @@ __attribute__((constructor)) static void px_win_ctor(void) {
     if (!_isatty(1)) _setmode(1, _O_BINARY);
     if (!_isatty(2)) _setmode(2, _O_BINARY);
     px_win_wsa_startup();
+    /* W11：路径层计数在退出时打印（PX_WIN_PATH_DEBUG=1 才打）—— 前提自证用：
+     * 证明「>260 路径」确实走了 \\?\ 前缀分支，而不是靠 wine 的宽容侥幸通过。 */
+    atexit(px_path_report);
 }
 
 /* W08：mingw 的 errno.h 在部分版本里没有这几个 POSIX 名字 —— 补兜底值，
@@ -1094,6 +1447,16 @@ int fcntl(int fd, int cmd, ...) {
 
 /* flock：【真实现】LockFileEx（进程退出即释放，语义与 flock(2) 一致） */
 int flock(int fd, int op) {
+    /* 负控开关（W12）：令 flock 恒成功 ⇒ 双实例互斥判据**必须变红**。
+     * 只用于判据自检：如果关掉锁还是绿的，说明用例根本没在测互斥。 */
+    {
+        static int nop = -1;
+        if (nop < 0) {
+            const char *v = getenv("PX_WIN_LOCK_NOP");
+            nop = (v && v[0] && v[0] != '0') ? 1 : 0;
+        }
+        if (nop) return 0;
+    }
     HANDLE h = (HANDLE)_get_osfhandle(fd);
     if (h == INVALID_HANDLE_VALUE) { errno = EBADF; return -1; }
     OVERLAPPED ov;
@@ -1117,12 +1480,13 @@ int lstat(const char *path, struct stat *st) {
     if (!path || !st) { errno = EINVAL; return -1; }
     memset(st, 0, sizeof(*st));
     WIN32_FILE_ATTRIBUTE_DATA fad;
-    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &fad)) {
-        if (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND) {
-            errno = ENOENT;
-            return -1;
-        }
-        errno = EACCES;
+    wchar_t *w = px_win_path_w(path);          /* W11：UTF-8 → 宽路径 */
+    if (!w) return -1;
+    BOOL got = GetFileAttributesExW(w, GetFileExInfoStandard, &fad);
+    DWORD gle = got ? 0 : GetLastError();
+    free(w);
+    if (!got) {
+        errno = (gle == ERROR_FILE_NOT_FOUND || gle == ERROR_PATH_NOT_FOUND) ? ENOENT : EACCES;
         return -1;
     }
     DWORD attr = fad.dwFileAttributes;
@@ -1151,44 +1515,60 @@ int lstat(const char *path, struct stat *st) {
 ssize_t readlink(const char *path, char *buf, size_t n) {
     if (!path || !buf || n == 0) { errno = EINVAL; return -1; }
     if (strcmp(path, "/proc/self/exe") == 0 || strcmp(path, "/proc/curproc/exe") == 0) {
-        char tmp[MAX_PATH * 4];
-        DWORD len = GetModuleFileNameA(NULL, tmp, (DWORD)sizeof(tmp));
-        if (len == 0 || len >= sizeof(tmp)) { errno = ENOENT; return -1; }
-        size_t c = (len < n) ? len : n;
-        memcpy(buf, tmp, c);
+        wchar_t wtmp[4096];
+        DWORD wlen = GetModuleFileNameW(NULL, wtmp, 4096);
+        if (wlen == 0 || wlen >= 4096) { errno = ENOENT; return -1; }
+        char *u8 = px_win_norm_back(wtmp);     /* W11：宽 → UTF-8，斜杠统一 '/' */
+        if (!u8) { errno = ENOENT; return -1; }
+        size_t total = strlen(u8);
+        size_t c = (total < n) ? total : n;
+        memcpy(buf, u8, c);
+        free(u8);
         return (ssize_t)c;
     }
-    HANDLE h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    wchar_t *wp = px_win_path_w(path);
+    if (!wp) return -1;
+    HANDLE h = CreateFileW(wp, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(wp);
     if (h == INVALID_HANDLE_VALUE) { errno = ENOENT; return -1; }
-    char target[MAX_PATH * 4];
-    DWORD got = GetFinalPathNameByHandleA(h, target, (DWORD)sizeof(target), FILE_NAME_NORMALIZED);
+    wchar_t wtarget[4096];
+    DWORD gotw = GetFinalPathNameByHandleW(h, wtarget, 4096, FILE_NAME_NORMALIZED);
     CloseHandle(h);
-    if (got == 0 || got >= sizeof(target)) { errno = EINVAL; return -1; }
+    if (gotw == 0 || gotw >= 4096) { errno = EINVAL; return -1; }
+    char *target = px_win_norm_back(wtarget);  /* 去 \\?\ + 反斜杠转 '/' */
+    if (!target) { errno = EINVAL; return -1; }
     const char *p = target;
-    if (strncmp(p, "\\\\?\\", 4) == 0) p += 4;         /* 去掉 \\?\ 前缀 */
     size_t len = strlen(p);
     size_t c = (len < n) ? len : n;
     memcpy(buf, p, c);
+    free(target);
     return (ssize_t)c;
 }
 
 int symlink(const char *target, const char *linkpath) {
     DWORD flags = 0;
     struct stat st;
-    if (lstat(target, &st) == 0 && (st.st_mode & _S_IFMT) == _S_IFDIR) flags = SYMBOLIC_LINK_FLAG_DIRECTORY;
-    if (!CreateSymbolicLinkA(linkpath, target, flags)) {
-        errno = (GetLastError() == ERROR_PRIVILEGE_NOT_HELD) ? EACCES : EIO;
-        return -1;
-    }
-    return 0;
+    wchar_t *wt = px_win_u8_to_w(target);        /* 目标不绝对化：保持相对链接语义 */
+    wchar_t *wl = px_win_path_w(linkpath);
+    if (wt && lstat(target, &st) == 0 && (st.st_mode & _S_IFMT) == _S_IFDIR)
+        flags = SYMBOLIC_LINK_FLAG_DIRECTORY;
+    BOOL ok = (wt && wl) ? CreateSymbolicLinkW(wl, wt, flags) : FALSE;
+    DWORD e = ok ? 0 : GetLastError();
+    free(wt); free(wl);
+    if (ok) return 0;
+    errno = (e == ERROR_PRIVILEGE_NOT_HELD) ? EACCES : EIO;
+    return -1;
 }
 
 char *realpath(const char *path, char *resolved) {
-    char tmp[MAX_PATH * 4];
-    if (!_fullpath(tmp, path, (int)sizeof(tmp))) { errno = ENOENT; return NULL; }
-    if (resolved) { strcpy(resolved, tmp); return resolved; }
-    return _strdup(tmp);
+    wchar_t *w = px_win_path_w(path);
+    if (!w) return NULL;
+    char *tmp = px_win_norm_back(w);             /* 去 \\?\、'\\' → '/'，与 Linux 输出同形 */
+    free(w);
+    if (!tmp) { errno = ENOENT; return NULL; }
+    if (resolved) { strcpy(resolved, tmp); free(tmp); return resolved; }
+    return tmp;
 }
 
 char *mkdtemp(char *tmpl) {
@@ -1199,7 +1579,7 @@ char *mkdtemp(char *tmpl) {
     for (int attempt = 0; attempt < 100; attempt++) {
         for (int i = 0; i < 6; i++)
             tmpl[len - 6 + i] = cs[rand() % (sizeof(cs) - 1)];
-        if (_mkdir(tmpl) == 0) return tmpl;
+        if (px_win_mkdir(tmpl, 0700) == 0) return tmpl;
         if (errno != EEXIST) return NULL;
     }
     errno = EEXIST;
@@ -1345,7 +1725,11 @@ int px_win_open(const char *path, int flags, ...) {
         mode = va_arg(ap, int);
         va_end(ap);
     }
-    return _open(path, flags | _O_BINARY, mode);
+    wchar_t *w = px_win_path_w(path);          /* W11：UTF-8 → 绝对宽路径 */
+    if (!w) return -1;
+    int fd = _wopen(w, flags | _O_BINARY, mode);
+    free(w);
+    return fd;
 }
 
 /* fopen：【真实现】在 mode 串里补 'b'（除非已显式给 b/t）。 */
@@ -1359,28 +1743,49 @@ FILE *px_win_fopen(const char *path, const char *mode) {
         size_t l = strlen(m);
         if (l < sizeof(m) - 1) { m[l] = 'b'; m[l + 1] = '\0'; }
     }
-    /* 用 (fopen) 加括号调用，绕开本头里的同名函数式宏，避免自我递归 */
-    return (fopen)(path, m);
+    wchar_t *w = px_win_path_w(path);
+    if (!w) return NULL;
+    /* mode 串也是宽字符：_wfopen 的第二个参数是 const wchar_t*（此前直接传 char*
+     * 会读越界/错指针，实测返回 EINVAL=22 —— W11 修） */
+    wchar_t wm[16];
+    size_t j = 0;
+    for (; m[j] && j < sizeof(wm) / sizeof(wm[0]) - 1; j++) wm[j] = (wchar_t)(unsigned char)m[j];
+    wm[j] = 0;
+    FILE *fp = _wfopen(w, wm);
+    free(w);
+    return fp;
 }
 
 int link(const char *oldp, const char *newp) {
-    if (CreateHardLinkA(newp, oldp, NULL)) return 0;
-    errno = EIO;
+    wchar_t *a = px_win_path_w(oldp);
+    wchar_t *b = px_win_path_w(newp);
+    BOOL ok = (a && b) ? CreateHardLinkW(b, a, NULL) : FALSE;
+    DWORD e = ok ? 0 : GetLastError();
+    free(a); free(b);
+    if (ok) return 0;
+    errno = (e == ERROR_ALREADY_EXISTS) ? EEXIST
+          : (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? ENOENT : EIO;
     return -1;
 }
 
 int utimes(const char *path, const struct timeval tv[2]) {
-    (void)tv;
     if (!path) { errno = EINVAL; return -1; }
-    HANDLE h = CreateFileA(path, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    wchar_t *w = px_win_path_w(path);
+    if (!w) return -1;
+    HANDLE h = CreateFileW(w, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(w);
     if (h == INVALID_HANDLE_VALUE) { errno = ENOENT; return -1; }
-    FILETIME ft;
-    ULARGE_INTEGER u;
-    u.QuadPart = (ULONGLONG)time(NULL) * 10000000ULL + 116444736000000000ULL;
-    ft.dwLowDateTime = u.LowPart;
-    ft.dwHighDateTime = u.HighPart;
-    BOOL ok = SetFileTime(h, NULL, tv ? &ft : NULL, tv ? &ft : NULL);
+    /* 对齐 utimes(2)：两个时间戳按实参写（此前忽略实参、恒写当前时间） */
+    time_t at = tv ? tv[0].tv_sec : time(NULL);
+    time_t mt = tv ? tv[1].tv_sec : time(NULL);
+    FILETIME fa, fm;
+    ULARGE_INTEGER ua, um;
+    ua.QuadPart = (ULONGLONG)at * 10000000ULL + 116444736000000000ULL;
+    um.QuadPart = (ULONGLONG)mt * 10000000ULL + 116444736000000000ULL;
+    fa.dwLowDateTime = ua.LowPart;  fa.dwHighDateTime = ua.HighPart;
+    fm.dwLowDateTime = um.LowPart;  fm.dwHighDateTime = um.HighPart;
+    BOOL ok = SetFileTime(h, NULL, &fa, &fm);
     CloseHandle(h);
     if (!ok) { errno = EIO; return -1; }
     return 0;
@@ -2008,8 +2413,11 @@ int posix_spawnp(pid_t *pid, const char *file, const void *fa_p, const void *at_
                 else                            acc = GENERIC_READ;
                 if (a->oflag & O_CREAT) disp = (a->oflag & O_EXCL) ? CREATE_NEW : OPEN_ALWAYS;
                 else                    disp = OPEN_EXISTING;
-                HANDLE fh = CreateFileA(a->path, acc, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                        &sa, disp, FILE_ATTRIBUTE_NORMAL, NULL);
+                wchar_t *wpath = px_win_path_w(a->path);
+                HANDLE fh = wpath ? CreateFileW(wpath, acc, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                                &sa, disp, FILE_ATTRIBUTE_NORMAL, NULL)
+                                  : INVALID_HANDLE_VALUE;
+                free(wpath);
                 if (fh == INVALID_HANDLE_VALUE) { rc = ENOENT; break; }
                 if (hs_owned[a->newfd]) CloseHandle(hs[a->newfd]);
                 hs[a->newfd] = fh;

@@ -46,7 +46,19 @@ shim/linux/futex.h     FUTEX_* 常量
    ⇒ `SIGINT` / `sig_atomic_t` 全部未定义。只复制 `.c`。
 4. **`struct pollfd` 不要重定义** —— `winsock2.h:1192` 已有 `typedef struct pollfd …`。
 5. **`open`/`fopen` 必须强制二进制** —— CRT 文本模式会改写 `\n`，毁掉 zip/TLS/PNG。
-6. **`mkdir` 是宏** —— POSIX 双参 vs mingw 单参，用 `#define mkdir(p,m) _mkdir(p)` 吸收。
+6. **`mkdir` 是宏** —— POSIX 双参 vs mingw 单参。W11 起统一指向 `px_win_mkdir(path, mode)`
+   （宽路径 + `CreateDirectoryW`），不再直接 `_mkdir`。
+6b. **同名宏必须排在所有系统头之后**（W11 实测）—— `#define truncate/getcwd/stat(p,s) …`
+   若早于 `<unistd.h>`，会把**声明**也展开成调用，报
+   *function cannot return function type 'int (off32_t)'*。`pxcompat.h` 因此显式
+   先 `#include <unistd.h> <dirent.h> <sys/stat.h>` 再定义这批宏。
+6c. **`_wfopen` 的第二个参数也是宽字符**（W11 实测）—— 传 `char*` 只报
+   `-Wincompatible-pointer-types` 警告，运行期读错指针 ⇒ `fopen` 恒 NULL、`errno=22`。
+6d. **路径一律经 `px_win_path_w()`**（W11）—— 不再出现 `CreateFileA` / `_mkdir` / `opendir`。
+   它会做 UTF-8→UTF-16、绝对化、超长加 `\\?\`（并把 `/` 换成 `\`，因为 `\\?\` 关闭归一化）。
+6e. **wine 的文件名编码跟着 locale**（W11 坑，非代码 bug）—— 容器里不给 `LANG`（C/POSIX）时，
+   `CreateDirectoryW(L"…中文…")` 返回 `ERROR_PATH_NOT_FOUND`，而 `GetACP()` 仍报 1252。
+   `pxwin 0.2.0` 起固定 `LANG=LC_ALL=C.UTF-8`；自建环境一定要设。
 7. **spawn 之后必须关父侧的句柄副本** —— `DuplicateHandle`/`CreateFile` 造出的
    `hStdInput/Output/Error` 若不关，父进程自己攥着管道写端 ⇒ 读端永远等不到 EOF
    （实测 `os_capture` 静默挂死）。用 `hs_owned[3]` 记账，`CreateProcess` 后统一关。
@@ -75,6 +87,10 @@ shim/linux/futex.h     FUTEX_* 常量
    表现为**静默退出、零输出**（实测 `pxlsp.exe` 97 字节输入读成 95 字节）。
    修法：`px_win_ctor` 里 `_isatty()` 为假时对 0/1/2 `_setmode(_O_BINARY)`；
    控制台保留文本模式（否则阶梯错行）。
+14. **`sigaction` 返回 0 不代表信号能投递**（W13 实测，最阴的一条）—— 垫片对任意合法信号
+   都「接受注册」，但 `pthread_kill(tid, SIGRTMIN+2)` 返回 `ESRCH` 且处理器永不执行。
+   若把 `ESRCH` 当「线程已退出」忽略，GC 会在**活线程仍在跑**时扫描并回收
+   ⇒ 随机 use-after-free。判能力的唯一办法是**真发一次**（见 runtime 的 `gc_stop_channel_ok`）。
 
 ## 标「真实现」还是「桩」的规矩
 

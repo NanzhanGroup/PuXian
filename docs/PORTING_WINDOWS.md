@@ -192,7 +192,7 @@ runtime/win32/shim/linux/futex.h
 
 | 面 | 现状 | 实测 |
 |---|---|---|
-| `sigaction` | ⚠️ 部分：`SIGINT/SIGBREAK/SIGTERM` → `SetConsoleCtrlHandler` 真接住；其余信号注册但永不触发 | — |
+| `sigaction` | ⚠️ 部分：`SIGINT/SIGBREAK/SIGTERM` → `SetConsoleCtrlHandler` 真接住；其余信号「注册成功但永不触发」（W13 起 GC 用「真投一次」自证，不再信返回值） | — |
 | `getcontext` | ✅ 真实现：`RtlCaptureContext` → glibc 顺序 `gregs[]` | `rip=0x1400056a6 rsp=… rbp=…` |
 | `epoll_*` | ✅ 真实现：`WSAPoll` + `PeekNamedPipe` 模拟水平触发（**不是 IOCP**，调用点零改动）。IOCP 设计稿见 `docs/IOCP_DESIGN.md`（**未立项**，触发条件已写明） | 服务面已可用：`p4_http_server` 全绿、`w08_afunix` 7/7；限制：`WSAPoll` 单实例 ≤256 fd、`epoll_wait` 为 O(n) 重扫 |
 | `fork` / `posix_spawnp` | `posix_spawnp` ✅ 真实现（`CreateProcess` + 句柄列表 + 管道重定向）；`fork` ❌ 无等价物 | `os_capture` rc/stdout/stderr/退出码全对 |
@@ -200,9 +200,11 @@ runtime/win32/shim/linux/futex.h
 | `termios` / `ioctl` | ✅ `GetConsoleMode` / `PeekNamedPipe` | — |
 | `mmap` | ✅ `VirtualAlloc` / `MapViewOfFile` / `VirtualProtect` | GC 10 万次分配与 Linux 同结果 |
 | `poll` | ✅ `WSAPoll`（套接字）+ `PeekNamedPipe`（管道）；**补了管道 EOF→POLLHUP** | `os_capture` 不再挂死 |
-| `AF_UNIX` | 桩（未验证 Win10 1803+ 真实现） | — |
+| `AF_UNIX` | ✅ 真实现（W08）：Win10 1803+ 原生；其余自动降级「回环 + 端口文件」 | `w08_afunix` 7 条断言，两边逐字节一致 |
 | `setrlimit` | ⚠️ 部分：`RLIMIT_AS` → Job Object（失败则响亮返错） | — |
-| `TRYENTER` / `setjmp` | 编得过；穿帧行为仍**未实测** | 待补 |
+| `TRYENTER` / `setjmp` | ✅ 已实测（W04）：6 组穿帧用例（深帧 40 层 / catch 内再抛 / 跨 native 帧 / 捕获后再分配 / 反复抛 50 次 / 捕获后控制流） | `w01_trycatch` 两边逐字节一致 |
+| **路径层（UTF-8 / 长路径）** | ✅ 真实现（W11）：全部文件 API 走 W 系列，中文/空格/`>260` 均可 | `w11_paths` 28 行一致；`longpath_prefix=21` 自证 |
+| **并发 GC 的 STW** | ✅ 已定性（W13）：检测到「无投递通道」⇒ 有活跃线程时**跳过回收**并告警（不再假装停住）；协作式安全点留 W14 | `w13_spawn_gc` 两边一致；4 线程挂起代价 831 µs/轮（probe） |
 
 服务端面不再「缺」：`examples/p4_http_server.px`（GET/query/POST/404/JSON/HEAD/multipart/URL 解码/中文路径）
 在 Windows 产物上整套断言通过，与 Linux 产物同一套判据。
