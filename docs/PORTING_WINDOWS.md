@@ -99,6 +99,33 @@ runtime/win32/shim/linux/futex.h
 | T6 | mkdir / write_file / file_stat / list_dir | ✅ size=3 / count=1 |
 | T7 | TCP：listen → connect → accept → send/recv（跨线程） | ✅ `ping`/`pong` 双向往返 |
 
+### 1.2 B 目标（在 Windows 上写代码）：编译器本身已经能跑
+
+> **这一步不需要新的移植工作** —— 仓库里已有编译器的 C 产物基准
+> `selfhost/golden/compiler.c`（1.3 MB），把它和**同一套 Windows runtime .o**
+> 交叉链接即可得到 `pxc.exe`。脚本：`tools/win32/build_pxc_win.sh`。
+
+```
+产物        pxc.exe  4,356,096 B  PE32+ executable (console) x86-64
+前置        ./tools/px build --target x86_64-windows --full <任意>.px
+            （--full 才会生成 26+ 个全模块 .o；自动裁剪的最小集只有 ~15 个，链编译器缺符号）
+实测 1      pxwin pxc.exe --version
+            → pxc 0.2.454 (普贤 PuXian · selfhosted M-B9a)          ✅
+实测 2      pxwin pxc.exe --emit-c hello_win.px > win.c
+            diff <(sed 's/\r$//' win.c) build/hello_win.c（Linux 宿主产出）
+            → **逐字节一致**                                           ✅
+```
+⇒ 「编译器行为与宿主机无关」这条已被实测钉死。
+
+**离「完整开发闭环」还差什么**（诚实边界）：
+
+| 缺件 | 说明 |
+|---|---|
+| `tools/px` 驱动 | 它是 bash 脚本 ⇒ Windows 需 `.ps1`/`.cmd` 或原生驱动（未做） |
+| gcc/clang on Windows | 产物链要 `cc` 把 pxc 输出的 C 编成 exe；Windows 上需 MSVC/MinGW（未验证） |
+| 子进程能力 | 驱动要调编译器 ⇒ `fork/exec` 目前是显式桩（P1 用 `CreateProcess`） |
+| 其余工具 | `pxfmt` / `pxlint` / `pxlsp` / `pxcheck` 同样可用 golden C 或 .px 源产出，未逐个验 |
+
 ---
 
 ## 2 还没证实的事（诚实边界 —— 别把上一节当「已支持 Windows」）
