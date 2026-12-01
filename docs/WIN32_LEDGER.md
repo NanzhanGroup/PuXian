@@ -639,6 +639,10 @@ poll 50/50、iocp 50/50、负控 `PX_IOCP_NEG=1`（故意「一次性置位」�
    → errno EACCES。POSIX `remove()` 对只读文件**是成功的**（可删性取决于目录写权限）。
    ⇒ stdlib 里任何「写 tmp → chmod 0444 → remove 清理」或「清理只读缓存」的代码，在 Windows 上会抛 `R2001`。
    且 `bi_remove` 失败即 `px_error`（**抛错**），与 `file_stat` 的「失败返回 null」口径不同 ⇒ 调用方必须 try 包住。
+   **影响面实测**：`stdlib/` 里没有任何文件 `remove()` 调用（只有 `cookiejar` 的 `cj_remove`，非文件 API）
+   ⇒ 标准库干净；但 `examples/` 里有 **7 处无 try 包裹的 `remove()`**（`m115_proc_env`、`m130_flock_chmod`、
+   `m66_proc`、`m143_float32` 等），在 Windows 上遇到「只读 / 仍被占用（DeleteFileW 对已打开文件失败，
+   而 POSIX unlink 允许）」就会抛 `R2001` 直接中断示例。列为**候选风险，真机未验**。
 5. **静态审查发现③（正向确认，免得下一个人重查）**：`px_win_rename` 用
    `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)`，**已对齐** rename(2) 的覆盖语义
    ⇒「写 tmp 再 rename」这一套原子写写法在 Windows 上可用。（目标只读时仍失败，与②同源。）
