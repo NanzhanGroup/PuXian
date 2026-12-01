@@ -1423,14 +1423,31 @@ static int px_ep_scratch_need(int n) {
     return 0;
 }
 
+/* W24 取证（PX_EVSTAT=1）：epoll_wait 每次调用的「重建 WSAPoll 数组」与 WSAPoll 本身
+ * 各花多少。W19/W20 在 700~2000 并发档整体变慢，怀疑「唤醒 ⇒ 每轮全量重建/全扫」在
+ * wine 上代价过高。只观测，默认零输出。 */
+static long long px_epst_us(void) {
+    static LARGE_INTEGER f; static int init = 0;
+    if (!init) { QueryPerformanceFrequency(&f); init = 1; }
+    LARGE_INTEGER c; QueryPerformanceCounter(&c);
+    return (long long)((double)c.QuadPart * 1000000.0 / (double)f.QuadPart);
+}
+static int g_epst = -1;
+static long long g_epst_calls = 0, g_epst_build = 0, g_epst_poll = 0, g_epst_np = 0, g_epst_ev = 0;
+
 int epoll_wait(int epfd, struct epoll_event *evs, int maxev, int timeout_ms) {
     if (!evs || maxev <= 0) { errno = EINVAL; return -1; }
+    if (g_epst < 0) {
+        const char* es = getenv("PX_EVSTAT");
+        g_epst = (es && *es && *es != '0') ? 1 : 0;
+    }
     int infinite = (timeout_ms < 0);
     ULONGLONG t0 = GetTickCount64();
     ULONGLONG deadline = t0 + (ULONGLONG)timeout_ms;
 
     for (;;) {
         int np = 0, npipe = 0;
+        long long _b0 = g_epst > 0 ? px_epst_us() : 0;
 
         px_ep_lock();
         px_ep_inst *ep = px_ep_get_locked(epfd);
@@ -1462,6 +1479,14 @@ int epoll_wait(int epfd, struct epoll_event *evs, int maxev, int timeout_ms) {
         }
         px_ep_unlock();
 
+        if (g_epst > 0) {
+            long long _b1 = px_epst_us();
+            g_epst_build += _b1 - _b0;
+            int _ret_total = 0;
+            /* WSAPoll 计时在下方返回后累计（此处仅记录重建耗时） */
+            (void)_ret_total;
+        }
+
         int slice;
         if (infinite) {
             slice = npipe ? 10 : -1;
@@ -1473,7 +1498,9 @@ int epoll_wait(int epfd, struct epoll_event *evs, int maxev, int timeout_ms) {
         }
 
         if (np > 0) {
+            long long _p0 = g_epst > 0 ? px_epst_us() : 0;
             int pr = WSAPoll(t_eps.pfds, (ULONG)np, (slice == 0 && npipe == 0) ? 0 : slice);
+            if (g_epst > 0) g_epst_poll += px_epst_us() - _p0;
             if (pr == SOCKET_ERROR) { errno = px_wsa_to_errno(WSAGetLastError()); return -1; }
         } else if (slice != 0) {
             Sleep(slice < 0 ? 1 : (slice > 10 ? 10 : slice));
@@ -1492,6 +1519,14 @@ int epoll_wait(int epfd, struct epoll_event *evs, int maxev, int timeout_ms) {
             evs[out].events   = got;
             evs[out].data.u64 = t_eps.pdatv[k];
             out++;
+        }
+        if (g_epst > 0) {
+            g_epst_calls++; g_epst_np += np; g_epst_ev += out;
+            if (g_epst_calls % 100 == 0) {
+                fprintf(stderr, "[epstat] n=%lld np_avg=%lld build_avg=%lldus poll_avg=%lldus out_avg=%lld\n",
+                        g_epst_calls, g_epst_np / 100, g_epst_build / 100, g_epst_poll / 100, g_epst_ev / 100);
+                g_epst_np = g_epst_build = g_epst_poll = g_epst_ev = 0;
+            }
         }
         if (out > 0) return out;
         if (timeout_ms == 0) return 0;

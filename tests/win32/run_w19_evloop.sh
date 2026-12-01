@@ -102,4 +102,7 @@ trap - EXIT
 
 echo "═══════════════════════════════════════════════════════"
 if [ "$fail" = 0 ]; then echo "W19 PASSED（正控 3×700 全绿 + 负控 PX_EV_OFF=1 变红）"; exit 0; fi
-echo "W19 FAILED"; exit 1
+# W24：判红先自证环境——宿主 steal 高时时延判据不可信（W24 实测 31% 时正控全红，三档唤醒同样慢）
+st="$(tests/win32/env_steal.sh 2)"
+if [ "${st:-0}" -ge 10 ]; then echo "环境错（rc=2）：宿主 CPU steal=${st}% ≥ 10% ⇒ 本轮判据不可信，非代码回归"; exit 2; fi
+echo "W19 FAILED（steal=${st}%）"; exit 1

@@ -22817,6 +22817,24 @@ static ssize_t px_recv_wait(int fd, char* buf, size_t len, int tmo_ms) {
     }
 }
 
+// W24 诊断（PX_KEEPALIVE_DIAG=1）：keep-alive「响应写完 → 交 IDLE → 事件循环 detect →
+//   投回池 → worker 取到 job → 读到下一请求」链路的单调时间戳打点。**只观测、不改行为**；
+//   未开环境变量时零输出。目的：先证明 1×tick(1000ms) 停顿落在哪一段（W16 教训：勿先改码猜）。
+static int g_ka_diag = -1;
+static long long px_ka_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+static void px_ka_diag(const char* tag, int fd, long long extra) {
+    if (g_ka_diag < 0) {
+        const char* e = getenv("PX_KEEPALIVE_DIAG");
+        g_ka_diag = (e && *e && *e != '0') ? 1 : 0;
+    }
+    if (!g_ka_diag) return;
+    fprintf(stderr, "[ka] t=%lld fd=%d %s=%lld\n", px_ka_now_ms(), fd, tag, extra);
+}
+
 // 当前是否有请求数据在途（0 超时探测；keep-alive 交还 IDLE 决策用）
 static int px_fd_readable_now(int fd) {
     struct pollfd pfd;
@@ -22830,6 +22848,10 @@ static int px_fd_readable_now(int fd) {
 //   → 在途（epoll 只照看内核 fd，缓冲残留对 epoll 不可见——漏判则交 IDLE 后缓冲中的下一
 //   请求永不处理，悬挂至 15s 空闲超时）；明文：poll fd 探测（同 http_serve）。
 static int px_pxserve_inflight_data(PxConn* conn, int fd) {
+    // W24（缺陷 5.2）：连接对象里交还的余留字节（管道化下一请求 / WS 首帧同段）也是
+    //   「在途」——epoll 只照看内核 fd，对 conn->pb 不可见。漏判 ⇒ 交 IDLE 后 pb 里的
+    //   请求永不处理（悬挂至 15s）。与 TLS 缓冲残留同理。
+    if (conn && conn->pb && conn->pb_off < conn->pb_len) return 1;
     if (conn && conn->is_tls && conn->roff < conn->rlen) return 1;
     return px_fd_readable_now(fd);
 }
@@ -22838,9 +22860,14 @@ static int px_pxserve_inflight_data(PxConn* conn, int fd) {
 //   释放 worker，连接由事件循环照看）；0 = 下一请求在途 或 事件循环不可用（非 Linux/未登记）
 //   → 调用方走 for(;;) 顶部原阻塞续读（功能不降）。
 static int px_pxserve_idle_after_resp(PxConn* conn, int fd) {
-    if (!px_pxserve_inflight_data(conn, fd)) {
+    px_ka_diag("resp_done", fd, 0);
+    int inflight = px_pxserve_inflight_data(conn, fd);
+    px_ka_diag("inflight", fd, inflight);
+    if (!inflight) {
         px_ev_ensure();
-        if (px_evc_idle_put_fd(fd, FSERVE_KIND_PXSERVE, 0) == 0) return 1;
+        int r = px_evc_idle_put_fd(fd, FSERVE_KIND_PXSERVE, 0);
+        px_ka_diag("idle_put_ret", fd, r);
+        if (r == 0) return 1;
     }
     return 0;
 }
@@ -24395,11 +24422,37 @@ static void px_conn_pend_put(int fd, const char* data, int n) {
 
 #if defined(__linux__) || defined(_WIN32)
 // 事件循环唤醒（注册/摘除/关闭后写一字节，epoll_wait 立即醒来重算）
+// W24（5.1 根因）：这里原来用**裸 write()/read()**。POSIX 上套接字与文件同一组调用，
+//   所以 Linux 上一直正常；但 Windows 的 CRT `_write/_read` 不认套接字句柄（EBADF）
+//   ⇒ 唤醒字节**从未写进**回环 socketpair（同样的 `read()` 排空也恒失败）。
+//   后果：idle_put 新增的 fd 没被「唤醒 → epoll_wait 重算快照 → 纳入新 fd」这条路径
+//   带上；而 epoll_wait 快照是在进入等待前拍下的（不含新 fd）⇒ 要等整轮 tick 超时
+//   （PX_EV_TICK_MS=1000ms）才重算 ⇒ keep-alive 后续请求「偶发 1×tick 停顿」。
+//   高并发下因为总有别的 fd 事件不断打断等待、频繁重算，症状被掩盖（W19~W23 未暴露）。
+//   修法：走 runtime.h 的 PX_IO_WRITE/PX_IO_READ（Windows 分派到 send/recv）。
+//
+// W24 回归修复（5.1 的代价）：唤醒字节能到达后，**每次 idle_put 都强制事件循环重扫一遍**
+//   全量 fd（Windows 垫片 epoll_wait = 每轮重建 WSAPoll 数组 + 全扫，700 fd ≈ 7ms）。W19 ⑥
+//   700 并发实测：t_r1 p90 2922 / 4882 / 595ms（判据 <500），t_conn p90 7099ms，accept 被饿
+//   ⇒ 判据 RED。修前唤醒恒失败，重扫只发生在「有事件返回」时（一批事件摊一次重扫）⇒ 反而快。
+//   修法：**在途唤醒去重（合并）**——回环里已有 1 个未排空的唤醒字节时，再来的 idle_put 只
+//   置脏标记不再写字节；事件循环排空前先把 pending 清 0 再读空，保证不丢唤醒（清 0 之后到达
+//   的写会重新写字节）。效果：一轮扫描期间无论多少个 idle_put，最多 1 个额外唤醒/1 次重扫，
+//   而单连接场景（5.1）行为不变（一 idle_put 一唤醒）。
+//   三档取证开关 PX_EV_WAKE：0=关（等价修前）/ 1=合并（默认）/ 2=每事件一唤醒（W24 首版）。
+static int g_ev_wake_mode = -1;
+static volatile int g_ev_wake_pending = 0;
 static void px_ev_wake(void) {
-    if (g_ev_wakew >= 0) {
-        ssize_t w = write(g_ev_wakew, "", 1);
-        (void)w;  // EAGAIN 忽略（管道已满说明事件循环已被唤醒在途）
+    if (g_ev_wake_mode < 0) {
+        const char* e = getenv("PX_EV_WAKE");
+        g_ev_wake_mode = (e && *e == '0') ? 0 : ((e && *e == '2') ? 2 : 1);
     }
+    if (g_ev_wake_mode == 0 || g_ev_wakew < 0) return;
+    if (g_ev_wake_mode == 1 &&
+        __atomic_exchange_n(&g_ev_wake_pending, 1, __ATOMIC_ACQ_REL) != 0)
+        return;  // 已有在途唤醒：合并（事件循环排空时会重扫，含本 fd）
+    ssize_t w = PX_IO_WRITE(g_ev_wakew, "", 1);
+    (void)w;  // EAGAIN 忽略（回环已满 ⇒ 本就有在途字节，事件循环必然醒来重扫）
 }
 
 // 登记连接为 ACTIVE（worker 开始处理前调用；重复登记同 fd 则复位旧上下文防串扰）
@@ -24488,11 +24541,14 @@ static int px_evc_idle_put_fd(int fd, int kind, int nonblock) {
     //   漏报实为 GC STW 暂停事件循环所致；恢复 ET 减少无谓唤醒）
     ev.events = EPOLLIN | EPOLLRDHUP | EPOLLET;
     ev.data.fd = fd;
+    px_ka_diag("epoll_add_begin", fd, 0);
     if (epoll_ctl(g_ev_epfd, EPOLL_CTL_ADD, fd, &ev) != 0) {
         // 注册失败（fd 非法/已达上限等）→ 保持 ACTIVE，调用方按失败处理（原路径关闭）
+        px_ka_diag("epoll_add_fail", fd, errno);
         pthread_mutex_unlock(&g_conn_mu);
         return -1;
     }
+    px_ka_diag("epoll_add_end", fd, 0);
     c->state = PX_CONN_STATE_IDLE; c->ev_reg = 1; c->idle_since = px_ev_now_ms();
     c->idle_ev_cnt = 0;
     pthread_mutex_unlock(&g_conn_mu);
@@ -24522,20 +24578,36 @@ static int px_evc_idle_pop(int fd) {
 // M88-B-S3：按连接类型分流——http IDLE 可读 → 派发回池（worker 处理下一请求突发）；
 //   SSE IDLE 长连接 → 只做断开检测（读掉/丢弃客户端数据；对端 FIN/错误 → sse_server_close_fd 统一清理）。
 //   SSE 空闲不超时（区别于 http keep-alive 15s）：tick 超时扫描仅对 http IDLE 生效。
+// W24（5.1 回归取证）：唤醒修好后 W19/W20 在 700~2000 并发档**整体变慢 3~25 倍**
+//   （p90 2922ms vs 判据 500ms；conn p90 7099ms = accept 被饿）。怀疑「每次 idle_put
+//   唤醒 ⇒ 每轮 epoll_wait 全量重扫」在 n 大时把事件循环线程吃满 ⇒ 聚合打点，**只观测**。
+//   PX_EVSTAT=1 时每 500 轮打印：epoll_wait 均耗时 / 单轮总耗时 / 派发均耗时 / 事件数。
+static int g_evstat = -1;
+static long long g_evstat_n = 0, g_evstat_wait = 0, g_evstat_iter = 0, g_evstat_disp = 0, g_evstat_ev = 0;
+static long long g_evstat_disp_max = 0, g_evstat_scan_max = 0;
 static void* px_ev_loop(void* arg) {
     (void)arg;
     struct epoll_event evs[256];
     for (;;) {
+        long long _evw_t0 = px_ka_now_ms();
         int n = epoll_wait(g_ev_epfd, evs, 256, PX_EV_TICK_MS);
+        long long _evw_t1 = px_ka_now_ms();
+        if (g_ka_diag < 0) px_ka_diag("evwait", -1, 0);   // 触发一次环境变量解析
+        if (g_ka_diag > 0)
+            fprintf(stderr, "[ka] t=%lld evwait dt=%lld n=%d\n", _evw_t0, _evw_t1 - _evw_t0, n);
         if (n < 0) {
             if (errno == EINTR) continue;
             break;
         }
+        long long _evd_t0 = px_ka_now_ms();
         for (int i = 0; i < n; i++) {
             int fd = evs[i].data.fd;
             if (fd == g_ev_wakefd) {           // 唤醒管道：排空
+                if (g_ka_diag > 0) fprintf(stderr, "[ka] t=%lld wake_drain\n", px_ka_now_ms());
+                // W24：先清 pending 再读空——清 0 之后到达的 idle_put 会重新写字节，不丢唤醒
+                __atomic_store_n(&g_ev_wake_pending, 0, __ATOMIC_RELEASE);
                 char tmp[64];
-                while (read(g_ev_wakefd, tmp, sizeof(tmp)) > 0) {}
+                while (PX_IO_READ(g_ev_wakefd, tmp, sizeof(tmp)) > 0) {}
                 continue;
             }
             // 先取该 fd 当前 IDLE 连接的类型（锁内快照；FREE/异常跳过）
@@ -24573,6 +24645,7 @@ static void* px_ev_loop(void* arg) {
                 pthread_mutex_unlock(&g_conn_mu);
                 if (c) {
                     __atomic_fetch_add(&g_diag_detect_http, 1, __ATOMIC_RELAXED);
+                    px_ka_diag("detect", fd, evs[i].events);
                     // M99：PXSERVE → 投回 px_serve 的 g_pool（px_pool_push）；HTTP/SSE → fserve
                     // M108-S3：PXSERVE 改有界入队（超时拒绝 → 收尾关闭 + 告警），
                     //   不再让「队列满」把**事件循环线程**钉死（会连带停掉 80/SSE 的 IDLE 调度）
@@ -24589,6 +24662,7 @@ static void* px_ev_loop(void* arg) {
             }
         }
         // 周期性扫空闲超时（统一 tick；与 SO_RCVTIMEO 15s 语义对齐）
+        long long _evd_t1 = px_ka_now_ms();
         // M88-B-S3：仅 http IDLE 连接受 15s 空闲超时约束；SSE IDLE 长连接不超时（等 sse_close/对端断开）。
         // F3-fix（M90-F3）：空闲超时 close 前 poll(0) 二次确认——杜绝「事件循环漏报 →
         //   活跃连接被 15s tick 误杀」（Connection reset / 长压 RPS 骤降根因）。确认逻辑：
@@ -24677,6 +24751,29 @@ static void* px_ev_loop(void* arg) {
                     __atomic_load_n(&g_diag_detect_http, __ATOMIC_RELAXED),
                     __atomic_load_n(&g_diag_tmo_close, __ATOMIC_RELAXED),
                     __atomic_load_n(&g_diag_tmo_save, __ATOMIC_RELAXED));
+        }
+        // W24 取证：聚合打点（PX_EVSTAT=1；默认关）——每轮一次 epoll_wait 的真实开销
+        if (g_evstat < 0) {
+            const char* es = getenv("PX_EVSTAT");
+            g_evstat = (es && *es && *es != '0') ? 1 : 0;
+        }
+        if (g_evstat > 0) {
+            g_evstat_n++;
+            g_evstat_wait += _evw_t1 - _evw_t0;
+            g_evstat_iter += px_ka_now_ms() - _evw_t0;
+            g_evstat_ev += n;
+            long long _evd_disp = _evd_t1 - _evd_t0, _evd_scan = px_ka_now_ms() - _evd_t1;
+            g_evstat_disp += _evd_disp;
+            if (_evd_disp > g_evstat_disp_max) g_evstat_disp_max = _evd_disp;
+            if (_evd_scan > g_evstat_scan_max) g_evstat_scan_max = _evd_scan;
+            if (g_evstat_n % 200 == 0) {
+                fprintf(stderr, "[evstat] n=%lld wait_avg=%.2f disp_avg=%.2f disp_max=%lld scan_max=%lld iter_avg=%.2f ev_avg=%.1f\n",
+                        g_evstat_n, (double)g_evstat_wait / 200.0, (double)g_evstat_disp / 200.0,
+                        g_evstat_disp_max, g_evstat_scan_max,
+                        (double)g_evstat_iter / 200.0, (double)g_evstat_ev / 200.0);
+                g_evstat_wait = g_evstat_iter = g_evstat_ev = g_evstat_disp = 0;
+                g_evstat_disp_max = g_evstat_scan_max = 0;
+            }
         }
     }
     return NULL;
@@ -30559,6 +30656,7 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
     // M240（缺陷 399）：锁内重新解析（`pend` 只用于上面的 NULL 判定）
     PxConn* conn = px_pxpend_conn_of(fd);
     g_cur_conn = conn;
+    px_ka_diag("worker_enter", fd, 0);
     // M99：每 job 登记连接上下文为 ACTIVE（FREE→ACTIVE 或幂等复位；事件循环照看/超时收尾用）。
     //   非 Linux（acquire stub 返回 -1）→ 不登记，交 IDLE 时 idle_put_fd 返回 -1 → 原阻塞续读。
     px_evc_acquire(fd, FSERVE_KIND_PXSERVE);
@@ -30675,6 +30773,7 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
             char* sep = strstr(buf, "\r\n\r\n");
             if (sep) { header_end = (int)(sep - buf); break; }
         }
+        px_ka_diag(header_end >= 0 ? "hdr_ok" : "hdr_eof", fd, len);
         if (header_end < 0 || len == 0) { break; }  // 客户端关闭 / 空闲超时
 
         // 2. 请求行
@@ -30785,6 +30884,7 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
         // 4. 读 body（M221：CL 与 chunked **共用一份实现**；超阈值落盘，语义见上）
         int body_len = 0;
         int body_size = 0;      // 本次请求体的真实字节数（不论内存/落盘）
+        int body_consumed = 0;  // W24（缺陷 5.2）：从 buf 首块消费掉的 body 字节（其余为下一请求余留）
         {
             // M432（缺陷 891）：resolve 已挡掉「CL+TE 并存」与「非 chunked 编码」，此处只剩二选一
             int is_chunked = fr.te_seen;
@@ -30811,6 +30911,7 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
                         // 对端提前关闭 ⇒ **不静默用半个体**
                         if (got != content_length) body_status = 400;
                     }
+                    body_consumed = bsrc.pos;   // W24：buf 首块里被 body 消费的字节数
                     if (sink.err) body_status = 500;
                     if (body_status == 200) {
                         if (sink.spilled) {          // 移交：落盘路径进既有清理链（req_done unlink / pend 移交）
@@ -30839,6 +30940,21 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
                     goto req_done;
                 }
             }
+        }
+
+        // W24（缺陷 5.2 · HTTP/1.1 流水线）：读头循环把「本请求 + 紧随其后的下一请求」一起
+        //   读进了 buf（同一 TCP 段 / 客户端 pipelining）。body 读取只消费到
+        //   buf[header_end+4 .. header_end+4+body_consumed)，其余字节属于**下一个请求**。
+        //   修前：这些字节随 worker 栈一起消失，而内核缓冲已被读空 ⇒ 交 IDLE 后事件循环
+        //   等的是「新内核数据」，第二个请求永久悬挂（直到 15s 空闲超时）。WS 轨有同类修复
+        //   （M288 px_conn_pushback 交还首帧），HTTP/1.1 轨此前没有。
+        //   交还连接对象后，下一轮 for(;;) 的 px_conn_read 优先消费它，与「稍后单独到达」
+        //   走同一条读取路径（px_pxserve_inflight_data 已把 conn->pb 计为「在途」⇒ 不会
+        //   误判空闲交 IDLE）。
+        {
+            int hdr_end = header_end + 4;
+            int lo = hdr_end + body_consumed;
+            if (lo < len) px_conn_pushback(conn, buf + lo, (size_t)(len - lo));
         }
 
         // 5. 请求 dict + form/files（Content-Type 驱动）
@@ -32218,6 +32334,7 @@ static int px_pool_push_tmo(int fd, int tmo_ms) {
     g_pool_count++;
     pthread_cond_signal(&g_pool_cond);
     pthread_mutex_unlock(&g_pool_mu);
+    px_ka_diag("pool_push", fd, g_pool_count);
     return 0;
 }
 
@@ -32282,6 +32399,7 @@ static void* px_pool_worker(void* argp) {
         pthread_mutex_unlock(&g_pool_mu);
         __atomic_fetch_add(&g_pool_busy_cnt, 1, __ATOMIC_RELAXED);
         if (idx >= 0 && idx < PX_POOL_MAX) g_pool_phase[idx] = 1;
+        px_ka_diag("pool_pop", fd, idx);
         LXValue a1 = px_int(fd);
         px_conn_worker(&a1, 1, NULL);
         if (idx >= 0 && idx < PX_POOL_MAX) g_pool_phase[idx] = 0;

@@ -130,4 +130,6 @@ trap - EXIT
 
 echo "═══════════════════════════════════════════════════════"
 if [ "$fail" = 0 ]; then echo "W20 PASSED（2000 正控 + 池 256 够用 + 池 512 拐点 + 负控 PX_EV_OFF 变红）"; exit 0; fi
-echo "W20 FAILED"; exit 1
+st="$(tests/win32/env_steal.sh 2)"
+if [ "${st:-0}" -ge 10 ]; then echo "环境错（rc=2）：宿主 CPU steal=${st}% ≥ 10% ⇒ 本轮判据不可信，非代码回归"; exit 2; fi
+echo "W20 FAILED（steal=${st}%）"; exit 1

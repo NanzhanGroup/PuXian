@@ -11,6 +11,13 @@ set -u
 cd "$(dirname "$0")/../.." || exit 1
 
 rc=0
+chmod +x tests/win32/env_steal.sh 2>/dev/null
+STEAL="$(tests/win32/env_steal.sh 2)"
+echo "环境自证：宿主 CPU steal=${STEAL}%（时延判据对宿主争抢极敏感：W24 实测 31% 时正控全红）"
+if [ "${STEAL:-0}" -ge 10 ]; then
+  echo "⚠️  宿主争抢偏高（steal=${STEAL}% ≥ 10%）：本轮**时延类判据**（W19 ⑥ / W20 / W21）可能假红。"
+  echo "   这些脚本判红时会再采样一次并以 rc=2（环境错）退出，不记成代码回归；其余门照常跑。"
+fi
 echo "########## ① .px 用例（Linux ↔ Windows 对拍）##########"
 tests/win32/run_win32_tests.sh || rc=1
 

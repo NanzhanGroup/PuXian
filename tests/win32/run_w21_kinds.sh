@@ -136,4 +136,6 @@ if [ "$fail" = 0 ]; then
   echo "W21 PASSED（px_serve 700 正控+负控；SSE 300 长连接正控；SSE 双阶段量具 正控<500ms + 负控红）"
   exit 0
 fi
-echo "W21 FAILED"; exit 1
+st="$(tests/win32/env_steal.sh 2)"
+if [ "${st:-0}" -ge 10 ]; then echo "环境错（rc=2）：宿主 CPU steal=${st}% ≥ 10% ⇒ 本轮判据不可信，非代码回归"; exit 2; fi
+echo "W21 FAILED（steal=${st}%）"; exit 1
