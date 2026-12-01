@@ -60,6 +60,39 @@ chk "N2 前提自证：负控副本真的被改了" "$(cmp -s "$SRC" "$W/neg.px"
 chk "N1 负控：期望值被改 ⇒ 计数行不再是 $WANT" "$(grep -c "^$WANT\$" "$W/neg.log" || true)" 0
 chk "N1b 负控红的正是 M1b" "$(grep -c '❌ M1b' "$W/neg.log" || true)" 1
 
+# ════════════════════════════════════════════════════════════
+# 第二阶段（缺陷 1012）：公开导出**逐个触达** —— 补 M300 覆盖面台账的账本面
+#   理由：m300_stdlib_surface2 判「新增导出必须在门语料里被提及」，cap 只减不增；
+#   M457 的 15 个导出一度只出现在 registry 副本 ⇒ 全量链真红（复跑仍红）。
+#   这里让它们被**真调用 + 真断言**（不是靠注释提到名字）。
+# ════════════════════════════════════════════════════════════
+SRC2="$ROOT/examples/m457_mime/mail_api_test.px"
+WANT2="M457_MIME_API: 66P/0F"
+chk "C4 补面判据体存在" "$([ -f "$SRC2" ] && echo yes || echo no)" yes
+if [ -f "$SRC2" ]; then
+    n2=$(grep -c 'ck(' "$SRC2" 2>/dev/null || echo 0)
+    chk "C4b 补面断言数 ≥60（防被删剩几条仍绿）" "$([ "${n2:-0}" -ge 60 ] && echo yes || echo no)" yes
+    ( cd "$ROOT" && "$PX" run "$SRC2" ) > "$W/run2.log" 2>&1
+    chk "C5 补面解释轨 rc=0" "$?" 0
+    chk "C5b 补面解释轨计数行 $WANT2" "$(grep -c "^$WANT2\$" "$W/run2.log" || true)" 1
+    cp "$SRC2" "$W/mail_api_test.px"
+    ( cd "$ROOT" && "$PX" build "$W/mail_api_test.px" ) > "$W/build2.log" 2>&1
+    chk "C6 补面编译成功" "$([ -x "$W/build/mail_api_test" ] && echo yes || echo no)" yes
+    if [ -x "$W/build/mail_api_test" ]; then
+        ( "$W/build/mail_api_test" ) > "$W/bin2.log" 2>&1
+        chk "C6b 补面编译轨 rc=0" "$?" 0
+        chk "C6c 补面编译轨计数行与解释轨一致" "$(grep -c "^$WANT2\$" "$W/bin2.log" || true)" 1
+    else
+        F=$((F+2)); echo "  ❌ C6b/C6c 跳过（编译产物不存在）"
+    fi
+    # N3 负控：把 E2 的期望 charset 改成 UTF-8 ⇒ 计数行必不再是 66P/0F
+    sed 's/ck("E2 叶子 charset", leaf\["charset"\], "GBK")/ck("E2 叶子 charset", leaf["charset"], "UTF-8")/' "$SRC2" > "$W/neg2.px"
+    chk "N4 前提自证：补面负控副本真的被改了" "$(cmp -s "$SRC2" "$W/neg2.px" && echo no || echo yes)" yes
+    ( cd "$ROOT" && "$PX" run "$W/neg2.px" ) > "$W/neg2.log" 2>&1
+    chk "N3 负控：期望值被改 ⇒ 计数行不再是 $WANT2" "$(grep -c "^$WANT2\$" "$W/neg2.log" || true)" 0
+    chk "N3b 负控红的正是 E2" "$(grep -c '❌ E2 ' "$W/neg2.log" || true)" 1
+fi
+
 echo "----------------------------------------"
 echo "M457_MIME_VERIFY pass=$P fail=$F"
 [ "$F" = 0 ] || exit 1

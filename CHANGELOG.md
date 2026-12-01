@@ -1,4 +1,4 @@
-## M457（2026-12-01）：邮件栈两项语言层缺口 —— MIME 多段解析 + IMAP TLS（缺陷 956 / 955）
+## M457（2026-12-01）：邮件栈两项语言层缺口 —— MIME 多段解析 + IMAP TLS（缺陷 956 / 955 / 1012）
 
 > **一句话**：收到的多段邮件在语言层**无处可解**（registry/mailparse 明写「不解 MIME 主体」，
 > `stdlib/multipart` 只有 form-data **编码**没有解码），而 IMAP 客户端**只有 `tcp_connect_ex`**
@@ -54,6 +54,40 @@ starttls-deny / implicit；服务端记录 tls / upgraded / cap_after_tls / plai
 - 判据里的「现代 TLS 版本」是 TLSv1.2/1.3（服务端 python ssl 缺省）；不是对服务端套件策略的担保；
 - 首版实测踩到两个 `.px` 语义坑并已留注释：**bytes 索引是 int**（`ord(b[i])` 不成立）、
   **`find` 只有 1 参形式**（无 start 位置参数）—— 都在库内做兼容，不改语言。
+
+### ③ 缺陷 1012 · 新导出的账本面：15 个 mailparse 导出补进**门语料**（全量链首轮真红）
+
+**现场**（M457 全量链 344 门 18:47 收口：343 绿 · 1 红，`m300_stdlib_surface2` rc=1）：
+
+```
+❌ [1b] 覆盖面台账真仓扫描 rc（got=1 want=0）
+       模块 28 · 导出 339 · 未提及 221 · 基线 206（cap=206）
+❌ [1c] 未提及数 == 基线条数（got=221 want=206）
+```
+
+**复跑定性**（M411 流程 · `recheck_loadsensitive.sh` 单门隔离 238s）：**仍红** ⇒ `RECHECK-RED`，不是负载假红。
+
+**根因**：M300 覆盖面台账（`selfhost/stdlib_coverage.py`）量的是「**门语料** `examples/**` 提及率」，
+基线 `cap=206` **只减不增**。`std.mailparse` 的 20 个导出里 15 个只出现在 `registry/mailparse/0.3.0`
+副本（生态面），`examples/**` 一次都没碰过 ⇒ 未提及数 206 → 221。
+
+**修法（不抬 cap、不改扫描面、不把公开函数改私有）**：新增
+`examples/m457_mime/mail_api_test.px`（66 条断言，逐个触达 15 个导出）并把
+`examples/m457_mime/verify.sh` 扩成两段：
+
+- C4/C4b 静态：判据体存在 + 断言数 ≥60（防被删剩几条仍绿）；
+- C5/C5b 解释轨 rc=0 且计数行 `M457_MIME_API: 66P/0F`；
+- C6/C6b/C6c 编译轨同源同计数行（双模式一致）；
+- N3/N3b/N4 负控：副本里把 E2 的期望 `GBK` 改成 `UTF-8` ⇒ 计数行必不再是 66P/0F，且红的正是 E2；
+- 补面顺带钉住两条**契约事实**（不是宽容）：`name` 字段只取自 `Content-Disposition`；
+  `Content-Type` 的 `name=` 只回落到 `filename`。
+
+**复验**：`stdlib_coverage.py` → `M300-COVERAGE-OK`（未提及 206 == 基线 206）；
+`examples/m457_mime/verify.sh` → `pass=19 fail=0`（含 3 条负控）；
+`examples/m300_stdlib_surface2/verify.sh` → 全绿。
+
+**边界**：本缺陷是**账本面**（判据要求「新导出必须在门语料里被碰过」），不是产品缺陷；
+补面的 66 条断言只覆盖 mailparse 的**纯函数面**（解码/网络不在本库）。
 
 ## M456（2026-12-01）：px_serve 请求钩子 + 真实客户端 IP —— 静态路径不再绕过应用层校验（缺陷 1007 / 1008 / 1009）
 

@@ -1,0 +1,153 @@
+# ============================================================
+# M457 · 956 判据体（补面）：std.mailparse 公开导出**逐个触达**
+# ------------------------------------------------------------
+# 存在理由（缺陷 1012）：
+#   M300 覆盖面台账（selfhost/stdlib_coverage.py）量的是「门语料提及率」，
+#   基线 cap=206 **只减不增**。M457 新增 std.mailparse 的 20 个导出里，
+#   有 15 个只出现在 registry 副本（生态面），examples/** 一次都没碰过 ⇒
+#   m300_stdlib_surface2 的 [1b]/[1c] 真红（未提及 221 > 基线 206；
+#   隔离复跑仍红 238s ⇒ 不是负载假红，是账本面真欠账）。
+#   正解 = 让新导出在门语料里被**真调用 + 真断言**；
+#   不是抬 cap、也不是把公开函数改成私有来躲开扫描面（那是改判据面）。
+#
+# 覆盖的 15 个导出（逐个）：
+#   mp_str1 mp_bs mp_slice mp_at mp_lc mp_split_head_body mp_parse_headers
+#   mp_media_type mail_is_multipart mp_delim_check mp_next_delim mp_segments
+#   mp_leaf mp_walk mail_parts_of
+# 计数行：M457_MIME_API: <P>P/<F>F
+# ============================================================
+import std.mailparse
+let CT = json_parse("{\"p\":0,\"f\":0}")
+
+def ck(name, got, want):
+    if str(got) == str(want):
+        print("  ✅ " + name)
+        CT.set("p", CT["p"] + 1)
+    else:
+        print("  ❌ " + name + "（want [" + str(want) + "] got [" + str(got) + "]）")
+        CT.set("f", CT["f"] + 1)
+
+def fx_lf():
+    # 裸 LF 的多段体：两段 + 结束分隔符
+    var s = "--B\n"
+    s += "Content-Type: text/plain\n"
+    s += "\n"
+    s += "a\n"
+    s += "--B\n"
+    s += "Content-Type: text/plain\n"
+    s += "\n"
+    s += "b\n"
+    s += "--B--\n"
+    return s
+
+def main():
+    # ══ A 字节小工具：mp_str1 / mp_bs / mp_slice / mp_at / mp_lc ══
+    var b = bytes("abcdef")
+    ck("A1 mp_str1 取首字节", mp_str1(b, 0), "a")
+    ck("A2 mp_str1 取中间字节", mp_str1(b, 2), "c")
+    ck("A3 mp_str1 越界返回空串", mp_str1(b, 6), "")
+    ck("A4 mp_bs 恒等（str 原样返回）", mp_bs("Ab c"), "Ab c")
+    ck("A5 mp_slice 正常切片", bytes_to_str(mp_slice(b, 1, 3)), "bc")
+    ck("A6 mp_slice 负下界夹紧到 0", bytes_to_str(mp_slice(b, -5, 6)), "abcdef")
+    ck("A7 mp_slice 上界夹紧到长度", bytes_to_str(mp_slice(b, 4, 99)), "ef")
+    ck("A8 mp_slice 反序（j<i）返回空", bytes_len(mp_slice(b, 3, 1)), 0)
+    ck("A9 mp_at 前缀命中", mp_at(bytes("--BOUND"), 0, "--B"), true)
+    ck("A10 mp_at 位置不对 ⇒ 不命中", mp_at(bytes("--BOUND"), 1, "--B"), false)
+    ck("A11 mp_lc 转小写", mp_lc("MiXeD-9"), "mixed-9")
+    ck("A12 mp_lc 非字母不动", mp_lc("A-1_/"), "a-1_/")
+
+    # ══ B 头/体分离 + 头块解析：mp_split_head_body / mp_parse_headers ══
+    var hb = mp_split_head_body(bytes("A: 1\n\nbody-line"))
+    ck("B1 头体分离 · 头", bytes_to_str(hb[0]), "A: 1")
+    ck("B2 头体分离 · 体", bytes_to_str(hb[1]), "body-line")
+    var hb2 = mp_split_head_body(bytes("A: 1\r\n\r\nbody-crlf"))
+    ck("B3 CRLF 空行也能分 · 头", bytes_to_str(hb2[0]), "A: 1")
+    ck("B4 CRLF 空行也能分 · 体", bytes_to_str(hb2[1]), "body-crlf")
+    var hb3 = mp_split_head_body(bytes("no-blank-line"))
+    ck("B5 无空行 ⇒ 头为全串", bytes_to_str(hb3[0]), "no-blank-line")
+    ck("B6 无空行 ⇒ 体为空", bytes_len(hb3[1]), 0)
+    var hd = mp_parse_headers(bytes("X-A: v1\nX-B: first\n   second\nx-ctype: text/plain\n"))
+    ck("B7 头解析 · 普通取值", hd["X-A"], "v1")
+    ck("B8 头解析 · 折行续行解折叠", hd["X-B"], "first second")
+    ck("B9 头解析 · 键大小写保留", hd["x-ctype"], "text/plain")
+    var hd2 = mp_parse_headers(bytes("NoColonLine\nX-C: v3\n"))
+    ck("B10 头解析 · 无冒号行不算头", hd2.has("NoColonLine"), false)
+    ck("B11 头解析 · 后续头仍入账", hd2["X-C"], "v3")
+
+    # ══ C 主类型与多段判定：mp_media_type / mail_is_multipart ══
+    ck("C1 mp_media_type 小写主类型", mp_media_type("Multipart/Mixed; boundary=x"), "multipart/mixed")
+    ck("C2 mp_media_type 去空白", mp_media_type("  text/Plain  "), "text/plain")
+    ck("C3 mp_media_type null ⇒ 空串", mp_media_type(null), "")
+    var hm = mp_parse_headers(bytes("Content-Type: multipart/mixed; boundary=\"B\"\n"))
+    ck("C4 mail_is_multipart 真", mail_is_multipart(hm), true)
+    var hp = mp_parse_headers(bytes("Content-Type: text/plain\n"))
+    ck("C5 mail_is_multipart 假", mail_is_multipart(hp), false)
+    ck("C6 mail_is_multipart 无头 ⇒ 假", mail_is_multipart(json_parse("{}")), false)
+
+    # ══ D 分隔符：mp_delim_check / mp_next_delim / mp_segments ══
+    var d = bytes("--B")
+    var dl = bytes_len(d)
+    var dbody = bytes("--B\nx\n--B--\n")
+    var c1 = mp_delim_check(dbody, 0, dl)
+    ck("D1 起始分隔符 ⇒ yes/open", c1[0] + "/" + c1[1], "yes/open")
+    ck("D2 起始分隔符之后位置", c1[2], 4)
+    var c2 = mp_delim_check(dbody, 6, dl)
+    ck("D3 结束分隔符 ⇒ yes/close", c2[0] + "/" + c2[1], "yes/close")
+    ck("D4 结束分隔符之后位置", c2[2], 11)
+    ck("D5 前缀陷阱 --BB 不算分隔符", mp_delim_check(bytes("--BB\n"), 0, dl)[0], "no")
+    ck("D6 非行首不算分隔符", mp_delim_check(bytes("x--B\n"), 1, dl)[0], "no")
+    ck("D7 行尾 transport padding 合法", mp_delim_check(bytes("--B  \t\n"), 0, dl)[1], "open")
+    var nb = bytes("pre\n--B\na\n--B--\n")
+    var nx = mp_next_delim(nb, 0, d, dl)
+    ck("D8 mp_next_delim 跳过前导文本", nx[0], 4)
+    ck("D9 mp_next_delim 种类 open", nx[1], "open")
+    ck("D10 mp_next_delim 无分隔符 ⇒ null", mp_next_delim(bytes("no-delim-here"), 0, d, dl), null)
+    var sb = bytes("--B\na\n--B\nb\n--B--\n")
+    var segs = mp_segments(sb, "B")
+    ck("D11 mp_segments 段数", len(segs), 2)
+    ck("D12 mp_segments 段0 内容", bytes_to_str(segs[0]), "a")
+    ck("D13 mp_segments 段1 内容", bytes_to_str(segs[1]), "b")
+    ck("D14 缺结束分隔符 ⇒ null", mp_segments(bytes("--B\na\n"), "B"), null)
+    ck("D15 只有结束分隔符 ⇒ null", mp_segments(bytes("--B--\n"), "B"), null)
+    ck("D16 无任何分隔符 ⇒ null", mp_segments(bytes("plain body"), "B"), null)
+
+    # ══ E 叶子 / 递归 / 顶层：mp_leaf / mp_walk / mail_parts_of ══
+    var lh = mp_parse_headers(bytes("Content-Type: text/plain; charset=GBK\nContent-Disposition: attachment; filename=\"a.bin\"\nContent-Transfer-Encoding: BASE64\n"))
+    var leaf = mp_leaf(lh, bytes("QUJD"), 2)
+    ck("E1 叶子 ctype", leaf["ctype"], "text/plain")
+    ck("E2 叶子 charset", leaf["charset"], "GBK")
+    ck("E3 叶子 filename", leaf["filename"], "a.bin")
+    ck("E4 叶子 encoding 已小写", leaf["encoding"], "base64")
+    ck("E5 叶子 attachment 判定（CD=attachment）", leaf["attachment"], true)
+    ck("E6 叶子 depth 原样记账", leaf["depth"], 2)
+    ck("E7 叶子正文逐字节保真", bytes_to_str(leaf["body"]), "QUJD")
+    var lh2 = mp_parse_headers(bytes("Content-Type: application/pdf; name=\"n.pdf\"\n"))
+    var leaf2 = mp_leaf(lh2, bytes("PDF"), 1)
+    ck("E8 叶子 name= 参数也判附件", leaf2["attachment"], true)
+    ck("E9 ctype 的 name= 回落到 filename", leaf2["filename"], "n.pdf")
+    ck("E9b CD 无 name= ⇒ name 字段空串（契约：name 取自 Content-Disposition）", leaf2["name"], "")
+    ck("E10 叶子无 charset ⇒ 空串", leaf2["charset"], "")
+
+    var mh = mp_parse_headers(bytes("Content-Type: multipart/mixed; boundary=B\n"))
+    var mb = bytes(fx_lf())
+    var acc = []
+    var w1 = mp_walk(mh, mb, 0, acc)
+    ck("E11 mp_walk 成功（无 Err）", w1.is_err(), false)
+    ck("E12 mp_walk 展开 2 段", len(acc), 2)
+    ck("E13 mp_walk 段正文", mail_part_str(acc[0]), "a")
+    ck("E14 mp_walk 段 ctype", acc[1]["ctype"], "text/plain")
+    var acc2 = []
+    ck("E15 mp_walk 嵌套超 8 层 ⇒ Err", mp_walk(mh, mb, 9, acc2).is_err(), true)
+
+    var p1 = mail_parts_of(mh, mb)
+    ck("E16 mail_parts_of 成功", p1.is_err(), false)
+    ck("E17 mail_parts_of 段数", len(p1.unwrap()), 2)
+    var bad = mail_parts_of(mp_parse_headers(bytes("Content-Type: multipart/mixed\n")), bytes("no-delim"))
+    ck("E18 缺 boundary 参数 ⇒ Err", bad.is_err(), true)
+    ck("E19 Err 信息带 mailparse 前缀", bad.unwrap_err().starts_with("mailparse: "), true)
+    var bad2 = mail_parts_of(mh, bytes("no-delim"))
+    ck("E20 缺分隔符 ⇒ Err", bad2.is_err(), true)
+
+    print("M457_MIME_API: " + str(CT["p"]) + "P/" + str(CT["f"]) + "F")
+
+main()
