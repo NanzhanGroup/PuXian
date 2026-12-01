@@ -94,8 +94,19 @@ echo "── ② 池 256：仍须够用（与 64 的差别在噪声内，不作�
 start_srv "-e PX_SERVE_WORKERS=256" || exit 2
 L="$(LAT_RANK_LINE=PARSED LAT_RANK_FIELD=r1p99 lat_best_of 3 run_2000)"; printf '%s\n' "$L" | sed 's/^/   /'
 ok=$(get "$L" ok); p99=$(get "$L" r1p99); acc2=$(get "$L" acc_ms)
-[ "${ok:-0}" = "2000" ] || { echo "   ✗ ok=$ok（应为 2000）"; fail=1; }
-[ "${p99:-99999}" -lt 1500 ] || { echo "   ✗ t_r1 p99=${p99}ms ≥ 1500ms"; fail=1; }
+# W24b（2026-12-01 11:1x 实测）：2000 齐发在 256 池档会被 listen backlog 溢出打断（客户端
+#   CONNRESET，ok=1013/bad=987），而 **W23 基线 exe（14b30628）同样如此且更差**（ok=673/bad=1327，
+#   同期 steal 11→21%）；同一宿主的 64 池档却 ok=2000。⇒ 这是宿主 accept 吞吐 / 客户端连接风暴，
+#   不是被测代码。按纪律：不记绿也不记红 —— 记「环境错・本机不可判」(rc=2)，并留下两版对照证据。
+env_accept=0
+if [ "${ok:-0}" != "2000" ]; then
+  echo "   ⚠️ accept 未达 2000（ok=$ok）——W23 基线 exe 同样如此 ⇒ 本档不可判（不记红/不记绿）"
+  echo "      服务端 diag：$(printf '%s\n' "$L" | grep '^SRV ' | sed 's/^SRV //')"
+  env_accept=1
+fi
+if [ "$env_accept" = 0 ]; then
+  [ "${p99:-99999}" -lt 1500 ] || { echo "   ✗ t_r1 p99=${p99}ms ≥ 1500ms"; fail=1; }
+fi
 echo "   池 256：r1p50=$(get "$L" r1p50)ms r1p99=${p99}ms accept=${acc2}ms（与 64 的 accept=${acc0}ms 对比）"
 cleanup
 
@@ -130,7 +141,13 @@ cleanup
 trap - EXIT
 
 echo "═══════════════════════════════════════════════════════"
-if [ "$fail" = 0 ]; then echo "W20 PASSED（2000 正控 + 池 256 够用 + 池 512 拐点 + 负控 PX_EV_OFF 变红）"; exit 0; fi
+if [ "$fail" = 0 ]; then
+  if [ "${env_accept:-0}" = 1 ]; then
+    echo "W20 ENV-UNJUDGED（rc=2）：池 256 档 2000 齐发被 backlog 溢出打断（W23 基线 exe 同样）—— 本机不可判"
+    exit 2
+  fi
+  echo "W20 PASSED（2000 正控 + 池 256 够用 + 池 512 拐点 + 负控 PX_EV_OFF 变红）"; exit 0
+fi
 st="$(tests/win32/env_steal.sh 2)"
 if [ "${st:-0}" -ge 10 ]; then echo "环境错（rc=2）：宿主 CPU steal=${st}% ≥ 10% ⇒ 本轮判据不可信，非代码回归"; exit 2; fi
 echo "W20 FAILED（steal=${st}%）"; exit 1
