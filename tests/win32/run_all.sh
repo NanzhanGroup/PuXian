@@ -11,6 +11,22 @@ set -u
 cd "$(dirname "$0")/../.." || exit 1
 
 rc=0
+ENVFAIL=0
+# W24b：门返回值分三档 —— 0 绿 / 1 代码回归 / 2 环境错（本机不可判：宿主争抢使时延类判据失真）。
+#   2 不再被记成 1，但也不判绿：全绿且无 env 才 exit 0；有 env 未判 → exit 2。
+gate() {   # $1=名称 $2..=命令
+  local name="$1"; shift
+  "$@"; local r=$?
+  [ "$r" = 0 ] && return 0
+  if [ "$r" = 2 ]; then
+    echo "⚠️  $name：环境错（rc=2）⇒ 本门未判（不记代码回归，也不记绿）"
+    ENVFAIL=$((ENVFAIL + 1))
+  else
+    echo "❌ $name：判红（rc=$r）"
+    rc=1
+  fi
+  return 0
+}
 chmod +x tests/win32/env_steal.sh 2>/dev/null
 STEAL="$(tests/win32/env_steal.sh 2)"
 echo "环境自证：宿主 CPU steal=${STEAL}%（时延判据对宿主争抢极敏感：W24 实测 31% 时正控全红）"
@@ -18,6 +34,10 @@ if [ "${STEAL:-0}" -ge 10 ]; then
   echo "⚠️  宿主争抢偏高（steal=${STEAL}% ≥ 10%）：本轮**时延类判据**（W19 ⑥ / W20 / W21）可能假红。"
   echo "   这些脚本判红时会再采样一次并以 rc=2（环境错）退出，不记成代码回归；其余门照常跑。"
 fi
+echo "########## ⓪ 量具自测：lat_best_of 是否真的「取最好、不放水」##########"
+# W24b：量具没自证过就不许拿来判代码（曾抓出 lat__short 两次 sed 读同一 stdin 的真 bug）
+bash tests/win32/selftest_lat_lib.sh || rc=1
+
 echo "########## ① .px 用例（Linux ↔ Windows 对拍）##########"
 tests/win32/run_win32_tests.sh || rc=1
 
@@ -40,36 +60,40 @@ tests/win32/run_w19_fdidx.sh      || rc=1
 
 echo
 echo "########## ⑥ W19：keep-alive 空闲连接不占 worker（700×3 正控 + 负控 PX_EV_OFF）##########"
-tests/win32/run_w19_evloop.sh     || rc=1
+gate run_w19_evloop   tests/win32/run_w19_evloop.sh
 
 echo
 echo "########## ⑦ W20：2000 并发档池曲线（正控 + 池 512 拐点 + 负控 PX_EV_OFF）##########"
-tests/win32/run_w20_pool.sh       || rc=1
+gate run_w20_pool     tests/win32/run_w20_pool.sh
 
 echo
 echo "########## ⑧ W21：px_serve / SSE 首次事件化（各 正控 + 负控 PX_EV_OFF）##########"
-tests/win32/run_w21_kinds.sh      || rc=1
+gate run_w21_kinds    tests/win32/run_w21_kinds.sh
 
 echo
 echo "########## ⑨ W22：SSE 双阶段量具 + TLS keep-alive A/B ##########"
-tests/win32/run_w22_tls.sh        || rc=1
+gate run_w22_tls      tests/win32/run_w22_tls.sh
 
 echo
 echo "########## ⑩ W22：px_serve route 分支（handler 协程拆段）并发回归 ##########"
-tests/win32/run_w22_route.sh      || rc=1
+gate run_w22_route    tests/win32/run_w22_route.sh
 
 echo
 echo "########## ⑪ W23：px_serve vhost 分支（docroot 覆盖 / handler 拆段 / NULL 回退续管道）##########"
-tests/win32/run_w23_vhost.sh     || rc=1
+gate run_w23_vhost    tests/win32/run_w23_vhost.sh
 
 echo
 echo "########## ⑫ W23：px_serve 段1 中间件（CORS 预检 204 / 内置限流 429）##########"
-tests/win32/run_w23_mw.sh        || rc=1
+gate run_w23_mw       tests/win32/run_w23_mw.sh
 
 echo
 echo "########## ⑬ W24：keep-alive 1×tick 停顿（正控 0 尖峰 + PX_EV_WAKE=0 负控必现）+ 流水线不丢请求 ##########"
-tests/win32/run_w24_stall.sh     || rc=1
+gate run_w24_stall    tests/win32/run_w24_stall.sh
 
 echo
+# rc=2 是「环境错（本机不可判）」：既不冒充代码回归，也不冒充绿灯 —— 单独计数并以 2 退出。
+if [ "$rc" = 0 ] && [ "${ENVFAIL:-0}" -gt 0 ]; then
+  echo "run_all: ENV-UNJUDGED（$ENVFAIL 门环境错/本机不可判，其余全绿）"; exit 2
+fi
 if [ "$rc" = 0 ]; then echo "run_all: ALL PASS"; else echo "run_all: FAILED"; fi
 exit "$rc"

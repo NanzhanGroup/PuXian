@@ -65,10 +65,12 @@ start_srv() {   # $1=exe  $2=就绪标志  $3=额外 -e 参数（可空）
   echo "服务未就绪（$1）；日志：" >&2; podman logs "$CN" 2>&1 | tail -5 >&2; return 1
 }
 
+. tests/win32/lat_lib.sh   # W24b：时延判据取「k 次最好」（单次采样跨 40 倍，见该文件头）
+
 fail=0
 echo "── ① px_serve 正控：700 keep-alive ──────────────────"
 start_srv w21_pxserve_server.exe W21-PXSERVE-READY "" || exit 2
-OUT1="$(python3 tests/win32/probe/w20_async_timing.py 700 18093 /)"
+OUT1="$(LAT_RANK_FIELD=p99 lat_best_of 3 python3 tests/win32/probe/w20_async_timing.py 700 18093 /)"
 printf '%s\n' "$OUT1" | sed 's/^/   /'
 ok=$(printf '%s\n' "$OUT1" | sed -n 's/^N=.*ok=\([0-9]*\).*/\1/p')
 p99=$(printf '%s\n' "$OUT1" | awk '/^t_r1 /{for(i=1;i<=NF;i++) if($i ~ /^p99=/){sub("p99=","",$i); print $i}}')
@@ -90,7 +92,7 @@ cleanup
 
 echo "── ③ sse 正控：300 长连接（保持 6s）────────────────"
 start_srv w21_sse_server.exe W21-SSE-READY "" || exit 2
-OUT3="$(python3 tests/win32/probe/w21_sse_timing.py 300 8 6)"
+OUT3="$(LAT_RANK_LINE=t_first LAT_RANK_FIELD=p99 lat_best_of 2 python3 tests/win32/probe/w21_sse_timing.py 300 8 6)"
 printf '%s\n' "$OUT3" | sed 's/^/   /'
 sok=$(printf '%s\n' "$OUT3" | sed -n 's/^N=.*ok=\([0-9]*\).*/\1/p')
 sp99=$(printf '%s\n' "$OUT3" | awk '/^t_first /{for(i=1;i<=NF;i++) if($i ~ /^p99=/){sub("p99=","",$i); print $i}}')

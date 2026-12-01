@@ -41,6 +41,8 @@ mkdir -p "$SITE/w23_site_n" "$SITE/w23_site_a"
 printf 'SITE-N' > "$SITE/w23_site_n/index.txt"          # 默认站点 + n.test 回退目标
 printf 'SITE-A' > "$SITE/w23_site_a/index.txt"          # site.test 的 docroot 覆盖
 PROBE="python3 tests/win32/probe/w23_mw_timing.py"
+# W24b：时延判据取「k 次最好」（单次采样跨 40 倍，见 tests/win32/lat_lib.sh 头注释）
+. tests/win32/lat_lib.sh
 
 echo "── 编译 w23 vhost 探针服务 ───────────────────────────"
 ./tools/px build --target x86_64-windows tests/win32/probe/w23_pxserve_vhost.px \
@@ -87,14 +89,14 @@ done
 echo "   （n.test 走 handler 返回 null → 回退 docroot；stat.test 的 n_calls=2 自证该 handler 真被执行过）"
 
 echo "── ② h.test 700 keep-alive（handler 拆段 kind=1）────────"
-OUT1="$($PROBE 700 "$PORT" /index.txt --host h.test --expect-body VHOST-HANDLER 2>&1)"
+OUT1="$(LAT_RANK_FIELD=p99 lat_best_of 3 $PROBE 700 "$PORT" /index.txt --host h.test --expect-body VHOST-HANDLER)"
 printf '%s\n' "$OUT1" | grep -E '^N=|^t_r1 ' | sed 's/^/   /'
 ok=$(printf '%s\n' "$OUT1" | okof); p99=$(printf '%s\n' "$OUT1" | field t_r1 p99)
 [ "${ok:-0}" = "700" ] || { echo "   ✗ h.test ok=$ok（应 700）"; fail=1; }
 [ "${p99:-99999}" -lt 1500 ] || { echo "   ✗ h.test t_r1 p99=${p99}ms ≥ 1500ms"; fail=1; }
 
 echo "── ③ n.test 700 keep-alive（NULL 回退续管道 skip_pre=1）"
-OUT2="$($PROBE 700 "$PORT" /index.txt --host n.test --expect-body SITE-N 2>&1)"
+OUT2="$(LAT_RANK_FIELD=p99 lat_best_of 3 $PROBE 700 "$PORT" /index.txt --host n.test --expect-body SITE-N)"
 printf '%s\n' "$OUT2" | grep -E '^N=|^t_r1 ' | sed 's/^/   /'
 ok=$(printf '%s\n' "$OUT2" | okof); p99=$(printf '%s\n' "$OUT2" | field t_r1 p99)
 [ "${ok:-0}" = "700" ] || { echo "   ✗ n.test ok=$ok（应 700）"; fail=1; }

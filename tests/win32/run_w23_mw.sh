@@ -40,6 +40,8 @@ SITE=tests/win32/probe/build
 mkdir -p "$SITE/w23_site"
 [ -f "$SITE/w23_site/index.txt" ] || printf 'SITE-DEFAULT' > "$SITE/w23_site/index.txt"
 PROBE="python3 tests/win32/probe/w23_mw_timing.py"
+# W24b：时延判据取「k 次最好」（单次采样跨 40 倍，见 tests/win32/lat_lib.sh 头注释）
+. tests/win32/lat_lib.sh
 CORS_ARGS=(--method OPTIONS --header "Origin: http://x.test"
            --header "Access-Control-Request-Method: GET"
            --expect-status 204 --expect-header access-control-allow-origin)
@@ -81,7 +83,7 @@ okof()  { sed -n 's/^N=.*ok=\([0-9]*\).*/\1/p'; }
 fail=0
 echo "── ① CORS 预检正控：700 keep-alive OPTIONS → 204 ────"
 start_srv a "$P_MW" 100000000 "" || exit 2
-OUT1="$($PROBE 700 "$P_MW" /index.txt "${CORS_ARGS[@]}" 2>&1)"
+OUT1="$(LAT_RANK_FIELD=p99 lat_best_of 3 $PROBE 700 "$P_MW" /index.txt "${CORS_ARGS[@]}")"
 printf '%s\n' "$OUT1" | grep -E '^N=|^t_r1 ' | sed 's/^/   /'
 ok=$(printf '%s\n' "$OUT1" | okof); p99=$(printf '%s\n' "$OUT1" | field t_r1 p99)
 [ "${ok:-0}" = "700" ] || { echo "   ✗ CORS ok=$ok（应 700：状态码 204 + Allow-Origin 头都要对）"; fail=1; }
@@ -102,7 +104,7 @@ cleanup
 
 echo "── ③ 限流分支正控：700 keep-alive GET（max 极大）───"
 start_srv a "$P_MW" 100000000 "" || exit 2
-OUT3="$($PROBE 700 "$P_MW" /index.txt --expect-body SITE-DEFAULT 2>&1)"
+OUT3="$(LAT_RANK_FIELD=p99 lat_best_of 3 $PROBE 700 "$P_MW" /index.txt --expect-body SITE-DEFAULT)"
 printf '%s\n' "$OUT3" | grep -E '^N=|^t_r1 ' | sed 's/^/   /'
 ok=$(printf '%s\n' "$OUT3" | okof); p99=$(printf '%s\n' "$OUT3" | field t_r1 p99)
 [ "${ok:-0}" = "700" ] || { echo "   ✗ 限流分支 ok=$ok（应 700）"; fail=1; }

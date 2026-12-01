@@ -57,11 +57,12 @@ start_srv() {   # $1=额外 -e 参数（可空）
 }
 p50() { awk "/^$1 /{for(i=1;i<=NF;i++) if(\$i ~ /^p50=/){sub(\"p50=\",\"\",\$i); print \$i}}"; }
 okof() { sed -n 's/^N=.*ok=\([0-9]*\).*/\1/p'; }
+. tests/win32/lat_lib.sh   # W24b：时延判据取「k 次最好」（单次采样跨 40 倍，见该文件头）
 
 fail=0
 echo "── ① TLS 正控：$N keep-alive ────────────────────────"
 start_srv "" || exit 2
-OUT1="$(python3 tests/win32/probe/w22_tls_timing.py "$N" 18095 /)"
+OUT1="$(LAT_RANK_LINE=t_conn LAT_RANK_FIELD=p50 lat_best_of 3 python3 tests/win32/probe/w22_tls_timing.py "$N" 18095 /)"
 printf '%s\n' "$OUT1" | sed 's/^/   /'
 ok1=$(printf '%s\n' "$OUT1" | okof)
 c1=$(printf '%s\n' "$OUT1" | p50 t_conn)

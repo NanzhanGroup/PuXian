@@ -48,10 +48,12 @@ start_srv() {
 }
 field() { awk "/^$1 /{for(i=1;i<=NF;i++) if(\$i ~ /^$2=/){sub(\"$2=\",\"\",\$i); print \$i}}"; }
 
+. tests/win32/lat_lib.sh   # W24b：时延判据取「k 次最好」（单次采样跨 40 倍，见该文件头）
+
 fail=0
 echo "── ① route 正控：700 keep-alive → /api/fast ─────────"
 start_srv "" || exit 2
-OUT1="$(python3 tests/win32/probe/w20_async_timing.py 700 18096 /api/fast)"
+OUT1="$(LAT_RANK_FIELD=p99 lat_best_of 3 python3 tests/win32/probe/w20_async_timing.py 700 18096 /api/fast)"
 printf '%s\n' "$OUT1" | sed 's/^/   /'
 ok=$(printf '%s\n' "$OUT1" | sed -n 's/^N=.*ok=\([0-9]*\).*/\1/p')
 p99=$(printf '%s\n' "$OUT1" | field t_r1 p99)

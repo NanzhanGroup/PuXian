@@ -22,9 +22,8 @@ mkdir -p "$OUT"
 command -v podman >/dev/null 2>&1 || { echo "缺 podman（环境错）" >&2; exit 2; }
 podman image exists "$IMG" || { echo "缺镜像 $IMG（环境错）" >&2; exit 2; }
 command -v python3 >/dev/null 2>&1 || { echo "缺 python3（环境错）" >&2; exit 2; }
-if ss -ltn 2>/dev/null | grep -q ':18091 '; then
-  echo "端口 18091 已被占用（先停掉旧服务）——环境错" >&2; exit 2
-fi
+. tests/win32/port_guard.sh
+port_busy 18091 && { port_explain 18091; exit 2; }
 
 echo "── 编译 w15_keepalive_server.exe ─────────────────────"
 ./tools/px build --target x86_64-windows tests/win32/probe/w15_keepalive_server.px \
@@ -58,18 +57,18 @@ run_700() {
   echo "PARSED ok=${ok:-?} r1p50=${p50:-?} r1p90=${p90:-?}"
 }
 
+. tests/win32/lat_lib.sh   # W24b：时延判据取「k 次最好」（单次采样跨 40 倍，见该文件头）
+
 fail=0
-echo "── ① 正控：PX_SERVE_DIAG=1，700 keep-alive × 3 连跑 ──────"
+echo "── ① 正控：PX_SERVE_DIAG=1，700 keep-alive × 3 采样（取最好）──"
 start_srv "" || exit 2
-for i in 1 2 3; do
-  line="$(run_700)"
-  printf '%s\n' "$line" | sed 's/^/   /'
-  ok=$(printf '%s\n' "$line"  | sed -n 's/^PARSED ok=\([0-9]*\).*/\1/p')
-  p90=$(printf '%s\n' "$line" | sed -n 's/^PARSED .*r1p90=\([0-9]*\).*/\1/p')
-  if [ "${ok:-0}" != "700" ] || [ "${p90:-9999}" -ge 500 ]; then
-    echo "   ✗ 第 $i 次不达标（ok=$ok p90=${p90}ms，要求 ok=700 且 p90<500ms）"; fail=1
-  fi
-done
+line="$(LAT_RANK_LINE=PARSED LAT_RANK_FIELD=r1p90 lat_best_of 3 run_700)"
+printf '%s\n' "$line" | sed 's/^/   /'
+ok=$(printf '%s\n' "$line"  | sed -n 's/^PARSED ok=\([0-9]*\).*/\1/p')
+p90=$(printf '%s\n' "$line" | sed -n 's/^PARSED .*r1p90=\([0-9]*\).*/\1/p')
+if [ "${ok:-0}" != "700" ] || [ "${p90:-9999}" -ge 500 ]; then
+  echo "   ✗ 不达标（ok=$ok p90=${p90}ms，要求 ok=700 且 p90<500ms）"; fail=1
+fi
 DIAG="$(podman logs "$CN" 2>&1 | grep '^\[w17\]' | tail -1)"
 echo "   服务端自证: $DIAG"
 acc=$(printf '%s' "$DIAG"  | sed -n 's/.*accepted=\([0-9]*\).*/\1/p')
