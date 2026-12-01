@@ -116,6 +116,12 @@ echo "########## ⑰ W38：epoll 后端分派 + IOCP 后端（poll 回归 / IOCP
 gate run_w38_iocp     tests/win32/run_w38_iocp.sh
 
 echo
+echo "########## ⑱ W40：队列满时 accept 不得被钉住（两轮不粘住 + 负控旋钮）##########"
+#   旧实现队列满时逐条等满 3s 才拒绝 ⇒ 风暴期监听停摆（backlog 打满、新连接连不上）。
+#   accept 侧改 20ms 预算；负控 PX_ACCEPT_PUSH_TMO_MS=3000 必须同档拒不到 1 条。
+gate run_w40_accept   tests/win32/run_w40_accept.sh
+
+echo
 # rc=2 是「环境错（本机不可判）」：既不冒充代码回归，也不冒充绿灯 —— 单独计数并以 2 退出。
 if [ "$rc" = 0 ] && [ "${ENVFAIL:-0}" -gt 0 ]; then
   echo "run_all: ENV-UNJUDGED（$ENVFAIL 门环境错/本机不可判，其余全绿）"; exit 2

@@ -620,6 +620,7 @@ static int px_vhost_resolve(const char* host_hdr, const char* default_root,
 static void px_pool_push(int fd);
 static int px_pool_push_tmo(int fd, int tmo_ms);   // M108-S3：有界入队（0 成功 / -1 超时拒绝）
 static int px_pool_push_bounded(int fd);           // M108-S3：按 env 参数有界入队 + 拒绝收尾
+static int px_pool_push_accept(int fd);            // W40：accept 侧小预算入队（不钉死监听）
 static void px_serve_watchdog_start(void);
 static void* px_pool_worker(void* arg);
 static void px_vhost_normalize(LXValue v, int* status, const char** ct, const char** body, int* body_len,
@@ -32132,16 +32133,11 @@ static LXValue bi_px_serve(LXValue* args, int nargs, void* ctx) {
             if (g_px_stop) break;
             continue;
         }
-        // M108-S3：有界入队——队列满（PX_POOL_MAX=256）时原实现**无限阻塞 accept 线程**，
-        //   新连接滞留内核 accept 队列 → 客户端「握手无响应」。改为有界等待；超时则拒绝
-        //   该连接并关闭 + 计数告警（不静默丢 fd，不钉死 accept）。
-        if (px_pool_push_tmo(cfd, g_pool_push_tmo_ms > 0 ? g_pool_push_tmo_ms
-                                                         : PX_POOL_PUSH_TMO_DEFAULT_MS) != 0) {
-            __atomic_fetch_add(&g_diag_push_tmo, 1, __ATOMIC_RELAXED);
-            px_serve_stall_log("accept-reject-queue-full", "queue-full", cfd, 0, g_pool_count);
-            px_evc_detach(cfd);
-            close(cfd);
-        }
+        // M108-S3 / W40：有界入队——队列满（PX_POOL_MAX=256）时**不得**把 accept 线程
+        //   钉在 condvar 上等 3s（原实现如此：700 条 ≈ 35 分钟不 accept，backlog 打满后
+        //   新连接直接失败，表现为「风暴后服务粘住」）。改为小预算（默认 20ms）后立即
+        //   拒绝并收尾；见 px_pool_push_accept 的注释与 tests/win32/run_w40_accept.sh。
+        (void)px_pool_push_accept(cfd);
     }
     // M376（缺陷 659）：停止前排空 accept 队列。
     //   「已三次握手、尚未 accept」的连接在内核队列里，close(sfd) 会直接 RST 它们 ——
@@ -32355,6 +32351,45 @@ static int px_pool_push_bounded(int fd) {
     px_pxpend_close(fd);
     return -1;
 }
+
+// ==================== W40：队列满时 accept **不得**被钉住（监听停摆）====================
+// 证据（wine 8.0 · pool=32 · c=700 r=100 · 日志落盘，2026-12-01）：
+//   diag 连续多轮 `pool=32 busy=32 queue=256 inflight=544` —— 队列顶满期间 accept 线程在
+//   `px_pool_push_tmo(3000)` 里**逐条等满 3s 再拒绝**；700 条 ≈ 35 分钟不 accept。
+//   内核 backlog（listen 128）打满 ⇒ 新连接 connect 直接失败；对端看到的是「服务粘住」。
+//   同一轮 70k 请求耗时 91s（Linux 同码 47s），失败 156 条全部落在队列满的窗口里。
+// 机理：**队列满 = 系统没有余量**。等待不产生容量，只把「立刻失败」推迟成「3 秒后失败」，
+//   同时让监听停摆（accept 线程被钉在 condvar 上）。⇒ accept 侧固定小额预算（默认 20ms），
+//   超时立即拒绝；`PX_ACCEPT_PUSH_TMO_MS` 可覆盖（设 3000 = 旧行为，负控用）。
+// 判据（tests/win32/run_w40_accept.sh，Linux 直跑 ≈100s）：同二进制只切本旋钮 ——
+//   ① 两轮 c=700 r=100 都 ok ≥ 40000 且第二轮不粘住；② 默认档日志确有
+//   `accept-reject-queue-full`；③ 负控 3000ms 同档拒绝次数 ≤1（旋钮确实生效）。
+#define PX_ACCEPT_PUSH_TMO_DEFAULT_MS 20
+static int px_accept_push_tmo_ms(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char* e = getenv("PX_ACCEPT_PUSH_TMO_MS");
+        v = (e && *e && atoi(e) >= 0) ? atoi(e) : PX_ACCEPT_PUSH_TMO_DEFAULT_MS;
+    }
+    return v;
+}
+
+// accept 侧入队：小预算 → 超时立即收尾拒绝（不钉死监听）。返回 0 入队 / -1 已拒绝并收尾。
+static int px_pool_push_accept(int fd) {
+    if (px_pool_push_tmo(fd, px_accept_push_tmo_ms()) == 0) return 0;
+    __atomic_fetch_add(&g_diag_push_tmo, 1, __ATOMIC_RELAXED);
+    px_serve_stall_log("accept-reject-queue-full", "queue-full", fd, 0, g_pool_count);
+    px_evc_detach(fd);
+    close(fd);
+    return -1;
+}
+
+// ⚠️ 已否证（W40 A/B，留在此处防后来者再试一遍）：把事件循环续服务路径
+//   （IDLE 连接再次可读 → 投回池）也改成「小预算直接拒绝」会让**吞吐崩塌**：
+//   pool=32 · c=700 r=100 · 同台架，6 分钟只服务 21k/70k（旧行为 91s/70k）。
+//   原因：风暴期队列长期满，被拒的全是**已经服务过一轮的 keep-alive 连接** ——
+//   客户端会把它计为失败并断开，等于用「杀连接」换 accept 响应，得不偿失。
+//   ⇒ 续服务路径保持 px_pool_push_bounded（3s 有界等待）；只有 accept 侧用快拒。
 
 static void* px_pool_worker(void* argp) {
     int idx = (int)(intptr_t)argp;

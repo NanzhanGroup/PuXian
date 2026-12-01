@@ -90,3 +90,5 @@ dist/
 # W11 路径用例的工作目录（测试运行时在仓库根创建）
 w11_root/
 w12_lock.lock
+# W40 台架产物（run_w40_accept.sh 现造，不入库）
+tests/win32/probe/w40_site/
