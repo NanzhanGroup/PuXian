@@ -122,6 +122,12 @@ echo "########## ⑱ W40：队列满时 accept 不得被钉住（两轮不粘住
 gate run_w40_accept   tests/win32/run_w40_accept.sh
 
 echo
+echo "########## ⑲ W41：包内 exe 必须「由当前源编出」（垫片指纹 + mtime ≥ 输入源）##########"
+#   --skip-build 此前无条件信任 bootstrap/win32 里 exe 的年龄；W41 起包内 7 个自举
+#   工具逐个校验，任一不过即拒绝打包。门里带两个负控（只改新源 / 产物带 _mkdir）。
+gate run_w41_binprov  tests/win32/run_w41_binprov.sh
+
+echo
 # rc=2 是「环境错（本机不可判）」：既不冒充代码回归，也不冒充绿灯 —— 单独计数并以 2 退出。
 if [ "$rc" = 0 ] && [ "${ENVFAIL:-0}" -gt 0 ]; then
   echo "run_all: ENV-UNJUDGED（$ENVFAIL 门环境错/本机不可判，其余全绿）"; exit 2

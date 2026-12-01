@@ -67,13 +67,13 @@ else
     # ⚠ 只从 bootstrap/win32 取 PE32+；bootstrap/pxc 是 **Linux** 二进制，绝不能进包
     for t in pxc pxi; do
         if [ -f "bootstrap/win32/$t.exe" ]; then
-            cp -f "bootstrap/win32/$t.exe" "$PKG/bin/$t.exe"
-            # W36：--skip-build 也不能拷「W11 之前的老产物」—— 它们导入 CRT `_mkdir`
-            #   （ANSI，按 ACP 解释），真机 ACP=936 下中文路径全乱；wine 看不见。
-            if strings -a "$PKG/bin/$t.exe" | grep -qx "_mkdir"; then
-                echo "错误: bootstrap/win32/$t.exe 是未链垫片的老产物（CRT _mkdir）——先跑 tools/win32/build_bootstrap_win.sh（或去掉 --skip-build）" >&2
-                exit 1
-            fi
+            # W41：必须 `cp -p` 保留 mtime —— 否则拷贝动作把产物时间刷成"现在"，
+            #   步骤 1c 的来源新鲜度判据恒真（门第一次跑就抓到了这个假通过）。
+            cp -p "bootstrap/win32/$t.exe" "$PKG/bin/$t.exe"
+            # W36/W41：--skip-build 不能拷「W11 之前的老产物」（导入 CRT `_mkdir`，
+            #   真机 ACP=936 下中文路径全乱；wine 看不见），也不能拷「来源过期」的
+            #   产物（源改了没重编 —— W37 的 /tmp/pxi.exe 就是这个形状）。
+            #   判据统一在 tools/win32/check_bin_src.sh（下面 1c 步骤对全部 bin/*.exe 跑）。
         else
             echo "错误: 缺 bootstrap/win32/$t.exe（先跑 tools/win32/build_bootstrap_win.sh）" >&2
             exit 1
@@ -89,6 +89,15 @@ if [ -d bootstrap/win32 ]; then
         [ -f "bootstrap/win32/$t.exe" ] && cp -f "bootstrap/win32/$t.exe" "$PKG/bin/"
     done
 fi
+
+# ---- 1c. 产物来源校验（W41）--------------------------------------------
+#   判据纪律：构建产物类改动必须比对「产物 ↔ 源码来源」，不能只看「能跑」。
+#   ① 导入表无 CRT `_mkdir`；② 产物 mtime 不早于输入源（runtime 源 + 垫片 +
+#   selfhost/*.px + 该工具源）。--skip-build 这一条最需要它：此前它无条件信任
+#   bootstrap/win32 里 exe 的年龄（W36 文档 §145 留的口子）。
+#   win_loadgen.exe 是本次刚用 mingw 编的 C 压测器，不在自举工具链里，跳过。
+bash "$ROOT/tools/win32/check_pkg_bins.sh" "$PKG" \
+    || { echo "错误: 包内 bin/*.exe 来源校验未通过 —— 先跑 tools/win32/build_bootstrap_win.sh（或去掉 --skip-build）" >&2; exit 1; }
 
 # ---- 2. 头文件 ----
 cp -f "$BEST"/runtime.h "$BEST"/vm.h "$BEST"/arch*.h "$BEST"/miniz*.h \

@@ -49,6 +49,7 @@
 | W38 | IOCP 后端（B1+B2a） | epoll 后端分派 + 完成端口后端 | 四档判据（含负控）+ 真机两档 11/11 | ✅ 已完成 | `efa51949` `7a69edee` |
 | W39 | 尾延迟归因（真机） | 到底是不是池/事件模型 | diag `busy=32 queue=177` + 日志落盘三次复现 155–166 failconn + 旋钮前提自证 | ✅ 完成（部分归因，W40 接） | 见 `docs/W39_TAIL_ATTRIBUTION.md` |
 | W40 | 队列满时 accept 被钉住 | 风暴期监听不得停摆 | accept 侧 20ms 预算（`PX_ACCEPT_PUSH_TMO_MS` 负控）+ 两轮不粘住门；**快拒改到续服务路径被否证** | ✅ 台架完成·真机待取证 | 见 `docs/W40_ACCEPT_STALL.md` |
+| W41 | `--skip-build` 来源校验 | 包里的 exe 必须「由当前源编出」 | `check_pkg_bins.sh`（7 个工具：垫片指纹 + mtime ≥ 全部输入源）+ 门 4 段（含两个负控）+ 真仓库重建后 4/4 | ✅ 已完成 | 见 `docs/W41_BIN_PROVENANCE.md` |
 
 ## W04 · try/catch 穿帧（2026-12-01）
 
@@ -404,3 +405,23 @@ poll 50/50、iocp 50/50、负控 `PX_IOCP_NEG=1`（故意「一次性置位」�
 5. 判据（`tests/win32/run_w40_accept.sh`，Linux 直跑 ≈100s，rc=0）：两轮 ok ≥ 40000、
    第二轮不粘住、默认档确有 `accept-reject-queue-full`、负控 `PX_ACCEPT_PUSH_TMO_MS=3000`
    同档 ≤1 次。实测 69 600 / 69 700 / 负控 70 000，拒绝 7 / 0。
+
+---
+
+## W41 · `--skip-build` 不再信任 exe 的年龄：产物 ↔ 源码来源校验（2026-12-01 20:4x）
+
+全文：`docs/W41_BIN_PROVENANCE.md`。五句话：
+
+1. **补上 W36 留下的口子**：`--skip-build` 此前无条件信任 `bootstrap/win32/*.exe` 的年龄
+   （只查导入表）。现在包内 **7 个自举工具**逐个校验「垫片指纹 + mtime ≥ 全部输入源」，
+   任一不通过就拒绝打包；普通构建路径同样走这一步。
+2. **门第一次跑就抓到我自己写的假通过**：校验前用 `cp -f` 摆包 → mtime 被刷成「现在」，
+   「产物比源码新」恒真，18:29 的老 exe 照样 PASS。改 `cp -p` 后立刻红。
+3. **校验抓出真问题**：`bootstrap/win32` 的 7 个 exe 是 18:29 编的，而 W40 改的
+   `runtime/runtime.c` 是 20:27、W38 的 `win32_compat.c` 是 19:07 ⇒ 0.3.13 包里的 `bin/`
+   全都不含当前运行时。
+4. **已重建**：Windows 全量对象 `0c3525…`（27 `.o`，20:40:53）→ 7 个 exe（20:42，
+   `pxwin --version` 7/7 + 垫片自检 7/7）→ 门 4/4 PASS。
+5. **打包实测**：`--skip-build --ver 0.3.14-test` ⇒ `check_pkg_bins OK` + `AUDIT PASS`
+   （zip 14,761,011 B，验证后移出 `dist/`）。残留：mtime 只是代理（干净克隆上会放行），
+   内容指纹（PROVENANCE.tsv）列为下一步；真机侧 W40 §6 仍未取证（本轮无设备执行通道）。
