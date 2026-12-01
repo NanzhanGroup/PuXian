@@ -155,6 +155,12 @@ x86_64-w64-mingw32-gcc -O2 -static -o "$PKG/bin/win_loadgen.exe" \
     echo "错误: win_loadgen.exe 构建失败" >&2; exit 1; }
 sed -e 's/\r$//' -e "s/@PXVER@/$VER/g" -e 's/$/\r/' tools/win32/baseline.cmd > "$PKG/baseline.cmd"
 
+# ---- 5e. 真机风暴取证（W43）----
+# W39 §7-1 / W40 §6 的「风暴后粘住」只能在真机判：进程在、端口占着、不再服务。
+# 这个脚本一次跑完三轮风暴 + 风暴后探活 + 日志落盘 A/B，并自带负控
+# （-neg-probe 先杀服务，探活必须判红），否则「探活通过」是一条永远绿的假判据。
+sed -e 's/\r$//' -e "s/@PXVER@/$VER/g" -e 's/$/\r/' tools/win32/storm.cmd > "$PKG/storm.cmd"
+
 # ---- 5c. 包内容审计（W32）：不许把旧对象打进包 ----
 #   0.2.0~0.3.5 的教训：wine 里跑的是最新对象，包里装的是最旧对象，
 #   两边都「绿」，真机一跑就露。审计只看包里装的是不是刚选出来的那份。

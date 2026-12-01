@@ -130,6 +130,13 @@ echo "########## ⑲ W41/W42：包内 exe 必须「由当前源编出」（垫�
 gate run_w41_binprov  tests/win32/run_w41_binprov.sh
 
 echo
+echo "########## ⑳ W43：真机风暴取证脚本自证（正常档 / 容量判据必红 / 负控探活）##########"
+#   docs/W39 §7-1 + docs/W40 §6 的「风暴后粘住」只有真机能判，但脚本自身必须先自证：
+#   否则把没验过的 cmd 丢给真机 = 让客户替我调试。三例：正常档 PASS、-min 100000 必红、
+#   -neg-probe（探活前杀服务）必须判红 —— 没有第三条，「探活 10/10」就是永不红的假判据。
+gate run_w43_storm    tests/win32/run_w43_storm.sh
+
+echo
 # rc=2 是「环境错（本机不可判）」：既不冒充代码回归，也不冒充绿灯 —— 单独计数并以 2 退出。
 if [ "$rc" = 0 ] && [ "${ENVFAIL:-0}" -gt 0 ]; then
   echo "run_all: ENV-UNJUDGED（$ENVFAIL 门环境错/本机不可判，其余全绿）"; exit 2
