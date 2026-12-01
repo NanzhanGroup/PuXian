@@ -304,3 +304,17 @@ strings -a <exe> | grep -qx _mkdir：老货=1，垫片版=0
 等价操作（`bootstrap/pxc build selfhost/compiler.px > golden/compiler.c`）+
 `rebake_bin.sh --rebake-all`。**实测 `--check-all` 在本轮开始时报 7/14 件陈旧**，
 其中 `pxlint` 不重烘就会让 `px build` 继续把 BOM 文件判死（已实测复现）。
+
+**W37 真机落地（同日 18:2x）**：`selfcheck` 11/11 全绿（含 `bom`/`crlf`/`bomi`），
+`IOCP nfail=0`；端到端「记事本默认存档（UTF-8+BOM + CRLF + 中文名）→ `px.cmd build` → 运行」
+= `NOTEPAD OK`，解释轨与 `pxfmt -w` 同文件亦通过。真机另抓到两处「假通过」：
+
+1. **随包样本自己写错**：`tests/win32/bom.px` 注释用了 `rem`（PuXian 用 `#`）⇒ 真机 E1005。
+   生成式 fixture 全绿，唯独自检用的那两个样本从没被编译过 ⇒ 门里加第 ⑦ 项
+   **直接编译 `tests/win32/bom.px`、`crlf.px` 本身**。
+2. **`build_bootstrap_win.sh` 一直在拷不存在的 `/tmp/pxi.exe`**：`build_pxi_win.sh` 只写
+   `selfhost/build/interp.exe`，那行 `cp /tmp/pxi.exe` 拷的是 `/tmp` 里的陈年遗留物
+   （`sha256 1a7bf95e…`，= W36 查出的「W11 之前的 pxi」）⇒ W36 修好的问题从另一个入口回来。
+   修：改取 `selfhost/build/interp.exe`（缺失 `exit 5`）+ 安装前**垫片自检**
+   （`bin/*.exe` 导入 CRT `_mkdir` ⇒ `exit 8`）。**这解释了 W36 的谜团**：老 pxi 不是
+   「忘了重编」，是这条拷贝路径从来没拷对过。
