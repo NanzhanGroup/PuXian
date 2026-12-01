@@ -32,6 +32,8 @@
 #   [3] 关闭档（PX_GC_MAX_INTERVAL_MS=0）：**必须复现线性增长**（证明判据有牙：
 #       本门能量出「不修会怎样」，而不是永远绿）
 #   [4] 开启档（interval=1s / floor=64KiB）：**后半程斜率必须塌下来** + time_runs ≥ 2
+#       斜率量具 = **分配器 map_bytes**（缺陷 1011）：RssAnon 含线程栈/arena，
+#       CI runner 上同一提交从 404 涨到 3260 B/请求 ⇒ 那是量具混淆，不是回归。
 #       ⚠️ M372 r5：绝对上限 1024→2048 + 相对判据 50%→25%（绝对被 wt 实测 1073 顶穿 5% 假红；
 #          相对收紧补偿 ⇒ 真缺陷「只塌一半」仍被 [4.3] 抓。判据是「不再被噪声顶穿」，不是放松）
 #   [5] 空闲心跳（零流量 / floor=0）：time_runs ≥ 2 且 idle_runs ≥ 2，且 0 ≤ tr-ir ≤ 1
@@ -42,7 +44,9 @@
 #       注入无配对的 time_run ⇒ [5.3] 红（差额判据的牙口）
 #   [8] 覆盖边界（如实）
 #
-# ⚠️ 判据取**服务端**的 /proc/<pid>/status（缺陷在服务端；采客户端会把两件事混在一起）。
+# ⚠️ 判据取**服务端**的读数（缺陷在服务端；采客户端会把两件事混在一起）。
+#   斜率量具 = 服务端 stdout 里 [px-gc-stats] 的 **map_bytes**（分配器向 OS 要的总量），
+#   由 drive.px 在中点/末点各连采 5 次取 min（缺陷 1011；RssAnon 只作证据打印，不进判据）。
 # ⚠️ 判据用**斜率**（字节/请求）而不是绝对值 —— 绝对值随 GC 轮次抖动（实测同一装置
 #   141MB → 33MB），而斜率在「关闭档」与机器快慢无关。
 # ⚠️ 负控会临时改仓库里的 runtime.c ⇒ source gate_lock.sh（M276）+ trap 还原。
@@ -224,10 +228,12 @@ run_case() {
     local sp pp
     sp=$(free_port); pp=$(free_port)
     while [ "$pp" = "$sp" ]; do pp=$(free_port); done
-    env PX_GC_STATS=1 PX_GC_STATS_INTERVAL=2 $xenv "$W/build/srv" "$sp" > "$W/srv_$tag.out" 2>&1 &
+    # PX_GC_STATS_INTERVAL=1（缺陷 1011）：map_bytes 是锯齿，drive 要跨 GC 周期取 min，
+    #   2s 一次 dump 在一个 1s 的 GC 周期里只落一条 ⇒ 取不到低位相位（实测假增长 2042 B/请求）。
+    env PX_GC_STATS=1 PX_GC_STATS_INTERVAL=1 $xenv "$W/build/srv" "$sp" > "$W/srv_$tag.out" 2>&1 &
     SRV_PID=$!
     sleep 0.5
-    env PX_GC_STATS=1 PX_GC_STATS_INTERVAL=2 $xenv "$W/build/proxy" "$pp" "$sp" > "$W/pxy_$tag.out" 2>&1 &
+    env PX_GC_STATS=1 PX_GC_STATS_INTERVAL=1 $xenv "$W/build/proxy" "$pp" "$sp" > "$W/pxy_$tag.out" 2>&1 &
     PXY_PID=$!
     sleep 0.8
     # 就绪判据：端口真在听（不是只看日志）
@@ -238,7 +244,8 @@ run_case() {
     fi
     local before after drop
     before=$(awk '/RssAnon/{print $2}' /proc/$PXY_PID/status 2>/dev/null)
-    "$W/build/drive" "$pp" "$PXY_PID" "$n" > "$W/drv_$tag.log" 2>&1
+    # 第 4 个实参 = 被测进程的 stdout：drive 从里面取 [px-gc-stats] 的 map_bytes（缺陷 1011）
+    "$W/build/drive" "$pp" "$PXY_PID" "$n" "$W/pxy_$tag.out" > "$W/drv_$tag.log" 2>&1
     after=$(awk '/RssAnon/{print $2}' /proc/$PXY_PID/status 2>/dev/null)
     local res
     res=$(grep 'M317-DRV RESULT' "$W/drv_$tag.log" | tail -1)
@@ -257,15 +264,19 @@ run_case() {
     return 0
 }
 
-slope_of() {  # slope_of <tag> ⇒ slope2_bpr
-    grep -oE 'slope2_bpr=[0-9-]+' "$W/$1.res" 2>/dev/null | cut -d= -f2
+slope_of() {  # slope_of <tag> ⇒ slope2_mbpr（分配器 map_bytes 斜率，字节/请求）
+    # 缺陷 1011（2026-12-01）：量具从 RssAnon 换成**分配器自证**的 map_bytes。
+    #   CI runner 上线程栈/arena 让 RssAnon 斜率从 404 涨到 3260 B/请求（同一提交），
+    #   而 map_bytes 只由 slab 分配/munmap 驱动 ⇒ 与线程数无关。
+    #   ⚠️ 取不到就回 -1（判红），**不回落**到 RssAnon —— 静默换量具正是这次要消灭的病。
+    grep -oE 'slope2_mbpr=[0-9-]+' "$W/$1.res" 2>/dev/null | cut -d= -f2
 }
 
 # ── [3] 关闭档：必须复现线性增长（判据有牙的前提）────────────
 echo "── [3] 关闭档 PX_GC_MAX_INTERVAL_MS=0（必须线性增长 = 复现缺陷）"
 if [ "$BUILD_OK" = 1 ] && run_case closed "PX_GC_MAX_INTERVAL_MS=0" 3000 0; then
     s=$(slope_of closed)
-    chkge "[3.1] 关闭档后半程斜率 ≥ 4096 B/请求（实测修复前 ~10KB）" "${s:--1}" 4096
+    chkge "[3.1] 关闭档后半程分配器斜率 ≥ 4096 B/请求（实测修复前 ~10KB）" "${s:--1}" 4096
     runs=$(statv "$W/pxy_closed.snap" 'runs')
     chk "[3.2] 关闭档 GC 轮次 = 0（证明「低流量下两条判据都打不到」）" "${runs:--1}" "0"
     bad_=$(grep -oE 'bad=[0-9]+' "$W/closed.res" | cut -d= -f2)
@@ -283,7 +294,11 @@ if [ "$BUILD_OK" = 1 ] && run_case open "PX_GC_MAX_INTERVAL_MS=1000 PX_GC_TIME_F
     # 真问题：绝对阈值 2048 被同一份代码三次实测顶穿一次（-947 / 294 / **2408**），
     #   根因是 drive 的**单点采样**（拿一次 /proc 读数当稳态）⇒ 噪声量级 > 判据区间。
     #   治法是治量具（drive.px 改连采取 min），不是抬阈值 —— [4.1] 保持 2048 不变。
-    chkle "[4.1] 开启档后半程斜率 ≤ 2048 B/请求" "${s:--1}" 2048
+    # 缺陷 1011（2026-12-01）：量具再换一层 —— RssAnon ⇒ 分配器 map_bytes。
+    #   病：CI runner 上同一提交的 RssAnon 斜率 3260 B/请求（本机 404），
+    #   增量来自线程栈/arena，与 GC 无关 ⇒ 「唯一红」是量具混淆，不是回归。
+    #   [4.1] 阈值不动：换成 map_bytes 后它仍必须 ≤ 2048（判据只换量具，不放松）。
+    chkle "[4.1] 开启档后半程分配器斜率 ≤ 2048 B/请求" "${s:--1}" 2048
     tr=$(statv "$W/pxy_open.snap" 'time_runs')
     chkge "[4.2] 时间触发轮次 ≥ 1（GC 真的被时间判据驱动）" "${tr:--1}" 1
     # 与前档对比：必须显著更低（同一机器同一装置，只差一个 env）
@@ -391,7 +406,7 @@ else
     python3 "$HERE/negctl.py" --apply A > "$W/negA_apply.log" 2>&1 || bad "[7.A0] 打桩失败：$(tail -1 "$W/negA_apply.log")"
     if rebuild_dev && run_case negA "PX_GC_MAX_INTERVAL_MS=1000 PX_GC_TIME_FLOOR_BYTES=65536" 3000 0; then
         s=$(slope_of negA)
-        chkge "[7.A1] 撤判据后开启档斜率 ≥ 4096 B/请求（缺陷复现；A 撤**两条**触发路径）" "${s:--1}" 4096
+        chkge "[7.A1] 撤判据后开启档分配器斜率 ≥ 4096 B/请求（缺陷复现；A 撤**两条**触发路径）" "${s:--1}" 4096
         tr=$(statv "$W/pxy_negA.snap" 'time_runs')
         chk "[7.A2] 撤判据后 time_runs = 0（判据真的被撤掉了）" "${tr:--1}" "0"
     else
@@ -464,7 +479,7 @@ else
     # 还原后：重建 + 关键判据必须回绿（证明还原保真、不是「一红到底」）
     if rebuild_dev && run_case back "PX_GC_MAX_INTERVAL_MS=1000 PX_GC_TIME_FLOOR_BYTES=65536" 3000 0; then
         s=$(slope_of back)
-        chkle "[7.C1] 还原后开启档斜率回归 ≤ 1024 B/请求（还原保真）" "${s:--1}" 1024
+        chkle "[7.C1] 还原后开启档分配器斜率回归 ≤ 1024 B/请求（还原保真）" "${s:--1}" 1024
     else
         bad "[7.C] 还原档运行失败"
     fi
@@ -509,6 +524,9 @@ echo "    munmap —— 实测平台态 ~10MB 属于这一类，属分配器形�
 echo "  · [6] 判的是**分配器读数**（slab 块数 / map_bytes），不是 RssAnon —— 后者含 256 条线程栈，\n    会把页归还的信号淹没（实测 slab 7000→77 块而 RssAnon 反涨 16MB）。"
 echo "  · 心跳覆盖全部产物（px_register_builtins 末尾启一次，判据 [1.5c] 守着）；"
 echo "    两种 serve 形态各自再幂等重试一次（[1.5d]）。"
+echo "  · [3]/[4]/[7.A1]/[7.C1] 的斜率量具 = 分配器 map_bytes（缺陷 1011）；RssAnon 只打证据不进判据。"
+echo "    代价：map_bytes 是锯齿（每轮 GC 归还后掉回低位），故中点/末点各**跨 GC 周期取 min**"
+echo "    （6 次 × 900ms，配 PX_GC_STATS_INTERVAL=1）—— 取单点会把相位差读成斜率（实测假增长 2042 B/请求）。"
 echo "  · 未覆盖：有 spawn 线程的程序（g_active_threads>0）不走「空闲追赶」分支 —— 它们的页归还"
 echo "    仍靠 worker 安全点推进（原行为，本轮未改）。"
 echo "  · 未覆盖：GC 自身耗时随存活对象数增长（实测 ~500k 对象/120MB 时单轮 >100ms，"

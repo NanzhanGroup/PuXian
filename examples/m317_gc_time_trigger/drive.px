@@ -3,12 +3,16 @@
 # 与晨曦的 probeT 关键差别：probeT 采的是**自己的** /proc/self；本门必须采**服务端的** pid
 #   （缺陷在服务端：Ma 的内存涨在 proxy_routes 那侧；采客户端会把两件事混在一起）。
 #
-# 用法：drive <port> <pid> <n>
+# 用法：drive <port> <pid> <n> [stats_file]
+#   stats_file = 被测进程的 stdout（内含周期性 [px-gc-stats] 行）；给了它才判**分配器**读数。
+#   缺陷 1011（2026-12-01）：RssAnon 斜率在 CI runner 上被线程栈/arena 淹没
+#   （同一提交本机 404 B/请求、CI 3260）⇒ 判据改读分配器自己的 map_bytes（向 OS 要的总量）。
+#   RssAnon 仍照采，但只作证据打印，不进判据。
 # 输出（判据只认这四行前缀）：
-#   M317-DRV start anon=<KB>
-#   M317-DRV mid   anon=<KB> after=<n/2>
-#   M317-DRV end   anon=<KB> after=<n>
-#   M317-DRV RESULT d1_bytes=.. d2_bytes=.. slope2_bpr=.. bad=..
+#   M317-DRV start anon=<KB> map_kb=<KB>
+#   M317-DRV mid   anon=<KB> map_kb=<KB> after=<n/2>
+#   M317-DRV end   anon=<KB> map_kb=<KB> after=<n>
+#   M317-DRV RESULT d1_bytes=.. d2_bytes=.. slope2_bpr=.. map1_kb=.. map2_kb=.. slope2_mbpr=.. bad=..
 def kv_kb(txt, key):
     for line in txt.split("\n"):
         if starts_with(line, key):
@@ -41,20 +45,64 @@ def anon_min(pid, k, gap_ms):
             sleep(gap_ms)
     return best
 
+# 分配器读数：从被测进程 stdout 里取**最后一条** dump 的 map_bytes（单位 KB）。
+#   为什么不用 /proc：RssAnon 含线程栈与 arena 噪声，CI 上直接淹没信号（缺陷 1011）。
+#   map_bytes 只在 munmap 时下降 ⇒ 「有没有在涨」是分配器自证，不受线程数影响。
+def last_num(txt, key):
+    v = -1
+    for line in txt.split("\n"):
+        p = line.split(key)
+        if len(p) >= 2:
+            s = trim(p[1].split("K")[0].split(" ")[0])
+            if s != "":
+                v = int(s)
+    return v
+
+def map_kb_of(path):
+    if path == "":
+        return -1
+    r = read_file_opt(path)
+    if r.is_err():
+        return -1
+    return last_num(r.ok(), "map_bytes=")
+
+def map_min(path, k, gap_ms):
+    # map_bytes 是**锯齿**（实测同一次运行 300 → 3888 → 928 → 3984 → 3920 KB）：
+    #   每轮 GC 归还整块空 slab ⇒ 立刻掉回低位，随后请求继续分配 ⇒ 再涨上去。
+    #   ⇒ 单点读数会把「相位差」当成斜率（实测 [4.1] 读到 2042 B/请求的假增长）。
+    #   取值必须**跨若干个 GC 周期取最小**（= 每轮回收后的稳态水位），
+    #   故默认 k=6 / gap=900ms（跨度 4.5s，配 PX_GC_STATS_INTERVAL=1 至少覆盖 4 条 dump）。
+    best = -1
+    i = 0
+    while i < k:
+        v = map_kb_of(path)
+        if v >= 0:
+            if best < 0 or v < best:
+                best = v
+        i += 1
+        if i < k:
+            sleep(gap_ms)
+    return best
+
 def run():
     av = args()
     if len(av) < 4:
-        print("usage: drive <port> <pid> <n>")
+        print("usage: drive <port> <pid> <n> [stats_file]")
         exit(2)
     port = int(av[1])
     pid = int(av[2])
     n = int(av[3])
+    stats = ""
+    if len(av) >= 5:
+        stats = av[4]
     url = "http://127.0.0.1:" + str(port) + "/probe"
     a0 = anon_of(pid)
-    print("M317-DRV start anon=" + str(a0) + " pid=" + str(pid))
+    m0 = map_kb_of(stats)   # 起点只作证据（可能还没打出第一条 dump ⇒ -1），不进判据
+    print("M317-DRV start anon=" + str(a0) + " map_kb=" + str(m0) + " pid=" + str(pid))
     flush()
     half = n / 2
     a_mid = -1
+    m_mid = -1
     bad = 0
     i = 0
     while i < n:
@@ -66,14 +114,23 @@ def run():
         i += 1
         if i == half:
             a_mid = anon_min(pid, 3, 150)
-            print("M317-DRV mid anon=" + str(a_mid) + " after=" + str(i))
+            m_mid = map_min(stats, 6, 900)
+            print("M317-DRV mid anon=" + str(a_mid) + " map_kb=" + str(m_mid) + " after=" + str(i))
             flush()
     a1 = anon_min(pid, 3, 150)
-    print("M317-DRV end anon=" + str(a1) + " after=" + str(n))
+    m1 = map_min(stats, 6, 900)
+    print("M317-DRV end anon=" + str(a1) + " map_kb=" + str(m1) + " after=" + str(n))
     d1 = (a_mid - a0) * 1024
     d2 = (a1 - a_mid) * 1024
     slope2 = d2 / half
-    print("M317-DRV RESULT d1_bytes=" + str(d1) + " d2_bytes=" + str(d2) + " slope2_bpr=" + str(slope2) + " bad=" + str(bad))
+    # 分配器斜率（字节/请求）：m_mid/m1 任一为 -1（没给 stats 或读不到）时也照实写 -1，
+    #   verify 侧据此判红 —— 不猜、不回落到 RssAnon（缺陷 1011 的发病点就是「静默换量具」）。
+    mslope = -1
+    if m_mid >= 0 and m1 >= 0:
+        mslope = (m1 - m_mid) * 1024 / half
+    print("M317-DRV RESULT d1_bytes=" + str(d1) + " d2_bytes=" + str(d2) + " slope2_bpr=" + str(slope2)
+          + " map1_kb=" + str(m_mid) + " map2_kb=" + str(m1) + " slope2_mbpr=" + str(mslope)
+          + " bad=" + str(bad))
     flush()
 
 run()
