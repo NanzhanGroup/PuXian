@@ -80,11 +80,22 @@ echo ============================================================
 echo  summary
 if defined SUMMARY echo !SUMMARY!
 set /a TOTAL=PASS+FAIL
+rem -only <name> runs ONE case on purpose -> the "all EXPECT cases reported" rule
+rem must not turn a deliberate single-case run into INCOMPLETE (0.3.11 fix:
+rem `-only interp` used to print "RESULT: INCOMPLETE -- 1 of 8" with exit 1).
+if defined ONLY goto summary_only
 if not "%TOTAL%"=="%EXPECT%" goto incomplete
 
 if not "%FAIL%"=="0" goto somefail
 if not "%PASS%"=="%EXPECT%" goto incomplete
 echo  RESULT: ALL PASS   -- %PASS%/%EXPECT% cases
+echo ============================================================
+endlocal & exit /b 0
+
+:summary_only
+if "%PASS%"=="0" goto incomplete
+if not "%FAIL%"=="0" goto somefail
+echo  RESULT: ALL PASS   -- %PASS%/%TOTAL% ("-only %ONLY%": single case, not a full run)
 echo ============================================================
 endlocal & exit /b 0
 

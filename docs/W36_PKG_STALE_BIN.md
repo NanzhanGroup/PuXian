@@ -145,3 +145,78 @@ Get-ChildItem D:\tmp\w36\t | ForEach-Object {
 * `--skip-build` 这条打包路径本身仍然危险（它信任 `bootstrap/win32/` 的年龄）。
   本轮只加了「导入表硬拦」这一层；更彻底的做法是让 `--skip-build` 也校验产物时间戳
   不早于 `runtime/win32/shim/win32_compat.c`，留作下一步。
+
+---
+
+## 8. 真机验收（Windows 11 / ACP=936 / `D:\tmp\w36`，包 0.3.11）
+
+### 8.1 `selfcheck.cmd` 8/8（新增的 `interp` 项就是这次的主角）
+
+```
+[case 1/8] hello     PASS  rc=0  exe=3423744B  found "HELLO"
+[case 2/8] trycatch  PASS  found "W01 TRY/CATCH ALL PASSED"
+[case 3/8] afunix    PASS  found "W08"
+[case 4/8] paths     PASS  found "PATHS OK"
+[case 5/8] spawn     PASS  found "W13 DONE"
+[case 6/8] net       PASS  found "NET OK"
+[case 7/8] interp    PASS  rc=0  log=533B  found "PATHS OK"     ← 解释轨，此前零判据
+[case 8/8] tools     PASS  all 7 binaries ran
+EXPECT=8
+RESULT: ALL PASS   -- 8/8 cases
+```
+
+（同时 `IOCP RESULT: nfail=0`、`IOCP VERDICT: PASS`；AcceptEx 完成包 `ok=1 key=1 err=997`。）
+
+### 8.2 磁盘侧核对（不信 `.px` 自己的 `list_dir`）
+
+两条轨各建一次，名字逐码点相同：
+
+```
+中文测试\子目录一        CP=23376,30446,24405,19968
+中文测试\子目录一\文件.txt CP=25991,20214,46,116,116,120,116
+D:\tmp\w36 全树扫描「含 PUA(U+E000..U+F8FF) 的名字」 ⇒ 0 个
+```
+
+### 8.3 >260 字符长路径（wine 测不了的那一格）
+
+```
+路径长度 364 字符，40 层中文目录
+编译轨：write+read OK（"deep2"）
+解释轨：write+read OK（"deep2"）
+PowerShell 侧用 \\?\ 前缀复核：[IO.File]::Exists = True，内容 = deep2
+```
+
+### 8.4 工具也在中文+空格路径下验过
+
+`bin\pxfmt.exe -w "D:\tmp\w36\中文测试\fmt 样本.px"` → 原地格式化成功，
+文件名**没变**（CP=102,109,116,32,26679,26412,46,112,120），内容正确。
+
+### 8.5 顺带发现（记账，未修）
+
+工具的**控制台提示**是 UTF-8 字节直写，936 代码页下显示成 `已格式化: D:\tmp\w36\???`
+—— 只是**显示**问题（文件操作本身正确）。要彻底解决需 `WriteConsoleW`，
+属体验项，不影响判据。
+
+---
+
+## 9. 新闸门当天就抓到一次真回归（这就是它的价值）
+
+改完 `audit_pkg.sh` 后第一次用 `--skip-build` 打包：
+
+```
+OK    bin/pxi.exe 是 PE 可执行（4240896 字节）
+FAIL  bin/ 里有未链垫片的老产物（导入 CRT _mkdir ⇒ 真机中文路径会乱码）: pxc.exe pxi.exe
+AUDIT FAIL (1 项)
+错误: 包内容审计未通过，拒绝打包
+```
+
+原因：`bootstrap/win32/` 里的 `pxc.exe` / `pxi.exe` **本身也还是 01:15/01:16 的老货**
+（此前只重建了 5 个 .px 工具）。⇒ 用当前源码重编这两者，`bootstrap/win32/` 与
+`dist/*/bin/` 同步更新，重打：
+
+```
+bin/ 全部 8 个 exe 已链垫片（无 CRT _mkdir 导入）      AUDIT PASS
+dist/PuXianWin-0.3.11-x86_64.zip   14,719,004 B
+```
+
+**没有这道闸门，这次的 0.3.11 就会把 0.3.9 那个错再发一遍。**
