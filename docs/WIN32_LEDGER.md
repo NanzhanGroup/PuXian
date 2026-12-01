@@ -318,3 +318,40 @@ strings -a <exe> | grep -qx _mkdir：老货=1，垫片版=0
    修：改取 `selfhost/build/interp.exe`（缺失 `exit 5`）+ 安装前**垫片自检**
    （`bin/*.exe` 导入 CRT `_mkdir` ⇒ `exit 8`）。**这解释了 W36 的谜团**：老 pxi 不是
    「忘了重编」，是这条拷贝路径从来没拷对过。
+
+## W38 · epoll 后端分派 + IOCP 后端（B1+B2a）
+
+**做了什么**：`epoll_create1/ctl/wait` 变成后端分派器（实例带 `backend` 字段），
+新增 IOCP 后端：完成包取走即入每连接预读缓冲（`PX_IOCP_BUF`，默认 64K），
+`epoll_wait` 观察「缓冲非空 ⇒ EPOLLIN」（真 LT），`recv` 先吃缓冲、吃空才补投
+（背压），`close` 前 `CancelIoEx` 且取消包到达后才释放对象（防 fd 复用串扰）。
+**调用点零改动**；开关 `PX_WIN_IO=poll（默认）| iocp`。
+
+**抓到的两个真缺陷**（wine 判据首跑就把它们打出来了）：
+
+1. **监听套接字被投 `WSARecv`** ⇒ `WSAENOTCONN` 记成 `rerr` ⇒ `epoll_wait` 恒报
+   `EPOLLIN|EPOLLERR` ⇒ 上层忙轮询 `accept`。iocp 档 **12/50**。
+   修：attach 时 `getsockopt(SO_ACCEPTCONN)` 判定，不投读；wait 对监听套接字用
+   `WSAPoll(0ms)` 探测（`AcceptEx` 池留 B3）。
+2. **预读缓冲吃掉非阻塞语义** ⇒ 空闲 keep-alive 占住 worker（W19 的镜像版）。
+   iocp 档 **21/50**。修：`recv` 读 `fcntl` 维护的 `g_nonblock` 表，非阻塞时
+   `reap(0)` 不等待排一次包，仍无数据返 `EWOULDBLOCK`。→ **50/50**。
+
+**判据**（`tests/win32/run_w38_iocp.sh`，已进 `run_all` ⑰）：
+poll 50/50、iocp 50/50、负控 `PX_IOCP_NEG=1`（故意「一次性置位」）**23/50 必红**、
+`PX_IOCP_BUF=4096` 背压路径 50/50。回归 `run_win32_tests.sh` PASS 9 / FAIL 0。
+真机 0.3.13：`selfcheck` 两档各 **11/11**，IOCP 探针 `nfail=0`。
+
+**真机 A/B 否证了本轮立项假设**（同日 19:2x，Windows 11，同机同包只换开关）：
+
+| c | poll p99 | iocp p99 | 变化 |
+|---|---|---|---|
+| 100 | 71.82 | 52.82 | −26% |
+| 300 | 286.47 | 278.64 | −3% |
+| 700 | 401.49 | 363.64 | −9% |
+
+`p50` 全部持平。**W34 把「p50 恒定 + p99 爬升」读成 O(n) 重扫，真机不支持这个解释**：
+本轮 IOCP 的 `epoll_wait` 仍是 O(n) 全表遍历（还原 LT 的必然代价），
+省掉的是「重建 WSAPoll 数组 + 一次系统调用」，不是遍历本身。
+下一步是判决性实验：**池大小 × 并发档**（塌下来 = 排队问题，不塌 = 才轮到事件模型），
+而不是继续改后端。就绪队列（O(事件数)）与 `AcceptEx` 池属 B2b/B3，本轮未做。
