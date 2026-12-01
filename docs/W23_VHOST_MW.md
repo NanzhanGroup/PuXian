@@ -131,6 +131,13 @@ Running」。这条已写进两个 W23 脚本。
 ## 6 回归与门
 
 - `tests/win32/run_all.sh` 追加 ⑪ `run_w23_vhost.sh`、⑫ `run_w23_mw.sh`。
-- Linux 回归（hello / concurrent / p4_http_server）与本轮改动无关（未动 runtime/*.c），仍按纪律跑一遍。
+- 全量 `run_all.sh` 实测（`W23_run_all.log`）：①~⑫ 中 **⑪ W23-VHOST PASSED / ⑫ W23-MW PASSED**，
+  ①~⑩ 与 W22 基线一致（W12/W18/W19/W20/W21/W22-TLS/W22-ROUTE 全 PASSED）。
+  **唯一 FAIL 是 ③ W14 协作式安全点的 Windows 负控一次采样 `gc_ms=1`（期望 ≥4000）**：
+  该负控依赖「这一次 GC 真的发生了长时间暂停」，采样不到就塌成 1ms ⇒ 判 FAIL（假红）。
+  单独重跑 `w14_coop_check.sh --win` 得 `gc_ms 正控=21 / 负控=5000` **PASS**（`W23_w14_retry.log`）。
+  ⇒ 与本轮改动无关（本轮未动 `runtime/*.c`）；已列为 W24 的小项：负控应自证「本轮 GC 真跑了」
+  （如比较 GC 次数/暂停次数），而不是只看耗时。
+- Linux 回归（hello / concurrent / p4_http_server，用 build+run）：**rc=0**（`W23_linux_regress.log`）。
 - 日志：`/data/app/ws/data/autodrive/puxian-win/W23_vhost.log`、`W23_mw.log`、
-  `W23_linux_regress.log`、`W23_run_all.log`。
+  `W23_linux_regress.log`、`W23_run_all.log`、`W23_w14_retry.log`。
