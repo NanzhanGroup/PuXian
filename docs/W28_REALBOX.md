@@ -130,6 +130,20 @@ rm -rf /tmp/unz && mkdir -p /tmp/unz && cd /tmp/unz \
 
 即：**能力面在台架已全绿，剩下的一格只能由真机填。**
 
+2026-12-01 14:4x 全量台架回归（同一轮 `tests/win32/run_all.sh`，宿主 `steal=3%`）：
+
+```
+⓪ 量具自测全 PASS   ① .px 对拍 PASS 7/FAIL 0   ② W12  ③ W14  ④ W18  ⑤ W19
+⑥ W19  ⑦ W20  ⑧ W21  ⑨ W22-TLS  ⑩ W22-ROUTE  ⑪ W23-VHOST  ⑫ W23-MW
+⑬ W24-STALL  ⑭ W25-QUIC                     （14 门逐门 PASSED）
+run_all: ALL PASS
+EXIT=0
+```
+
+判据口径与逐门数字见 `docs/W29_GATE_RELATIVE.md` §7（日志 `W31_runall.log`）。
+⇒ 台架能证的（编译 / 运行 / 路径 / 子进程 / 网络 / 工具链 / 并发正确性）已经全部证到；
+真机只剩两件事：`RESULT: ALL PASS`（同一套能力）与 `IOCP VERDICT`（wine 答不了）。
+
 ## 6 不在这张单子里的东西（别误判成缺陷）
 
 - **>260 字符长路径**：`w11_paths.px` 那一档留给 `tests/win32/run_all.sh`。
