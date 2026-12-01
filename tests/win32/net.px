@@ -17,7 +17,9 @@ assert(cfd > 0, "tcp_connect 失败 cfd=" + str(cfd))
 
 var sfd = tcp_accept(lfd)
 assert(sfd > 0, "tcp_accept 失败 sfd=" + str(sfd))
-print("net: 回环已建立 (lfd=" + str(lfd) + " cfd=" + str(cfd) + " sfd=" + str(sfd) + ")")
+# 注意：**不要打印 fd 具体值** —— Linux 与 Windows 的 fd 号天然不同（8/9/10 vs 64/72/80），
+# 而本文件要进 run_win32_tests.sh 的「Linux ↔ Windows 逐字节对拍」，打印实现细节会假红。
+print("net: 回环已建立")
 
 var wn1 = write(cfd, "ping")
 assert(wn1 == 4, "write(cfd,\"ping\") 应=4 got=" + str(wn1))
