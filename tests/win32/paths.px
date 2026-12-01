@@ -1,0 +1,71 @@
+# ============================================================
+# verify/paths.px —— Windows 路径能力自检（中文名 / 空格 / 目录 / 读写 / 列表）
+# ------------------------------------------------------------
+# 为什么这里**不含 >260 的长路径档**：
+#   `tests/win32/w11_paths.px` 里那 25 层深目录（323 字符）在 wine 的 **cmd 环境**下
+#   写文件会失败，而同样的 exe 用 `wine <exe>` 直接跑却通过（2026-12-01 12:18–12:25 实测）。
+#   这属于 wine 的 cmd 环境限制，真机大概率没有这个问题；但 selfcheck 要「两边都能跑绿」
+#   才有意义，所以本文件只覆盖真机与台架都应成立的这条路径；长路径档留在 run_all
+#   （真机跑 `run_all` 时一并验证，见 tests/win32/w11_paths.px）。
+# 判据：全部断言通过 + 末行 "PATHS OK"（selfcheck.cmd 的锚点）。
+# ============================================================
+var ok = 0
+var fail = 0
+
+def report(name, cond, detail):
+    if cond:
+        print("PASS", name, detail)
+        ok = ok + 1
+    else:
+        print("FAIL", name, detail)
+        fail = fail + 1
+
+const ROOT = "vp_root"
+const CN_DIR = ROOT + "/测试 目录"
+const CN_FILE = CN_DIR + "/文件 名.txt"
+const CN_SUB = CN_DIR + "/子 目录"
+
+# 清理（幂等：上一次失败可能留残留）
+if exists(CN_FILE):
+    remove(CN_FILE)
+if exists(CN_SUB):
+    remove(CN_SUB)
+if exists(CN_DIR):
+    remove(CN_DIR)
+if exists(ROOT):
+    remove(ROOT)
+
+mkdir(ROOT)
+mkdir(CN_DIR)
+mkdir(CN_SUB)
+report("mkdir_cn", is_dir(CN_DIR), CN_DIR)
+report("mkdir_sub", is_dir(CN_SUB), CN_SUB)
+
+write_file(CN_FILE, "abc")
+var c1 = read_file(CN_FILE)
+report("write_read", c1 == "abc", "got=" + c1)
+
+append_file(CN_FILE, "中文内容")
+var c2 = read_file(CN_FILE)
+report("append_cn", c2 == "abc中文内容", "size=" + str(len(c2)))
+
+var st = file_stat(CN_FILE)
+report("stat_size", st["size"] > 3, "size=" + str(st["size"]))
+
+var items = list_dir(CN_DIR)
+report("list_dir", len(items) >= 2, "n=" + str(len(items)))
+
+# 不存在路径的容错（必须返回 false，不能崩）
+report("missing_ok", exists(ROOT + "/不存在.txt") == false, "exists=false")
+
+remove(CN_FILE)
+report("after_remove", exists(CN_FILE) == false, "exists=false")
+remove(CN_SUB)
+remove(CN_DIR)
+remove(ROOT)
+
+print("PATHS ok=" + str(ok) + " fail=" + str(fail))
+if fail > 0:
+    print("PATHS FAILED")
+else:
+    print("PATHS OK")

@@ -65,14 +65,31 @@ PuXian 的编译后端是 C（生成 C 源码 → 交 C 编译器 → 静态链�
 · AF_UNIX 走的是本地回环实现（老系统/兼容性优先），与 Linux 的真 AF_UNIX 语义有细微差异
 · QUIC/HTTP3 在 Windows 侧默认裁剪（第三方库只有 Linux 版）
 
-六、出问题怎么查
+六、先跑一次自检（推荐）
+------------------------
+解压后在本目录执行：`selfcheck.cmd`
+它会**逐个编译并运行** 6 个自检程序，打印 PASS/FAIL：
+
+  hello     纯计算 + 输出（含中文）
+  trycatch  异常跨帧（setjmp / SEH）
+  afunix    本地套接字（AF_UNIX）
+  paths     中文/空格路径的建目录、读写、追加、stat、list_dir
+  spawn     子进程 + 输出捕获 + 并发 GC 安全点
+  net       TCP 回环双向（winsock 全链路）
+
+全部 PASS 说明这台机器上 PuXian 的核心能力可用。某个 FAIL 就把那一小段输出发出来。
+
+七、出问题怎么查
 ----------------
 1. `px.cmd doctor` —— 先看四行状态（compiler / interp / runtime / c compiler）
 2. 编译失败：把 `-v` 打开，看生成的 C 与编译器原始报错
 3. `px build` 报「找不到 C 编译器」：回到第二节
 4. 运行期报错：错误文本形如 `R1003: ...`，见 docs/ERROR_CODES.md
 
-七、这个包是怎么来的（可复现）
+注：`selfcheck.cmd` 里**没有** >260 字符的长路径用例 —— 那一条在 Linux 侧 wine 的 cmd
+环境里有限制、无法预演；真机请用仓库里的 `tests/win32/run_all.sh` 对应档位验证。
+
+八、这个包是怎么来的（可复现）
 ------------------------------
 仓库 PuXianForWin 里：
   tools/win32/build_pxc_win.sh     编 pxc.exe

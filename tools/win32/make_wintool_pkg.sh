@@ -118,6 +118,17 @@ sed -e 's/$/\r/' tools/win32/PKG_README.txt > "$PKG/README.txt"
 # 加 UTF-8 BOM：老版记事本（Win10 1903 之前）没有 BOM 会按 GBK 解，中文全乱
 printf '\xef\xbb\xbf' | cat - "$PKG/README.txt" > "$PKG/README.tmp" && mv -f "$PKG/README.tmp" "$PKG/README.txt"
 
+# ---- 5b. 自检套件 verify/（W26）----
+#   为什么打进包里：Linux 服务器只能用 wine 验（wineserver 单线程，时延不可判，
+#   见 docs/W25_GATE_AUDIT.md），**能力是否真的可用必须真机验**。
+#   用户解压后跑 `verify.cmd` 一次，就知道哪项能跑、哪项不能 —— 不用读文档。
+mkdir -p "$PKG/verify"
+cp -f examples/hello.px "$PKG/verify/hello.px"
+for f in w01_trycatch.px w08_afunix.px paths.px w13_spawn_gc.px net.px; do
+  cp -f "tests/win32/$f" "$PKG/verify/$f"
+done
+sed -e 's/\r$//' -e "s/@PXVER@/$VER/g" -e 's/$/\r/' tools/win32/selfcheck.cmd > "$PKG/selfcheck.cmd"
+
 # ---- 6. 打包 ----
 ( cd "$DIST" && rm -f "$ZIP" && zip -qr "$(basename "$ZIP")" "$NAME" )
 echo
