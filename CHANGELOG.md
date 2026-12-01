@@ -1,3 +1,60 @@
+## M457（2026-12-01）：邮件栈两项语言层缺口 —— MIME 多段解析 + IMAP TLS（缺陷 956 / 955）
+
+> **一句话**：收到的多段邮件在语言层**无处可解**（registry/mailparse 明写「不解 MIME 主体」，
+> `stdlib/multipart` 只有 form-data **编码**没有解码），而 IMAP 客户端**只有 `tcp_connect_ex`**
+> ⇒ 993 隐式 TLS 连不上、143 STARTTLS 做不了 —— 邮件服务商早已全面要求加密，这个库在生产上只能连本地 mock。
+> 本轮两件都补上，且都带负控。
+
+**用户令**：2026-12-01 15:34「继续 M457，自主立项，自主决策，自主迭代」（第一件 14:5x 已提交，本轮补第二件并收口）。
+**来历**：清歌 2026-11-30 报障 `px.dzty.club/px-issues.html`（语言层归我）· 排期见 `NEXT-QUEUE` 的 M457 条。
+
+### ① 缺陷 956 · `std.mailparse` MIME 多段解析（stdlib 新库 + registry 0.3.0）
+
+`mail_parse / mail_header / mail_parts / mail_parts_of / mail_is_multipart / mail_part_str`
+（`stdlib/mailparse.px` 345 行 · 纯 .px、零重烘）：
+
+- 嵌套 `multipart/*` **递归扁平**（mixed→alternative 得 4 段，带 depth）；
+- 正文一律走 **bytes** ⇒ gbk 段与二进制附件**逐字节保真**（不经 str 往返）；
+- 畸形一律 `Err` 不猜：缺/空 boundary、缺起止分隔符、多层头却无分隔符；
+- boundary **前缀陷阱**（`--b` 不许切 `--bb`）· 裸 LF / transport padding · `message/rfc822` 当叶子；
+- **刻意不做**：base64 / quoted-printable 与 RFC 2047 解码（`encoding` 只报告，免得假绿）。
+
+判据：`examples/m457_mime/mail_parse_test.px`（43 断言，解释轨/编译轨计数行必须一致）+
+`selfhost/check_m457_mailparse.sh`（**库级**负控：注入「畸形当叶子」副本必红）⇒ 门 `m457_mailparse` / `m457_mime_smoke`。
+分发侧：`registry/mailparse/0.3.0/mailparse.px` = stdlib 现状**逐字节副本**（M381 对拍门的最高版口径；
+0.1/0.2 是上游原件不动）。
+
+### ② 缺陷 955 · `registry/imap` 接入 STARTTLS / implicit TLS（新增 0.3.0）
+
+```px
+imap_connect(host, port, timeout_ms[, opts])   # 三参数调用行为与 0.2.0 一致（S1 回归判据）
+# opts.tls: false（缺省明文）| "starttls" | "implicit"；true 等同 starttls；其它值 Err
+# opts.tls_verify / tls_servername / tls_timeout_ms（口径同 tls_connect / std.smtp 缺陷 954）
+```
+
+- **IO 抽象**：明文 `tcp_*` / TLS `tls_*` 同一套会话代码（`conn["io"]`），`conn["fd"]` 保留只读兼容；
+- **带缓冲的行读取**：TLS 上按字节 recv 会退化成每字节一次 record 解析；缓冲同时修正 0.2.0
+  的一个隐患（literal 紧跟行尾时多余字节会丢）；
+- **STARTTLS 后必须重新 CAPABILITY**（RFC 3501 §6.2.1）：判据 S2e 由服务端记录 `cap_after_tls` 证明；
+- **绝不静默降级**：服务端不广告 STARTTLS ⇒ Err 点名「未通告」；广告了却回 NO ⇒ Err；
+  证书校验失败（`tls_verify=true` + 自签名）⇒ **握手失败并点名证书/校验**，且服务端**没收到过 LOGIN**（S4c/S4g）。
+
+判据：`selfhost/assets/imap955_{client.px,server.py,run.sh}`（**30 断言**·四模式假端：plain / starttls /
+starttls-deny / implicit；服务端记录 tls / upgraded / cap_after_tls / plaintext_login / logins）+
+`selfhost/check_m457_imap955.sh`（负控：库副本把 starttls 降级成明文 ⇒ S2/S5 必红；真树 hash 前后一致）。
+
+**门 343 → 344**（`m457_imap_tls`）+ ci.yml 同步一步 + 耗时基线一行。
+
+### 边界（诚实划界）
+
+- 只做了**传输层**：认证仍只有 `LOGIN user pass`（无 SASL PLAIN/OAUTHBEARER，没有 `AUTHENTICATE`），
+  无 `IDLE` / `COMPRESS` / `MOVE` / `APPEND`（0.2.0 的既有面，本轮不加）；
+- `tls_verify` 缺省 **false**（与 `tls_connect` / std.smtp 同口径：加密不验证）——要校验必须显式传 true；
+- 0.3.0 是**本仓新增**，不是上游更新；0.1.0/0.2.0 一字节未改（第三方包纪律）；
+- 判据里的「现代 TLS 版本」是 TLSv1.2/1.3（服务端 python ssl 缺省）；不是对服务端套件策略的担保；
+- 首版实测踩到两个 `.px` 语义坑并已留注释：**bytes 索引是 int**（`ord(b[i])` 不成立）、
+  **`find` 只有 1 参形式**（无 start 位置参数）—— 都在库内做兼容，不改语言。
+
 ## M456（2026-12-01）：px_serve 请求钩子 + 真实客户端 IP —— 静态路径不再绕过应用层校验（缺陷 1007 / 1008 / 1009）
 
 > **一句话**：`px_serve` 的 opts 只有 14 个键，**没有 pre_handler / auth**（缺口 GA-1）；

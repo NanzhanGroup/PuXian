@@ -1,0 +1,59 @@
+# 缺陷 955 E1 客户端：registry/imap 的 opts.tls（plain / starttls / implicit / verify / bogus）
+# 用法：imap955_client <host> <port> <mode>
+#   mode: plain | starttls | implicit | starttls-verify | implicit-verify | bogus
+import "../../registry/imap/0.3.0/imap.px"
+
+def main():
+    var av = args()
+    var host = av[1]
+    var port = int(av[2])
+    var mode = av[3]
+    var opts = null
+    if mode == "starttls":
+        opts = {"tls": "starttls", "tls_verify": false, "tls_servername": "localhost", "tls_timeout_ms": 8000}
+    elif mode == "starttls-verify":
+        # 自签名证书 ⇒ verify=true 必须**握手失败并响亮报错**（缺陷 955 的核心判据之一）
+        opts = {"tls": "starttls", "tls_verify": true, "tls_servername": "localhost", "tls_timeout_ms": 8000}
+    elif mode == "implicit":
+        opts = {"tls": "implicit", "tls_verify": false, "tls_servername": "localhost", "tls_timeout_ms": 8000}
+    elif mode == "implicit-verify":
+        opts = {"tls": "implicit", "tls_verify": true, "tls_servername": "localhost", "tls_timeout_ms": 8000}
+    elif mode == "bogus":
+        opts = {"tls": "bogus"}
+    var r = imap_connect(host, port, 8000, opts)
+    if r.is_err():
+        print("RESULT mode=" + mode + " ok=false err=" + str(r.err()))
+        exit(1)
+    var conn = r.unwrap()
+    var lg = imap_login(conn, "u", "p")
+    if lg.is_err():
+        print("RESULT mode=" + mode + " ok=false stage=login tls=" + str(bool(conn["tls"])) + " err=" + str(lg.err()))
+        exit(1)
+    var boxes = imap_list(conn)
+    if boxes.is_err():
+        print("RESULT mode=" + mode + " ok=false stage=list err=" + str(boxes.err()))
+        exit(1)
+    var sel = imap_select(conn, "INBOX")
+    if sel.is_err():
+        print("RESULT mode=" + mode + " ok=false stage=select err=" + str(sel.err()))
+        exit(1)
+    var bodies = imap_fetch(conn, "1", "BODY[]")
+    if bodies.is_err():
+        print("RESULT mode=" + mode + " ok=false stage=fetch err=" + str(bodies.err()))
+        exit(1)
+    var bl = bodies.unwrap()
+    var subject = 0
+    var utf8 = 0
+    var blen = 0
+    if len(bl) > 0:
+        var b0 = bl[0]
+        blen = bytes_len(b0)
+        if bytes_to_str(b0).find("Subject: hello") >= 0:
+            subject = 1
+        if bytes_to_str(b0).find("普贤") >= 0:
+            utf8 = 1
+    print("RESULT mode=" + mode + " ok=true tls=" + str(bool(conn["tls"])) +
+          " boxes=" + str(len(boxes.unwrap())) + " exists=" + str(sel.unwrap()["exists"]) +
+          " body=" + str(blen) + " subj=" + str(subject) + " utf8=" + str(utf8))
+    imap_logout(conn)
+    return 0

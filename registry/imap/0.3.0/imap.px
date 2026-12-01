@@ -1,0 +1,552 @@
+# ============================================================
+# 普贤生态库：registry/imap 0.3.0 —— IMAP4rev1 客户端（TLS）
+# ------------------------------------------------------------
+# 对照 0.2.0：**纯增量**。三参数调用 `imap_connect(host, port, timeout_ms)`
+#   行为与 0.2.0 逐字符一致（明文、无 TLS）；第 4 参数 opts 才引入 TLS。
+#
+#   imap_connect(host, port, timeout_ms[, opts]) → Ok(conn) | Err(msg)
+#     opts（可选 dict）：
+#       "tls"            —— false（缺省=明文，行为不变）
+#                           | "starttls"（143 风格：CAPABILITY 通告 STARTTLS 后，
+#                             发 STARTTLS → 在同一 fd 上升级 → **重新 CAPABILITY**）
+#                           | "implicit"（993 风格：连上即 TLS）
+#                           true 等同 "starttls"；其它值一律 Err，**不许静默降级成明文**
+#       "tls_verify"     —— bool，缺省 false（加密不验证证书，与 tls_connect 同口径）
+#       "tls_servername" —— SNI 名，缺省用 host
+#       "tls_timeout_ms" —— 握手/读超时毫秒，缺省 10000
+#
+#   conn 结构（新增 "io"/"tls"/"cap"；"fd" 保留只读兼容）：
+#     {"fd": <tcp fd>, "io": {"kind":"tcp"|"tls", "h": h}, "tls": bool,
+#      "buf": <未消费字节>, "cap": [能力...], "host": ..., "port": ...}
+#     ⚠️ TLS 会话的 fd **只供只读查询**（getsockname 之类），不要用它读写。
+#
+#   其余 API 与 0.2.0 同名同义：
+#     imap_login / imap_list / imap_select / imap_examine / imap_fetch /
+#     imap_search / imap_create / imap_delete / imap_rename / imap_copy /
+#     imap_store / imap_close / imap_noop / imap_logout
+#   新增：imap_capability(conn) → Ok([能力...])（STARTTLS 后已自动重取，这里供调用方自查）
+#
+#   为什么必须有它（M457 · 缺陷 955）：
+#     0.1/0.2 只有 `tcp_connect_ex` ⇒ 993 隐式 TLS **连不上**，143 STARTTLS 也做不了，
+#     而邮件服务商早已全面要求加密 ⇒ 这个库在生产上只能连本地 mock。
+#   为什么不许「广告失败就退回明文」：
+#     那是**静默降级**（把凭据发在明文上），比报错危险得多。服务端不广告 STARTTLS
+#     ⇒ Err 点名「未通告」，由调用方决定是否换端口/换服务器。
+#
+#   读写统一走 io 抽象（明文 tcp_* / TLS tls_*），行读取改为**带缓冲**：
+#     TLS 上按字节 recv 会退化成每字节一次 TLS record 解析；缓冲后按 4KiB 取。
+#     缓冲同时修正一个 0.2.0 的隐患：literal 紧跟在行尾时，多余的字节留在 buf 里，
+#     不会因为「按 fd 读」而丢失。
+# ============================================================
+
+def o_rd_u8b(b, off):
+    return ord(b[off])
+
+# ---- IO 抽象：同一套会话代码跑在明文 / TLS 上（缺陷 955）----
+def o_io_tcp(fd):
+    return {"kind": "tcp", "h": fd}
+
+def o_io_tls(id):
+    return {"kind": "tls", "h": id}
+
+# 统一读原语 → {ok, eof, timeout, data:bytes, err}
+#   ⚠️ tcp_recv_ex 的 "data" 是 **str**（runtime 用 px_str_len），tls_recv 的 "data" 是 bytes；
+#      这里统一按**原始字节**归一成 bytes（bytes_concat 按 obj->as.str.data 拷贝，不做 UTF-8 重编码），
+#      否则二进制 literal 会在 str 往返里损坏。
+def o_io_read(io, want):
+    if io["kind"] == "tls":
+        var r = tls_recv(io["h"], want)
+        var ok = bool(r["ok"])
+        var eof = false
+        var to = false
+        if r.has("eof"):
+            eof = bool(r["eof"])
+        if r.has("timeout"):
+            to = bool(r["timeout"])
+        var d = bytes("")
+        if r.has("data"):
+            d = bytes_concat(bytes(""), r["data"])
+        var er = ""
+        if r.has("err"):
+            er = str(r["err"])
+        return {"ok": ok, "eof": eof, "timeout": to, "data": d, "err": er}
+    var t = tcp_recv_ex(io["h"], want)
+    var ok2 = bool(t["ok"])
+    var eof2 = false
+    var to2 = false
+    var d2 = bytes("")
+    var er2 = ""
+    if t.has("eof"):
+        eof2 = bool(t["eof"])
+    if t.has("timeout"):
+        to2 = bool(t["timeout"])
+    if t.has("data"):
+        d2 = bytes_concat(bytes(""), t["data"])
+    if t.has("err"):
+        er2 = str(t["err"])
+    return {"ok": ok2, "eof": eof2, "timeout": to2, "data": d2, "err": er2}
+
+# 往缓冲里补数据；返回 ""=成功，否则错误文本
+def o_fill(c, want):
+    var r = o_io_read(c["io"], want)
+    # 顺序要紧：tls_recv / tcp_recv_ex 在超时时会同时给 ok=false + timeout=true
+    if r["timeout"]:
+        return "read timeout"
+    if not r["ok"]:
+        return r["err"]
+    if r["eof"]:
+        return "unexpected EOF"
+    var d = r["data"]
+    if bytes_len(d) == 0:
+        return "读空（连接可能被对端半关闭）"
+    c["buf"] = bytes_concat(c["buf"], d)
+    return ""
+
+# 读一整行（含行尾 \n）；返回 [bytes行, ""] 或 [bytes(""), 错误]
+#   ⚠️ bytes 索引是 **int**（str 索引才是单字符）—— 0.2.0 里 `ord(b[off])` 只对 str 成立；
+#      这里两种都认，否则缓冲永远找不到 \n（本库首版就栽在这：buf 攒满却判「没有换行」）。
+def o_is_nl(v):
+    if type(v) == "int":
+        return v == 10
+    return ord(v) == 10
+
+def o_read_line(c):
+    while true:
+        var b = c["buf"]
+        var n = bytes_len(b)
+        var i = 0
+        while i < n:
+            if o_is_nl(b[i]):
+                var line = bytes_slice(b, 0, i + 1)
+                c["buf"] = bytes_slice(b, i + 1, n)
+                return [line, ""]
+            i += 1
+        var e = o_fill(c, 4096)
+        if e != "":
+            return [bytes(""), e]
+
+# 读恰好 n 字节（literal 用）
+def o_read_n(c, n):
+    var out = bytes("")
+    while bytes_len(out) < n:
+        if bytes_len(c["buf"]) == 0:
+            var e = o_fill(c, 65536)
+            if e != "":
+                return [out, e]
+        var avail = bytes_len(c["buf"])
+        var take = n - bytes_len(out)
+        if take > avail:
+            take = avail
+        out = bytes_concat(out, bytes_slice(c["buf"], 0, take))
+        c["buf"] = bytes_slice(c["buf"], take, avail)
+    return [out, ""]
+
+# 发满；返回 ""=成功，否则错误文本
+def o_write_all(c, b):
+    var total = bytes_len(b)
+    var sent = 0
+    while sent < total:
+        var part = bytes_slice(b, sent, total)
+        var n = 0
+        if c["io"]["kind"] == "tls":
+            var r = tls_send(c["io"]["h"], part)
+            if not bool(r["ok"]):
+                return "TLS 发送失败 " + str(r["err"])
+            n = int(r["n"])
+        else:
+            n = tcp_send(c["io"]["h"], part)
+        if n <= 0:
+            return "发送失败"
+        sent += n
+    return ""
+
+def o_send_line(conn, line):
+    var e = o_write_all(conn, bytes(line + "\r\n"))
+    if e != "":
+        return Err("imap: " + e)
+    return Ok(null)
+
+def o_tag():
+    return "A" + str(now_ms() % 100000)
+
+def o_close(conn):
+    if conn == null:
+        return
+    if conn["io"]["kind"] == "tls":
+        tls_close(conn["io"]["h"])
+    else:
+        tcp_close(conn["io"]["h"])
+
+# ---- 能力解析：欢迎行 "* OK [CAPABILITY IMAP4rev1 STARTTLS AUTH=PLAIN] ..." ----
+def o_cap_from_greeting(txt):
+    var key = "[CAPABILITY "
+    var i = txt.find(key)
+    if i < 0:
+        return []
+    # find 只有 1 参形式（无 start 位置参数）⇒ 先切尾再找
+    var tail = txt[i:len(txt)]
+    var jrel = tail.find("]")
+    if jrel < 0:
+        return []
+    var j = i + jrel
+    var seg = txt[i + len(key):j]
+    var parts = split(seg, " ")
+    var out = []
+    var k = 0
+    while k < len(parts):
+        if parts[k] != "":
+            out <- parts[k]
+        k += 1
+    return out
+
+def o_cap_has(caps, name):
+    var want = to_upper(name)
+    var i = 0
+    while i < len(caps):
+        if to_upper(caps[i]) == want:
+            return true
+        i += 1
+    return false
+
+# 发一条带 tag 的命令（内部形态，不包装 Result）；返回 {ok, msg, lines}
+def o_do(conn, line):
+    var tag = o_tag()
+    var e = o_send_line(conn, tag + " " + line)
+    if e.is_err():
+        return {"ok": false, "msg": "发送失败", "lines": []}
+    var lines = []
+    while true:
+        var l = o_read_line(conn)
+        if l[1] != "":
+            return {"ok": false, "msg": "读响应失败 " + l[1], "lines": lines}
+        lines <- l[0]
+        var txt = bytes_to_str(l[0]).strip()
+        if txt.has_prefix(tag + " "):
+            if txt.find("OK") >= 0:
+                return {"ok": true, "msg": txt, "lines": lines}
+            return {"ok": false, "msg": txt, "lines": lines}
+        if len(lines) > 1000:
+            return {"ok": false, "msg": "响应过长", "lines": lines}
+
+# 兼容 0.2.0 的内部形态（Result）
+def o_cmd(conn, line):
+    var r = o_do(conn, line)
+    if r["ok"]:
+        return Ok({"ok": true, "lines": r["lines"]})
+    return Err("imap: " + r["msg"])
+
+# 取能力（发 CAPABILITY 命令）；失败返回 []
+def o_capability(conn):
+    var r = o_do(conn, "CAPABILITY")
+    if not r["ok"]:
+        return []
+    var out = []
+    var lines = r["lines"]
+    var i = 0
+    var key = "* CAPABILITY "
+    while i < len(lines):
+        var t = bytes_to_str(lines[i]).strip()
+        if t.has_prefix(key):
+            var seg = t[len(key):len(t)]
+            var parts = split(seg, " ")
+            var j = 0
+            while j < len(parts):
+                if parts[j] != "":
+                    out <- parts[j]
+                j += 1
+        i += 1
+    return out
+
+def imap_capability(conn):
+    var caps = o_capability(conn)
+    conn["cap"] = caps
+    return Ok(caps)
+
+# 握手/证书失败时的统一措辞：verify=true 时点名「校验」，免得调用方把
+#   「证书不对」误判成「网络不通」（缺陷 955 的判据就是「必须响亮」）
+def o_tls_fail_msg(host, port, stage, err, verify):
+    var m = "imap: TLS 连接 " + host + ":" + str(port) + " 失败"
+    if stage != "":
+        m = m + "(" + stage + ")"
+    m = m + ": " + str(err)
+    if verify:
+        m = m + "（tls_verify=true：证书/主机名校验未通过或握手失败）"
+    return m
+
+def imap_connect(host, port, timeout_ms, opts = null):
+    var tls_raw = false
+    var verify = false
+    var servername = host
+    var tmo = 10000
+    if opts != null and type(opts) == "dict":
+        if opts.has("tls"):
+            tls_raw = opts["tls"]
+        if opts.has("tls_verify"):
+            var v = opts["tls_verify"]
+            if type(v) == "bool":
+                verify = v
+        if opts.has("tls_servername"):
+            var sn = opts["tls_servername"]
+            if type(sn) == "string" and len(sn) > 0:
+                servername = sn
+        if opts.has("tls_timeout_ms"):
+            var tm = opts["tls_timeout_ms"]
+            if type(tm) == "int" and tm > 0:
+                tmo = tm
+    # ── TLS 模式解析：非法值一律响亮报错，**不许静默降级成明文** ──
+    var mode = "none"
+    if tls_raw == true:
+        mode = "starttls"
+    elif tls_raw == false or tls_raw == null:
+        mode = "none"
+    elif type(tls_raw) == "string":
+        var tl = to_lower(tls_raw)
+        if tl == "starttls" or tl == "implicit":
+            mode = tl
+        elif tl == "none" or tl == "":
+            mode = "none"
+        else:
+            return Err("imap: opts.tls 只接受 false|\"starttls\"|\"implicit\"，实际: " + str(tls_raw))
+    else:
+        return Err("imap: opts.tls 只接受 false|\"starttls\"|\"implicit\"，实际: " + str(tls_raw))
+
+    var c = null
+    if mode == "implicit":
+        var tc = null
+        try:
+            tc = tls_connect(host, port, {"verify": verify, "servername": servername, "timeout_ms": tmo, "read_timeout_ms": tmo})
+        catch e:
+            return Err(o_tls_fail_msg(host, port, "handshake", str(e), verify))
+        if not bool(tc["ok"]):
+            var stg = ""
+            if tc.has("stage"):
+                stg = str(tc["stage"])
+            return Err(o_tls_fail_msg(host, port, stg, tc["err"], verify))
+        var fd0 = -1
+        if tc.has("fd"):
+            fd0 = int(tc["fd"])
+        c = {"fd": fd0, "io": o_io_tls(int(tc["id"])), "tls": true,
+             "buf": bytes(""), "cap": [], "host": host, "port": port}
+    else:
+        var cc = null
+        try:
+            cc = tcp_connect_ex(host, port, {"timeout_ms": timeout_ms})
+        catch e2:
+            return Err("imap: 连接失败 " + host + ":" + str(port) + " " + str(e2))
+        if not bool(cc["ok"]):
+            return Err("imap: 连接失败 " + host + ":" + str(port) + " " + str(cc["err"]))
+        c = {"fd": int(cc["fd"]), "io": o_io_tcp(int(cc["fd"])), "tls": false,
+             "buf": bytes(""), "cap": [], "host": host, "port": port}
+
+    # ── 欢迎行（PREAUTH 也接受：语义是「已认证」，本库不建连即登录，故按 OK 处理）──
+    var g = o_read_line(c)
+    if g[1] != "":
+        o_close(c)
+        return Err("imap: 欢迎行失败 " + g[1])
+    var gtxt = bytes_to_str(g[0]).strip()
+    var is_ok = gtxt.has_prefix("* OK")
+    var is_pre = gtxt.has_prefix("* PREAUTH")
+    if not is_ok and not is_pre:
+        o_close(c)
+        return Err("imap: 欢迎行异常: " + gtxt)
+    c["cap"] = o_cap_from_greeting(gtxt)
+    if is_pre:
+        c["preauth"] = true
+
+    # ── STARTTLS（RFC 3501 §6.2.1 / RFC 2595）──
+    if mode == "starttls":
+        var caps = c["cap"]
+        if len(caps) == 0:
+            caps = o_capability(c)
+            c["cap"] = caps
+        if not o_cap_has(caps, "STARTTLS"):
+            o_close(c)
+            return Err("imap: 服务端未通告 STARTTLS（拒绝明文降级）")
+        var st = o_do(c, "STARTTLS")
+        if not st["ok"]:
+            o_close(c)
+            return Err("imap: STARTTLS 被拒: " + st["msg"])
+        var up = null
+        try:
+            up = tls_upgrade(c["fd"], {"host": host, "servername": servername,
+                                       "verify": verify, "read_timeout_ms": tmo})
+        catch e3:
+            o_close(c)
+            return Err(o_tls_fail_msg(host, port, "starttls", str(e3), verify))
+        if not bool(up["ok"]):
+            o_close(c)
+            return Err(o_tls_fail_msg(host, port, "starttls", up["err"], verify))
+        c["io"] = o_io_tls(int(up["id"]))
+        c["tls"] = true
+        c["buf"] = bytes("")
+        # RFC 3501：STARTTLS 成功后**必须丢弃缓存能力并重新 CAPABILITY**
+        #   （升级前的能力表不含 PLAIN 之外的认证机制差异，且可能被中间人改写）
+        c["cap"] = o_capability(c)
+    return Ok(c)
+
+def imap_login(conn, user, pass):
+    var r = o_cmd(conn, "LOGIN " + user + " " + pass)
+    if r.is_err():
+        return r
+    return Ok(true)
+
+def imap_list(conn):
+    var r = o_cmd(conn, "LIST \"\" \"*\"")
+    if r.is_err():
+        return r
+    var out = []
+    var lines = r.unwrap()["lines"]
+    var i = 0
+    while i < len(lines):
+        var t = bytes_to_str(lines[i]).strip()
+        if t.has_prefix("* LIST"):
+            var sp = split(t, " ")
+            if len(sp) >= 4:
+                var m = sp[len(sp) - 1]
+                if len(m) >= 2 and m[0] == "\"" and m[len(m) - 1] == "\"":
+                    m = m[1:len(m) - 1]
+                out <- m
+        i += 1
+    return Ok(out)
+
+def imap_select(conn, mailbox):
+    var r = o_cmd(conn, "SELECT " + mailbox)
+    if r.is_err():
+        return r
+    var res = {"exists": 0, "recent": 0}
+    var lines = r.unwrap()["lines"]
+    var i = 0
+    while i < len(lines):
+        var t = bytes_to_str(lines[i]).strip()
+        var parts = split(t, " ")
+        if len(parts) >= 3 and parts[0] == "*" and parts[2] == "EXISTS":
+            res.set("exists", int(parts[1]))
+        if len(parts) >= 3 and parts[0] == "*" and parts[2] == "RECENT":
+            res.set("recent", int(parts[1]))
+        i += 1
+    return Ok(res)
+
+# EXAMINE — 只读 SELECT
+def imap_examine(conn, mailbox):
+    var r = o_cmd(conn, "EXAMINE " + mailbox)
+    if r.is_err():
+        return r
+    var res = {"exists": 0, "recent": 0}
+    var lines = r.unwrap()["lines"]
+    var i = 0
+    while i < len(lines):
+        var t = bytes_to_str(lines[i]).strip()
+        var parts = split(t, " ")
+        if len(parts) >= 3 and parts[0] == "*" and parts[2] == "EXISTS":
+            res.set("exists", int(parts[1]))
+        if len(parts) >= 3 and parts[0] == "*" and parts[2] == "RECENT":
+            res.set("recent", int(parts[1]))
+        i += 1
+    return Ok(res)
+
+def o_literal_len(line):
+    var s = bytes_to_str(line)
+    var i = 0
+    while i < len(s):
+        if s[i] == "{":
+            var j = i + 1
+            var num = ""
+            while j < len(s) and s[j] >= "0" and s[j] <= "9":
+                num = num + s[j]
+                j += 1
+            if j < len(s) and s[j] == "}":
+                return int(num)
+        i += 1
+    return -1
+
+def imap_fetch(conn, seq, items):
+    var tag = o_tag()
+    var e = o_send_line(conn, tag + " FETCH " + seq + " " + items)
+    if e.is_err():
+        return e
+    var out = []
+    while true:
+        var l = o_read_line(conn)
+        if l[1] != "":
+            return Err("imap: 读响应失败 " + l[1])
+        var txt = bytes_to_str(l[0]).strip()
+        if txt.has_prefix(tag + " "):
+            if txt.find("OK") >= 0:
+                return Ok(out)
+            return Err("imap: " + txt)
+        var lit = o_literal_len(l[0])
+        if lit >= 0:
+            var got = o_read_n(conn, lit + 2)
+            if got[1] != "":
+                return Err("imap: literal 读失败 " + got[1])
+            var content = bytes_slice(got[0], 0, lit)
+            out <- content
+    return Ok(out)
+
+def imap_search(conn, criteria):
+    var r = o_cmd(conn, "SEARCH " + criteria)
+    if r.is_err():
+        return r
+    var out = []
+    var lines = r.unwrap()["lines"]
+    var i = 0
+    while i < len(lines):
+        var t = bytes_to_str(lines[i]).strip()
+        if t.has_prefix("* SEARCH"):
+            var rest = t[8:len(t)].strip()
+            if rest != "":
+                var parts = split(rest, " ")
+                var j = 0
+                while j < len(parts):
+                    if parts[j] != "":
+                        out <- int(parts[j])
+                    j += 1
+        i += 1
+    return Ok(out)
+
+def imap_create(conn, mailbox):
+    var r = o_cmd(conn, "CREATE " + mailbox)
+    if r.is_err():
+        return r
+    return Ok(true)
+
+def imap_delete(conn, mailbox):
+    var r = o_cmd(conn, "DELETE " + mailbox)
+    if r.is_err():
+        return r
+    return Ok(true)
+
+def imap_rename(conn, old, new):
+    var r = o_cmd(conn, "RENAME " + old + " " + new)
+    if r.is_err():
+        return r
+    return Ok(true)
+
+def imap_copy(conn, seq, mailbox):
+    var r = o_cmd(conn, "COPY " + seq + " " + mailbox)
+    if r.is_err():
+        return r
+    return Ok(true)
+
+def imap_store(conn, seq, flags):
+    var r = o_cmd(conn, "STORE " + seq + " " + flags)
+    if r.is_err():
+        return r
+    return Ok(true)
+
+def imap_close(conn):
+    var r = o_cmd(conn, "CLOSE")
+    if r.is_err():
+        return r
+    return Ok(null)
+
+def imap_noop(conn):
+    var r = o_cmd(conn, "NOOP")
+    if r.is_err():
+        return r
+    return Ok(true)
+
+def imap_logout(conn):
+    o_do(conn, "LOGOUT")
+    o_close(conn)
+    return Ok(null)

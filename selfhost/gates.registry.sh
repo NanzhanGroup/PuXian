@@ -2816,3 +2816,14 @@ run m457_mailparse bash selfhost/check_m457_mailparse.sh
 gate_timeout m457_mime_smoke 900
 run m457_mime_smoke bash examples/m457_mime/verify.sh
 
+# ── m457_imap_tls：registry/imap 0.3.0 的 STARTTLS / implicit TLS（缺陷 955 · M457）──
+#   955（库级缺口）：0.1/0.2 只有 `tcp_connect_ex` ⇒ 993 隐式 TLS 连不上、143 STARTTLS 做不了，
+#     而邮件服务商早已全面要求加密（该库在生产上只能连本地 mock）。
+#   判据（selfhost/assets/imap955_run.sh · 30 断言 · 四模式假端）：
+#     S1 明文不回归（0.2.0 行为基线）· S2 STARTTLS 升级 + **升级后重新 CAPABILITY** +
+#     明文阶段没有 LOGIN · S3 implicit 全程 TLS · S4 证书校验失败**必须响亮**且没降级（implicit/starttls 两路）·
+#     S5 未通告不许降级 · S6 广告后拒绝也不降级 · S7 非法 tls 值报错点名。
+#   负控：库副本把 starttls 降级成明文 ⇒ S2/S5 必红（且真树 hash 前后一致）。
+gate_timeout m457_imap_tls 900
+run m457_imap_tls bash selfhost/check_m457_imap955.sh
+

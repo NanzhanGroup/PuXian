@@ -855,6 +855,19 @@ jobs:
           if [ $rc -eq 3 ]; then echo "⚠ m457_mailparse ENV（缺 tools/px rc=3）"; exit 0; fi
           if [ $rc -ne 0 ]; then echo "❌ m457_mailparse rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m457_mailparse PASS"
+      - name: m457_imap_tls（registry/imap 0.3.0 STARTTLS/implicit · M457 · 缺陷 955）
+        #   955：0.1/0.2 只有 tcp_connect_ex ⇒ 993 隐式 TLS 连不上、143 STARTTLS 做不了。
+        #   判据：明文不回归 · STARTTLS 升级后重新 CAPABILITY · implicit 全程 TLS ·
+        #   证书校验失败必须响亮且不降级 · 未通告/被拒都不许退回明文 · 非法值点名；
+        #   负控：库副本把 starttls 降级成明文 ⇒ S2/S5 必红。
+        if: always()
+        run: |
+          set +e
+          bash selfhost/check_m457_imap955.sh
+          rc=$?
+          if [ $rc -eq 3 ]; then echo "⚠ m457_imap_tls ENV（缺 tools/px/python3/openssl rc=3）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m457_imap_tls rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m457_imap_tls PASS"
       - name: m456_server_hooks_smoke（examples 语料 · M456 · m421/m250 覆盖账入册）
         #   examples/m456_server_hooks/ 的三个判据体是真断言（编译+运行+逐字比对）：
         #   pre_hook 7P（含未配 trusted 忽略 XFF）· auth 6P（静态 401 核心）· client_ip 6P；
@@ -867,6 +880,17 @@ jobs:
           if [ $rc -eq 3 ]; then echo "⚠ m456_server_hooks_smoke ENV（缺 tools/px rc=3）"; exit 0; fi
           if [ $rc -ne 0 ]; then echo "❌ m456_server_hooks_smoke rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m456_server_hooks_smoke PASS"
+      - name: m457_mime_smoke（examples 语料 · M457 · 缺陷 956 双轨对拍）
+        #   examples/m457_mime/verify.sh：43 断言解释轨 + 编译轨计数行必须一致（43P/0F），
+        #   另含测试侧负控（改期望必红）与 C3 断言数下限。门注册一致性要求逐步登记。
+        if: always()
+        run: |
+          set +e
+          bash examples/m457_mime/verify.sh
+          rc=$?
+          if [ $rc -eq 3 ]; then echo "⚠ m457_mime_smoke ENV（缺 tools/px rc=3）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m457_mime_smoke rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m457_mime_smoke PASS"
       - name: m454_bootstrap_manifest（发布件清单齐全门 · M454 · 缺陷 978）
         #   aarch64 包长期缺 pxvm 而两道门全绿 —— 因为它们只验「存在的件」（缺件免检）。
         #   本门按 git ls-files bootstrap/ 反查齐全性，缺一件即红并点名。

@@ -143,6 +143,14 @@
 143 的 STARTTLS 可选（先读 CAPABILITY 广告）。
 判据：993 隐式登录成功 + 143 明文不回归 + 证书校验失败必须响亮。
 
+**处置（M457 已修 · 2026-12-01）**：新增 `registry/imap/0.3.0/imap.px`（0.1/0.2 一字节未改）。
+`imap_connect(host, port, timeout_ms[, opts])` 增 `opts.tls`（`false`/`"starttls"`/`"implicit"`，
+`true` 等同 starttls，其它值 Err）与 `tls_verify`/`tls_servername`/`tls_timeout_ms`；
+连接对象带 `io`（明文 tcp / TLS 句柄）与 `tls` 标记，会话代码按标记分流；STARTTLS **成功后重新 CAPABILITY**
+（RFC 3501）；服务端未通告或拒绝 STARTTLS 一律 Err（**不许退回明文**）；证书校验失败点名「证书/校验」。
+判据：门 `m457_imap_tls`（30 断言 + 库级负控；四模式假端：plain / starttls / starttls-deny / implicit）。
+**未做**：SASL（AUTHENTICATE）与 IDLE/COMPRESS/MOVE/APPEND。
+
 ### 956 · mailparse 缺 MIME multipart（P1）
 
 **我方核实（E1）**
