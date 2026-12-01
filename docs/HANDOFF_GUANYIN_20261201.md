@@ -171,10 +171,11 @@ tests/win32/audit_pkg.sh dist/PuXianWin-X.Y.Z-x86_64.zip
 
 ## 七、交接清单
 
-- [x] 仓库 clean，`origin/main = bd71da2a` 已同步（含本轮交接提交）
+- [x] 仓库 clean，`origin/main = cc7fca13` 已同步（含本轮交接提交；本文件初稿写成 bd71da2a，以实际 HEAD 为准）
 - [x] 本文件 `docs/HANDOFF_GUANYIN_20261201.md` 已提交
 - [x] `dist/PuXianWin-0.3.14-x86_64.zip`（14,763,071 B · `AUDIT PASS` · sha256 `95081e09…ed67`）单独投递给观音
 - [x] 任务交接单 `T000900`（`/data/app/ws/data/handoff/T000900.md`）转观音续接
+- [x] 观音已回执「接」（总线 `m18ed255e…7d7b`，2026-12-01 21:48）：交接单与 0.3.14 整包收到，待空闲按 P0-1 上机
 - [ ] 观音接手后第一件事：真机 `storm.cmd` 三档（见 P0-1）
 
 回执请走节点总线：`ws-core -bus-send wsa-lulu -bus-text "..."`。
