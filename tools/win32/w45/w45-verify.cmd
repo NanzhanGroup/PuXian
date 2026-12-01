@@ -111,7 +111,8 @@ echo.
 echo full log: %LOG%
 echo archive : %SHARE%\archive
 echo.
-pause
+rem  pause only when double-clicked; a job runner passes "nopause"
+if /i not "%~1"=="nopause" pause
 goto :eof
 
 :log
