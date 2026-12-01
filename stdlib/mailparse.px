@@ -1,0 +1,345 @@
+# ============================================================
+# 普贤标准库：std.mailparse —— 邮件消息解析（RFC 5322 子集 + MIME 多段）
+# ------------------------------------------------------------
+# 纯函数库（无 IO、无状态），编译（px build）与解释（px run）双模式一致。
+#   mail_parse(raw)              → Ok({headers, body, from, to, subject, date}) | Err
+#   mail_header(headers, name)   → 值 | null（大小写不敏感）
+#   mail_parts(raw)              → Ok([part...]) | Err   ← MIME 多段，逐段返回（扁平 + depth）
+#   mail_parts_of(headers, body) → Ok([part...]) | Err   ← 已拆好头/体时用
+#   mail_is_multipart(headers)   → bool
+#   mail_part_str(part)          → part 正文按字节保真转 str（用于文本段）
+# part = {
+#   "headers": dict, "body": bytes, "depth": int,
+#   "ctype": str（已小写；缺省 text/plain）,
+#   "charset": str（charset 参数；缺省 ""）,
+#   "name": str（form 名 name= 参数；缺省 ""）,
+#   "filename": str（filename= 参数；缺省 ""）,
+#   "encoding": str（Content-Transfer-Encoding，已小写）,   ← 只报告，不解码
+#   "attachment": bool（Content-Disposition 是 attachment 或带 filename）
+# }
+#
+# 约定与边界（**刻意不做的事**，免得假绿）：
+#   · 正文一律走 bytes（不经 str 往返）⇒ **gbk / 二进制附件逐字节保真**
+#     （中文段、附件都不会被当 UTF-8 重新编码）；文本要读就用 mail_part_str。
+#   · 不解释 base64 / quoted-printable（encoding 只报告）：解码属另一层，
+#     本库只管「段在哪、头是什么、正文原始字节是什么」。
+#   · 不解 RFC 2047 编码字（=?utf-8?B?...?=），与 registry/mailparse 同口径。
+#   · 多段递归解析（multipart/* 套 multipart/*），message/rfc822 当叶子（不递归）。
+#   · 畸形一律 Err、**不猜**：boundary 参数缺失/为空、缺起始或结束分隔符、
+#     多段头却在体里找不到任何分隔符 ⇒ Err（把畸形当单段返回是最典型的假绿）。
+#   · 行尾 CRLF 与裸 LF 都吃（混合也行）；分隔符须在行首（防 "--b" 命中 "--bb" 前缀）。
+# 用法：
+#   import std.mailparse
+#   var r = mail_parts(raw_mail)
+#   if r.is_err(): print("坏邮件：" + r.unwrap_err())
+#   else:
+#       var ps = r.unwrap()
+#       var i = 0
+#       while i < len(ps): print(ps[i]["ctype"] + " " + ps[i]["filename"]); i += 1
+# ============================================================
+# ---- 小工具 ----
+def mp_str1(b, i):  # 取 1 字节为 str（越界返回 ""）
+    return bytes_to_str(bytes_slice(b, i, i + 1))
+def mp_bs(s):
+    return s
+def mp_slice(b, i, j):
+    var n = bytes_len(b)
+    if i < 0:
+        i = 0
+    if j > n:
+        j = n
+    if j < i:
+        j = i
+    return bytes_slice(b, i, j)
+def mp_at(b, i, lit):  # b 从 i 起是否是 lit
+    var seg = bytes_to_str(mp_slice(b, i, i + bytes_len(bytes(lit))))
+    return seg == lit
+def mp_lc(s):
+    return to_lower(s)
+# ---- 头部/正文分离：找第一个空行（\r\n\r\n 或 \n\n），返回 [头 bytes, 体 bytes] ----
+def mp_split_head_body(b):
+    var n = bytes_len(b)
+    var p1 = bytes_find(b, bytes("\r\n\r\n"), 0)
+    var p2 = bytes_find(b, bytes("\n\n"), 0)
+    var pos = null
+    var seplen = 4
+    if p1 != null:
+        pos = p1
+        seplen = 4
+    if p2 != null and (pos == null or p2 < pos):
+        pos = p2
+        seplen = 2
+    if pos == null:
+        return [b, bytes("")]
+    return [mp_slice(b, 0, pos), mp_slice(b, pos + seplen, n)]
+# ---- 头块解析：解折叠续行（以空格/Tab 开头的行接上一行），键保留原大小写 ----
+def mp_parse_headers(hb):
+    var hd = json_parse("{}")
+    var txt = bytes_to_str(hb)
+    var lines = split(txt, "\n")
+    var k = ""
+    var v = ""
+    var i = 0
+    while i < len(lines):
+        var ln = lines[i]
+        if len(ln) > 0 and ln[len(ln) - 1] == "\r":
+            ln = ln[0:len(ln) - 1]
+        var cont = false
+        if len(ln) > 0 and (ln[0] == " " or ln[0] == "\t"):
+            cont = true
+        if cont:
+            if k != "":
+                v += " " + ln.strip()
+        else:
+            if k != "":
+                hd.set(k, v)
+            var ci = -1
+            var j = 0
+            while j < len(ln):
+                if ln[j] == ":":
+                    ci = j
+                    break
+                j += 1
+            if ci > 0:
+                k = ln[0:ci].strip()
+                v = ln[ci + 1:len(ln)].strip()
+            else:
+                k = ""
+                v = ""
+        i += 1
+    if k != "":
+        hd.set(k, v)
+    return hd
+# ---- 头取值（大小写不敏感）----
+def mail_header(headers, name):
+    if headers == null or type(headers) != "dict":
+        return null
+    var want = mp_lc(name)
+    var ks = headers.keys()
+    var i = 0
+    while i < len(ks):
+        if mp_lc(ks[i]) == want:
+            return headers[ks[i]]
+        i += 1
+    return null
+# ---- Content-Type 主类型（分号前，已小写去空白）----
+def mp_media_type(ct):
+    if ct == null:
+        return ""
+    var j = -1
+    var i = 0
+    while i < len(ct):
+        if ct[i] == ";":
+            j = i
+            break
+        i += 1
+    if j < 0:
+        return mp_lc(ct.strip())
+    return mp_lc(ct[0:j].strip())
+# ---- 从头值里取参数（name=value，支持双引号、可含分号、参数名大小写不敏感）----
+def mp_param(ct, pname):
+    if ct == null or type(ct) != "string":
+        return null
+    var want = mp_lc(pname)
+    var i = 0
+    var n = len(ct)
+    # 跳过主类型
+    while i < n and ct[i] != ";":
+        i += 1
+    while i < n:
+        i += 1  # 跳过 ';'
+        while i < n and (ct[i] == " " or ct[i] == "\t"):
+            i += 1
+        var ks = i
+        while i < n and ct[i] != "=" and ct[i] != ";":
+            i += 1
+        if i >= n or ct[i] == ";":
+            continue
+        var key = mp_lc(ct[ks:i].strip())
+        i += 1  # 跳过 '='
+        while i < n and (ct[i] == " " or ct[i] == "\t"):
+            i += 1
+        var val = ""
+        if i < n and ct[i] == "\"":
+            i += 1
+            var vs = i
+            while i < n and ct[i] != "\"":
+                i += 1
+            val = ct[vs:i]
+            while i < n and ct[i] != ";":
+                i += 1
+        else:
+            var vs2 = i
+            while i < n and ct[i] != ";":
+                i += 1
+            val = ct[vs2:i].strip()
+        if key == want:
+            return val
+    return null
+def mail_is_multipart(headers):
+    var ct = mail_header(headers, "content-type")
+    var mt = mp_media_type(ct)
+    return mt.starts_with("multipart/")
+# ---- 判定 p 处是否是一个**合法**分隔符行；返回 [yes/no, close/open, 行尾之后的位置] ----
+#   合法性（RFC 2046 §5.1.1）：必须在行首，且 "--boundary" 之后只能是
+#   transport padding（空格/Tab）* + CRLF/LF，或 "--"（结束分隔符）。
+#   防前缀误命中：boundary="B" 时，行首 "--BB" 不是分隔符（否则整封邮件错切）。
+def mp_delim_check(body, p, dl):
+    var n = bytes_len(body)
+    if p != 0 and mp_str1(body, p - 1) != "\n":
+        return ["no", "", p]
+    var ds = p + dl
+    if mp_at(body, ds, "--"):
+        return ["yes", "close", ds + 2]
+    var e = ds
+    while e < n:
+        var c = mp_str1(body, e)
+        if c == " " or c == "\t":
+            e += 1
+        elif c == "\r" or c == "\n":
+            break
+        else:
+            return ["no", "", p]
+    if mp_at(body, e, "\r\n"):
+        return ["yes", "open", e + 2]
+    if mp_at(body, e, "\n"):
+        return ["yes", "open", e + 1]
+    if e >= n:
+        return ["yes", "open", e]
+    return ["no", "", p]
+# ---- 从 from 起找下一个合法分隔符；返回 [pos, kind, after] 或 null ----
+def mp_next_delim(body, start_pos, d, dl):
+    var q = bytes_find(body, d, start_pos)
+    while q != null:
+        var ck = mp_delim_check(body, q, dl)
+        if ck[0] == "yes":
+            return [q, ck[1], ck[2]]
+        q = bytes_find(body, d, q + 1)
+    return null
+# ---- 在 body 里按 boundary 切段；返回 [seg bytes...] 或 null（畸形）----
+def mp_segments(body, boundary):
+    var d = bytes("--" + boundary)
+    var dl = bytes_len(d)
+    var first = mp_next_delim(body, 0, d, dl)
+    if first == null:
+        return null  # 多段头却找不到分隔符 ⇒ 畸形
+    if first[1] == "close":
+        return null  # 只有结束分隔符、没有段 ⇒ 畸形
+    var segs = []
+    var start = first[2]
+    var guard = 0
+    while guard < 200000:
+        guard += 1
+        var nx = mp_next_delim(body, start, d, dl)
+        if nx == null:
+            return null  # 缺结束分隔符 ⇒ 畸形
+        var end = nx[0]
+        if end - 2 >= start and mp_at(body, end - 2, "\r\n"):
+            end -= 2  # 分隔符前的 CRLF 属于分隔符
+        elif end - 1 >= start and mp_at(body, end - 1, "\n"):
+            end -= 1
+        segs.append(mp_slice(body, start, end))
+        if nx[1] == "close":
+            return segs
+        start = nx[2]
+    return null
+# ---- 组装一个叶子段 ----
+def mp_leaf(headers, body, depth):
+    var ct = mail_header(headers, "content-type")
+    var cd = mail_header(headers, "content-disposition")
+    var te = mail_header(headers, "content-transfer-encoding")
+    var mt = mp_media_type(ct)
+    if mt == "":
+        mt = "text/plain"
+    var cs = mp_param(ct, "charset")
+    var fname = mp_param(cd, "filename")
+    if fname == null:
+        fname = mp_param(ct, "name")
+    var nm = mp_param(cd, "name")
+    var att = false
+    if cd != null and mp_lc(cd).starts_with("attachment"):
+        att = true
+    if fname != null and fname != "":
+        att = true
+    var p = json_parse("{}")
+    p.set("headers", headers)
+    p.set("body", body)
+    p.set("depth", depth)
+    p.set("ctype", mt)
+    if cs == null:
+        p.set("charset", "")
+    else:
+        p.set("charset", cs)
+    if nm == null:
+        p.set("name", "")
+    else:
+        p.set("name", nm)
+    if fname == null:
+        p.set("filename", "")
+    else:
+        p.set("filename", fname)
+    if te == null:
+        p.set("encoding", "")
+    else:
+        p.set("encoding", mp_lc(te.strip()))
+    p.set("attachment", att)
+    return p
+# ---- 递归：把一段（头+体）展开进 acc；畸形返回 Err ----
+def mp_walk(headers, body, depth, acc):
+    if depth > 8:
+        return Err("mailparse: 多段嵌套超过 8 层（疑似自指或畸形）")
+    var ct = mail_header(headers, "content-type")
+    if not mail_is_multipart(headers):
+        acc.append(mp_leaf(headers, body, depth))
+        return Ok(null)
+    var bd = mp_param(ct, "boundary")
+    if bd == null or bd == "":
+        return Err("mailparse: 多段缺少 boundary 参数（ctype=" + str(ct) + "）")
+    var segs = mp_segments(body, bd)
+    if segs == null:
+        return Err("mailparse: 分隔符不完整（boundary=" + bd + "，缺起始或结束分隔符）")
+    if len(segs) == 0:
+        return Err("mailparse: 多段没有任何段（boundary=" + bd + "）")
+    var i = 0
+    while i < len(segs):
+        var hb = mp_split_head_body(segs[i])
+        var ch = mp_parse_headers(hb[0])
+        var r = mp_walk(ch, hb[1], depth + 1, acc)
+        if r.is_err():
+            return r
+        i += 1
+    return Ok(null)
+# ---- 顶层：已拆好的头/体 ----
+def mail_parts_of(headers, body):
+    var acc = []
+    var r = mp_walk(headers, body, 0, acc)
+    if r.is_err():
+        return Err(r.unwrap_err())
+    return Ok(acc)
+# ---- 顶层：原始邮件文本/字节 ----
+def mail_parts(raw):
+    var b = raw
+    if type(raw) == "string":
+        b = bytes(raw)
+    var hb = mp_split_head_body(b)
+    return mail_parts_of(mp_parse_headers(hb[0]), hb[1])
+# ---- 段正文转 str（字节保真；文本段用）----
+def mail_part_str(part):
+    if part == null or type(part) != "dict":
+        return ""
+    return bytes_to_str(part["body"])
+# ---- 兼容 registry/mailparse 0.1.0 的头部解析面 ----
+def mail_parse(raw):
+    var b = raw
+    if type(raw) == "string":
+        b = bytes(raw)
+    var hb = mp_split_head_body(b)
+    var hd = mp_parse_headers(hb[0])
+    var r = json_parse("{}")
+    r.set("headers", hd)
+    r.set("body", bytes_to_str(hb[1]))
+    r.set("from", mail_header(hd, "from"))
+    r.set("to", mail_header(hd, "to"))
+    r.set("subject", mail_header(hd, "subject"))
+    r.set("date", mail_header(hd, "date"))
+    return Ok(r)

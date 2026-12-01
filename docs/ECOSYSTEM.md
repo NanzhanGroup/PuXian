@@ -8,7 +8,7 @@
 
 ---
 
-## 1. 标准库一览（stdlib/ · **13 个公开库 / 27 个 `.px`**）
+## 1. 标准库一览（stdlib/ · **14 个公开库 / 28 个 `.px`**）
 
 全部为纯语言 `.px`（零 C），随发布包分发；`import std.<name>` 或 `from std.<name> import <fn>`。
 除注明外均为纯函数库（无 IO、无状态），**编译（pxc build）与解释（pxi run）双模式一致**（M68 起 native 可达性根治，本表示例均双模式实测）。
@@ -27,6 +27,7 @@
 | **html** | `std.html` | 简化 HTML5 容错解析（M83-S5） | `html_parse(text)` → DOM · `html_text(node)` 剥标签正文 · `html_query(root, sel)` tag[.class][#id] 简单选择 · `html_children` / `html_attr` / `html_tag` / `html_escape` | 网页正文抽取 / 富文本清洗 / 片段选择（坏标签自动纠正，script/style 不进正文） |
 | **cookiejar** | `std.cookiejar` | 会话 Cookie 管理（M83-S5） | `cj_new` / `cj_update(jar, headers)` 解析 Set-Cookie · `cj_header(jar, url)` → Cookie 头 · `cj_clean` / `cj_len` | http_request 会话保持（domain/path/secure 匹配，Max-Age 过期清除） |
 | **multipart** | `std.multipart` | multipart/form-data 编码（M83-S5） | `mp_encode(fields, files)` → {body: bytes, content_type, len} · `mp_boundary` | HTTP 文件上传 / 飞书 uploadImage（字段+文件，str\|bytes 内容，自动 boundary） |
+| **mailparse** | `std.mailparse` | 邮件消息解析：RFC 5322 头 + **MIME 多段**（M457 · 缺陷 956） | `mail_parse` / `mail_header` / `mail_parts` / `mail_parts_of` / `mail_is_multipart` / `mail_part_str` | 收信侧：多段邮件逐段取（嵌套 mixed→alternative、附件 filename、gbk 段**逐字节保真**、message/rfc822 当叶子）；畸形 boundary 一律 Err 不猜；**不解 base64/quoted-printable 与 RFC 2047**（只报告 `encoding`） |
 | **smtp** | `std.smtp` | 轻量 SMTP 客户端（M83-S5） | `smtp_send(host, port, from, to, msg, opts?)` → bool · `smtp_try` → {ok, err} | 告警通知 / 事务邮件（EHLO/AUTH LOGIN/DATA 全流程，行首点自动转义；明文 25/内网 587，STARTTLS 暂不支持） |
 
 > **edge 说明**：失败语义与 M57 fd 原语一致——设备失败返回 int `-1`/`false`，`os_errno()` 查询，不杀进程；x86 无真板时示例走 SKIP 通道，真板段用 `examples/m60_*.px` 与 PTY 内核回环验证。

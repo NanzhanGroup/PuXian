@@ -1,0 +1,145 @@
+# ============================================================
+# M457 · 956 判据体：std.mailparse 的 MIME 多段解析（逐段对拍）
+# ------------------------------------------------------------
+# 判据（对着 NEXT-QUEUE 的 M457 条：「真实多段邮件（附件 + gbk 段）逐段对拍 ·
+#   畸形 boundary 必 Err」）：
+#   M1  真实嵌套邮件：multipart/mixed → multipart/alternative → {text/plain, text/html}
+#       + gbk 文本段 + 二进制附件 ⇒ 扁平后 4 段，顺序与 depth 正确
+#   M2  gbk 段**逐字节保真**（\xd6\xd0\xce\xc4 原样；不经 UTF-8 重新编码）
+#   M3  附件元信息：filename / attachment=true / encoding=base64，正文原样 QUJD
+#   M4  头折叠（续行）解折叠；参数取值得对（引号/非引号/大小写参数名）
+#   M5  畸形 boundary 必 Err：缺结束分隔符 · 缺 boundary 参数 · 声明了却无分隔符 ·
+#       只有结束分隔符 · 空 boundary
+#   M6  boundary 前缀陷阱：boundary="B" 时行首 "--BB" 不许当分隔符（否则整封错切）
+#   M7  裸 LF 与混合行尾照样能吃；transport padding（分隔符行尾空格）合法
+#   M8  非多段邮件 → 1 段；message/rfc822 当叶子不递归
+#   M9  mail_parse 兼容面（headers/body/from/to/subject/date）
+# 计数行：M457_MIME: <P>P/<F>F
+# ============================================================
+import std.mailparse
+let CT = json_parse("{\"p\":0,\"f\":0}")
+def ck(name, got, want):
+    if str(got) == str(want):
+        print("  ✅ " + name)
+        CT.set("p", CT["p"] + 1)
+    else:
+        print("  ❌ " + name + "（want [" + str(want) + "] got [" + str(got) + "]）")
+        CT.set("f", CT["f"] + 1)
+# ---- 夹具 A：真实多段邮件（含 gbk 段 + 附件 + 折行的头）----
+def fx_full():
+    var r = "From: \"Ann\" <ann@example.com>\r\n"
+    r += "To: bob@example.com\r\n"
+    r += "Subject: =?UTF-8?B?5L2g5aW9?=\r\n"
+    r += "X-Folded: first-part\r\n"
+    r += "   second-part\r\n"
+    r += "MIME-Version: 1.0\r\n"
+    r += "Content-Type: multipart/mixed;\r\n"
+    r += " boundary=\"BOUND-01\"\r\n"
+    r += "\r\n"
+    r += "这是 preamble，必须被忽略\r\n"
+    r += "--BOUND-01\r\n"
+    r += "Content-Type: multipart/alternative; boundary=INNER-9\r\n"
+    r += "\r\n"
+    r += "--INNER-9\r\n"
+    r += "Content-Type: text/plain; charset=utf-8\r\n"
+    r += "\r\n"
+    r += "hello 文本\r\n"
+    r += "--INNER-9\r\n"
+    r += "Content-Type: text/html; charset=UTF-8\r\n"
+    r += "\r\n"
+    r += "<p>hi</p>\r\n"
+    r += "--INNER-9--\r\n"
+    r += "--BOUND-01\r\n"
+    r += "Content-Type: text/plain; charset=gbk\r\n"
+    r += "Content-Transfer-Encoding: 8bit\r\n"
+    r += "\r\n"
+    r += "\xd6\xd0\xce\xc4\r\n"
+    r += "--BOUND-01\r\n"
+    r += "Content-Type: application/octet-stream; name=\"a.bin\"\r\n"
+    r += "Content-Disposition: attachment; filename=\"a.bin\"\r\n"
+    r += "Content-Transfer-Encoding: base64\r\n"
+    r += "\r\n"
+    r += "QUJD\r\n"
+    r += "--BOUND-01--\r\n"
+    r += "这是 epilogue，必须被忽略\r\n"
+    return r
+def main():
+    # ── M1/M2/M3 真实嵌套邮件 ──
+    var r = mail_parts(fx_full())
+    ck("M1 解析成功（无 Err）", r.is_err(), false)
+    var ps = []
+    if not r.is_err():
+        ps = r.unwrap()
+    ck("M1b 扁平段数 = 4", len(ps), 4)
+    if len(ps) == 4:
+        ck("M1c 段0 ctype=text/plain", ps[0]["ctype"], "text/plain")
+        ck("M1d 段0 depth=2（在顶层 mixed + 内层 alternative 里各降一层）", ps[0]["depth"], 2)
+        ck("M1e 段0 正文", mail_part_str(ps[0]), "hello 文本")
+        ck("M1f 段1 ctype=text/html", ps[1]["ctype"], "text/html")
+        ck("M1g 段1 正文", mail_part_str(ps[1]), "<p>hi</p>")
+        ck("M1h 段2 charset=gbk", ps[2]["charset"], "gbk")
+        ck("M1i 段2 depth=1", ps[2]["depth"], 1)
+        # M2 gbk 逐字节保真
+        ck("M2 gbk 段字节长度 = 4", bytes_len(ps[2]["body"]), 4)
+        ck("M2b gbk 段字节原样", bytes_to_str(ps[2]["body"]), "\xd6\xd0\xce\xc4")
+        ck("M2c gbk 段编码标注", ps[2]["encoding"], "8bit")
+        # M3 附件元信息
+        ck("M3 段3 attachment=true", ps[3]["attachment"], true)
+        ck("M3b 段3 filename", ps[3]["filename"], "a.bin")
+        ck("M3c 段3 encoding=base64", ps[3]["encoding"], "base64")
+        ck("M3d 段3 正文原样（未解码也不许丢字节）", mail_part_str(ps[3]), "QUJD")
+        ck("M3e preamble/epilogue 未混进任何段",
+            mail_part_str(ps[0]).contains("preamble") or mail_part_str(ps[3]).contains("epilogue"), false)
+    # ── M4 头折叠 / 参数 ──
+    var mr = mail_parse(fx_full())
+    var hd = mr.unwrap()["headers"]
+    ck("M4 折叠头解折叠", mail_header(hd, "x-folded"), "first-part second-part")
+    ck("M4b Content-Type 引号 boundary", mp_param(mail_header(hd, "content-type"), "boundary"), "BOUND-01")
+    ck("M4c 参数名大小写不敏感", mp_param("multipart/mixed; BOUNDARY=Z9", "boundary"), "Z9")
+    ck("M4d 参数后方还有别的参数", mp_param("text/plain; charset=gbk; format=flowed", "charset"), "gbk")
+    ck("M4e 不存在的参数 → null", mp_param("text/plain; charset=gbk", "name") == null, true)
+    # ── M5 畸形必 Err（每一条都必须响亮，不许当单段返回）──
+    var bad1 = "Content-Type: multipart/mixed; boundary=\"X\"\r\n\r\n--X\r\nContent-Type: text/plain\r\n\r\nhi\r\n"
+    ck("M5 缺结束分隔符 → Err", mail_parts(bad1).is_err(), true)
+    var bad2 = "Content-Type: multipart/mixed\r\n\r\n--X\r\nhi\r\n--X--\r\n"
+    ck("M5b 缺 boundary 参数 → Err", mail_parts(bad2).is_err(), true)
+    var bad3 = "Content-Type: multipart/mixed; boundary=\"\"\r\n\r\nhi\r\n"
+    ck("M5c 空 boundary → Err", mail_parts(bad3).is_err(), true)
+    var bad4 = "Content-Type: multipart/mixed; boundary=\"NOPE\"\r\n\r\n压根没有分隔符\r\n"
+    ck("M5d 声明多段但体里无分隔符 → Err", mail_parts(bad4).is_err(), true)
+    var bad5 = "Content-Type: multipart/mixed; boundary=\"X\"\r\n\r\n--X--\r\n"
+    ck("M5e 只有结束分隔符、无段 → Err", mail_parts(bad5).is_err(), true)
+    # ── M6 boundary 前缀陷阱 ──
+    var trap = "Content-Type: multipart/mixed; boundary=\"B\"\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\n--BB 不是分隔符\r\n--B--\r\n"
+    var tr = mail_parts(trap)
+    ck("M6 前缀陷阱：解析成功", tr.is_err(), false)
+    if not tr.is_err():
+        var ts = tr.unwrap()
+        ck("M6b 前缀陷阱：只有 1 段（--BB 没被当分隔符）", len(ts), 1)
+        ck("M6c 前缀陷阱：--BB 行仍在正文里", mail_part_str(ts[0]).contains("--BB"), true)
+    # ── M7 裸 LF / transport padding ──
+    var lf = "Content-Type: multipart/mixed; boundary=\"L\"\n\n--L  \nContent-Type: text/plain\n\nlf-body\n--L--\n"
+    var lr = mail_parts(lf)
+    ck("M7 裸 LF + 行尾空格 padding：解析成功", lr.is_err(), false)
+    if not lr.is_err():
+        ck("M7b 裸 LF：段数 1", len(lr.unwrap()), 1)
+        ck("M7c 裸 LF：正文", mail_part_str(lr.unwrap()[0]), "lf-body")
+    # ── M8 非多段 / message/rfc822 叶子 ──
+    var plain = "From: a@x.com\r\nSubject: s\r\n\r\njust text\r\n"
+    var pr = mail_parts(plain)
+    ck("M8 非多段 → 1 段", len(pr.unwrap()), 1)
+    ck("M8b 非多段缺 Content-Type ⇒ ctype=text/plain", pr.unwrap()[0]["ctype"], "text/plain")
+    var rf = "Content-Type: multipart/mixed; boundary=\"R\"\r\n\r\n--R\r\nContent-Type: message/rfc822\r\n\r\nSubject: inner\r\n\r\ninner body\r\n--R--\r\n"
+    var rr = mail_parts(rf)
+    ck("M8c message/rfc822 当叶子（不递归）", len(rr.unwrap()), 1)
+    ck("M8d 叶子 ctype=message/rfc822", rr.unwrap()[0]["ctype"], "message/rfc822")
+    ck("M8e 叶子正文含内层头", mail_part_str(rr.unwrap()[0]).contains("Subject: inner"), true)
+    # ── M9 mail_parse 兼容面 ──
+    ck("M9 from", mr.unwrap()["from"], "\"Ann\" <ann@example.com>")
+    ck("M9b to", mr.unwrap()["to"], "bob@example.com")
+    ck("M9c subject 原样（不解 RFC2047）", mr.unwrap()["subject"], "=?UTF-8?B?5L2g5aW9?=")
+    ck("M9d date 缺省 → null", mr.unwrap()["date"], null)
+    ck("M9e body 是顶层正文（preamble 起）", mr.unwrap()["body"].contains("--BOUND-01"), true)
+    # ── 汇总 ──
+    print("M457_MIME: " + str(CT["p"]) + "P/" + str(CT["f"]) + "F")
+main()

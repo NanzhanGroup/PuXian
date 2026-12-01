@@ -843,6 +843,18 @@ jobs:
           if [ $rc -eq 3 ]; then echo "⚠ m456_server_hooks ENV（缺 tools/px/python3 rc=3）"; exit 0; fi
           if [ $rc -ne 0 ]; then echo "❌ m456_server_hooks rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m456_server_hooks PASS"
+      - name: m457_mailparse（std.mailparse MIME 多段解析 · M457 · 缺陷 956）
+        #   956：多段解析在语言层缺失（registry/mailparse 不解 MIME 主体，stdlib/multipart
+        #   只有 form-data 编码）。判据：嵌套段扁平 4 · gbk 逐字节保真 · 畸形 boundary 必 Err ·
+        #   前缀陷阱 · 裸 LF/padding · 双轨计数行一致；负控两层（测试侧改期望 / 库级注入假绿版）。
+        if: always()
+        run: |
+          set +e
+          bash selfhost/check_m457_mailparse.sh
+          rc=$?
+          if [ $rc -eq 3 ]; then echo "⚠ m457_mailparse ENV（缺 tools/px rc=3）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m457_mailparse rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m457_mailparse PASS"
       - name: m456_server_hooks_smoke（examples 语料 · M456 · m421/m250 覆盖账入册）
         #   examples/m456_server_hooks/ 的三个判据体是真断言（编译+运行+逐字比对）：
         #   pre_hook 7P（含未配 trusted 忽略 XFF）· auth 6P（静态 401 核心）· client_ip 6P；

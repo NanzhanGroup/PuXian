@@ -2801,3 +2801,18 @@ run m456_server_hooks bash selfhost/check_m456_server_hooks.sh
 gate_timeout m456_server_hooks_smoke 900
 run m456_server_hooks_smoke bash examples/m456_server_hooks/verify.sh
 
+# ── m457_mailparse：std.mailparse 的 MIME 多段解析（缺陷 956 · M457）──────────────
+#   956（库级缺口）：registry/imap 0.1/0.2 与 registry/mailparse 0.1/0.2 都**没有** MIME
+#     多段解析（mailparse 明写「不解 MIME 主体」），stdlib/multipart.px 只有 form-data
+#     **编码**没有解码 ⇒ 收到的多段邮件在语言层无处可解。
+#   判据（examples/m457_mime/mail_parse_test.px · 43 断言）：嵌套 mixed→alternative 扁平 4 段 ·
+#     gbk 段**逐字节保真** · 附件 filename/attachment/encoding · 头折叠解折叠 ·
+#     畸形 boundary 必 Err（缺结束分隔符/缺 boundary/空 boundary/无分隔符/只有结束分隔符）·
+#     boundary 前缀陷阱（B 不许切 --BB）· 裸 LF + transport padding · message/rfc822 当叶子。
+#   负控两层：测试侧（改期望值必红）· **库级**（PX_STDLIB 注入「畸形当叶子」副本必红）。
+#   双轨：解释轨与编译轨同一份源码，计数行必须一致（43P/0F）。
+gate_timeout m457_mailparse 600
+run m457_mailparse bash selfhost/check_m457_mailparse.sh
+gate_timeout m457_mime_smoke 900
+run m457_mime_smoke bash examples/m457_mime/verify.sh
+
