@@ -95,6 +95,26 @@ WSARecv·WSASend 完成包 / CancelIoEx 取消回执。**这一段不计入 PASS
 请把 `IOCP RESULT:` / `IOCP VERDICT:` 两行原样发回来 —— 那是立项的唯一依据。
 
 
+六之三、时延基线（真机才能取的那一格）
+--------------------------------------
+服务器侧只能用 wine 验，而 wine 的 wineserver 是单线程分派器 —— 700/2000 并发的
+绝对时延在那边**结构性不可判**（同一份 exe、同一道门，10 分钟内 p99 能跨 40 倍）。
+所以时延基线只能在真机上取一次，这个包里带了一套：
+
+    baseline.cmd              跑一次（没基线就记录，有基线就比较）
+    baseline.cmd -record      重新记录基线
+    baseline.cmd --quick      只跑 c=1 / c=10 两档（30 秒冒烟）
+
+档位 c=1/10/100/300/700，每连接 10 次 keep-alive 请求。判据是**相对**的：
+每档 p99 ≤ 基线 p99 × 2 + 20ms，且 ok 满额、bad=0。
+
+第一次跑会打印 5 行 `RESULT c=... p50= p90= p99=`，那就是这台机器的基线；
+把它连同 `RESULT: BASELINE OK` 一起发回来即可（docs/W33_REALBOX_BASELINE.md 有完整口径）。
+
+注意：脚本用的是 `baseline\pxbase_srv.exe`（bin\pxi.exe 的副本，唯一镜像名），
+收尾按镜像名杀进程，**不会**误伤你自己开着的 pxi.exe。
+
+
 七、出问题怎么查
 ----------------
 1. `px.cmd doctor` —— 先看四行状态（compiler / interp / runtime / c compiler）

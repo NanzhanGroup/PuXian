@@ -22,6 +22,26 @@
 | W11 | 路径层 | UTF-8 → 宽路径 + 长路径 `\\?\` | `w11_paths.px` 两边逐字节一致；`longpath_prefix ≥ 1` | ✅ 已完成 | 本轮 |
 | W12 | flock 双实例 | `LockFileEx` 真互斥 + 负控 | 子进程被拒 EAGAIN；`PX_WIN_LOCK_NOP=1` 时必红 | ✅ 已完成 | 本轮 |
 | W13 | 并发 GC 停世界 | 无投递通道时不得「假装停住」 | 告警一行 + `w13_spawn_gc.px` 两边一致 + 跳过着数 | ✅ 已完成 | 本轮 |
+| W14 | 协作式安全点 | 并发 GC 在 Windows 上真能停线程 | 停顿 ≤50ms 正控 / 拔掉安全点必须 5s 超时（`w14_coop_check.sh`） | ✅ 已完成 | `a21152c5` |
+| W15 | HTTP 并发陡降点 | 468/500 定性 | 见 `docs/W15_HTTP_CONCURRENCY.md` | ✅ 已完成 | `9971f1e5` |
+| W16 | backlog 假设否证 | 完成队列深度不是原因 | 128→1024 无变化 ⇒ 回滚 | ✅ 已否证（无改动） | `7c2e4c65` |
+| W17 | accept 排空 + 生产者唤醒 | 500 突发必须全成 | `ok=500`（修前 468） | ✅ 已完成 | 见 `docs/W17_ACCEPT_STALL.md` |
+| W18 | epoll 登记表容量 | 504 连接后不得静默变哑 | 正控 1024 连接 + 负控 `PX_EP_LEGACY` 必红 | ✅ 已完成 | 见 `docs/W18_EP_SCALE.md` |
+| W19 | keep-alive 事件化 | 空闲连接不占 worker | `qmax<100` 单次采样 + `PX_EV_OFF` 负控必红 | ✅ 已完成 | 见 `docs/W19_KEEPALIVE_QUEUE.md` |
+| W20 | 池曲线 | 扩池是不是负收益 | 各组 `ok` 满额 + 池 512 相对变差 | ✅ 已完成 | 见 `docs/W20_POOL_CURVE.md` |
+| W21 | accepted socket 继承非阻塞 | 700 突发不得只剩 14 | `ok` 14→700 + SSE 并发 | ✅ 已完成 | 见 `docs/W21_SERVE_KINDS.md` |
+| W22 | SSE / TLS / route | 三档并发正确性 | 正控满额 + `PX_EV_OFF` 负控 | ✅ 已完成 | 见 `docs/W22_*.md` |
+| W23 | vhost / 中间件 | 分支与短路不串扰 | 各分支 body/状态码 + 限流 429 + CORS 204 | ✅ 已完成 | 见 `docs/W23_VHOST_MW.md` |
+| W24 | keep-alive 停顿 | 空闲后首请求不得卡一个 tick | 负控抓到 16/60 落窗 | ✅ 已完成 | 见 `docs/W24_KEEPALIVE_STALL.md` |
+| W25 | 判据审计 | 门不绿的真因是口径不是代码 | 9 门判据落到「正确性/相对/印迹」三类 | ✅ 已完成 | `16fc282a` `eb2e0476` |
+| W26 | 一键自检 | 解压即知哪项能跑 | `selfcheck.cmd` 7 项 PASS/FAIL（真机 7/7） | ✅ 已完成 | `a0ed807f` `6f2414a1` |
+| W27 | 对拍收尾 | net/paths 进 run_all | `run_win32_tests.sh` PASS 7 / FAIL 0 | ✅ 已完成 | `8330d51a` |
+| W28 | IOCP 探针 | 真机能不能用完成端口 | `IOCP RESULT: nfail=0`（真机 v2 探针） | ✅ 已完成 | `568153fb` `4286e48e` |
+| W29 | 判据相对化 | 台架抖动不得冒充回归 | 三门相对判据 + 三档返回码（0/1/2） | ✅ 已完成 | `6472330c` `5e749d60` |
+| W30 | 台架饱和点标定 | 哪些档在本机结构性不可判 | c=200 两轮差 9.2 倍 ⇒ 时延只标印迹 | ✅ 已完成 | `e453345f` |
+| W31 | 门禁首次全绿 | `run_all` EXIT=0 | 14 门全绿 | ✅ 已完成 | `94fbb1d0` |
+| W32 | 发行包陈旧对象（P0） | 包里不许装 W11 之前的运行时 | `audit_pkg.sh` 审计 + 门⑮负控；真机 7/7 | ✅ 已完成 | `4db64638` |
+| W33 | 真机时延基线 | 台架判不了的那一格改成「真机一次」 | `run_w33_baseline.sh` 三档（记录/比较/负控）自证 | ✅ 工具已完成 · 真机数值待取 | 本轮 |
 
 ## W04 · try/catch 穿帧（2026-12-01）
 

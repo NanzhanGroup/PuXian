@@ -1,0 +1,13 @@
+# ============================================================
+# baseline/server.px —— W33 真机时延基线用的静态服务（px_serve）
+# ------------------------------------------------------------
+#   端口 18099 ｜ docroot=baseline/site（相对包根，baseline.cmd 会 cd 到包根）
+#   为什么用 px_serve 而不是最小的 tcp_serve：要量的就是**真实服务形态**
+#   （事件循环接管 keep-alive 空闲连接 + 响应两次 write），tcp echo 量不到这些。
+#   第三个参数是 timeout_ms（keep-alive 空闲回收），与 W21 探针保持一致。
+# ============================================================
+def main():
+    print("PXBASE SERVER READY port=18099")
+    px_serve(18099, "baseline/site", 10000)
+
+main()

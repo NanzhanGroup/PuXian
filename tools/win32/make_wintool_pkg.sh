@@ -127,6 +127,19 @@ done
 cp -f tests/win32/iocp_probe.c "$PKG/verify/iocp_probe.c"
 sed -e 's/\r$//' -e "s/@PXVER@/$VER/g" -e 's/$/\r/' tools/win32/selfcheck.cmd > "$PKG/selfcheck.cmd"
 
+# ---- 5d. 真机时延基线（W33）----
+#   为什么进包：绝对时延判据**只能在真机取** —— wine 的 wineserver 是单线程
+#   分派器，700/2000 并发的绝对时延结构性不可判（docs/W25_GATE_AUDIT.md §2.7）。
+#   压测器是 C 写的原生 PE（真机不一定有 python3），服务端用 px_serve 标准形态。
+mkdir -p "$PKG/baseline/site" "$PKG/baseline/base"
+cp -f tests/win32/probe/pxbase_server.px "$PKG/baseline/server.px"
+cp -f tests/win32/probe/pxbase_site/index.html "$PKG/baseline/site/index.html"
+# 交叉编译原生压测器（-lws2_32 必须显式给：lld/zig 不认 #pragma comment(lib)）
+x86_64-w64-mingw32-gcc -O2 -static -o "$PKG/bin/win_loadgen.exe" \
+    tests/win32/probe/win_loadgen.c -lws2_32 || {
+    echo "错误: win_loadgen.exe 构建失败" >&2; exit 1; }
+sed -e 's/\r$//' -e "s/@PXVER@/$VER/g" -e 's/$/\r/' tools/win32/baseline.cmd > "$PKG/baseline.cmd"
+
 # ---- 5c. 包内容审计（W32）：不许把旧对象打进包 ----
 #   0.2.0~0.3.5 的教训：wine 里跑的是最新对象，包里装的是最旧对象，
 #   两边都「绿」，真机一跑就露。审计只看包里装的是不是刚选出来的那份。
