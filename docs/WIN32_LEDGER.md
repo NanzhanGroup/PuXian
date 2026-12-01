@@ -50,6 +50,8 @@
 | W39 | 尾延迟归因（真机） | 到底是不是池/事件模型 | diag `busy=32 queue=177` + 日志落盘三次复现 155–166 failconn + 旋钮前提自证 | ✅ 完成（部分归因，W40 接） | 见 `docs/W39_TAIL_ATTRIBUTION.md` |
 | W40 | 队列满时 accept 被钉住 | 风暴期监听不得停摆 | accept 侧 20ms 预算（`PX_ACCEPT_PUSH_TMO_MS` 负控）+ 两轮不粘住门；**快拒改到续服务路径被否证** | ✅ 台架完成·真机待取证 | 见 `docs/W40_ACCEPT_STALL.md` |
 | W41 | `--skip-build` 来源校验 | 包里的 exe 必须「由当前源编出」 | `check_pkg_bins.sh`（7 个工具：垫片指纹 + mtime ≥ 全部输入源）+ 门 4 段（含两个负控）+ 真仓库重建后 4/4 | ✅ 已完成 | 见 `docs/W41_BIN_PROVENANCE.md` |
+| W42 | 产物来源校验补内容指纹 | 判据必须对着「要发出去的那份内容」 | `PROVENANCE.tsv`（exe sha256 + src_digest）+ 门⑲ 7 例（含两负控） | ✅ 已完成 | `70c5efe5` |
+| W43 | 真机风暴取证（`storm.cmd`） | 「风暴后粘住」只有真机能判 | 四条判据（含 `-neg-probe` 负控）+ 门⑳ 三例台架自证 | ⚠ 台架完成·真机被设备掉线打断 | `cd0ca41b` |
 
 ## W04 · try/catch 穿帧（2026-12-01）
 
@@ -425,3 +427,47 @@ poll 50/50、iocp 50/50、负控 `PX_IOCP_NEG=1`（故意「一次性置位」�
 5. **打包实测**：`--skip-build --ver 0.3.14-test` ⇒ `check_pkg_bins OK` + `AUDIT PASS`
    （zip 14,761,011 B，验证后移出 `dist/`）。残留：mtime 只是代理（干净克隆上会放行），
    内容指纹（PROVENANCE.tsv）列为下一步；真机侧 W40 §6 仍未取证（本轮无设备执行通道）。
+
+---
+
+## W42 · 产物来源校验补内容指纹（2026-12-01 21:0x）
+
+全文见提交 `70c5efe5`。四句话：
+
+1. **W41 的来源判据只有 mtime**：`git checkout` 把源码与 exe 的 mtime 一律刷成 checkout 时间
+   ⇒「产物不早于源」恒真，旧 exe + 改过的源码照样放行（判据取错对象第 5 次同形状复发）。
+2. **改法**：`bootstrap/win32/PROVENANCE.tsv` 记每个工具的 `exe_sha256 / size / src_digest / n_files`，
+   `src_digest = sha256(排序后的 "sha256(file)  相对路径")`，与 mtime 彻底脱钩；
+   `write_provenance.sh` 装车后写表（缺件/未链垫片/源过期一律拒绝写）。
+3. **门⑲ 从 4 例扩到 7 例**：+篡改 exe 但 mtime 不动 ⇒ 红；+源内容改而 mtime 钉成产物同值 ⇒ 红
+   （mtime 判据打印 OK，指纹拦住）；+干净克隆同 mtime 不假红。
+4. 顺带产出 `docs/QUIC_WINDOWS_GAP.md`（QUIC 缺件逐条：ngtcp2/nghttp3/OpenSSL-QUIC/平台底座/
+   证书路径/开关联动，以及 ngtcp2 vs msquic 两条路线与翻转判据）。
+
+---
+
+## W43 · 真机风暴取证脚本（storm.cmd）+ 门⑳ · 台架完成、真机被设备掉线打断
+
+全文：`docs/W43_STORM_REALBOX.md`。五句话：
+
+1. **目标**：W39 §7-1 / W40 §6 记的「风暴后粘住」（进程在、端口占着、不返回）是**可用性**缺陷，
+   而 wine 的 `wineserver` 单线程分派器让绝对行为结构性不可判 ⇒ 只有真机能结案。
+   本单元把它压成「解压 → 敲一条命令 → 看四行」。
+2. **`storm.cmd`**：N 轮 `c=700 r=100` + 风暴后探活（新连接 c=1 r=10）+ 日志 `file|nul` A/B；
+   四条判据：每轮 ok ≥ 57%·c·r、第 k 轮 ≥ 0.8×第 1 轮、探活 10/10、**负控 `-neg-probe` 必须先杀服务
+   再探活并判红**（否则「探活通过」是永不红的假判据）。
+3. **台架自证门⑳ 三例全过**（`tests/win32/run_w43_storm.sh`，已进 `run_all`）。
+   过程中踩到三个 wine cmd 陷阱并写进脚本头：① wine 8.0 的 `findstr` 对任何文件都返回空
+   （第一版脚本在台架「零解析零报错」，上真机才会暴露 —— 这是最危险的差异形态）；
+   ② `call :label` 里打不开相对路径（`File not found`），文件读取必须留在主干；
+   ③ `call :sub %%a` 传参被 `=` 二次切分（`ok=100` → `ok` `100`），参数必须加引号。
+4. **真机取证本轮未完成（不冒充）**：设备 `KR3S-39BK` 在传包过程中反复掉线 ——
+   14.7 MB 整包推送三次失败（`设备不在线` / `写设备连接失败 i/o timeout`），
+   降到 2.0 MB 仍失败（`下行写等待超时(13s)`），再降到 293 KB 单块成功但随后
+   `device_exec` 的写入开始超时，最终网关报 `不在线`。判据一条都还没在真机上跑。
+5. **交付**：`storm.cmd` 进包（`make_wintool_pkg.sh` 5e 段，CRLF 化）、
+   `dist/PuXianWin-0.3.14-x86_64.zip`（14,763,071 B，`AUDIT PASS`，`bin/` 8 个 exe 无 CRT `_mkdir`）,
+   提交 `cd0ca41b`。**下一步（W44）不是继续写新功能，而是把这一格补跑完**：
+   设备恢复后先在真机跑 `storm.cmd`（新 pxi）+ `-log nul` 对照 + `-neg-probe` 负控；
+   若粘住复现 ⇒ 立刻按「哪一类等待把 32 个 worker 全占死」定位；
+   若不复现 ⇒ 把「真机不可复现」写成结论并复核台架那次的 pool=256 前提。
