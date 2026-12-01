@@ -127,6 +127,9 @@ cp -f examples/hello.px "$PKG/verify/hello.px"
 for f in w01_trycatch.px w08_afunix.px paths.px w13_spawn_gc.px net.px; do
   cp -f "tests/win32/$f" "$PKG/verify/$f"
 done
+# W28：IOCP 完成端口探针（纯 C，selfcheck 里以 :probe_iocp 诊断段跑，不计 PASS/FAIL）
+#   真机与 wine 的唯一可判读差异就在这台探针上：AcceptEx 是否投完成包。
+cp -f tests/win32/iocp_probe.c "$PKG/verify/iocp_probe.c"
 sed -e 's/\r$//' -e "s/@PXVER@/$VER/g" -e 's/$/\r/' tools/win32/selfcheck.cmd > "$PKG/selfcheck.cmd"
 
 # ---- 6. 打包 ----

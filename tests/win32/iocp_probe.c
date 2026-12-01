@@ -19,7 +19,6 @@
  * 编译：x86_64-w64-mingw32-gcc -O1 -o iocp_probe.exe iocp_probe.c -lws2_32 -lmswsock
  * 运行：pxwin iocp_probe.exe      （退出码 = 失败项数）
  * ------------------------------------------------------------
- */
 
  *   1) CreateIoCompletionPort 建端口
  *   2) AcceptEx 异步收连（预投递 2 个）
@@ -79,7 +78,7 @@ int main(void) {
     int rc = WSAIoctl(ls, SIO_GET_EXTENSION_FUNCTION_POINTER, &gAcceptEx, sizeof gAcceptEx,
                       &pAcceptEx, sizeof pAcceptEx, &nb, NULL, NULL);
     chk("WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER)", rc == 0 && pAcceptEx != NULL, NULL);
-    if (!pAcceptEx) { printf("nfail=%d\n", nfail); return nfail; }
+    if (!pAcceptEx) { printf("IOCP RESULT: nfail=%d\n", nfail); return nfail; }
 
     /* 客户端连两次 */
     SOCKET c1 = socket(AF_INET, SOCK_STREAM, 0);
@@ -99,11 +98,11 @@ int main(void) {
         BOOL ok = pAcceptEx(ls, acc[i].s, addrbuf[i], 0,
                             sizeof(struct sockaddr_in) + 16, sizeof(struct sockaddr_in) + 16,
                             &got, &acc[i].ov);
-        if (!ok && WSAGetLastError() != ERROR_IO_PENDING) { chk("AcceptEx 投递", 0, NULL); }
+        if (!ok && WSAGetLastError() != ERROR_IO_PENDING) { chk("AcceptEx submit", 0, NULL); }
         if (!CreateIoCompletionPort((HANDLE)acc[i].s, iocp, (ULONG_PTR)(1000 + i), 0))
             chk("CreateIoCompletionPort(accept socket)", 0, NULL);
     }
-    chk("AcceptEx x2 已投递", 1, NULL);
+    chk("AcceptEx x2 submitted", 1, NULL);
 
     /* 取回 2 个 accept 完成包 */
     int acc_done = 0;
@@ -112,7 +111,7 @@ int main(void) {
         ULONG_PTR key = 0;
         LPOVERLAPPED ov = NULL;
         BOOL ok = GetQueuedCompletionStatus(iocp, &bytes, &key, &ov, 3000);
-        printf("   [accept 完成包] ok=%d key=%llu bytes=%lu ov=%p err=%lu\n",
+        printf("   [accept completion] ok=%d key=%llu bytes=%lu ov=%p err=%lu\n",
                (int)ok, (unsigned long long)key, (unsigned long)bytes, (void*)ov,
                (unsigned long)GetLastError());
         if (ok && ov && key >= 1000 && key < 1002) acc_done++;
@@ -125,13 +124,13 @@ int main(void) {
     acc[0].wb.len = sizeof acc[0].buf;
     DWORD flags = 0, recvd = 0;
     int r = WSARecv(acc[0].s, &acc[0].wb, 1, &recvd, &flags, &acc[0].ov, NULL);
-    chk("WSARecv 投递(异步)", (r == SOCKET_ERROR && WSAGetLastError() == WSA_IO_PENDING) || r == 0, NULL);
+    chk("WSARecv submit (async)", (r == SOCKET_ERROR && WSAGetLastError() == WSA_IO_PENDING) || r == 0, NULL);
     send(c1, "ping-iocp", 9, 0);
 
     DWORD bytes = 0; ULONG_PTR key = 0; LPOVERLAPPED ov = NULL;
     BOOL ok = GetQueuedCompletionStatus(iocp, &bytes, &key, &ov, 3000);
     chk("GetQueuedCompletionStatus(WSARecv)", ok && bytes == 9, NULL);
-    if (ok) printf("   收到: %.*s\n", (int)bytes, acc[0].buf);
+    if (ok) printf("    recv: %.*s\n", (int)bytes, acc[0].buf);
 
     /* 异步发回 */
     static WSABUF swb; static OVERLAPPED sov;
@@ -146,10 +145,10 @@ int main(void) {
     } else {
         bytes = sent; ok = (r == 0);
     }
-    chk("WSASend 完成", ok && bytes == 9, NULL);
+    chk("WSASend completion", ok && bytes == 9, NULL);
     char rb[64] = {0};
     int n = recv(c1, rb, sizeof rb - 1, 0);
-    chk("客户端收到回包", n == 9 && strcmp(rb, "pong-iocp") == 0, rb);
+    chk("client got reply", n == 9 && strcmp(rb, "pong-iocp") == 0, rb);
 
     /* CancelIoEx：投递一个没人发的 recv，然后取消 */
     static ConnCtx c3;
@@ -166,15 +165,15 @@ int main(void) {
             BOOL ok3 = GetQueuedCompletionStatus(iocp, &b3, &k3, &o3, 3000);
             DWORD ge = GetLastError();
             ULONG_PTR internal = o3 ? o3->Internal : 0;
-            printf("   [cancel 完成包] ok=%d err=%lu ov->Internal=0x%llx\n",
+            printf("   [cancel completion] ok=%d err=%lu ov->Internal=0x%llx\n",
                    (int)ok3, (unsigned long)ge, (unsigned long long)internal);
             if (ok3 && (ge == ERROR_OPERATION_ABORTED || internal == 0xC0000120ULL)) canceled = 1;
-            chk("CancelIoEx 取消在途 recv", canceled, canceled ? "ERROR_OPERATION_ABORTED" : "回执码不符");
+            chk("CancelIoEx cancels pending recv", canceled, canceled ? "ERROR_OPERATION_ABORTED" : "wrong completion status");
         } else {
-            chk("CancelIoEx 取消在途 recv", 0, "CancelIoEx 调用失败");
+            chk("CancelIoEx cancels pending recv", 0, "CancelIoEx call failed");
         }
     } else {
-        chk("CancelIoEx 取消在途 recv", 0, "recv 未进入 pending");
+        chk("CancelIoEx cancels pending recv", 0, "recv did not stay pending");
     }
 
     closesocket(c1); closesocket(c2);
@@ -182,6 +181,8 @@ int main(void) {
     closesocket(ls);
     CloseHandle(iocp);
     WSACleanup();
-    printf("── nfail=%d\n", nfail);
+    printf("IOCP RESULT: nfail=%d\n", nfail);
+    printf(nfail == 0 ? "IOCP VERDICT: PASS -- completion ports fully usable here\n"
+                      : "IOCP VERDICT: FAIL -- see lines above (wine is expected to fail AcceptEx)\n");
     return nfail;
 }

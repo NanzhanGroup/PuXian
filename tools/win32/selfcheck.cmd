@@ -46,6 +46,7 @@ call :check paths    "PATHS OK"          paths.px
 call :check spawn    "W13 DONE"          w13_spawn_gc.px
 call :check net      "NET OK"            net.px
 call :tools
+call :probe_iocp
 
 echo ============================================================
 if "%FAIL%"=="0" (
@@ -88,6 +89,56 @@ if "%FOUND%"=="1" if "%RC%"=="0" (
   set /a FAIL+=1
 )
 if "%KEEP%"=="0" del /q "%OUT%\%NAME%.exe" >nul 2>&1
+goto :eof
+
+rem ------------------------------------------------------------
+rem  :probe_iocp -- IOCP (completion port) probe. NOT counted in PASS/FAIL.
+rem  Why a separate diagnostic: whether docs/IOCP_DESIGN.md option B (a
+rem  completion-port backend inside the shim) is worth building depends on ONE
+rem  fact about the real machine: does AcceptEx post a completion packet, and
+rem  does CancelIoEx report ERROR_OPERATION_ABORTED(995)?
+rem  wine 8.0 (our CI): AcceptEx never posts (err=258) and cancel reports 997
+rem  => "IOCP RESULT: nfail=2". A REAL Windows box should print nfail=0.
+rem  Please send the two "IOCP ..." lines back when reporting.
+rem ------------------------------------------------------------
+:probe_iocp
+echo [diag] iocp  (completion port probe -- not counted in PASS/FAIL)
+if not exist "%VW%\iocp_probe.c" (
+  echo   SKIP: verify\iocp_probe.c missing
+  goto :eof
+)
+call :detect_cc
+if not defined CC (
+  echo   SKIP: no C compiler found ^(the probe itself is C^)
+  goto :eof
+)
+%CC% -O2 -o "%OUT%\iocp_probe.exe" "%VW%\iocp_probe.c" -lws2_32 -lmswsock >"%OUT%\iocp.build.log" 2>&1
+if not exist "%OUT%\iocp_probe.exe" (
+  echo   SKIP: probe build failed -- see "%OUT%\iocp.build.log"
+  type "%OUT%\iocp.build.log" 2>nul
+  goto :eof
+)
+"%OUT%\iocp_probe.exe" >"%OUT%\iocp.run.log" 2>&1
+set "IRC=!ERRORLEVEL!"
+type "%OUT%\iocp.run.log" 2>nul
+echo   IOCP exit=!IRC!  ^(wine expects 2; a real Windows box should expect 0^)
+if "%KEEP%"=="0" del /q "%OUT%\iocp_probe.exe" >nul 2>&1
+goto :eof
+
+rem ------------------------------------------------------------
+rem  :detect_cc -- same order as px.cmd (PX_CC, mingw on PATH, zig on PATH)
+rem ------------------------------------------------------------
+:detect_cc
+set "CC="
+if defined PX_CC set "CC=%PX_CC%"
+if not defined CC (
+  where x86_64-w64-mingw32-gcc >nul 2>nul
+  if not errorlevel 1 set "CC=x86_64-w64-mingw32-gcc"
+)
+if not defined CC (
+  where zig >nul 2>nul
+  if not errorlevel 1 set "CC=zig cc -target x86_64-windows-gnu"
+)
 goto :eof
 
 rem ------------------------------------------------------------

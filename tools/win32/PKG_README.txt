@@ -79,6 +79,22 @@ PuXian 的编译后端是 C（生成 C 源码 → 交 C 编译器 → 静态链�
 
 全部 PASS 说明这台机器上 PuXian 的核心能力可用。某个 FAIL 就把那一小段输出发出来。
 
+六之二、IOCP 诊断（真机 vs wine 唯一可判读的差异）
+--------------------------------------------------
+`selfcheck.cmd` 在最后还会跑一段 **[diag] iocp**：它编译并运行 `verify\iocp_probe.c`，
+检查 Windows 完成端口（IOCP）的四件事 —— 建端口 / AcceptEx 投递完成包 /
+WSARecv·WSASend 完成包 / CancelIoEx 取消回执。**这一段不计入 PASS/FAIL**。
+
+  wine 8.0（我们的 CI 台架）：`IOCP RESULT: nfail=2`
+      AcceptEx 不投完成包（GetQueuedCompletionStatus 超时 err=258）、
+      取消回执码是 997 而不是 ERROR_OPERATION_ABORTED(995)
+  真实 Windows：期望 `IOCP RESULT: nfail=0`
+
+为什么单独量它：PuXian 的 Windows 服务面现在用「WSAPoll 模拟 epoll」跑通；
+要不要改成完成端口（docs/IOCP_DESIGN.md 方案 B），取决于上面这一个事实。
+请把 `IOCP RESULT:` / `IOCP VERDICT:` 两行原样发回来 —— 那是立项的唯一依据。
+
+
 七、出问题怎么查
 ----------------
 1. `px.cmd doctor` —— 先看四行状态（compiler / interp / runtime / c compiler）
