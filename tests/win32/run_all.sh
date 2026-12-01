@@ -109,6 +109,13 @@ echo "########## ⑯ W37：Windows 默认存档（UTF-8 BOM / CRLF）必须直�
 gate run_w37_enc      tests/win32/run_w37_encoding.sh
 
 echo
+echo "########## ⑰ W38：epoll 后端分派 + IOCP 后端（poll 回归 / IOCP 等价 / 负控必红 / 背压）##########"
+#   开关 PX_WIN_IO=poll(默认)|iocp：IOCP 后端把完成包取走即入预读缓冲，epoll_wait 观察
+#   「缓冲非空 ⇒ EPOLLIN」（真 LT），recv 先吃缓冲、吃空才补投。负控 PX_IOCP_NEG=1
+#   故意做成「一次性置位」，长连接第二个请求必须等不到事件 —— 负控不红就说明判据没在测语义。
+gate run_w38_iocp     tests/win32/run_w38_iocp.sh
+
+echo
 # rc=2 是「环境错（本机不可判）」：既不冒充代码回归，也不冒充绿灯 —— 单独计数并以 2 退出。
 if [ "$rc" = 0 ] && [ "${ENVFAIL:-0}" -gt 0 ]; then
   echo "run_all: ENV-UNJUDGED（$ENVFAIL 门环境错/本机不可判，其余全绿）"; exit 2

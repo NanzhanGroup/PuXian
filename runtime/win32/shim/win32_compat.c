@@ -41,6 +41,19 @@ void px_win_shim_note(const char *api, const char *why) {
     fflush(stderr);
 }
 
+/* W38（IOCP 后端）：recv/read/close 的前置钩子。实现在 4b 节。
+ * 返回 -2（PX_IO_UNMANAGED）表示「该 fd 未被 IOCP 管理」，调用方走原始路径。
+ * 声明必须在 px_win_close/px_win_recv 之前（它们在文件前部）。 */
+static int  px_io_mode_on(void);
+static int  px_io_fd_recv(int fd, void *buf, size_t n, int flags);
+static void px_io_fd_detach(int fd);
+
+/* fcntl 的 O_NONBLOCK 记录表（原定义在 11 节；W38 的 IOCP recv 需要读它
+ * 判「缓冲空时该阻塞还是该返回 EWOULDBLOCK」，故上移到这里） */
+static unsigned char *g_nonblock = NULL;
+static int g_nonblock_cap = 0;
+static SRWLOCK g_nb_lk = SRWLOCK_INIT;
+
 /* ============================================================
  * 1. winsock 初始化（幂等，构造函数跑一次）
  * ============================================================ */
@@ -851,6 +864,9 @@ int px_win_socket(int domain, int type, int proto) {
 int px_win_close(int fd) {
     if (px_is_sock(fd)) {
         px_unix_slot_free(fd);     /* W08：AF_UNIX 槽位随 fd 一起回收 */
+        /* W38：必须先 CancelIoEx 再关句柄 —— 否则未完成的 WSARecv 会在 fd 被
+         * 复用后把完成包投到新连接上（串包，IOCP_DESIGN §5 风险 2）。 */
+        if (px_io_mode_on()) px_io_fd_detach(fd);
         px_sock_unregister(fd);
         if (closesocket((SOCKET)(INT_PTR)fd) != 0) {
             errno = px_wsa_to_errno(WSAGetLastError());
@@ -954,6 +970,8 @@ int px_win_connect(int fd, const struct sockaddr *a, int len) {
     errno = px_wsa_to_errno(e);
     return -1;
 }
+/* W38 前置钩子的声明与 O_NONBLOCK 记录表已在文件前部（见 §0 之后） */
+
 int px_win_send(int fd, const void *buf, size_t n, int flags) {
     if (!px_is_sock(fd)) { errno = ENOTSOCK; return -1; }
     int rc = send((SOCKET)(INT_PTR)fd, (const char *)buf, (int)n, flags);
@@ -962,6 +980,13 @@ int px_win_send(int fd, const void *buf, size_t n, int flags) {
 }
 int px_win_recv(int fd, void *buf, size_t n, int flags) {
     if (!px_is_sock(fd)) { errno = ENOTSOCK; return -1; }
+    /* W38：IOCP 后端管理下的连接，数据先落「预读缓冲」，这里必须从缓冲取 ——
+     * 否则预读把数据吞掉，上层再 recv 就永远等不到（这是 IOCP 改造最高危的坑，
+     * 见 docs/IOCP_DESIGN.md §5 风险 1）。 */
+    if (px_io_mode_on()) {
+        int r = px_io_fd_recv(fd, buf, n, flags);
+        if (r != -2) return r;
+    }
     int rc = recv((SOCKET)(INT_PTR)fd, (char *)buf, (int)n, flags);
     if (rc < 0) errno = px_wsa_to_errno(WSAGetLastError());
     return rc;
@@ -974,9 +999,8 @@ int px_win_recv(int fd, void *buf, size_t n, int flags) {
  *   这里按 fd 类型分派，**不改变**文件路径的行为。 */
 int px_win_read(int fd, void *buf, size_t n) {
     if (px_is_sock(fd)) {
-        int rc = recv((SOCKET)(INT_PTR)fd, (char *)buf, (int)n, 0);
-        if (rc == SOCKET_ERROR) { errno = px_wsa_to_errno(WSAGetLastError()); return -1; }
-        return rc;
+        /* W38：统一走 px_win_recv，IOCP 后端的预读缓冲才不会被绕过 */
+        return px_win_recv(fd, buf, n, 0);
     }
     return _read(fd, buf, (unsigned int)n);
 }
@@ -1270,6 +1294,7 @@ typedef struct {
     int used;
     int cap;            /* it 的容量（0 = 未分配） */
     int nused;          /* 已登记条目数 */
+    int backend;        /* W38：0 = WSAPoll 后端（默认）/ 1 = IOCP 后端 */
     px_ep_item *it;     /* 堆分配，按需翻倍 */
 } px_ep_inst;
 
@@ -1322,7 +1347,8 @@ static px_ep_item *px_ep_reserve(px_ep_inst *ep, int need) {
     return ni;
 }
 
-int epoll_create1(int flags) {
+/* W38：改名 —— 公开的 epoll_* 变成后端分派器（见 4b 节），本函数是 poll 后端 */
+static int px_ep_poll_create1(int flags) {
     (void)flags;
     px_ep_lock();
     for (int i = 0; i < PX_EP_MAX_INST; i++) {
@@ -1330,6 +1356,7 @@ int epoll_create1(int flags) {
             g_ep_inst[i].used  = 1;
             g_ep_inst[i].cap   = 0;
             g_ep_inst[i].nused = 0;
+            g_ep_inst[i].backend = 0;      /* W38：由公开的 epoll_create1 覆盖 */
             g_ep_inst[i].it    = NULL;
             px_ep_unlock();
             return PX_EP_BASE + i;
@@ -1340,7 +1367,7 @@ int epoll_create1(int flags) {
     return -1;
 }
 
-int epoll_ctl(int epfd, int op, int fd, struct epoll_event *ev) {
+static int px_ep_poll_ctl(int epfd, int op, int fd, struct epoll_event *ev) {
     if (fd < 0) { errno = EBADF; return -1; }
     px_ep_lock();
     px_ep_inst *ep = px_ep_get_locked(epfd);
@@ -1478,7 +1505,7 @@ static long long px_epst_us(void) {
 static int g_epst = -1;
 static long long g_epst_calls = 0, g_epst_build = 0, g_epst_poll = 0, g_epst_np = 0, g_epst_ev = 0;
 
-int epoll_wait(int epfd, struct epoll_event *evs, int maxev, int timeout_ms) {
+static int px_ep_poll_wait(int epfd, struct epoll_event *evs, int maxev, int timeout_ms) {
     if (!evs || maxev <= 0) { errno = EINVAL; return -1; }
     if (g_epst < 0) {
         const char* es = getenv("PX_EVSTAT");
@@ -1575,6 +1602,592 @@ int epoll_wait(int epfd, struct epoll_event *evs, int maxev, int timeout_ms) {
         if (timeout_ms == 0) return 0;
         if (!infinite && GetTickCount64() >= deadline) return 0;
     }
+}
+
+/* ============================================================
+ * 4b. epoll 后端分派 + IOCP 后端（W38 = IOCP_DESIGN §4 阶段 B1 + B2a）
+ * ------------------------------------------------------------
+ * 为什么要有这一节：4 节的 poll 后端是「问一次，内核告诉我现在谁就绪」
+ * （水平触发），每次 epoll_wait 都要把登记表重建一遍 WSAPoll 数组并整体重扫
+ * —— 真机实测 c=100/300/700 的 p99 = 23.6 / 77.6 / 192 ms，而 p50 恒在
+ * 1.7 ms（docs/W34_REALBOX_LOADGEN.md），这就是 O(n) 重扫的形状。
+ *
+ * IOCP 是「投递一次，完成一次」，取走即消费。**不改任何调用点**的做法是：
+ *   ① 每连接常驻一块预读缓冲（PX_IOCP_BUF，默认 64K）——完成包一到就把数据
+ *      搬进缓冲（不是只置位标志），这是「取走即入缓冲」，堵住事件丢失；
+ *   ② epoll_wait 观察「缓冲非空 ⇒ EPOLLIN」——这才是真水平触发；
+ *   ③ 上层 recv 先吃缓冲，吃空后才重新投递 WSARecv —— 天然背压，
+ *      不需要每次连接都常驻满 64K 未读数据；
+ *   ④ 关闭前 CancelIoEx，取消包到达后才释放连接对象 —— 防 fd 复用串扰。
+ *
+ * 开关：PX_WIN_IO = poll（默认）| iocp
+ *   两档跑同一套判据（tests/win32/run_w38_iocp.sh），失败可一键退回 poll。
+ *
+ * 锁序（必须遵守，否则死锁）：ep 锁 → io 锁 是**禁止**的嵌套方向。
+ *   本节的约定：所有 px_io_*_locked 函数要求调用者已持 io 锁；
+ *   需要同时看两边时，先在 ep 锁内抄出 fd 列表，释放 ep 锁再取 io 锁。
+ * ============================================================ */
+#define PX_IO_MAP_SLOTS   65536        /* 连接表槽数（2 的幂） */
+#define PX_IO_DEF_BUF     65536        /* 每连接预读缓冲字节数 */
+
+#ifndef ECANCELED
+#define ECANCELED 125
+#endif
+
+typedef struct px_io_conn {
+    SOCKET      s;
+    int         fd;
+    unsigned int events;               /* 用户订阅的 EPOLL* 位 */
+    unsigned long long u64;
+    char       *rbuf;
+    int         rcap, rlen, roff;      /* 有效数据区间 [roff, rlen) */
+    OVERLAPPED  rov;
+    volatile LONG rpend;               /* 1 = 有 WSARecv 在外 */
+    int         eof;                   /* 对端关闭（读到 0 字节） */
+    int         rerr;
+    int         errcode;
+    int         dying;                 /* 已 detach，等取消包收尾 */
+    int         neg_reported;          /* 负控专用：已报过一次 EPOLLIN（PX_IOCP_NEG=1） */
+    int         is_listen;             /* 监听套接字：不能投递 WSARecv（B2a 用 WSAPoll 探测，
+                                        * AcceptEx 池是 B3 阶段的工作） */
+} px_io_conn;
+
+static px_io_conn *g_io_map[PX_IO_MAP_SLOTS];
+static SRWLOCK     g_io_lk = SRWLOCK_INIT;
+static HANDLE      g_io_port = NULL;
+static volatile LONG g_io_mode = -1;   /* -1 未定 / 0 poll / 1 iocp */
+static volatile LONG g_io_nconn = 0;
+static volatile LONG g_io_peak  = 0;
+
+static unsigned px_io_hash(int fd) {
+    return ((unsigned)fd * 2654435761u) & (unsigned)(PX_IO_MAP_SLOTS - 1);
+}
+
+/* 要求持 io 锁 */
+static px_io_conn *px_io_lookup_locked(int fd) {
+    unsigned h = px_io_hash(fd);
+    for (unsigned i = 0; i < PX_IO_MAP_SLOTS; i++) {
+        px_io_conn *c = g_io_map[(h + i) & (unsigned)(PX_IO_MAP_SLOTS - 1)];
+        if (!c) return NULL;
+        if (c->fd == fd) return c;
+    }
+    return NULL;
+}
+
+/* 要求持 io 锁；要求 c->rpend == 0 */
+static void px_io_unmap_locked(px_io_conn *c) {
+    unsigned mask = (unsigned)(PX_IO_MAP_SLOTS - 1);
+    unsigned h = px_io_hash(c->fd);
+    for (unsigned i = 0; i < PX_IO_MAP_SLOTS; i++) {
+        unsigned k = (h + i) & mask;
+        if (g_io_map[k] == c) {
+            /* 开放寻址：向后搬移同簇条目 */
+            g_io_map[k] = NULL;
+            unsigned j = (k + 1) & mask;
+            while (g_io_map[j]) {
+                px_io_conn *m = g_io_map[j];
+                unsigned home = px_io_hash(m->fd);
+                int movable = (k <= j) ? (home <= k || home > j)
+                                       : (home <= k && home > j);
+                if (movable) { g_io_map[k] = m; g_io_map[j] = NULL; k = j; }
+                j = (j + 1) & mask;
+            }
+            break;
+        }
+    }
+    free(c->rbuf);
+    c->rbuf = NULL;
+    free(c);
+    InterlockedDecrement(&g_io_nconn);
+}
+
+/* 要求持 io 锁 */
+static int px_io_post_read_locked(px_io_conn *c) {
+    if (c->rpend || c->eof || c->rerr || c->dying) return 0;
+    if (c->roff < c->rlen) {
+        if (c->roff > 0) {                                  /* 压缩 */
+            int n = c->rlen - c->roff;
+            memmove(c->rbuf, c->rbuf + c->roff, (size_t)n);
+            c->roff = 0;
+            c->rlen = n;
+        }
+        if (c->rlen >= c->rcap) return 0;                   /* 缓冲满 → 背压 */
+    } else {
+        c->roff = c->rlen = 0;
+    }
+    memset(&c->rov, 0, sizeof c->rov);
+    WSABUF wb;
+    wb.buf = c->rbuf + c->rlen;
+    wb.len = (ULONG)(c->rcap - c->rlen);
+    DWORD got = 0, flags = 0;
+    int rc = WSARecv(c->s, &wb, 1, &got, &flags, &c->rov, NULL);
+    if (rc == 0) {                  /* 同步完成：完成包仍会入队（Windows 语义） */
+        InterlockedExchange(&c->rpend, 1);
+        return 0;
+    }
+    int e = WSAGetLastError();
+    if (e == WSA_IO_PENDING) { InterlockedExchange(&c->rpend, 1); return 0; }
+    c->rerr = 1;
+    c->errcode = px_wsa_to_errno(e);
+    return -1;
+}
+
+/* 取一个完成包并记账（任何实例的连接都可能被取到 —— 这是完成端口的固有性质，
+ * 数据一进缓冲就不会丢，别的实例下次 wait 自然能看见）。
+ * 返回 1 = 处理了一个包 / 0 = 超时 / -1 = 端口失效 */
+static int px_io_reap(int timeout_ms) {
+    if (!g_io_port) return 0;
+    DWORD bytes = 0;
+    ULONG_PTR key = 0;
+    OVERLAPPED *ov = NULL;
+    BOOL ok = GetQueuedCompletionStatus(g_io_port, &bytes, &key, &ov,
+                                        (DWORD)(timeout_ms < 0 ? INFINITE : timeout_ms));
+    if (!ok && !ov) {
+        if (GetLastError() == WAIT_TIMEOUT) return 0;
+        return -1;
+    }
+    if (!key || !ov) return 0;
+    px_io_conn *c = (px_io_conn *)key;
+    int status = (int)(LONG)ov->Internal;          /* NTSTATUS */
+
+    AcquireSRWLockExclusive(&g_io_lk);
+    if (ov == &c->rov) {
+        InterlockedExchange(&c->rpend, 0);
+        if (c->dying) {
+            px_io_unmap_locked(c);                 /* 取消包到了，可以还堆 */
+        } else if (status != 0) {
+            if ((unsigned)status == 0xC0000120u) { /* STATUS_CANCELLED */
+                c->rerr = 1; c->errcode = ECANCELED;
+            } else {
+                c->rerr = 1; c->errcode = px_wsa_to_errno(WSAGetLastError());
+            }
+        } else if (bytes == 0) {
+            c->eof = 1;
+        } else {
+            c->rlen += (int)bytes;                 /* 取走即入缓冲 */
+            px_io_post_read_locked(c);             /* 还有空间就继续预读 */
+        }
+    }
+    ReleaseSRWLockExclusive(&g_io_lk);
+    return 1;
+}
+
+/* 要求持 io 锁：登记/更新连接（含完成端口关联与首个读投递） */
+static int px_io_attach_locked(int fd, unsigned int events, unsigned long long u64) {
+    px_io_conn *c = px_io_lookup_locked(fd);
+    if (c) {
+        c->events = events;
+        c->u64 = u64;
+        if (events & (EPOLLIN | EPOLLRDHUP)) px_io_post_read_locked(c);
+        return 0;
+    }
+    const char *bs = getenv("PX_IOCP_BUF");
+    int cap = PX_IO_DEF_BUF;
+    if (bs && *bs) {
+        int x = atoi(bs);
+        if (x >= 4096 && x <= (16 << 20)) cap = x;
+    }
+    c = (px_io_conn *)calloc(1, sizeof *c);
+    if (!c) { errno = ENOMEM; return -1; }
+    c->rbuf = (char *)malloc((size_t)cap);
+    if (!c->rbuf) { free(c); errno = ENOMEM; return -1; }
+    c->s = (SOCKET)(INT_PTR)fd;
+    c->fd = fd;
+    c->events = events;
+    c->u64 = u64;
+    c->rcap = cap;
+
+    if (!CreateIoCompletionPort((HANDLE)c->s, g_io_port, (ULONG_PTR)c, 0)) {
+        int e = (int)GetLastError();
+        free(c->rbuf);
+        free(c);
+        (void)e;
+        errno = EIO;
+        return -1;
+    }
+    unsigned mask = (unsigned)(PX_IO_MAP_SLOTS - 1);
+    unsigned h = px_io_hash(fd);
+    for (unsigned i = 0; i < PX_IO_MAP_SLOTS; i++) {
+        unsigned k = (h + i) & mask;
+        if (!g_io_map[k]) { g_io_map[k] = c; break; }
+        if (i + 1 == PX_IO_MAP_SLOTS) {
+            free(c->rbuf); free(c);
+            errno = ENOSPC;
+            return -1;
+        }
+    }
+    long n = InterlockedIncrement(&g_io_nconn);
+    if (n > g_io_peak) InterlockedExchange(&g_io_peak, n);
+    /* 监听套接字没有「可读数据」这回事：对它投 WSARecv 只会拿到 WSAENOTCONN
+     * 并被记成 rerr，之后 epoll_wait 恒报 EPOLLIN|EPOLLERR ⇒ 上层忙轮询 accept。
+     * 实测症状（W38 首跑）：IOCP 档 50 个 keep-alive 请求只有 12 个成功。
+     * B2a 阶段先用 WSAPoll(0ms) 探测监听套接字；AcceptEx 预投递池放 B3。 */
+    {
+        int acc = 0, alen = (int)sizeof acc;
+        if (getsockopt(c->s, SOL_SOCKET, SO_ACCEPTCONN, (char *)&acc, &alen) == 0 && acc)
+            c->is_listen = 1;
+    }
+    if (!c->is_listen && (events & (EPOLLIN | EPOLLRDHUP))) px_io_post_read_locked(c);
+    return 0;
+}
+
+/* 负控开关（只用于自证判据能抓到「事件丢失」，生产恒为 0）
+ *   PX_IOCP_NEG=1 → epoll_wait 对每个连接只报一次 EPOLLIN（错误实现）
+ * 判据纪律：正控（真 LT）必须绿、负控必须红，两者都成立才算这条判据站得住。 */
+static int px_io_neg(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("PX_IOCP_NEG");
+        v = (e && *e && *e != '0') ? 1 : 0;
+    }
+    return v;
+}
+
+static int px_io_mode_on(void) {
+    LONG m = g_io_mode;
+    if (m >= 0) return (int)m == 1;
+    const char *e = getenv("PX_WIN_IO");
+    int want = (e && _stricmp(e, "iocp") == 0) ? 1 : 0;
+    if (want) {
+        if (!g_io_port)
+            g_io_port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0);
+        if (!g_io_port) {
+            /* 响亮回退：这是能力缺口，不是配置选择 */
+            px_win_shim_warn("IOCP", "CreateIoCompletionPort 失败，退回 WSAPoll 后端");
+            want = 0;
+        }
+    }
+    InterlockedCompareExchange(&g_io_mode, want, -1);
+    return (int)g_io_mode == 1;
+}
+
+/* recv 钩子：从预读缓冲取；缓冲空则等完成包（保留 SO_RCVTIMEO 语义） */
+static int px_io_fd_recv(int fd, void *buf, size_t n, int flags) {
+    if (!buf || n == 0) { errno = EINVAL; return -1; }
+    AcquireSRWLockExclusive(&g_io_lk);
+    px_io_conn *c = px_io_lookup_locked(fd);
+    if (!c) { ReleaseSRWLockExclusive(&g_io_lk); return -2; }
+    if (c->is_listen) { ReleaseSRWLockExclusive(&g_io_lk); return -2; }  /* accept 走原始路径 */
+
+    int peek = (flags & MSG_PEEK) != 0;
+    DWORD tv = 0; int tlen = (int)sizeof tv;
+    if (getsockopt(c->s, SOL_SOCKET, SO_RCVTIMEO, (char *)&tv, &tlen) != 0) tv = 0;
+    ULONGLONG deadline = (tv ? GetTickCount64() + tv : 0);   /* 0 = 无限 */
+
+    /* W38 首跑实测：IOCP 档 50 个 keep-alive 只有 21 个成功。原因是服务面在
+     * 非阻塞连接上「循环读到空」，而这里缓冲空就无限等完成包 ⇒ worker 被占住，
+     * 后续请求全部排队超时。必须尊重 fcntl 记录的 O_NONBLOCK（见 fcntl 处
+     * g_nonblock 表）—— 这是「垫片内部模拟 epoll」不该改变的外部语义。 */
+    int nonblock = 0;
+    AcquireSRWLockShared(&g_nb_lk);
+    if (fd < g_nonblock_cap) nonblock = g_nonblock[fd];
+    ReleaseSRWLockShared(&g_nb_lk);
+
+    for (;;) {
+        if (c->roff < c->rlen) {
+            int avail = c->rlen - c->roff;
+            int k = (avail > (int)n) ? (int)n : avail;
+            memcpy(buf, c->rbuf + c->roff, (size_t)k);
+            if (!peek) {
+                c->roff += k;
+                if (c->roff == c->rlen) {
+                    c->roff = c->rlen = 0;
+                    px_io_post_read_locked(c);           /* 吃空才补投（背压） */
+                }
+            }
+            ReleaseSRWLockExclusive(&g_io_lk);
+            return k;
+        }
+        if (c->eof)  { ReleaseSRWLockExclusive(&g_io_lk); return 0; }
+        if (c->rerr) { int e = c->errcode; ReleaseSRWLockExclusive(&g_io_lk); errno = e; return -1; }
+
+        if (!c->rpend) px_io_post_read_locked(c);
+        if (c->rerr) { int e = c->errcode; ReleaseSRWLockExclusive(&g_io_lk); errno = e; return -1; }
+        ReleaseSRWLockExclusive(&g_io_lk);
+
+        if (nonblock) {
+            /* 非阻塞：先不等待地排一次完成包；仍无数据 ⇒ EWOULDBLOCK（POSIX 口径） */
+            if (px_io_reap(0) < 0) { errno = EIO; return -1; }
+            AcquireSRWLockExclusive(&g_io_lk);
+            c = px_io_lookup_locked(fd);
+            if (!c) { ReleaseSRWLockExclusive(&g_io_lk); return -2; }
+            if (c->roff >= c->rlen && !c->eof && !c->rerr) {
+                ReleaseSRWLockExclusive(&g_io_lk);
+                errno = EWOULDBLOCK;
+                return -1;
+            }
+            continue;
+        }
+
+        /* 等一个完成包（切片 200ms，便于尊重超时） */
+        int slice = 200;
+        if (deadline) {
+            ULONGLONG now = GetTickCount64();
+            if (now >= deadline) { errno = EAGAIN; return -1; }
+            ULONGLONG left = deadline - now;
+            if (left < (ULONGLONG)slice) slice = (int)left;
+        }
+        if (px_io_reap(slice) < 0) { errno = EIO; return -1; }
+
+        AcquireSRWLockExclusive(&g_io_lk);
+        c = px_io_lookup_locked(fd);
+        if (!c) { ReleaseSRWLockExclusive(&g_io_lk); return -2; }
+    }
+}
+
+static void px_io_fd_detach(int fd) {
+    AcquireSRWLockExclusive(&g_io_lk);
+    px_io_conn *c = px_io_lookup_locked(fd);
+    if (c) {
+        c->dying = 1;
+        c->events = 0;
+        CancelIoEx((HANDLE)c->s, &c->rov);
+        if (!c->rpend) px_io_unmap_locked(c);   /* 无在途读 → 直接还堆 */
+    }
+    ReleaseSRWLockExclusive(&g_io_lk);
+}
+
+/* 实例级：IOCP 后端的 epoll_wait。
+ * 先在 ep 锁内把登记项抄到线程私有 scratch，释放 ep 锁后再取 io 锁判就绪
+ * （锁序：绝不 ep → io 嵌套）。非 socket 条目退回 4 节的句柄探测。 */
+typedef struct {
+    int *fd;
+    unsigned int *want;
+    unsigned long long *dat;
+    int *is_sock;
+    int cap;
+} px_io_scratch;
+static __thread px_io_scratch t_ios;
+
+static int px_io_scratch_need(int n) {
+    if (t_ios.cap >= n) return 0;
+    int nc = t_ios.cap > 0 ? t_ios.cap : PX_EP_MIN_ITEM;
+    while (nc < n) nc *= 2;
+    int *a = (int *)realloc(t_ios.fd, sizeof(int) * (size_t)nc);
+    if (!a) return -1;
+    t_ios.fd = a;
+    unsigned int *b = (unsigned int *)realloc(t_ios.want, sizeof(unsigned int) * (size_t)nc);
+    if (!b) return -1;
+    t_ios.want = b;
+    unsigned long long *cc = (unsigned long long *)realloc(t_ios.dat, sizeof(unsigned long long) * (size_t)nc);
+    if (!cc) return -1;
+    t_ios.dat = cc;
+    int *d = (int *)realloc(t_ios.is_sock, sizeof(int) * (size_t)nc);
+    if (!d) return -1;
+    t_ios.is_sock = d;
+    t_ios.cap = nc;
+    return 0;
+}
+
+static int px_ep_iocp_wait(int epfd, struct epoll_event *evs, int maxev, int timeout_ms) {
+    if (!evs || maxev <= 0) { errno = EINVAL; return -1; }
+    int infinite = (timeout_ms < 0);
+    ULONGLONG deadline = GetTickCount64() + (ULONGLONG)timeout_ms;
+
+    for (;;) {
+        /* ① ep 锁内抄表 */
+        px_ep_lock();
+        px_ep_inst *ep = px_ep_get_locked(epfd);
+        if (!ep) { px_ep_unlock(); errno = EBADF; return -1; }
+        int need = ep->nused > 0 ? ep->nused : 1;
+        px_ep_unlock();
+        if (px_io_scratch_need(need) != 0) { errno = ENOMEM; return -1; }
+
+        px_ep_lock();
+        ep = px_ep_get_locked(epfd);
+        if (!ep) { px_ep_unlock(); errno = EBADF; return -1; }
+        int nc = 0;
+        for (int i = 0; i < ep->cap; i++) {
+            if (!ep->it[i].used) continue;
+            t_ios.fd[nc]      = ep->it[i].fd;
+            t_ios.want[nc]    = ep->it[i].events;
+            t_ios.dat[nc]     = ep->it[i].u64;
+            t_ios.is_sock[nc] = ep->it[i].is_sock;
+            nc++;
+        }
+        px_ep_unlock();
+
+        /* ② io 锁内判 socket 就绪（LT） */
+        int out = 0;
+        AcquireSRWLockExclusive(&g_io_lk);
+        for (int k = 0; k < nc && out < maxev; k++) {
+            if (!t_ios.is_sock[k]) continue;
+            px_io_conn *c = px_io_lookup_locked(t_ios.fd[k]);
+            if (!c) continue;               /* 已 detach：不再报事件（close 语义） */
+            unsigned int want = t_ios.want[k];
+            unsigned int got = 0;
+            if (c->is_listen) {
+                /* 监听套接字：B2a 用 WSAPoll(0ms) 探测（无 AcceptEx，见 attach 处注释） */
+                WSAPOLLFD pf;
+                pf.fd = c->s;
+                pf.events = (short)((want & (EPOLLIN | EPOLLRDHUP)) ? POLLIN : 0);
+                pf.revents = 0;
+                int pr = WSAPoll(&pf, 1, 0);
+                if (pr > 0) {
+                    if (pf.revents & (POLLIN | POLLRDNORM)) got |= EPOLLIN;
+                    if (pf.revents & POLLERR)  got |= EPOLLERR;
+                    if (pf.revents & POLLHUP)  got |= EPOLLHUP;
+                }
+                if (!got) continue;
+                evs[out].events   = got;
+                evs[out].data.u64 = t_ios.dat[k];
+                out++;
+                continue;
+            }
+            if ((want & (EPOLLIN | EPOLLRDHUP)) &&
+                (c->roff < c->rlen || c->eof || c->rerr)) {
+                if (px_io_neg() && c->neg_reported && !c->eof && !c->rerr) {
+                    /* 负控：故意「一次性置位」——长连接第二次读将永远等不到事件 */
+                } else {
+                    got |= EPOLLIN;
+                    if (px_io_neg()) c->neg_reported = 1;
+                }
+            }
+            if (c->eof)  got |= EPOLLHUP | EPOLLRDHUP;
+            if (c->rerr) got |= EPOLLERR;
+            if (want & EPOLLOUT) got |= EPOLLOUT;   /* send 走同步路径，恒可写 */
+            if (!got) continue;
+            evs[out].events   = got;
+            evs[out].data.u64 = t_ios.dat[k];
+            out++;
+        }
+        ReleaseSRWLockExclusive(&g_io_lk);
+
+        /* ③ 非 socket 条目：退回句柄探测（管道/控制台/普通文件） */
+        for (int k = 0; k < nc && out < maxev; k++) {
+            if (t_ios.is_sock[k]) continue;
+            unsigned int got = px_ep_probe_handle(t_ios.fd[k], t_ios.want[k]);
+            if (!got) continue;
+            evs[out].events   = got;
+            evs[out].data.u64 = t_ios.dat[k];
+            out++;
+        }
+
+        if (out > 0) return out;
+        if (timeout_ms == 0) return 0;
+
+        int slice = 200;
+        if (!infinite) {
+            ULONGLONG now = GetTickCount64();
+            if (now >= deadline) return 0;
+            ULONGLONG left = deadline - now;
+            if (left < (ULONGLONG)slice) slice = (int)left;
+        }
+        if (px_io_reap(slice) < 0) { errno = EIO; return -1; }
+    }
+}
+
+/* IOCP 后端的 epoll_ctl：ADD/MOD 走 attach（关联完成端口 + 投递首个读），
+ * DEL **不 detach**（POSIX 上 DEL 之后 fd 仍可正常 recv；detach 只在 close 时做，
+ * 否则缓冲里已读的数据会丢）。 */
+static int px_ep_iocp_ctl(int epfd, int op, int fd, struct epoll_event *ev) {
+    if (fd < 0) { errno = EBADF; return -1; }
+
+    px_ep_lock();
+    px_ep_inst *ep = px_ep_get_locked(epfd);
+    if (!ep) { px_ep_unlock(); errno = EBADF; return -1; }
+    int slot = -1;
+    for (int i = 0; i < ep->cap; i++)
+        if (ep->it[i].used && ep->it[i].fd == fd) { slot = i; break; }
+
+    if (op == EPOLL_CTL_ADD) {
+        if (slot >= 0) { px_ep_unlock(); errno = EEXIST; return -1; }
+        for (int i = 0; i < ep->cap; i++)
+            if (!ep->it[i].used) { slot = i; break; }
+        if (slot < 0) {
+            slot = ep->nused;
+            if (!px_ep_reserve(ep, slot + 1)) {
+                int lim = px_ep_item_limit();
+                px_ep_unlock();
+                errno = (ep->nused >= lim) ? ENOSPC : ENOMEM;
+                return -1;
+            }
+        }
+        ep->it[slot].used    = 1;
+        ep->it[slot].fd      = fd;
+        ep->it[slot].is_sock = px_is_sock(fd);
+        ep->it[slot].events  = ev ? ev->events : 0;
+        ep->it[slot].u64     = ev ? ev->data.u64 : 0;
+        ep->nused++;
+        int is_sock  = ep->it[slot].is_sock;
+        unsigned int ne  = ep->it[slot].events;
+        unsigned long long nu = ep->it[slot].u64;
+        px_ep_unlock();
+
+        if (is_sock) {
+            AcquireSRWLockExclusive(&g_io_lk);
+            int rc = px_io_attach_locked(fd, ne, nu);
+            ReleaseSRWLockExclusive(&g_io_lk);
+            if (rc != 0) {
+                px_ep_lock();
+                ep->it[slot].used = 0;
+                if (ep->nused > 0) ep->nused--;
+                px_ep_unlock();
+                return -1;
+            }
+        }
+        return 0;
+    }
+    if (op == EPOLL_CTL_MOD) {
+        if (slot < 0) { px_ep_unlock(); errno = ENOENT; return -1; }
+        ep->it[slot].events = ev ? ev->events : 0;
+        ep->it[slot].u64    = ev ? ev->data.u64 : 0;
+        unsigned int ne = ep->it[slot].events;
+        unsigned long long nu = ep->it[slot].u64;
+        int is_sock = ep->it[slot].is_sock;
+        px_ep_unlock();
+        if (is_sock) {
+            AcquireSRWLockExclusive(&g_io_lk);
+            px_io_attach_locked(fd, ne, nu);      /* 已存在 → 更新订阅 */
+            ReleaseSRWLockExclusive(&g_io_lk);
+        }
+        return 0;
+    }
+    if (op == EPOLL_CTL_DEL) {
+        if (slot < 0) { px_ep_unlock(); errno = ENOENT; return -1; }
+        ep->it[slot].used = 0;
+        if (ep->nused > 0) ep->nused--;
+        px_ep_unlock();
+        return 0;
+    }
+    px_ep_unlock();
+    errno = EINVAL;
+    return -1;
+}
+
+/* ---- 公开的 epoll_* —— 后端分派器（W38） ---- */
+int epoll_create1(int flags) {
+    int fd = px_ep_poll_create1(flags);
+    if (fd < 0) return fd;
+    if (px_io_mode_on()) {
+        px_ep_lock();
+        px_ep_inst *ep = px_ep_get_locked(fd);
+        if (ep) ep->backend = 1;
+        px_ep_unlock();
+    }
+    return fd;
+}
+
+int epoll_ctl(int epfd, int op, int fd, struct epoll_event *ev) {
+    int backend = 0;
+    px_ep_lock();
+    px_ep_inst *ep = px_ep_get_locked(epfd);
+    if (!ep) { px_ep_unlock(); errno = EBADF; return -1; }
+    backend = ep->backend;
+    px_ep_unlock();
+    if (backend == 1) return px_ep_iocp_ctl(epfd, op, fd, ev);
+    return px_ep_poll_ctl(epfd, op, fd, ev);
+}
+
+int epoll_wait(int epfd, struct epoll_event *evs, int maxev, int timeout_ms) {
+    int backend = 0;
+    px_ep_lock();
+    px_ep_inst *ep = px_ep_get_locked(epfd);
+    if (!ep) { px_ep_unlock(); errno = EBADF; return -1; }
+    backend = ep->backend;
+    px_ep_unlock();
+    if (backend == 1) return px_ep_iocp_wait(epfd, evs, maxev, timeout_ms);
+    return px_ep_poll_wait(epfd, evs, maxev, timeout_ms);
 }
 
 /* ============================================================
@@ -1713,10 +2326,8 @@ int ftruncate(int fd, off_t len) {
  *   F_GETFL 也返 EBADF。后果：事件循环接管的高并发连接里，后一半**仍是阻塞 fd**，
  *   px_fd_nonblock 静默失败，TLS/续读路径的「EAGAIN 即重试」判断全部失准。
  *   修法：标志位表改**按需扩容**（fd 作下标，容量随 fd 翻倍；SRWLOCK 保护扩容，
- *   读路径只在锁内取一个字节）。`PX_NB_LEGACY=1` 还原旧行为（仅负控自证用）。 */
-static unsigned char *g_nonblock = NULL;
-static int g_nonblock_cap = 0;
-static SRWLOCK g_nb_lk = SRWLOCK_INIT;
+ *   读路径只在锁内取一个字节）。`PX_NB_LEGACY=1` 还原旧行为（仅负控自证用）。
+ * 定义已上移到文件前部（W38 的 IOCP recv 也要读这张表，见 4b 节）。 */
 static volatile LONG g_nb_legacy = -1;
 
 static int px_nb_legacy(void) {
