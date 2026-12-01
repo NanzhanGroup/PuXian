@@ -91,6 +91,10 @@ echo "########## ⑬ W24：keep-alive 1×tick 停顿（正控 0 尖峰 + PX_EV_W
 gate run_w24_stall    tests/win32/run_w24_stall.sh
 
 echo
+echo "########## ⑭ W25：QUIC 裁剪四入口必须「响亮」（R1002 / 内置 R1001 / Linux 正控 / 无库证明）##########"
+gate run_w25_quic     tests/win32/run_w25_quic_cut.sh
+
+echo
 # rc=2 是「环境错（本机不可判）」：既不冒充代码回归，也不冒充绿灯 —— 单独计数并以 2 退出。
 if [ "$rc" = 0 ] && [ "${ENVFAIL:-0}" -gt 0 ]; then
   echo "run_all: ENV-UNJUDGED（$ENVFAIL 门环境错/本机不可判，其余全绿）"; exit 2

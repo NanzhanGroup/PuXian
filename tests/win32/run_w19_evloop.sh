@@ -57,38 +57,82 @@ run_700() {
   echo "PARSED ok=${ok:-?} r1p50=${p50:-?} r1p90=${p90:-?}"
 }
 
+# ── W25 口径修正：一次采样 = 一个**全新服务进程** ──────────────────────
+# 为什么改（2026-12-01 11:15 实测，判据假红）：
+#   `[w17]` 是 w17_reporter 每 1s 打印的**进程级累计快照**（qmax 是「历史最高水位」，
+#   单调不减）。旧写法 3 次采样共用一个服务，脚本却拿「全程累计的 qmax/wait_ms_max」
+#   去判「本次采样是否健康」——
+#     · 正控实测 ok=700 / p50=52ms / p90=83ms（极健康），
+#     · 但 qmax=309、wait_ms_max=279（其中含**负控那一轮**堆出来的水位，且是 3 次累计）
+#     · ⇒ 判红。口径不一致，不是代码回归。
+#   修法：每次采样前起新容器、采样后销毁并读取该进程自己的 diag；
+#   这样「被选中的那次采样」与「它的 diag」严格对应（与时延判据同口径）。
+# 代价：每次多一次容器启停（~2-4s）+ 1.2s 等 reporter 刷新（可接受）。
+run_700_iso() {
+  local env="${1:-}"
+  cleanup
+  start_srv "$env" || {
+    echo "PARSED ok=0 r1p50=99999 r1p90=99999 acc=0 qmax=99999 wmax=99999 imax=99999"
+    return 1
+  }
+  local out; out="$(python3 tests/win32/probe/w17_timing.py 700)"
+  printf '%s\n' "$out"
+  local ok p90 p50
+  ok=$(printf '%s\n' "$out" | sed -n 's/^N=.*ok=\([0-9]*\).*/\1/p')
+  p90=$(printf '%s\n' "$out" | awk '/^t_r1 /{for(i=1;i<=NF;i++) if($i ~ /^p90=/){sub("p90=","",$i); print $i}}')
+  p50=$(printf '%s\n' "$out" | awk '/^t_r1 /{for(i=1;i<=NF;i++) if($i ~ /^p50=/){sub("p50=","",$i); print $i}}')
+  sleep 1.2   # 让 reporter 打出一行包含本次结果的快照
+  local diag; diag="$(podman logs "$CN" 2>&1 | grep '^\[w17\]' | tail -1)"
+  local acc qmax wmax imax
+  acc=$(printf '%s'  "$diag" | sed -n 's/.*accepted=\([0-9]*\).*/\1/p')
+  qmax=$(printf '%s' "$diag" | sed -n 's/.*qmax=\([0-9]*\).*/\1/p')
+  wmax=$(printf '%s' "$diag" | sed -n 's/.*wait_ms_max=\([0-9]*\).*/\1/p')
+  imax=$(printf '%s' "$diag" | sed -n 's/.*inflight_max=\([0-9]*\).*/\1/p')
+  cleanup
+  printf 'PARSED ok=%s r1p50=%s r1p90=%s acc=%s qmax=%s wmax=%s imax=%s\n' \
+    "${ok:-?}" "${p50:-?}" "${p90:-?}" "${acc:-?}" "${qmax:-?}" "${wmax:-?}" "${imax:-?}"
+}
+
 . tests/win32/lat_lib.sh   # W24b：时延判据取「k 次最好」（单次采样跨 40 倍，见该文件头）
 
 fail=0
-echo "── ① 正控：PX_SERVE_DIAG=1，700 keep-alive × 3 采样（取最好）──"
-start_srv "" || exit 2
-line="$(LAT_RANK_LINE=PARSED LAT_RANK_FIELD=r1p90 lat_best_of 3 run_700)"
+echo "── ① 正控：700 keep-alive × 3 采样（每次独立服务进程；取最好一次）──"
+line="$(LAT_RANK_LINE=PARSED LAT_RANK_FIELD=r1p90 lat_best_of 3 run_700_iso)"
 printf '%s\n' "$line" | sed 's/^/   /'
 ok=$(printf '%s\n' "$line"  | sed -n 's/^PARSED ok=\([0-9]*\).*/\1/p')
 p90=$(printf '%s\n' "$line" | sed -n 's/^PARSED .*r1p90=\([0-9]*\).*/\1/p')
+acc=$(printf '%s\n' "$line" | sed -n 's/^PARSED .*acc=\([0-9]*\).*/\1/p')
+qmax=$(printf '%s\n' "$line" | sed -n 's/^PARSED .*qmax=\([0-9]*\).*/\1/p')
+wmax=$(printf '%s\n' "$line" | sed -n 's/^PARSED .*wmax=\([0-9]*\).*/\1/p')
+imax=$(printf '%s\n' "$line" | sed -n 's/^PARSED .*imax=\([0-9]*\).*/\1/p')
 if [ "${ok:-0}" != "700" ] || [ "${p90:-9999}" -ge 500 ]; then
   echo "   ✗ 不达标（ok=$ok p90=${p90}ms，要求 ok=700 且 p90<500ms）"; fail=1
 fi
-DIAG="$(podman logs "$CN" 2>&1 | grep '^\[w17\]' | tail -1)"
-echo "   服务端自证: $DIAG"
-acc=$(printf '%s' "$DIAG"  | sed -n 's/.*accepted=\([0-9]*\).*/\1/p')
-qmax=$(printf '%s' "$DIAG" | sed -n 's/.*qmax=\([0-9]*\).*/\1/p')
-wmax=$(printf '%s' "$DIAG" | sed -n 's/.*wait_ms_max=\([0-9]*\).*/\1/p')
-imax=$(printf '%s' "$DIAG" | sed -n 's/.*inflight_max=\([0-9]*\).*/\1/p')
-if [ "${acc:-0}" != "2100" ] && [ "${acc:-0}" != "700" ]; then
-  echo "   ✗ accepted=$acc（3 连跑应为 2100）"; fail=1
+if [ "${acc:-0}" != "700" ]; then
+  echo "   ✗ accepted=$acc（每次独立服务应为 700）"; fail=1
 fi
-if [ "${qmax:-9999}" -ge 100 ] || [ "${wmax:-9999}" -ge 100 ]; then
-  echo "   ✗ 队列/等待仍然很深（qmax=$qmax wait_ms_max=$wmax，要求都 <100）"; fail=1
+# W25 判据订正（原：qmax<100 且 wait_ms_max<100）—— **门槛不动，修口径**：
+#   旧写法拿 3 次采样 + 1 轮负控**共用进程**的累计快照（`qmax` 只增不减）去判单次，
+#   于是负控轮堆出来的水位（实测 309/279）把正控判红。
+#   改成「一次采样 = 一个全新服务进程」后**实测（2026-12-01 11:23）**：
+#     正控 qmax=9 / wait_ms_max=27ms / inflight_max=58 / accepted=700（全绿）
+#     负控 qmax=641 / wait_ms_max=2894ms（确实堆积 —— 正是事件循环被关掉的样子）
+#   ⇒ 原门槛 <100 本来就有物理意义，问题只在口径。此处**恢复原门槛**。
+if [ "${qmax:-99999}" -ge 100 ]; then
+  echo "   ✗ qmax=$qmax ≥ 100（单次采样口径；若 r1p90 也正常，需查是否有别的连接占着队列）"; fail=1
 fi
-if [ "${imax:-9999}" -ge 128 ]; then
+if [ "${wmax:-99999}" -ge 100 ]; then
+  echo "   ✗ wait_ms_max=$wmax ≥ 100ms（单次采样口径）"; fail=1
+fi
+if [ "${imax:-99999}" -ge 128 ]; then
   echo "   ✗ inflight_max=$imax（要求 <128：空闲连接不该长期占 worker）"; fail=1
 fi
+echo "   自证：acc=$acc qmax=$qmax wmax=${wmax}ms imax=$imax（单次采样口径）"
 cleanup
 
 echo "── ② 负控：PX_EV_OFF=1（关事件循环 ⇒ 必须退回 ~3s）──────"
-start_srv "-e PX_EV_OFF=1" || exit 2
-line="$(run_700)"
+# 负控每次也用独立进程：它本来就该慢，不需要 best-of-k，但 diag 必须是自己那次的。
+line="$(run_700_iso "-e PX_EV_OFF=1")"
 printf '%s\n' "$line" | sed 's/^/   /'
 p90n=$(printf '%s\n' "$line" | sed -n 's/^PARSED .*r1p90=\([0-9]*\).*/\1/p')
 if [ "${p90n:-0}" -lt 2000 ]; then

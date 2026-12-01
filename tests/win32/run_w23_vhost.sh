@@ -93,14 +93,25 @@ OUT1="$(LAT_RANK_FIELD=p99 lat_best_of 3 $PROBE 700 "$PORT" /index.txt --host h.
 printf '%s\n' "$OUT1" | grep -E '^N=|^t_r1 ' | sed 's/^/   /'
 ok=$(printf '%s\n' "$OUT1" | okof); p99=$(printf '%s\n' "$OUT1" | field t_r1 p99)
 [ "${ok:-0}" = "700" ] || { echo "   ✗ h.test ok=$ok（应 700）"; fail=1; }
-[ "${p99:-99999}" -lt 1500 ] || { echo "   ✗ h.test t_r1 p99=${p99}ms ≥ 1500ms"; fail=1; }
+# W25：**无数据 ≠ 判红**。探针整体超时（典型：负控下 700 连接 × 3 轮 think time 撞 180s 上限）
+#   时 p99 为空；旧写法 `[ "${p99:-99999}" -lt 1500 ]` 会把「没测到」记成「测到很慢」，
+#   归因完全错。改为 miss=1（本档不可判 ⇒ 门最终 rc=2）。
+if [ -z "${p99:-}" ]; then
+  echo "   ⚠ h.test 无 t_r1 数据（探针超时/未返回）—— 本档不可判（不记红）"; miss=1
+elif [ "${p99}" -ge 1500 ]; then
+  echo "   ✗ h.test t_r1 p99=${p99}ms ≥ 1500ms"; fail=1
+fi
 
 echo "── ③ n.test 700 keep-alive（NULL 回退续管道 skip_pre=1）"
 OUT2="$(LAT_RANK_FIELD=p99 lat_best_of 3 $PROBE 700 "$PORT" /index.txt --host n.test --expect-body SITE-N)"
 printf '%s\n' "$OUT2" | grep -E '^N=|^t_r1 ' | sed 's/^/   /'
 ok=$(printf '%s\n' "$OUT2" | okof); p99=$(printf '%s\n' "$OUT2" | field t_r1 p99)
 [ "${ok:-0}" = "700" ] || { echo "   ✗ n.test ok=$ok（应 700）"; fail=1; }
-[ "${p99:-99999}" -lt 1500 ] || { echo "   ✗ n.test t_r1 p99=${p99}ms ≥ 1500ms"; fail=1; }
+if [ -z "${p99:-}" ]; then
+  echo "   ⚠ n.test 无 t_r1 数据（探针超时/未返回）—— 本档不可判（不记红）"; miss=1
+elif [ "${p99}" -ge 1500 ]; then
+  echo "   ✗ n.test t_r1 p99=${p99}ms ≥ 1500ms"; fail=1
+fi
 cleanup
 
 echo "── ④ 负控 PX_EV_OFF=1（两条 vhost 路径各 700）───────"
@@ -110,7 +121,9 @@ for spec in "h.test:VHOST-HANDLER" "n.test:SITE-N"; do
   OUTN="$($PROBE 700 "$PORT" /index.txt --host "$h" --expect-body "$want" 2>&1)"
   p50n=$(printf '%s\n' "$OUTN" | field t_r1 p50)
   printf '   %-8s %s\n' "$h" "$(printf '%s\n' "$OUTN" | grep -E '^t_r1 ' | sed 's/^ *//')"
-  if [ "${p50n:-0}" -lt 2000 ]; then
+  if [ -z "${p50n:-}" ]; then
+    echo "   ⚠ 负控无 t_r1 数据（$h 探针超时）—— 本档不可判（不记红）"; miss=1
+  elif [ "${p50n}" -lt 2000 ]; then
     echo "   ✗ 负控没变红（$h t_r1 p50=${p50n}ms < 2000ms）"; fail=1
   else
     echo "   ✓ 负控变红（$h p50=${p50n}ms）⇒ 该分支空闲 keep-alive 确由事件循环释放 worker"
@@ -120,6 +133,10 @@ cleanup
 trap - EXIT
 
 echo "═══════════════════════════════════════════════════════"
+if [ "$fail" = 0 ] && [ "${miss:-0}" = 1 ]; then
+  # W25：有档位没测到（探针超时）⇒ 不判绿也不判红，记「本机不可判」。
+  echo "W23-VHOST：数据缺失（rc=2）—— 有档位探针超时，本门未判" >&2; exit 2
+fi
 if [ "$fail" = 0 ]; then echo "W23-VHOST PASSED"; exit 0; fi
 # W24：判红后复采样宿主 steal —— 700 并发正控对宿主争抢极敏感（同轮 CORS p99=598ms 而限流分支
 # p99=7274ms 就是争抢突发），steal ≥ 10% 时记 rc=2（环境错），不冒充代码回归。

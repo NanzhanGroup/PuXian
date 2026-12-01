@@ -5,7 +5,7 @@
 #   本探针：N 条连接，一次事件循环全部发起；r1 全部发完后等到 T0+3s 再齐发 r2，
 #   发送是单线程非阻塞 ⇒ 服务端看到的才是真正的「齐发第二波」。
 # 输出与 w17 同格式（N=.. ok=.. / t_conn / t_r1 / t_r2 / tags），便于脚本复用解析。
-import asyncio, sys, time, statistics
+import asyncio, os, sys, time, statistics
 
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 2000
 HOST = "127.0.0.1"
@@ -87,6 +87,35 @@ async def one(i):
 
 async def main():
     await asyncio.gather(*(one(i) for i in range(N)))
+
+
+# ── W25 修复：探针**没有任何超时**，一个连接卡住就永不返回 ──────────────
+#   实测（2026-12-01 11:17）：池 256 / 2000 齐发那一档，单次采样跑了 229s 还没结束。
+#   原因：`read_resp` / `open_connection` / 3s 对齐 sleep 之后的那次 read 全都没有
+#   超时；服务端在突发下某些连接长时间得不到 worker ⇒ 该协程永远 await ⇒
+#   asyncio.gather 永不返回 ⇒ 整个门禁挂死（看起来像「服务端死锁」，其实是量具挂死）。
+#   修法：单连接 30s（PX_PROBE_TMO）+ 整体 120s（PX_PROBE_TOTAL）双保险；
+#   超时的连接 tag 记为 timeout，**仍计入 bad** ⇒ 正确性判据（ok=N）照样能判红。
+CONN_TMO = float(os.environ.get("PX_PROBE_TMO", "30"))
+TOTAL_TMO = float(os.environ.get("PX_PROBE_TOTAL", "120"))
+
+
+async def one_guarded(i):
+    try:
+        await asyncio.wait_for(one(i), timeout=CONN_TMO)
+    except asyncio.TimeoutError:
+        if rows[i]["tag"] == "ok":
+            rows[i]["tag"] = "timeout"
+
+
+async def main():
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(*(one_guarded(i) for i in range(N))), timeout=TOTAL_TMO)
+    except asyncio.TimeoutError:
+        for r in rows:
+            if r["tag"] == "ok" and r["t_r2"] is None:
+                r["tag"] = "timeout_total"
 
 
 asyncio.run(main())

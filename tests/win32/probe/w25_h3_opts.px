@@ -1,0 +1,17 @@
+# ============================================================
+# W25 探针 A：px_serve + opts{http3}（在 --no-quic 二进制上必须响亮失败）
+# ------------------------------------------------------------
+# 期望：
+#   · Windows（默认 --no-quic）→ 启动即 R1002，并说明本二进制没有 QUIC
+#   · Linux（有 QUIC）        → 打印「HTTP/3 listening udp/<port>」并进入服务
+# 为什么要有它：静默不服务是最坏一类（运维以为开了 H3）。W25 的判据就是「响亮」。
+# ============================================================
+def hi(req, params):
+    return {"status": 200, "body": "w25-a",
+            "headers": {"Content-Type": "text/plain; charset=utf-8"}}
+
+route("GET", "/hi", hi)
+# docroot 用 "."：Windows 侧在容器 /work（挂载 tests/win32/probe/build）里跑、
+#   Linux 侧在仓库根跑，只有 "." 两边都存在。用仓库相对路径会让
+#   docroot 校验先失败（实测：报 "docroot 不是有效目录"，压根走不到 opts.http3 的校验）。
+px_serve(18130, ".", 3000, {"http3": {"port": 18131}})
