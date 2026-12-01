@@ -32,8 +32,8 @@ if exist "D:\GreenApp\zig-x86_64-windows-0.16.0\zig.exe" (
   set "ZIGDIR=D:\GreenApp\zig-x86_64-windows-0.16.0"
   call :log "zig already on disk: !ZIGDIR!"
 ) else (
-  call :log "zig not found, fetching from ziglang.org -- may take minutes"
-  powershell -NoProfile -ExecutionPolicy Bypass -File "%SHARE%\w45-zig.ps1" >>"%LOG%" 2>&1
+  call :log "zig not unpacked yet -- try local zip D:\Temp\zig-win-x86_64-0.16.0.zip first"
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%SHARE%\w45-zig.ps1" -LocalZip "D:\Temp\zig-win-x86_64-0.16.0.zip" >>"%LOG%" 2>&1
   if exist "D:\GreenApp\zig-x86_64-windows-0.16.0\zig.exe" set "ZIGDIR=D:\GreenApp\zig-x86_64-windows-0.16.0"
 )
 if defined ZIGDIR (

@@ -13,11 +13,14 @@ mangle UTF-8). Files in this folder:
                                 Log -> D:\Temp\w45\verify-0315.log
                                 plus a stamped copy in w45\archive\
 
-  w45-zig.ps1                   fetch + verify + unpack zig 0.16.0
+  w45-zig.ps1                   verify + unpack zig 0.16.0
                                 (called by w45-verify.cmd automatically;
-                                 needs no admin, installs to D:\GreenApp)
+                                 uses the LOCAL zip (see below), then
+                                 appends the folder to the SYSTEM PATH)
 
-  zig-setup.cmd / .ps1          OPTIONAL: put zig on the SYSTEM PATH
+  w45-zig-only.cmd              zig ONLY: verify the local zip, unpack,
+                                append to SYSTEM PATH (one UAC "Yes").
+  zig-setup.cmd / .ps1          legacy helper, PATH only, no unpack
                                 (asks for admin / UAC once)
 
   w45-shell.cmd                 OPTIONAL resident runner. Start it only
@@ -27,7 +30,9 @@ mangle UTF-8). Files in this folder:
                                 click each time. Close the window to stop.
 
 What the battery does, in order
-  1  zig 0.16.0: use it if present, else download (sha256 checked)
+  1  zig 0.16.0: local zip D:\Temp\zig-win-x86_64-0.16.0.zip first --
+     size + sha256 checked, unpacked to D:\GreenApp, then SYSTEM PATH
+     (download only if the local zip is missing or does not verify)
   2  verify the zip hash, unpack to D:\tmp\pxtest-0315
   3  px.cmd version + px.cmd doctor
   4  storm.cmd            3 rounds c=700 r=100, server log -> file
