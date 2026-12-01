@@ -333,6 +333,16 @@ char      *ctime_r(const time_t *t, char *buf);
 #ifndef S_IFLNK
 #define S_IFLNK 0xA000
 #endif
+/* W33：mingw 没有 _S_IFSOCK / S_IFSOCK。AF_UNIX 端点在 Windows 上是
+ *   「打不开的 reparse point」，px_win_stat 要报成 S_IFSOCK 才能与 Linux 一致
+ *   （is_file / is_dir 都为假）。这里补一个 POSIX 值，注意不要与 mingw 的
+ *   _S_IF* 冲突：_S_IFMT=0xF000，_S_IFDIR=0x4000，_S_IFREG=0x8000。 */
+#ifndef _S_IFSOCK
+#define _S_IFSOCK 0140000
+#endif
+#ifndef S_IFSOCK
+#define S_IFSOCK _S_IFSOCK
+#endif
 #ifndef S_ISLNK
 #define S_ISLNK(m) (((m) & S_IFMT) == S_IFLNK)
 #endif

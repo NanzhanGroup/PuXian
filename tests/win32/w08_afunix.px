@@ -124,7 +124,13 @@ report("6 unlink 后重建", ready2 and s6 == 200, "ready=" + str(ready2) + " st
 # ---- 收尾 ----
 if file_stat(SOCK) != null:
     remove(SOCK)
-print("── ok=" + str(ok) + " fail=" + str(fail))
+# W33（2026-12-01 真机）：这里必须打一个**成功标记**。
+#   旧写法只打 "── ok=N fail=M"，而 selfcheck 期望的子串是 "W08" ——
+#   输出里从来没有 "W08" 这三个字符（只有小写的 "w08_afunix.sock"）。
+#   之所以在 wine 里一直是绿的：**wine 的 findstr 默认不区分大小写**，
+#   于是 "W08" 匹配上了 "w08_afunix.sock"；真机 findstr 区分大小写 ⇒ 立刻红。
+#   教训：标记必须是「成功才会出现的字面量」，不能是路径里的巧合。
+print("W08 AF_UNIX ok=" + str(ok) + " fail=" + str(fail))
 if fail > 0:
     exit(1)
 exit(0)

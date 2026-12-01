@@ -37,19 +37,14 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# ---- 找 Windows 全量运行时对象目录（与 build_pxc_win.sh 同判据）----
-BEST=""; BESTN=0
-for d in "$ROOT"/.rtcache/*/; do
-    [ -f "$d/win32_compat.o" ] || continue
-    n=$(ls "$d"/*.o 2>/dev/null | wc -l)
-    if [ "$n" -gt "$BESTN" ]; then BESTN="$n"; BEST="$d"; fi
-done
-if [ -z "$BEST" ] || [ "$BESTN" -lt 24 ]; then
-    echo "错误: 没有 Windows 全量运行时对象（最多 ${BESTN} 个）" >&2
-    echo "  先跑: ./tools/px build --target x86_64-windows --full examples/hello.px" >&2
-    exit 1
-fi
-echo "运行时对象: $BEST（$BESTN 个 .o）"
+# ---- 找 Windows 全量运行时对象目录 ----------------------------------------
+# W32（2026-12-01）：判据从「.o 最多的目录」改成「最新的**合格**目录」。
+#   旧判据在「多个目录同为 27 个 .o」时按字典序命中**最旧**的一个 ⇒ 0.2.0~0.3.5
+#   的发行包 lib/ 全是 W11 之前的老对象（真机中文路径直接失败）。
+#   合格判据统一在 tools/win32/pick_rtdir.sh 里，本脚本只取结果。
+BEST=$(bash "$ROOT/tools/win32/pick_rtdir.sh") || exit 1
+BESTN=$(ls "$BEST"/*.o 2>/dev/null | wc -l)
+echo "运行时对象: $BEST（$BESTN 个 .o，$(stat -c %y "$BEST/runtime.o" | cut -d. -f1)）"
 
 NAME="PuXianWin-$VER-x86_64"
 DIST="$ROOT/dist"
@@ -131,6 +126,12 @@ done
 #   真机与 wine 的唯一可判读差异就在这台探针上：AcceptEx 是否投完成包。
 cp -f tests/win32/iocp_probe.c "$PKG/verify/iocp_probe.c"
 sed -e 's/\r$//' -e "s/@PXVER@/$VER/g" -e 's/$/\r/' tools/win32/selfcheck.cmd > "$PKG/selfcheck.cmd"
+
+# ---- 5c. 包内容审计（W32）：不许把旧对象打进包 ----
+#   0.2.0~0.3.5 的教训：wine 里跑的是最新对象，包里装的是最旧对象，
+#   两边都「绿」，真机一跑就露。审计只看包里装的是不是刚选出来的那份。
+bash "$ROOT/tests/win32/audit_pkg.sh" "$PKG" --expect-dir "$BEST" || {
+    echo "错误: 包内容审计未通过，拒绝打包" >&2; exit 1; }
 
 # ---- 6. 打包 ----
 ( cd "$DIST" && rm -f "$ZIP" && zip -qr "$(basename "$ZIP")" "$NAME" )

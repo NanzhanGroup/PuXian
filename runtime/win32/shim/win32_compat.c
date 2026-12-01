@@ -284,13 +284,43 @@ int px_win_stat(const char *path, struct stat *st) {
     HANDLE h = CreateFileW(w, FILE_READ_ATTRIBUTES,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    free(w);
     if (h == INVALID_HANDLE_VALUE) {
         DWORD e = GetLastError();
+        /* W32（2026-12-01 真机）：AF_UNIX 端点**打不开**。
+         *   Windows 的 unix 套接字文件名在目录里是一个 reparse point
+         *   （Attributes = Archive|ReparsePoint），CreateFileW 直接
+         *   ERROR_CANT_ACCESS_FILE / "The file cannot be accessed by the system"。
+         *   POSIX 下 stat("x.sock") 是**成功**的（S_IFSOCK），而 .px 侧
+         *   `file_stat(p) != null` 正是「套接字已就绪」的判据 ⇒ 这里必须
+         *   退一步用「只读属性、不打开句柄」的 GetFileAttributesExW。
+         *   实测症状：AF_UNIX 服务端 bind 成功、socket 文件已出现，但
+         *   wait_sock() 永远等不到（w08 用例第 0 条判据直接红）。 */
+        WIN32_FILE_ATTRIBUTE_DATA fx;
+        if (GetFileAttributesExW(w, GetFileExInfoStandard, &fx)) {
+            free(w);
+            DWORD attr = fx.dwFileAttributes;
+            if (attr & FILE_ATTRIBUTE_DIRECTORY) {
+                st->st_mode = _S_IFDIR | 0755;
+            } else if (attr & FILE_ATTRIBUTE_REPARSE_POINT) {
+                /* 打不开的 reparse point：在本移植里只有 AF_UNIX 端点会走到这里。
+                 *   报 S_IFSOCK 与 Linux 一致（is_file/is_dir 都为假）。 */
+                st->st_mode = _S_IFSOCK | 0644;
+            } else {
+                st->st_mode = _S_IFREG | 0644;
+            }
+            st->st_size = (long long)(((ULONGLONG)fx.nFileSizeHigh << 32) | fx.nFileSizeLow);
+            st->st_mtime = px_win_filetime_to_time(fx.ftLastWriteTime);
+            st->st_atime = px_win_filetime_to_time(fx.ftLastAccessTime);
+            st->st_ctime = px_win_filetime_to_time(fx.ftCreationTime);
+            st->st_nlink = 1;
+            return 0;
+        }
+        free(w);
         errno = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? ENOENT
               : (e == ERROR_ACCESS_DENIED) ? EACCES : EIO;
         return -1;
     }
+    free(w);
     BY_HANDLE_FILE_INFORMATION bi;
     if (!GetFileInformationByHandle(h, &bi)) { CloseHandle(h); errno = EIO; return -1; }
     CloseHandle(h);
@@ -885,6 +915,19 @@ int px_win_connect(int fd, const struct sockaddr *a, int len) {
             sa.sin_port = htons((unsigned short)port);
             rc2 = connect((SOCKET)(INT_PTR)fd, (struct sockaddr *)&sa, (int)sizeof sa);
         } else {
+            /* W32（2026-12-01 真机）：路径不存在 ⇒ ENOENT，必须与降级档一致。
+             *   降级档读端口文件，路径缺失天然给 ENOENT；原生档直接交给 winsock，
+             *   实测真机返回 WSAECONNREFUSED ⇒ errno=ECONNREFUSED(107)，而 POSIX
+             *   connect() 对「路径不存在」给 ENOENT(2)。判据是「Linux 与 Windows
+             *   逐字节一致」⇒ 这里先做一次存在性检查，把两档口径对齐。
+             *   注意只查「存不存在」，不查「是不是套接字」：存在但没人在听
+             *   仍应得到 ECONNREFUSED（与 Linux 语义一致）。 */
+            wchar_t *wp = px_win_path_w(path);
+            if (!wp) return -1;
+            DWORD attrs = GetFileAttributesW(wp);
+            free(wp);
+            if (attrs == INVALID_FILE_ATTRIBUTES) { errno = ENOENT; return -1; }
+
             struct sockaddr_un ua;
             memset(&ua, 0, sizeof ua);
             ua.sun_family = AF_UNIX;

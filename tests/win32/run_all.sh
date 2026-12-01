@@ -97,6 +97,12 @@ echo "########## ⑭ W25：QUIC 裁剪四入口必须「响亮」（R1002 / 内�
 gate run_w25_quic     tests/win32/run_w25_quic_cut.sh
 
 echo
+echo "########## ⑮ W32：发行包内容审计（包里装的必须是最新合格 runtime 对象）##########"
+#   0.2.0~0.3.5 全系列都栽在这一格上：打包脚本按「.o 最多的目录」选，
+#   并列时取到字典序最旧的一个 ⇒ 包里是 W11 之前的 runtime，真机中文路径必败。
+gate run_w32_pkg      tests/win32/run_w32_pkg_audit.sh
+
+echo
 # rc=2 是「环境错（本机不可判）」：既不冒充代码回归，也不冒充绿灯 —— 单独计数并以 2 退出。
 if [ "$rc" = 0 ] && [ "${ENVFAIL:-0}" -gt 0 ]; then
   echo "run_all: ENV-UNJUDGED（$ENVFAIL 门环境错/本机不可判，其余全绿）"; exit 2

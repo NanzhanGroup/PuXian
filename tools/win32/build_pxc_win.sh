@@ -48,21 +48,11 @@ command -v "$CC" >/dev/null 2>&1 || {
 }
 
 # ---- 找一份「Windows + 全模块」的 runtime 对象目录 -------------------------
-# 判据：含 win32_compat.o（Windows 专属）且对象数 ≥ 24（--full 才够；
-#      自动裁剪后的最小集只有 ~15 个，链编译器会缺符号）。
-BEST=""; BESTN=0
-for d in "$ROOT"/.rtcache/*/; do
-    [ -f "$d/win32_compat.o" ] || continue
-    n=$(ls "$d"/*.o 2>/dev/null | wc -l)
-    if [ "$n" -gt "$BESTN" ]; then BESTN="$n"; BEST="$d"; fi
-done
-
-if [ -z "$BEST" ] || [ "$BESTN" -lt 24 ]; then
-    echo "错误: 没有可用的 Windows 全量 runtime 对象（当前最多 ${BESTN} 个）" >&2
-    echo "  先跑一次全量构建，生成 26+ 个 Windows .o：" >&2
-    echo "      ./tools/px build --target x86_64-windows --full <任意>.px" >&2
-    exit 1
-fi
+# W32：判据统一到 tools/win32/pick_rtdir.sh（最新**合格**目录，而不是
+#   「.o 最多的目录」——后者在并列时按字典序取到最旧的一份，实测把
+#   W11 之前的 runtime.o 链进了编译器）。
+BEST=$(bash "$ROOT/tools/win32/pick_rtdir.sh") || exit 1
+BESTN=$(ls "$BEST"/*.o 2>/dev/null | wc -l)
 echo "runtime 对象目录: $BEST（$BESTN 个 .o）"
 
 mkdir -p "$OUTDIR"
