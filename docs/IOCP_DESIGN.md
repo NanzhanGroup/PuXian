@@ -66,7 +66,7 @@ for (;;) {
 
 - 新增 `runtime/win32/iocp.h` / `iocp.c`：`px_iocp_init/epoll_backend_ready`
 - 只做「一个线程一个完成端口」+ `GetQueuedCompletionStatus` 抽包
-- 判据：`tests/win32/iocp_probe.c` 全绿（**注意**：wine 上 AcceptEx 不投包，见 §6）
+- 判据：`tests/win32/iocp_probe.c` 全绿（wine 8.0 已可全绿，见 §6）
 
 ### 阶段 B2 · 就绪位图（把完成包翻译成 LT）
 
@@ -98,34 +98,40 @@ for (;;) {
 5. **超时语义**：IOCP 没有 `SO_RCVTIMEO` 的等价位（`WSARecv` 无超时），
    必须靠 `GetQueuedCompletionStatus(timeout)` 的空转计数实现；
    `http_unix` 的 `timeout_ms` 口径要重新对拍（本轮已在 W08 修好 `SO_RCVTIMEO` 单位，别在 B2 破掉）。
-6. **wine 不可闭环**（见 §6）：IOCP 的正确性**必须**在真实 Windows 上验收，wine 只够验证「语法与基本收发」。
+6. **台架可闭环**（见 §6，2026-12-01 更正）：v2 探针在 wine 上 nfail=0，三面均可验证；
 
-## 6 今日实测：wine 8.0 的 IOCP 是**部分实现**
+## 6 实测：wine 8.0 的 IOCP **完全可用**（v1 结论已作废，2026-12-01 W32 更正）
 
-`tests/win32/iocp_probe.c`（`pxwin iocp_probe.exe`，退出码=失败数）：
+> ⚠️ 本节此前写的是「wine 的 IOCP 是部分实现，AcceptEx 不投完成包」。
+> **那个结论是错的**，错在探针自身，不在平台。更正记录见
+> `docs/W32_REALBOX_RESULTS.md §3`。
+
+v1 探针的三个缺陷：
+1. **监听套接字没有关联到完成端口** —— `AcceptEx` 的完成包投递给「监听套接字
+   所关联的完成端口」，`ls` 不关联就无处可投，`GetQueuedCompletionStatus`
+   超时 258，看起来像「平台不支持」。真机会一模一样。
+2. 取消测试打在未连接的套接字上，且客户端刚发过数据 ⇒ 完成状态本就是
+   `SUCCESS`，判据不成立。
+3. 未排空队列：`WSASend` 同步完成时完成包仍入队（Windows 默认语义），
+   残留包被下一个 `GQCS` 读走。
+
+v2 探针在 wine 8.0：
 
 ```
-CreateIoCompletionPort                          PASS
-WSASocket(WSA_FLAG_OVERLAPPED)                  PASS
-WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER)    PASS
-AcceptEx 投递                                    PASS
-AcceptEx 完成包                                  FAIL  err=258(WAIT_TIMEOUT)
-WSARecv 完成包                                   PASS  （收到 9 字节）
-WSASend 完成                                     PASS
-CancelIoEx                                      部分  完成包到达，但
-                                                     GetLastError ≠ ABORTED
-                                                     ov->Internal 未置 STATUS_CANCELLED
-── nfail=2
+CreateIoCompletionPort(listen socket)          PASS  key=1 (AcceptEx completions)
+GetQueuedCompletionStatus(AcceptEx) x2         PASS  expect 2 packets
+GetQueuedCompletionStatus(WSARecv)             PASS
+WSASend completion / client got reply          PASS
+CancelIoEx cancels pending recv                PASS  ERROR_OPERATION_ABORTED(995)
+IOCP RESULT: nfail=0
 ```
 
-含义（对工程决策很关键）：
+含义（与上面 v1 的说法相反）：
 
-- **能做的**：完成端口的建立、`WSARecv/WSASend` 的异步完成 —— 也就是说
-  「数据面」可以在 wine 上验证。
-- **不能做的**：`AcceptEx` 不投完成包、取消语义无标记 —— 「连接建立面」与
-  「关闭/取消面」在 wine 上**不可验证**。
-- 因此：**B2 的负控②（取消/复用）和 B3 的 AcceptEx 必须在真实 Windows 上跑**。
-  这也是本文「本轮不改」的主要理由之一：改了也无法在本环境给出可信判据。
+- **建立面（AcceptEx）**、**数据面（WSARecv/WSASend）**、**取消面（CancelIoEx →
+  995 + `ov->Internal=0xC0000120`）三面在台架上都可闭环验证**。
+- 因此「本轮不改」的理由只剩 **A 档够用 + 工时**，**不再有「本环境无法验收」**。
+  这条改动直接降低了 B 档的启动成本。
 
 ## 7 何时该启动（触发条件）
 
