@@ -59,7 +59,7 @@ for %%A in ("%PKGZIP%") do call :log "size     : %%~zA bytes"
 for /f "delims=" %%H in ('powershell -NoProfile -Command "(Get-FileHash -Algorithm SHA256 -LiteralPath '%PKGZIP%').Hash.ToLower()" 2^>nul') do call :log "sha256   : %%H"
 if exist "%WORK%" rd /s /q "%WORK%" >nul 2>&1
 mkdir "%WORK%" >nul 2>&1
-powershell -NoProfile -Command "Expand-Archive -LiteralPath '%PKGZIP%' -DestinationPath '%WORK%' -Force" >>"%LOG%" 2>&1
+tar.exe -xf "%PKGZIP%" -C "%WORK%" >>"%LOG%" 2>&1 || powershell -NoProfile -Command "Expand-Archive -LiteralPath '%PKGZIP%' -DestinationPath '%WORK%' -Force" >>"%LOG%" 2>&1
 set "PKG=%WORK%\PuXianWin-0.3.15-x86_64"
 if not exist "%PKG%\px.cmd" (
   call :log "[FAIL] unpack failed, no %PKG%\px.cmd"

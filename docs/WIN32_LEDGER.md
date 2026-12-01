@@ -565,3 +565,50 @@ poll 50/50、iocp 50/50、负控 `PX_IOCP_NEG=1`（故意「一次性置位」�
    跑完按 W44 §3 判据补 W48，重点仍是「第 2 轮容量塌陷是否仍为 70% 一档」与
    「装上编译器后 selfcheck 那 8 条 `no C compiler found` 是否转绿」。
 
+---
+
+## W48 · 0.3.15 真机电池跑通（zig 到位 / selfcheck 11-11 / 塌陷定因排除两项） · 2026-12-01 23:16–23:35
+
+七句话：
+
+1. **执行模式澄清**：hongfuyuan（84RM-UR2N / 192.168.1.52）一直是**智能模式 + 完全访问**。
+   W46/W47 记的"云端模式到不了机器"是误判——用户当时用另一台 ws-win（KR3S-39BK）说话，
+   而 ★ 标记跟着对话设备走。**真机测试基准机只有 84RM-UR2N**，本轮起服务器直接 `device_exec` 自己跑，
+   不再需要人工双击。这条更正覆盖 W46 §5 / W47 §6 的"未做"。
+2. **发现并修掉一个真 bug（`w45-verify.cmd` 第 2 段）**：原用 `Expand-Archive` 解包，
+   在本机（Win10 19045 + PowerShell 7 的 Microsoft.PowerShell.Archive）直接抛
+   `MethodCountCouldNotFindBest`（"找不到 ExtractToDirectory 的重载，参数计数为 3"）→ 电池第 2 段就断了。
+   改为 **`tar.exe -xf`（bsdtar 3.8.9，0.25 s 解完 112 条目）+ `||` 回退 Expand-Archive**，一行替换。
+   ⚠ 教训：**解包别信 Expand-Archive**，Win10 自带 bsdtar 又快又稳；这一条同样适用于 W45 及以后所有真机脚本。
+3. **zig 0.16.0 落地**：`where zig` → `D:\GreenApp\zig-x86_64-windows-0.16.0\zig.exe`，`zig version` = 0.16.0。
+   `px doctor` 的 `c compiler` 一行由「缺失」变为 **`zig cc -target x86_64-windows-gnu`**，verdict = OK。
+4. **selfcheck 11/11 ALL PASS**（W45 那次是 3 PASS / 8 FAIL，8 条全是 `no C compiler found`）。
+   装上 zig 后 8 条编译轨全绿：hello / trycatch / afunix / paths / spawn / net / bom / crlf / interp / bomi / tools。
+   ⇒ W45 §4「3/11 不能当产品结论」的悬案**关闭**，结论是**缺编译器**，不是产品缺陷。
+5. **IOCP 诊断全绿**：`nfail=0`，CreateIoCompletionPort / WSASocket(OVERLAPPED) / AcceptEx×2 /
+   GQCS / WSARecv / WSASend / CancelIoEx(995) 全 PASS，含 stale packet 排空与 `Internal=0xc0000120` 校验。
+   ⇒ "完成端口在 Win10 上不可用"这一类怀疑可以排除。
+6. **第 2 轮容量塌陷：定因排除了两个候选，剩下的指向连接层**。0.3.15 判据跑 6 次（两臂各 3 次）：
+   | 臂 | rep | ok1 | ok2 | ok3 | 判定 |
+   |---|---|---|---|---|---|
+   | log=file | 1 | 69400 | **7017** | 69400 | FAIL |
+   | log=file | 2 | 69700 | **50215** | 69535 | FAIL |
+   | log=file | 3 | 69300 | **9237** | 69200 | FAIL |
+   | log=nul | 1 | 69900 | 69800 | 69366 | PASS |
+   | log=nul | 2 | 69800 | **6611** | 69900 | FAIL |
+   | log=nul | 3 | 69600 | **7101** | 69900 | FAIL |
+   - **排除 A：日志落盘不是原因**。nul 臂（丢弃 stderr）塌了 2/3，file 臂塌 3/3，两臂都塌 ⇒
+     W45 记录的"日志落盘让失败暴涨"不成立，撤回。
+   - **排除 B：动态端口耗尽**。`netsh` 实查 49152–65535（16,384 个），压测中 `ESTABLISHED` 峰值 **1,232**
+     （≈700 连接 × 环回两端），`TIME_WAIT` 全程未超 **4,925** 且**单调下降不增长**。端口没打满。
+   - **形状**：塌陷是**双峰**的 —— 要么满额（69–70k），要么掉到 **~10%（6.5–9.2k）**，中间态 50k 少见；
+     **第 3 轮 100% 回到 69–70k**，探活每次 10/10。⇒ 仍**不是"永久粘死"**，是**第 2 轮的一次性抖动**。
+   - **服务端日志反证**：file 臂的 `storm\srv.log` 148,341 行**全部是 `200 170 0ms`，零错误行**；
+     而客户端报 `FIRSTERR recv hdr=10054`（ECONNRESET）、`bad≈63.5k`。
+     ⇒ 服务端认为每个进了访问日志的请求都成功，**失败发生在连接层（accept/close 一侧），不是请求处理**。
+7. **本轮新增/改动**：`tools/win32/w45/w45-verify.cmd`（tar 解包）、新增 `tools/win32/w45/w45-arms.cmd`
+   （两臂各 3 次对照，已知小瑕疵：`%DATE% %TIME%` 未用延迟展开，六段表头时间戳相同，不影响数据）。
+   证据：`/data/puxian-win/evidence/W48/{battery_0315.log, arm_compare.log, probe_run.log}`。
+   **未做**：跨机对照（压测端挪出被测机）仍缺第二台可达机；服务端 accept/close 计数尚未插桩。
+   下一步优先级：① 服务端插桩统计 accept 失败/主动 close；② 找第二台机做跨机对照。
+
