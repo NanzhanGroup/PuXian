@@ -59,6 +59,16 @@
 #     的登记**前移**（紧跟 `route_match`）后，同一候选点的受害面从 `handler, params`
 #     收窄到只剩 `handler`（见下判定）。
 #
+# ── M456（缺陷 1010 · 2026-12-01）§① 在册条目的**触发点改名**（配对不变，判定不变） ──────────
+#   M456 GA-2 在 runtime_route.c 的 per-route 限流块里，把 `px_client_ip_of(&req, ipbuf, …)`
+#   插到 `px_rate_limit_try(...)` **之前**（与内置限流/内建 client_ip 统一解析）⇒ 三豁免关闭
+#   （m213 ③ 的 NOEX 档）扫描下，同一受害面 (px_route_try_dispatch · handler) 的 conservative
+#   触发点从 `px_rate_limit_try(` 换成 `px_client_ip_of(`；tight 档仍是 `route_send(`（precise）。
+#   ⇒ 语义未变：handler 仍来自全局 `g_routes[i].handler`（R-B 全局根可达），本条 ARCHIVE 判定
+#     「假阳」继续成立；默认档（三豁免开）R-B 直接豁免 ⇒ §① 仍 1 条（http_send_resp），本表不用改行。
+#   ⇒ m213 ③ 的判据随之从「按触发点名」改成「按 (函数, 受害者) 配对 + 登记允许的触发点前缀」，
+#     并加 4 道内部负控（见 examples/m213_gcroot_precision/triage_check.py）。
+
 # 列（在册区 · 非注释行）：file<TAB>func<TAB>trigger<TAB>victim<TAB>判定<TAB>理由
 #
 # ── §① 在册候选（M436 起**首次非空**：M209/M214 收敛到 0 条后，M435 让 http_send_resp 经

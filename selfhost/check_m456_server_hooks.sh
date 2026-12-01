@@ -60,8 +60,13 @@ ck "C1 行为面在 registry 有独立入口" "$(grep -c 'run m456_server_hooks_
 ck "C2 px_pre_hook_run 定义 1 处" "$(grep -c '^static int px_pre_hook_run(PxHttpOut\* pout' "$RT_C" || true)" 1
 ck "C2 px_pre_hook_run 调用 1 处" "$(grep -c 'if (px_pre_hook_run(pout, req, method, path' "$RT_C" || true)" 1
 call_ln=$(grep -n 'if (px_pre_hook_run(pout, req, method, path' "$RT_C" | head -1 | cut -d: -f1)
-vhost_ln=$(grep -n '^    // M31.2：虚拟主机（Host 头路由）' "$RT_C" | head -1 | cut -d: -f1)
-static_ln=$(grep -n '^    // 6. 路径映射 + 目录隔离' "$RT_C" | head -1 | cut -d: -f1)
+# ⚠️ M456（缺陷 1010 · 2026-12-01）：锚点**必须**用 ASCII 代码行，不能用中文注释当锚点。
+#   原因（m284 O1）：判据串的 CJK 骨架必须在全仓有**生产者**，而注释行按 O1 规则只算「引用」
+#   ⇒ `^    // 6. 路径映射 + 目录隔离` 的骨架「路径映射」只在注释里出现（runtime.c + 旧 Rust 源）
+#   ⇒ m284 判「凭空判据串」红，整条链 NO-GO（M456 首次全量门实测）。
+#   改成段首**代码行**作锚点：语义不变（仍是「该段起点」），且锚点消失时 C2 前提行会判红。
+vhost_ln=$(grep -n 'LXValue root_v = px_get_global("__px_docroot");' "$RT_C" | head -1 | cut -d: -f1)
+static_ln=$(grep -n '^    const char\* docroot = px_vhost_docroot();' "$RT_C" | head -1 | cut -d: -f1)
 ck "C2 前提：三处行号可解析（call=${call_ln:-?} vhost=${vhost_ln:-?} static=${static_ln:-?}）" \
    "$([ -n "${call_ln:-}" ] && [ -n "${vhost_ln:-}" ] && [ -n "${static_ln:-}" ] && echo yes || echo no)" yes
 ck "C2 钩子先于静态段（call < static）" \

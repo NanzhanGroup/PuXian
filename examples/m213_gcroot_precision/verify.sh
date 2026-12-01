@@ -15,6 +15,10 @@
 #   ① 派生器自证 19/19（含间接调用**分层**双向、显式 GC 族、F1 正/反）
 #   ② 审计器自证 25/25（M214 增 6 条：hit11/miss10/hit12/miss11/hit13/miss12）
 #   ③ **分诊**：`trigger_kind` 能把「保守兜底」与「精确」分开（且 tight 档确实少掉它）
+#      ⚠️ M456（缺陷 1010 · 2026-12-01）：判据改成**按 (函数, 受害者) 配对** + 登记允许的触发点前缀
+#        —— M456 在 per-route 限流块里插入 `px_client_ip_of(`（先于 `px_rate_limit_try(`）⇒
+#        同一受害面 (px_route_try_dispatch · handler) 的 conservative 触发点**改名**，
+#        旧判据按名字卡 ⇒ 误判「分诊失效」。判据体现放在 `triage_check.py`，自带 4 道内部负控。
 #   ④ **覆盖面**：显式 GC 族在 **loose 与 tight 两档都在** TRIGGER（= 「不能收紧」的实证）
 #   ⑤ **F1 有牙**：默认候选 1 ⇄ `--no-callee-keep` 候选 4（差 3 = 被 F1 豁免的 3 条）
 #      ⚠️ M436：默认候选由 0 → 1。新增的那条（`http_conn_worker ← http_send_resp( · fr,fs`）
@@ -92,39 +96,15 @@ python3 selfhost/gcroot_audit.py --json --indirect tight > "$W/tight.json" 2>/de
 NOEX="--no-postdead --no-globalout --no-argread"
 python3 selfhost/gcroot_audit.py --json $NOEX > "$W/tri_loose.json" 2>/dev/null || bad "分诊档扫描失败"
 python3 selfhost/gcroot_audit.py --json --indirect tight $NOEX > "$W/tri_tight.json" 2>/dev/null || bad "分诊档 tight 扫描失败"
-python3 - "$W/tri_loose.json" "$W/tri_tight.json" <<'PY' > "$W/triage.log" 2>&1
-import json, sys
-lo = json.load(open(sys.argv[1], encoding='utf-8'))['findings']
-ti = json.load(open(sys.argv[2], encoding='utf-8'))['findings']
-errs = []
-kinds = {}
-for f in lo:
-    kinds.setdefault(f.get('trigger_kind'), []).append(f)
-cons = [f for f in lo if f.get('trigger_kind') == 'conservative']
-if not cons:
-    errs.append("loose 档**没有任何** conservative 候选 ⇒ 分诊失效或过近似已消失")
-else:
-    for f in cons:
-        # ⚠️ M436：conservative 候选的**允许集**有两项 ——
-        #   · px_rate_limit_try：M213 起的「过近似锚点」（缺陷 295 的代价，专供分诊观察）
-        #   · http_send_resp：M435 让 px_http_build_response → px_hdr_append 成为调用链后
-        #     新出现的 conservative 触发点（其候选已在 m206 BASELINE §① 判假阳）
-        #   其它任何 conservative 候选仍然 FAIL —— 判据没放宽成「什么都行」。
-        if 'px_rate_limit_try' not in f['trigger'] and 'http_send_resp' not in f['trigger']:
-            errs.append("conservative 候选出乎意料：%s" % f['trigger'])
-# tight 档下该触发点必须消失（换成别的精确触发点 ⇒ 触发点名字必须变）
-lt = [f for f in lo if 'px_rate_limit_try' in f['trigger']]
-tt = [f for f in ti if 'px_rate_limit_try' in f['trigger']]
-if lt and tt:
-    errs.append("tight 档仍报 px_rate_limit_try ⇒ 档位没生效（过近似未被排除）")
-print("loose 候选 %d（precise %d / conservative %d）· tight 候选 %d"
-      % (len(lo), len(kinds.get('precise') or []), len(cons), len(ti)))
-print("PASS" if not errs else "FAIL")
-for e in errs:
-    print("   " + e)
-PY
-if grep -q '^PASS$' "$W/triage.log"; then ok "$(head -1 "$W/triage.log")（分诊可用：过近似代价一眼可见）"
-else bad "分诊不符"; sed -n '2,6p' "$W/triage.log" | sed 's/^/      /'; fi
+# ⚠️ M456（缺陷 1010）：判据体挪到 `triage_check.py` —— 它自带 4 道**内部负控**
+#   （未登记配对 / 触发点被换 / tight 不降级 / 分诊面为空），每道都必须独立判红。
+#   留在 heredoc 里也能写，但负控要喂改过的 JSON（3 份），散在 shell 里没人看得懂。
+python3 "$HERE/triage_check.py" "$W/tri_loose.json" "$W/tri_tight.json" > "$W/triage.log" 2>&1
+if grep -q '^TRIAGE=PASS$' "$W/triage.log"; then
+    ok "$(head -1 "$W/triage.log")（分诊可用：过近似代价一眼可见 · 内含 4 道负控）"
+else
+    bad "分诊不符"; sed -n '1,10p' "$W/triage.log" | sed 's/^/      /'
+fi
 
 step "④ 覆盖面：显式 GC 族（缺陷 296）在 **loose 与 tight 两档都在** TRIGGER"
 # ⚠️ M213s5（缺陷 300）：**不许写死开发机绝对路径** —— `$ROOT` 由脚本位置推导后传入
