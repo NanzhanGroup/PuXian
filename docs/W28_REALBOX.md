@@ -144,6 +144,20 @@ EXIT=0
 ⇒ 台架能证的（编译 / 运行 / 路径 / 子进程 / 网络 / 工具链 / 并发正确性）已经全部证到；
 真机只剩两件事：`RESULT: ALL PASS`（同一套能力）与 `IOCP VERDICT`（wine 答不了）。
 
+### 5.1 交付通道（文件服务 401 时的替代路径）
+
+`wst-files` 上传自 2026-12-01 12:5x 起因节点签名 401 不可用
+（`私钥与登记公钥不一致`，需官方重新登记或 `wst-nodecert apply` 审批；**不自行改凭据**）。
+验收包改由**仓库直链**交付（已 `git add -f` 入库，`dist/` 常规仍被忽略）：
+
+```
+https://github.com/banshanhanfu/PuXianForWin/raw/main/dist/PuXianWin-0.3.4-x86_64.zip
+SHA256  cd1b1f48df189730048bf87d3be43a512a533b6b5fe803fcdaa908fa88ef296d
+大小    14,255,391 B
+```
+
+下载后先核对 SHA256，再按 §1 三步跑 `selfcheck.cmd`。
+
 ## 6 不在这张单子里的东西（别误判成缺陷）
 
 - **>260 字符长路径**：`w11_paths.px` 那一档留给 `tests/win32/run_all.sh`。
