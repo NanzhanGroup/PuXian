@@ -103,6 +103,12 @@ echo "########## ⑮ W32：发行包内容审计（包里装的必须是最新�
 gate run_w32_pkg      tests/win32/run_w32_pkg_audit.sh
 
 echo
+echo "########## ⑯ W37：Windows 默认存档（UTF-8 BOM / CRLF）必须直接能编译 ##########"
+#   记事本 / VS Code 存出来的文件带 BOM 或 CRLF；此前两条轨都报错，而报错指向
+#   'print' 或 '\r'，用户看不出是编码问题。判据见 tests/win32/run_w37_encoding.sh。
+gate run_w37_enc      tests/win32/run_w37_encoding.sh
+
+echo
 # rc=2 是「环境错（本机不可判）」：既不冒充代码回归，也不冒充绿灯 —— 单独计数并以 2 退出。
 if [ "$rc" = 0 ] && [ "${ENVFAIL:-0}" -gt 0 ]; then
   echo "run_all: ENV-UNJUDGED（$ENVFAIL 门环境错/本机不可判，其余全绿）"; exit 2

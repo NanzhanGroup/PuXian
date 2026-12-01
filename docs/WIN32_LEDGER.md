@@ -277,3 +277,30 @@ strings -a <exe> | grep -qx _mkdir：老货=1，垫片版=0
 
 仍开着：UTF-8 **带 BOM** 的 `.px` 跑不了（`R1001: 未定义变量: 'print'`）——
 修它要动 golden 编译器链，本轮不动，单列下一步。
+
+---
+
+## W37 · Windows 默认存档（UTF-8 BOM / CRLF）必须直接能编译（2026-12-01 18:0x）
+
+**两个缺陷，同源**：文件带 `EF BB BF` 或行尾是 `\r\n` 时，词法入口把它们当源字符处理 ⇒
+编译轨 `E L002: 未定义变量: 'print'` / 解释轨 `R1001`；CRLF 则是 `E1001: 非法字符: '\r'`。
+两者**在 Linux 上同样复现**，只是 Linux 编辑器默认不这么存盘，所以一直没人踩到；
+而在 Windows 上，记事本（新）默认 BOM、所有编辑器默认 CRLF —— 用户装好包写的第一个
+`hello.px` 就编不过，且报错与编码毫无关系。
+
+**修法**：`selfhost/pxlexer.px` 与 `tools/fmtlexer.px` 各加 `normalize_source(src)`，
+`lex_tokens` 第一行改成 `var src = normalize_source(src_in)`。口径刻意窄：
+只剥**开头一个** BOM；只把 `\r\n` → `\n`（孤立 `\r` 仍报错）。
+
+**判据**（新门 `tests/win32/run_w37_encoding.sh`，进 `run_all.sh` ⑯）：
+① LF/BOM/CRLF 三种存档的 C 产物逐字节相同；② `pxi` 两条存档各跑一次；③ `pxlint`
+不得再报 L002（`px build` 的构建前检查走它）；④ 负控 A：两个 BOM 必须失败；
+⑤ 负控 B：孤立 `\r` 必须失败；⑥ 带 BOM 的 `import` 模块。
+
+**真机判据**：`selfcheck.cmd` 8 → 11 项，新增 `bom`（pxc 编译）、`crlf`（pxc 编译）、
+`bomi`（pxi 解释），`verify/bom.px`、`verify/crlf.px` 按字节入库。
+
+**连带成本（必须同批）**：改 `pxlexer.px` 会改 `PXSRC-*` 指纹 ⇒ `--update-golden`
+等价操作（`bootstrap/pxc build selfhost/compiler.px > golden/compiler.c`）+
+`rebake_bin.sh --rebake-all`。**实测 `--check-all` 在本轮开始时报 7/14 件陈旧**，
+其中 `pxlint` 不重烘就会让 `px build` 继续把 BOM 文件判死（已实测复现）。

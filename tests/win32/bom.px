@@ -1,0 +1,4 @@
+﻿rem  bom.px -- entry file saved as "UTF-8 with BOM"
+rem  W37: the BOM must be stripped at the lexer entry, otherwise the first
+rem  token becomes "\ufeffprint" -> R1001 / L002 on both tracks.
+print("BOM OK")

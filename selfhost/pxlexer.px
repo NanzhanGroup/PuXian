@@ -873,7 +873,32 @@ def check_edition(src):
             if year > 2026:
                 err("E-EDITION", "源码声明 edition px " + year_s + " 高于当前工具链支持（px 2026），请升级编译器")
 # ---------- 入口（供 parser 等复用） ----------
-def lex_tokens(src):
+# W37：Windows 编辑器默认存档会带两样东西 —— UTF-8 BOM 与 CRLF。两者都不是
+#   有意义的源字符，必须**在词法入口**归一化，否则：
+#     · BOM  ⇒ 首个 token 变成 "\ufeffprint"（R1001 / L002，报错还指向 'print'，
+#               用户根本看不出是编码问题）
+#     · CRLF ⇒ 行尾的 '\r' 不是空白字符 ⇒ E1001 非法字符。Windows 用户用记事本
+#               保存的**每一个**文件都编不过（比 BOM 更致命：BOM 是新记事本的默认，
+#               CRLF 是所有 Windows 编辑器的默认）
+#   归一化只作用于源码文本：多行字符串里的 CRLF 也按 LF 处理，于是「同一份源码
+#   的 CRLF 版与 LF 版」编译产物逐字节相同（对拍契约需要这个）。
+#   口径：只剥**开头一个** BOM；只把 "\r\n" → "\n"（孤立 '\r' 不动，仍报错）。
+def normalize_source(src):
+    var s = src
+    if len(s) > 0 and s[0] == "\u{feff}":
+        s = s[1:]
+    if contains(s, "\r\n"):
+        s = replace(s, "\r\n", "\n")
+    return s
+
+def lex_tokens(src_in):
+    # W37：剥 UTF-8 BOM（U+FEFF，仅首字符）。
+    #   动机：Windows 记事本 / VS Code 默认「UTF-8 with BOM」存盘，若不剥，
+    #   首个 token 会变成 "\ufeffprint" ⇒ R1001: 未定义变量: 'print'；
+    #   同时 check_edition 的 parts[0] 也会变成 "\ufeff#" 而漏检 edition 声明。
+    #   只剥文件开头一处、不动其它位置 —— BOM 不是有意义的源字符，
+    #   因此「逐 token 对拍」契约不受影响（无 BOM 的源码行为完全不变）。
+    var src = normalize_source(src_in)
     check_edition(src)
     g_src = src
     g_len = len(src)

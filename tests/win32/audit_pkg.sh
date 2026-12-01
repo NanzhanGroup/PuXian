@@ -113,10 +113,10 @@ for exe in pxc.exe pxi.exe; do
 done
 
 # ---- 6. verify/ 齐全 ----
-need="hello.px w01_trycatch.px w08_afunix.px paths.px w13_spawn_gc.px net.px iocp_probe.c"
+need="hello.px w01_trycatch.px w08_afunix.px paths.px w13_spawn_gc.px net.px bom.px crlf.px iocp_probe.c"
 miss=""
 for f in $need; do [ -f "$PKG/verify/$f" ] || miss="$miss $f"; done
-if [ -z "$miss" ]; then ok "verify/ 用例齐全（6 个 .px + iocp_probe.c）"; else bad "verify/ 缺:$miss"; fi
+if [ -z "$miss" ]; then ok "verify/ 用例齐全（8 个 .px + iocp_probe.c）"; else bad "verify/ 缺:$miss"; fi
 
 # ---- 7. bin/ 每个 exe 都必须链**垫片版**（W36）----
 #   为什么：0.3.9 的 bin/pxi.exe 与 0.3.10 的 pxfmt/pxlint/pxlsp/pxcheck/pxtest

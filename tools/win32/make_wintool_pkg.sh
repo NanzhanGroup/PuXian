@@ -125,7 +125,7 @@ printf '\xef\xbb\xbf' | cat - "$PKG/README.txt" > "$PKG/README.tmp" && mv -f "$P
 #   用户解压后跑 `verify.cmd` 一次，就知道哪项能跑、哪项不能 —— 不用读文档。
 mkdir -p "$PKG/verify"
 cp -f examples/hello.px "$PKG/verify/hello.px"
-for f in w01_trycatch.px w08_afunix.px paths.px w13_spawn_gc.px net.px; do
+for f in w01_trycatch.px w08_afunix.px paths.px w13_spawn_gc.px net.px bom.px crlf.px; do
   cp -f "tests/win32/$f" "$PKG/verify/$f"
 done
 # W28：IOCP 完成端口探针（纯 C，selfcheck 里以 :probe_iocp 诊断段跑，不计 PASS/FAIL）

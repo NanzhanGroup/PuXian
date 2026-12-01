@@ -847,7 +847,22 @@ def check_edition(src):
             if year > 2026:
                 err("E-EDITION", "源码声明 edition px " + year_s + " 高于当前工具链支持（px 2026），请升级编译器")
 # ---------- 入口（供 parser 等复用） ----------
-def lex_tokens(src):
+# W37：与 selfhost/pxlexer.px 同源归一化（BOM 去除 + CRLF→LF）。
+#   为什么 pxfmt 必须一吐：Windows 用户被 "Unexpected BOM / 非法字符 '\r'" 卡住时，
+#   他第一反应就是拿去格式化一下 —— 格式化器若也读不进去，这条路就断了。
+def normalize_source(src):
+    var s = src
+    if len(s) > 0 and s[0] == "\u{feff}":
+        s = s[1:]
+    if contains(s, "\r\n"):
+        s = replace(s, "\r\n", "\n")
+    return s
+
+def lex_tokens(src_in):
+    # W37：剥 UTF-8 BOM（U+FEFF，仅首字符）—— 与 selfhost/pxlexer.px 同源改动。
+    #   若不剥，pxfmt / pxdoc 会把 BOM 当成标识符首字符（真机中文用户高概率撞上）。
+    #   只剥开头一处：格式化输出不带 BOM（`pxfmt -w` 会因此把 BOM 文件规范化为无 BOM）。
+    var src = normalize_source(src_in)
     check_edition(src)
     g_src = src
     g_len = len(src)
