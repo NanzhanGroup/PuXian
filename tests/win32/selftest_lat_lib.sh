@@ -70,6 +70,32 @@ OUT="$(LAT_RANK_LINE=t_r1 LAT_RANK_FIELD=p99 lat_best_of 2 fake_probe 2>/dev/nul
 V="$(get "$OUT" t_r1 p99)"
 check "取到的 p99" "${V:-999999}" "999999"
 
+# ── lat_rel_verdict（W29）：相对判据的三值裁决 ──────────────
+# 为什么也要自证：这是本轮把 ⑨⑩⑪⑫ 的绝对门槛换成相对判据的**依据**，
+# 若它会把「负控没变差」判成绿，就等于把 4 道门一起放空。
+rcv() { lat_rel_verdict "$@" >/dev/null 2>&1; echo $?; }
+
+echo "── 用例 7：正控 500 / 负控 1200（2.4×）⇒ 相对达标（rc=0）──"
+check "rc" "$(rcv T 500 1200)" "0"
+
+echo "── 用例 8：正控 5000 / 负控 6000（1.2×）⇒ 本机不可判（rc=2）"
+check "rc" "$(rcv T 5000 6000)" "2"
+
+echo "── 用例 9：正控缺失 ⇒ rc=2（不得当成「绿」）──────────────"
+check "rc" "$(rcv T '' 9000)" "2"
+
+echo "── 用例 10：负控缺失 ⇒ rc=2 ───────────────────────────────"
+check "rc" "$(rcv T 800 '')" "2"
+
+echo "── 用例 11：边界 800 / 1200（正好 150%）⇒ rc=0 ────────────"
+check "rc" "$(rcv T 800 1200)" "0"
+
+echo "── 用例 12：边界 801 / 1201（149%）⇒ rc=2 ─────────────────"
+check "rc" "$(rcv T 801 1201)" "2"
+
+echo "── 用例 13：真回归形态（正控=负控）⇒ rc=2，绝不判绿 ──────"
+check "rc" "$(rcv T 3000 3000)" "2"
+
 echo
 if [ "$fail" = 0 ]; then echo "selftest_lat_lib: ALL PASS"; else echo "selftest_lat_lib: FAILED"; fi
 exit "$fail"

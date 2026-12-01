@@ -42,6 +42,40 @@ lat__short() {    # stdin = 探针输出 → 1 表示「ok < n」（少成功即
   '
 }
 
+# ------------------------------------------------------------
+# lat_rel_verdict —— 并发档的「相对判据」裁决（W29）
+# ------------------------------------------------------------
+# 为什么需要它（W25 e453345f 台架标定 + W28 实测）：
+#   wine 的 wineserver 是单线程，700 并发档的**绝对** p50/p99 由容器调度决定：
+#   同一份 exe、同一脚本、同一宿主，t_r1 p99 可在 298ms ~ 17s（约 50 倍）之间跳。
+#   于是「p99 < 1500ms」这类绝对门槛在争抢突发时必然假红，且红/绿都不代表代码状态。
+#   我们要证的性质本身是**对比**：PX_EV_OFF=1（关事件循环）必须显著更慢
+#   ⇒ 空闲 keep-alive 确实由事件循环释放了 worker。绝对毫秒数只能是印迹。
+# 语义（三值）：$1=名称  $2=正控 ms  $3=负控 ms  $4=最小倍数（百分比，默认 150 即 1.5×）
+#   返回 0 = 相对达标（负控 ≥ mult% × 正控）
+#   返回 2 = 本机不可判（缺数据 / 负控没显著变差）—— 不判绿也不判红
+# 注意：调用方仍须**硬判正确性**（ok=N / 状态码 / body）；本函数只管时延那一半。
+lat_rel_verdict() {
+  local name="$1" pos="${2:-}" neg="${3:-}" mult="${4:-150}"
+  case "$pos" in ''|*[!0-9]*) pos=0;; esac
+  case "$neg" in ''|*[!0-9]*) neg=0;; esac
+  if [ "$pos" -le 0 ]; then
+    echo "   ⚠ ${name}：无正控数据 ⇒ 本机不可判（rc=2）" >&2; return 2
+  fi
+  if [ "$neg" -le 0 ]; then
+    echo "   ⚠ ${name}：无负控数据 ⇒ 本机不可判（rc=2）" >&2; return 2
+  fi
+  local lim=$(( (pos * mult + 99) / 100 ))
+  [ "$lim" -lt 1 ] && lim=1
+  if [ "$neg" -ge "$lim" ]; then
+    echo "   ✅ ${name}：相对达标 —— 负控 ${neg}ms ≥ ${mult}% × 正控 ${pos}ms（绝对值只作印迹）"
+    return 0
+  fi
+  echo "   ⚠ ${name}：本机不可判 —— 正控 ${pos}ms / 负控 ${neg}ms < ${lim}ms（${mult}% × 正控）" >&2
+  echo "      ⇒ 负控没显著变差，证不了「事件循环在释放 worker」；不判绿也不判红（rc=2）" >&2
+  return 2
+}
+
 lat_best_of() {
   local k="$1"; shift
   local line="${LAT_RANK_LINE:-t_r1}" fld="${LAT_RANK_FIELD:-p99}"

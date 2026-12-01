@@ -37,6 +37,8 @@ fi
 echo "########## ⓪ 量具自测：lat_best_of 是否真的「取最好、不放水」##########"
 # W24b：量具没自证过就不许拿来判代码（曾抓出 lat__short 两次 sed 读同一 stdin 的真 bug）
 bash tests/win32/selftest_lat_lib.sh || rc=1
+# W29：探针的「连接级重试」也要自证 —— 必须能救回被 RST 的连接，且全失败时绝不伪造成功。
+python3 tests/win32/probe/retry_selftest.py || rc=1
 
 echo "########## ① .px 用例（Linux ↔ Windows 对拍）##########"
 tests/win32/run_win32_tests.sh || rc=1

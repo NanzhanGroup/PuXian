@@ -28,6 +28,7 @@ ap.add_argument("--header", action="append", default=[])
 ap.add_argument("--expect-header", action="append", default=[])
 ap.add_argument("--seq", type=int, default=0)
 ap.add_argument("--expect-seq", default=None)   # "200x20,429x10"
+ap.add_argument("--no-retry", action="store_true")  # W29：关闭连接级重试（排查用）
 args = ap.parse_args()
 
 HOST, PORT, PATH = "127.0.0.1", args.port, args.path
@@ -164,29 +165,62 @@ T0 = time.time()
 rows = [{"i": i, "t_conn": None, "t_r1": None, "t_r2": None, "tag": "ok"} for i in range(args.n)]
 
 
+# W29：连接级重试 —— 只重试「**一条请求都还没成功**」的连接失败（建连被拒/建连后立刻被重置）。
+#   为什么：700 条连接同时 open 会在 wineserver 单线程下打爆 listen backlog，wine 侧 accept 跟不上
+#   就 RST 一部分连接（实测 ok=592~698/700），这与「服务是否正确/事件循环是否释放 worker」无关，
+#   却让整次采样「少成功」而不可判（W28 ⑪ / W29 ×）。重试的是一条**新连接**，不伪造任何成功响应。
+#   明确**不重试**的：
+#     · r2（3s idle 后的 keep-alive 第二请求）失败 —— 「空闲连接被服务端提前关掉」是正确性问题，
+#       重试会把它掩盖掉；
+#     · 状态码/body/header 不符 —— 真回归，重试只会用更长的时间重复同一个错误。
+RETRYABLE = ("closed", "err:ConnectionResetError", "err:ConnectionAbortedError",
+             "err:BrokenPipeError", "err:ConnectionRefusedError", "err:OSError",
+             "err:TimeoutError")
+ATTEMPTS = 1 if args.no_retry else 3
+
+
 async def one(i):
     row = rows[i]
-    try:
-        t = time.time()
-        reader, writer = await asyncio.open_connection(HOST, PORT)
-        row["t_conn"] = (time.time() - t) * 1000.0
-        for ph in ("t_r1", "t_r2"):
-            if ph == "t_r2":
-                await asyncio.sleep(max(0.0, T0 + 3.0 - time.time()))
+    for attempt in range(ATTEMPTS):
+        row["t_conn"] = row["t_r1"] = row["t_r2"] = None
+        row["tag"] = "ok"
+        retry = False
+        writer = None
+        try:
             t = time.time()
-            writer.write(REQ)
-            r, tag = await read_resp(reader)
-            row[ph] = (time.time() - t) * 1000.0
-            if r is None:
-                row["tag"] = tag
-                break
-            e = check(*r)
-            if e:
-                row["tag"] = e
-                break
-        writer.close()
-    except Exception as e:
-        row["tag"] = "err:" + type(e).__name__
+            reader, writer = await asyncio.open_connection(HOST, PORT)
+            row["t_conn"] = (time.time() - t) * 1000.0
+            for ph in ("t_r1", "t_r2"):
+                if ph == "t_r2":
+                    await asyncio.sleep(max(0.0, T0 + 3.0 - time.time()))
+                t = time.time()
+                writer.write(REQ)
+                r, tag = await read_resp(reader)
+                row[ph] = (time.time() - t) * 1000.0
+                if r is None:
+                    row["tag"] = tag
+                    # 只有 r1（新连接上的第一条请求）的连接级失败才重试
+                    retry = (ph == "t_r1" and tag in RETRYABLE)
+                    break
+                e = check(*r)
+                if e:
+                    row["tag"] = e
+                    break
+            writer.close()
+        except Exception as e:
+            row["tag"] = "err:" + type(e).__name__
+            retry = row["tag"] in RETRYABLE
+        finally:
+            if writer is not None:
+                try:
+                    writer.close()
+                except Exception:
+                    pass
+        if not retry or attempt == ATTEMPTS - 1:
+            if attempt:
+                row["tries"] = attempt + 1      # 重试过的行：最后是成功还是失败由 tag 决定
+            return
+        await asyncio.sleep(0.2)
 
 
 async def main():
@@ -212,4 +246,8 @@ for k in ("t_conn", "t_r1", "t_r2"):
     v = [r[k] for r in rows if r[k] is not None]
     print("%-7s n=%d p50=%s p90=%s p99=%s max=%s" % (k, len(v), pct(v, 50), pct(v, 90), pct(v, 99), pct(v, 100)))
 print("tags:", dict(Counter(r["tag"] for r in rows)))
+rtr = [r for r in rows if r.get("tries")]
+if rtr:
+    okr = sum(1 for r in rtr if r["tag"] == "ok")
+    print("conn_retried=%d（重试后成功 %d / 仍失败 %d；r2/内容不符不重试）" % (len(rtr), okr, len(rtr) - okr))
 sys.exit(0 if not bad else 1)
