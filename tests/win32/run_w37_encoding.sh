@@ -119,6 +119,21 @@ else
     bad "import 链失败 rc=$irc"; tail -3 "$WORK/imp.log"
 fi
 
+echo "── ⑦ 随包样本自身（tests/win32/bom.px、crlf.px —— 即 verify/ 里那两个）必须能编"
+#   为什么单列：本轮真机上正是栽在这里 —— ①~⑥ 的生成式 fixture 全绿，而随包的
+#   tests/win32/bom.px 被我写成了 `rem ...`（PuXian 用 `#` 注释）⇒ 真机 E1005。
+#   判据必须对着**要发出去的那一份**取，不能对着「脚本里现造的一份」取（W36 教训）。
+for s in bom crlf; do
+    src="$ROOT/tests/win32/$s.px"
+    if [ ! -f "$src" ]; then bad "缺随包样本 $src"; continue; fi
+    "$PXC" build "$src" > "$WORK/$s.ship.c" 2> "$WORK/$s.ship.err"
+    if [ -s "$WORK/$s.ship.c" ]; then
+        ok "tests/win32/$s.px 编译通过（$(wc -c < "$WORK/$s.ship.c") B）"
+    else
+        bad "tests/win32/$s.px 编译失败"; head -2 "$WORK/$s.ship.err"
+    fi
+done
+
 echo "────────────────────────────────────────────"
 if [ "$fail" = 0 ]; then
     echo "W37 ENCODING GATE: PASS"

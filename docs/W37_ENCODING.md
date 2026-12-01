@@ -87,6 +87,71 @@ bootstrap/pxc build selfhost/compiler.px > selfhost/golden/compiler.c   # 重定
 而且 `--rebake-all` 不是形式主义：**本轮实测它抓到了 7/14 件陈旧**（旧指纹），
 其中就包括 `pxlint` —— 不重烘它，`px build` 的构建前检查会继续把 BOM 文件判死（实测复现过一次）。
 
-## 6. 结果
+## 6. 真机验收（Windows 11 Home China · ACP=936 · D:\tmp 下）抓到的两件事
 
-（见下节，真机验收后补）
+### 6.1 随包样本自己写错了（**判据对着「要发出去的那一份」的又一次实证**）
+
+第一次真机跑 `selfcheck.cmd -only bom`：
+
+```
+[case 7/11] bom  (verify\bom.px)
+  FAIL  build rc=3  -- no exe produced
+  ---- build log ----
+  错误: 3:23: 词法错误 E1005: Unicode 转义须为 \u{XXXX} 形式
+```
+
+原因很蠢：`tests/win32/bom.px` 的注释我写成了 `rem ...`，而 PuXian 的注释是 `#`。
+于是整个文件当代码解析，注释里的 `"\ufeffprint"` 触发 E1005。
+
+Linux 侧门全绿，因为它用的是**脚本里现造**的 fixture；随包那两个样本从没被编译过。
+修法不只是改注释 —— 门里加了第 ⑦ 项：**直接编译 `tests/win32/bom.px` 与 `crlf.px` 本身**，
+让「要发出去的那一份」永远进判据。
+
+### 6.2 `build_bootstrap_win.sh` 一直在拷一个不存在的 `/tmp/pxi.exe`
+
+真机第二轮暴露出更严重的一条：用 `--skip-build` 打包后，包里的 `bin/pxi.exe`
+是 **00:40 的老货**（`sha256 1a7bf95e…`，正是 W36 查出的「W11 之前的 pxi.exe」，
+导入 CRT `_mkdir`）—— 也就是 W36 刚修好的问题会**从另一个入口回来**。
+
+根因：`build_bootstrap_win.sh` 的 pxi 步骤是 `cp -f /tmp/pxi.exe`，
+而 `build_pxi_win.sh` **从来不写** `/tmp/pxi.exe`（它写 `selfhost/build/interp.exe`）。
+所以那一行拷的是 `/tmp` 里某个陈年遗留物，拷不到也**不报错**（`[ -f … ] && cp` 不是判据）。
+
+修法（两层）：
+1. 改成取 `selfhost/build/interp.exe`，缺失即 `exit 5`；
+2. 安装前新增**垫片自检**：`bin/*.exe` 任何一个导入 CRT `_mkdir` ⇒ 拒绝安装（`exit 8`）。
+
+这条同时解释了 W36 的谜团：0.3.9/0.3.10 里那个老 pxi 不是「忘了重编」，
+而是**这条拷贝路径从来就没拷对过**。
+
+## 7. 真机结果（Windows 11 Home China · ACP=936 · 包内二进制 · `D:\tmp` 下）
+
+`selfcheck.cmd` **11/11 全绿**（0.3.12，包内 `bin/`，zig 0.16.0 在 PATH）：
+
+```
+[case 1/11] hello     PASS   [case 2/11] trycatch  PASS
+[case 3/11] afunix    PASS   [case 4/11] paths     PASS
+[case 5/11] spawn     PASS   [case 6/11] net       PASS
+[case 7/11] bom       PASS   ← 新增：pxc 编译 BOM 源
+[case 8/11] crlf      PASS   ← 新增：pxc 编译 CRLF 源
+[case 9/11] interp    PASS   ← pxi 解释轨跑 paths.px
+[case 10/11] bomi     PASS   ← 新增：pxi 解释轨跑 BOM 源
+[case 11/11] tools    PASS   ← 7 个 exe 全部可启动
+IOCP RESULT: nfail=0        IOCP VERDICT: PASS
+ RESULT: ALL PASS   -- 11/11 cases
+```
+
+端到端「像用户那样写第一个程序」（真机实测，逐步核过字节与输出）：
+
+| 步骤 | 实测 |
+|---|---|
+| 用 `UTF8Encoding($true)` + `\r\n` 写 `D:\tmp\w37\np\记事本默认.px`（= 记事本默认存档，文件名含中文） | 头 3 字节 `239,187,191`，长度 24 |
+| `px.cmd build ... -o out.exe` | `build OK (3423744 B)`，`[3/3] link` 正常 |
+| 运行 `out.exe` | `NOTEPAD OK` |
+| `bin\pxi.exe 记事本默认.px`（解释轨） | `NOTEPAD OK` |
+| `bin\pxfmt.exe -w "fmt 样本.px"`（BOM+CRLF+空格中文名） | 格式化成功；格式化后头 3 字节 `112,114,105`（= `pri`，BOM 已去除），长度 20（CRLF→LF） |
+| 格式化后的文件再跑 `pxi` / `pxc` | `NOTEPAD OK` / 正常 emit-C |
+
+> 一句话：**「记事本里写第一个 PuXian 程序，双击就能跑」这条路，今天在真机上第一次走通。**
+
+

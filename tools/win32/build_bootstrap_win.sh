@@ -64,9 +64,17 @@ if [ -z "$ONLY" ] || [ "$ONLY" = "pxc" ] || [ "$ONLY" = "pxi" ]; then
         || { echo "pxc 构建失败，见 /tmp/winboot_pxc.log" >&2; exit 4; }
     [ -f /tmp/pxc.exe ] && cp -f /tmp/pxc.exe "$STAGE/pxc.exe"
     say "→ pxi.exe"
-    tools/win32/build_pxi_win.sh >/tmp/winboot_pxi.log 2>&1 \
+    tools/win32/build_pxi_win.sh --no-install >/tmp/winboot_pxi.log 2>&1 \
         || { echo "pxi 构建失败，见 /tmp/winboot_pxi.log" >&2; exit 5; }
-    [ -f /tmp/pxi.exe ] && cp -f /tmp/pxi.exe "$STAGE/pxi.exe"
+    # W37：这里原本拷 /tmp/pxi.exe —— 而 **build_pxi_win.sh 从来不写 /tmp/pxi.exe**
+    #   （它写 selfhost/build/interp.exe）。于是本脚本一直在拷 /tmp 里某个**陈旧**
+    #   遗留物：真机验收实测 bootstrap/win32/pxi.exe = 00:40 的老货（sha256
+    #   1a7bf95e…，导入 CRT `_mkdir`），正是 W36 查出的那个「W11 之前的 pxi」——
+    #   包里的 bin/pxi.exe 因此又变回老货，中文路径在 ACP=936 下全部乱码。
+    #   判据：取**刚构建出来的那一份**，且必须是 selfhost/build/interp.exe。
+    [ -f "$ROOT/selfhost/build/interp.exe" ] \
+        || { echo "错误: 缺 $ROOT/selfhost/build/interp.exe（pxi 未产出）" >&2; exit 5; }
+    cp -f "$ROOT/selfhost/build/interp.exe" "$STAGE/pxi.exe"
 fi
 
 # 3) 五个 .px 自举工具：直接交叉编译
@@ -98,6 +106,22 @@ if [ "$CHECK" = "1" ]; then
     say "构建完成（--check 模式，未安装）：$STAGE"
     exit 0
 fi
+
+# 3b) W37：装车前先验「链没链垫片」—— 同一个坑（发行件里塞了 CRT _mkdir 的
+#   老货）在 W36 出现过一次，本轮又通过 `/tmp/pxi.exe` 复现了一次。
+#   判据：bin/*.exe 任何一个导入 CRT `_mkdir`（ANSI，按 ACP 解释路径）就拒绝安装。
+#   真机 ACP=936 下这类产物会把中文路径全部写成乱码，而 wine（ACP=65001）看不出来。
+say "→ 垫片自检（bin/*.exe 不得导入 CRT _mkdir）"
+bad_shim=0
+for f in "$STAGE"/*.exe; do
+    if strings -a "$f" | grep -qx "_mkdir"; then
+        say "   ✗ $(basename "$f")：导入 CRT _mkdir（未链垫片）"
+        bad_shim=$((bad_shim + 1))
+    else
+        say "   ✓ $(basename "$f")"
+    fi
+done
+[ "$bad_shim" -eq 0 ] || { echo "垫片自检失败 $bad_shim 项 —— 拒绝安装（会是真机乱码的老货）" >&2; exit 8; }
 
 mkdir -p "$DEST"
 for f in "$STAGE"/*.exe; do cp -f "$f" "$DEST/"; done

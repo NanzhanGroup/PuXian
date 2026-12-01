@@ -1,4 +1,4 @@
-rem  crlf.px -- entry file saved with CRLF line endings (the Windows default)
-rem  W37: a bare "" at end of line used to be "illegal character" (E1001), so
-rem  every file saved by Notepad failed to compile on a Windows box.
+# crlf.px -- saved with CRLF line endings (every Windows editor default)
+# W37: a bare CR at end of line used to be "illegal character" E1001, so every
+# file written by Notepad failed to compile on a Windows box.
 print("CRLF OK")
