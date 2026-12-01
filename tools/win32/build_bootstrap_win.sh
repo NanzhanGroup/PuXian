@@ -125,5 +125,10 @@ done
 
 mkdir -p "$DEST"
 for f in "$STAGE"/*.exe; do cp -f "$f" "$DEST/"; done
+# 4b) W42：装完立刻登记内容指纹（exe sha256 + 输入源 digest）。
+#   没有它，干净克隆上 mtime 全相同 ⇒ 来源校验恒真（W41 的残留缺口）。
+say "→ 写内容指纹 bootstrap/win32/PROVENANCE.tsv"
+bash "$ROOT/tools/win32/write_provenance.sh" --dir "$DEST" \
+    || { echo "写内容指纹失败 —— 拒绝继续（来源不可判）" >&2; exit 9; }
 say "已安装到 bootstrap/win32："
 ls -l "$DEST" | sed 's/^/  /'

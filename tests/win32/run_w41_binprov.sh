@@ -71,6 +71,37 @@ touch -d '2026-06-01 00:00' "$PKG/pxfmt.exe"
 run_case "no-shim" 1 env PX_SRC_ROOT="$SRC" bash "$SRC/tools/win32/check_pkg_bins.sh" "$TMP/pkg"
 mkbins; touch -d '2026-06-01 00:00' "$PKG"/*.exe
 
+echo "⑤ W42：内容指纹 —— 篡改 exe 但 mtime 保持不动 ⇒ 必须 rc=1"
+#   夹具里造一份指纹表（算法与 check_bin_src.sh --digest-only 同源）
+mkdir -p "$SRC/bootstrap/win32"; PROVF="$SRC/bootstrap/win32/PROVENANCE.tsv"
+mkevidence() {
+    { printf '# fixture\n# TOOL\tsha\tsize\tdigest\tn\n'
+      for t in pxc pxi pxfmt pxlint pxlsp pxcheck pxtest; do
+          dg=$(bash "$SRC/tools/win32/check_bin_src.sh" --root "$SRC" --bin "$PKG/$t.exe" \
+                    --src-set "$t" --digest-only) || return 1
+          printf '%s\t%s\t%s\t%s\n' "$t" "$(sha256sum "$PKG/$t.exe" | cut -d' ' -f1)" \
+                 "$(stat -c %s "$PKG/$t.exe")" "$dg"
+      done
+    } > "$PROVF"
+}
+mkevidence || { echo "  环境错：造指纹表失败"; exit 2; }
+cp -p "$PKG/pxfmt.exe" "$TMP/pxfmt.bak"
+printf 'MZ tampered\n' > "$PKG/pxfmt.exe"; touch -d '2026-06-01 00:00' "$PKG/pxfmt.exe"
+run_case "tampered-exe" 1 env PX_SRC_ROOT="$SRC" bash "$SRC/tools/win32/check_pkg_bins.sh" "$TMP/pkg"
+cp -p "$TMP/pxfmt.bak" "$PKG/pxfmt.exe"
+
+echo "⑥ W42：源内容改了但 mtime 钉成与产物相同（干净克隆形状）⇒ 必须 rc=1"
+touch -d '2026-06-01 00:00' "$SRC"/runtime/runtime.c
+printf 'changed\n' > "$SRC/runtime/runtime.c"
+touch -d '2026-06-01 00:00' "$SRC/runtime/runtime.c"
+run_case "src-content-changed" 1 env PX_SRC_ROOT="$SRC" bash "$SRC/tools/win32/check_pkg_bins.sh" "$TMP/pkg"
+
+echo "⑦ 干净克隆：全部源 mtime == 产物 mtime、内容未变 ⇒ 必须 rc=0（不假红）"
+printf 'x\n' > "$SRC/runtime/runtime.c"
+touch -d '2026-06-01 00:00' "$SRC"/runtime/runtime.c "$SRC"/runtime/win32/shim/*.h \
+      "$SRC"/selfhost/*.px "$SRC"/selfhost/golden/*.c "$SRC"/tools/*.px
+run_case "clean-clone-equal-mtime" 0 env PX_SRC_ROOT="$SRC" bash "$SRC/tools/win32/check_pkg_bins.sh" "$TMP/pkg"
+
 echo "④ 真仓库：bootstrap/win32 的 7 个 exe 对当前源码"
 REAL="$TMP/realpkg/bin"; mkdir -p "$REAL"
 cp -p bootstrap/win32/*.exe "$REAL/" 2>/dev/null

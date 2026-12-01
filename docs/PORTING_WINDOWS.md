@@ -21,7 +21,7 @@
 | **P0** | 纯计算档（编译 → exe → 运行、GC、try/catch） | ✅ **完成** | 真机 `selfcheck` 11/11；Linux↔Windows 逐字节对拍 `PASS 9 / FAIL 0` |
 | **P1** | 文件 / 进程 / 路径 / 锁 | ✅ **完成** | 中文·空格·**364 字符**长路径真机通过（按磁盘侧码点核对）；`LockFileEx` 双实例带负控 |
 | **P2** | 服务面（HTTP / TLS / SSE / vhost / WS） | 🟡 **功能全通，事件模型部分** | 真机 c=700 `ok=7000 bad=0`；IOCP 后端可用（`PX_WIN_IO=iocp`，探针 `nfail=0`） |
-| **P3** | QUIC / ONNX / 图形 | ⛔ 未做 | QUIC 是**能力缺失**：`--no-quic` 构建，四个入口都显式报错（门⑭） |
+| **P3** | QUIC / ONNX / 图形 | ⛔ 未做 | QUIC 是**能力缺失**：`--no-quic` 构建，四个入口都显式报错（门⑭）；缺件逐条清点见 `docs/QUIC_WINDOWS_GAP.md` |
 
 **真机验收面板**（Windows 11 Home China · ACP=936 · 2026-12-01 · `D:\tmp`，跑完已删）
 
@@ -290,7 +290,7 @@ s3 4 · sha256 4 · zip 2 · tz 2 · env 3 · file 3 · ed25519 3 · bus 3 · �
 | **A 纯计算** | 不碰内核对象：str/bytes/json/regex/base64/hex/base32/aes/rsa/ed25519/sha/hmac/zlib/zip/xml/时间日期/字典列表/math | 大约一半以上 | 直接编，零改动 |
 | **B 文件与进程** | file_/dir_/os_/env/exec/stat/rename/chmod/cwd/argv/exit/sleep | 数十 | 走 Win32 API 映射（`_stat64`/`CreateFile`/`FindFirstFile`），**注意路径分隔符与 UTF-16** |
 | **C 网络与服务** | tcp_/udp_/http_/ws_/tls_/session_/s3_/sqlite_/mysql_/bus_/quic|h3 | 数十 | ~~必须 IOCP~~ **实测：WSAPoll 模拟 epoll 够用**（W08 起，W19 起 keep-alive 空闲连接交事件循环）；TLS 走 mbedtls（已有 windows 静态库）；QUIC 无（见 D）；IOCP 是性能项（`docs/IOCP_DESIGN.md`，未立项） |
-| **D 无实现** | ~~onnx（依赖 onnxruntime 面）~~ **更正：onnx 是纯 C 实现**（`runtime/onnx_proto.c/onnx_tensor.c/onnx_ops.c`，不链 onnxruntime） | 9 | QUIC(quic_/h3_) 是唯一真缺件（默认 `--no-quic`）；onnx 在 Windows 上「可编」，**性能/算子覆盖待真机实测** |
+| **D 无实现** | ~~onnx（依赖 onnxruntime 面）~~ **更正：onnx 是纯 C 实现**（`runtime/onnx_proto.c/onnx_tensor.c/onnx_ops.c`，不链 onnxruntime） | 9 | QUIC(quic_/h3_) 是唯一真缺件（默认 `--no-quic`，逐条清点见 **`docs/QUIC_WINDOWS_GAP.md`**）；onnx 在 Windows 上「可编」，**性能/算子覆盖待真机实测** |
 
 ### 3.4 D 层：外部 C 库
 
@@ -433,6 +433,15 @@ QUIC/HTTP3（ngtcp2 或 msquic）· ONNX · 字体渲染 · 图形。
     凡是要拿 mtime 当判据的地方，**一律 `cp -p`**；能不用时间戳就别用（内容指纹更硬）。
 24. **`--skip-build` 不信任 exe 的年龄**（W41）：包内 7 个自举工具逐个校「垫片指纹 +
     mtime ≥ 全部输入源」（`tools/win32/check_pkg_bins.sh`），任一不过即拒绝打包。
+25. **mtime 判据在干净克隆上恒真**（W42）：`git checkout` 把源码与 exe 的 mtime 一律刷成
+    checkout 时间 ⇒「产物不早于源」永远成立，哪怕 exe 是上一个版本编的、源码早已改过。
+    改法：`bootstrap/win32/PROVENANCE.tsv` 记 `exe sha256 + size + src_digest`
+    （`src_digest = sha256(排序后的 "sha256(文件)  相对路径" 文本)`），校验时逐项比对。
+    写/验同源（`check_bin_src.sh --digest-only` 供 `write_provenance.sh` 调用），
+    避免两边各写一遍排序规则导致永不相等。**mtime 只当第二道，内容指纹才是判据。**
+26. **新增自举工具必须登记指纹**（W42）：`PROVENANCE.tsv` 里没有该工具行 ⇒ 直接 FAIL
+    （缺行 = 忘了重建或忘了登记，不是「不校验」）。指纹表由
+    `build_bootstrap_win.sh` 装车后自动写（`write_provenance.sh`），不要手改。
 
 ---
 

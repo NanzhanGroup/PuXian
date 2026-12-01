@@ -122,9 +122,11 @@ echo "########## ⑱ W40：队列满时 accept 不得被钉住（两轮不粘住
 gate run_w40_accept   tests/win32/run_w40_accept.sh
 
 echo
-echo "########## ⑲ W41：包内 exe 必须「由当前源编出」（垫片指纹 + mtime ≥ 输入源）##########"
+echo "########## ⑲ W41/W42：包内 exe 必须「由当前源编出」（垫片指纹 + mtime + 内容指纹）##########"
 #   --skip-build 此前无条件信任 bootstrap/win32 里 exe 的年龄；W41 起包内 7 个自举
-#   工具逐个校验，任一不过即拒绝打包。门里带两个负控（只改新源 / 产物带 _mkdir）。
+#   工具逐个校验，任一不过即拒绝打包。W42 补内容指纹（PROVENANCE.tsv：exe sha256 +
+#   输入源 src_digest），专治「干净克隆 mtime 全相同 ⇒ 门放行」。门里五个负控/正控
+#   （只改新源 / 产物带 _mkdir / 篡改 exe / 源内容变而 mtime 不变 / 干净克隆不假红）。
 gate run_w41_binprov  tests/win32/run_w41_binprov.sh
 
 echo

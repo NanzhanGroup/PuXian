@@ -7,6 +7,8 @@
 # 判据（全部 fail-closed，任一不通过 rc=1）：
 #   ① 每个自举工具 exe 都过 tools/win32/check_bin_src.sh ——
 #      导入表无 CRT `_mkdir`（链了垫片）+ 产物 mtime 不早于输入源
+#      + （W42）与 bootstrap/win32/PROVENANCE.tsv 的内容指纹一致
+#        （exe sha256/size + 输入源 src_digest）—— mtime 被刷平也拦得住
 #   ② 七个工具一个都不能少（缺了说明打包链路断了）
 # 环境：PX_SRC_ROOT 可覆盖源码根（门做小型夹具时用）
 # ============================================================
