@@ -35,7 +35,7 @@
 
 #pragma comment(lib, "ws2_32.lib")
 
-#define LG_VER "0.1.0"
+#define LG_VER "0.1.3"
 #define LG_BUF 65536
 
 typedef struct {
@@ -206,6 +206,22 @@ static DWORD WINAPI worker(LPVOID p) {
     return 0;
 }
 
+/* WaitForMultipleObjects 一次最多只等 MAXIMUM_WAIT_OBJECTS(64) 个句柄。
+ * 真机实测（W34）：传 80 立刻返回 WAIT_FAILED，而 0.1.0 没看返回值 ⇒
+ * wall=0.000、ok=0、bad=0，然后按 rc=0 「成功」收工，把 c>=65 的所有档
+ * 静默变成「0 请求」。c=150 还会因为主线程先退出、worker 仍往 free 过的
+ * lat 里写而 0xC0000005 崩溃。所以必须分块等，且必须看返回值。 */
+static int join_all(HANDLE *th, int n) {
+    int i = 0;
+    while (i < n) {
+        DWORD cnt = (DWORD)((n - i > MAXIMUM_WAIT_OBJECTS) ? MAXIMUM_WAIT_OBJECTS : (n - i));
+        DWORD w = WaitForMultipleObjects(cnt, th + i, TRUE, INFINITE);
+        if (w == WAIT_FAILED) return -(int)GetLastError();
+        i += (int)cnt;
+    }
+    return 0;
+}
+
 static int read_kv(const char *file, const char *key, double *out) {
     FILE *f = fopen(file, "r");
     if (!f) return -1;
@@ -234,6 +250,7 @@ static void usage(void) {
         "  -check F  与基线文件比（p99 <= base*tol + 20ms 且 ok 满额）\n"
         "  -tol X    比较容差倍数（默认 2.0）\n"
         "  -force    覆盖已有基线文件（记录模式用；默认「有基线就不覆盖」）\n"
+        "  -sim-bad MS 【仅自测】把测量值人为抬高 MS 毫秒后再比较（证明比较真的会红）\n"
         "  -quiet    只打 RESULT/CHECK 行\n");
 }
 
@@ -241,6 +258,7 @@ int main(int argc, char **argv) {
     const char *host = "127.0.0.1", *path = "/index.html", *marker = "PX-BASE";
     const char *savef = NULL, *checkf = NULL;
     int port = 18099, conns = 10, nreq = 10, timeout_ms = 10000, wait_s = 0, quiet = 0;
+    double sim_bad_ms = 0.0;
     double tol = 2.0;
     int force = 0;
 
@@ -259,6 +277,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "-check")) checkf = NEEDARG();
         else if (!strcmp(a, "-tol")) tol = atof(NEEDARG());
         else if (!strcmp(a, "-force")) force = 1;
+        else if (!strcmp(a, "-sim-bad")) sim_bad_ms = atof(NEEDARG());
         else if (!strcmp(a, "-quiet")) quiet = 1;
         else if (!strcmp(a, "-v") || !strcmp(a, "--version")) { printf("win_loadgen " LG_VER "\n"); return 0; }
         else { usage(); return 2; }
@@ -284,11 +303,14 @@ int main(int argc, char **argv) {
     }
 
     /* 先读基线，再跑，再写基线，最后比（顺序重要：-save/-check 可同文件） */
-    double base_p99 = -1.0, base_c = 0, base_r = 0;
+    double base_p99 = -1.0, base_c = 0, base_r = 0, base_ok = -1, base_p50 = -1.0, base_p90 = -1.0;
     if (checkf) {
         if (read_kv(checkf, "p99", &base_p99) == 0) {
             read_kv(checkf, "c", &base_c);
             read_kv(checkf, "r", &base_r);
+            read_kv(checkf, "p50", &base_p50);
+            read_kv(checkf, "p90", &base_p90);
+            read_kv(checkf, "ok", &base_ok);
         } else {
             base_p99 = -1.0;   /* 没有基线 ⇒ 记录模式 */
         }
@@ -306,13 +328,19 @@ int main(int argc, char **argv) {
         jobs[i].idx = i; jobs[i].ready = &ready; jobs[i].go = &go;
         jobs[i].lat = lat;
         th[i] = CreateThread(NULL, 0, worker, &jobs[i], 0, NULL);
-        if (!th[i]) { fprintf(stderr, "CreateThread %d failed\n", i); return 2; }
+        if (!th[i]) {
+            fprintf(stderr, "CreateThread %d failed (err=%lu)\n", i, (unsigned long)GetLastError());
+            InterlockedExchange(&go, 1);   /* 放开已在跑的线程，join 完再退（不能让它们往已释放的 lat 里写） */
+            join_all(th, i);
+            return 2;
+        }
     }
     while (ready < conns) Sleep(1);
     double t0 = now_s();
     InterlockedExchange(&go, 1);
-    WaitForMultipleObjects((DWORD)conns, th, TRUE, INFINITE);
+    int jrc = join_all(th, conns);          /* 分块等（>64 句柄）并检查返回值 */
     double wall = now_s() - t0;
+    if (jrc != 0) fprintf(stderr, "join failed: err=%d threads=%d\n", jrc, conns);
 
     int ok = 0, bad = 0, failconn = 0;
     const char *firsterr = "";
@@ -338,6 +366,16 @@ int main(int argc, char **argv) {
     }
     double rps = wall > 0 ? ok / wall : 0.0;
 
+    /* 【仅自测】把测量值人为抬高后再参与比较。
+     * 为什么需要它：在足够快的机器上，「把基线调小」不一定能变成红
+     * （限 = base*tol+10ms，基线再小也有 10ms 地板，c=1 单次请求就只有 0.2ms）。
+     * 一个永远绿的门禁本身就是缺陷，所以用「抬高实测值」证明比较算术真会开火：
+     * 这台机器多快都一样红。此开关只影响比较用的三个分位数，不影响 ok/bad。 */
+    if (sim_bad_ms > 0.0) {
+        p50 += sim_bad_ms; p90 += sim_bad_ms; p99 += sim_bad_ms; pmax += sim_bad_ms;
+        printf("SIMBAD +%.2fms (self-test only)\n", sim_bad_ms);
+    }
+
     if (!quiet) {
         printf("win_loadgen " LG_VER "  target=%s:%d%s  c=%d r=%d (keep-alive)\n",
                host, port, path, conns, nreq);
@@ -346,8 +384,16 @@ int main(int argc, char **argv) {
            conns, nreq, ok, bad, failconn, p50, p90, p99, pmax, rps, wall);
     if (bad > 0 && firsterr[0]) printf("FIRSTERR %s\n", firsterr);
 
+    /* 判据是「真的跑完了」，不是「没有 bad」：0.1.0 只看 bad>0，于是
+     * 「一个请求都没发出去」（ok=0 bad=0）被当成全绿。同一个病（口径错 ⇒ 永远绿）
+     * 在 W25/W32 已经治过两次，第三次出现在量具自己身上。 */
     int rc = 0;
     if (bad > 0) rc = 1;
+    if (ok != conns * nreq) {
+        printf("INCOMPLETE ok=%d bad=%d expected=%d\n", ok, bad, conns * nreq);
+        rc = 1;
+    }
+    if (jrc != 0) rc = 2;
 
     if (savef) {
         /* 只在「还没有基线」或显式 -force 时写。
@@ -356,7 +402,14 @@ int main(int argc, char **argv) {
         FILE *probe = fopen(savef, "r");
         int exists = probe ? 1 : 0;
         if (probe) fclose(probe);
-        if (force || !exists) {
+        /* 不完整的这一轮绝不能落成基线：否则「0 请求」会成为后续比较的基准，
+         * 判据从此永远绿（或永远红）。要么完整，要么显式 -force。 */
+        int complete = (ok == conns * nreq) && (bad == 0) && (jrc == 0);
+        if ((force || !exists) && !complete) {
+            printf("BASE REFUSED (incomplete ok=%d/%d bad=%d) -- use -force to accept\n",
+                   ok, conns * nreq, bad);
+            if (rc == 0) rc = 3;
+        } else if (force || !exists) {
             FILE *fo = fopen(savef, "w");
             if (!fo) { fprintf(stderr, "写不了基线文件 %s\n", savef); rc = 2; }
             else {
@@ -377,11 +430,26 @@ int main(int argc, char **argv) {
         } else if ((int)base_c != conns || (int)base_r != nreq) {
             printf("CHECK c=%d MISMATCH base(c=%d r=%d)\n", conns, (int)base_c, (int)base_r);
             rc = 3;
+        } else if (base_ok >= 0 && (int)base_ok != conns * nreq) {
+            /* 基线本身是「不完整的一轮」（旧版本会把 ok=0 落成基线）：
+             * 拿它比必然错。必须显式报出来，不能默默 PASS 也不能默默 FAIL。 */
+            printf("CHECK c=%d BASEINVALID base_ok=%d expected=%d (re-record with -record)\n",
+                   conns, (int)base_ok, conns * nreq);
+            rc = 3;
         } else {
-            double limit = base_p99 * tol + 20.0;
-            int pass = (p99 <= limit) && (bad == 0) && (ok == conns * nreq);
-            printf("CHECK c=%d p99=%.2f base=%.2f limit=%.2f ok=%d/%d %s\n",
-                   conns, p99, base_p99, limit, ok, conns * nreq, pass ? "PASS" : "FAIL");
+            /* 三个分位数各管一摊（真机实测 W34）：
+             *   p50 最稳（跟机器无关的「典型单次」）—— 紧口径，真回归逃不掉；
+             *   p90 次稳 —— 紧口径；
+             *   p99 在每档只有几十~上千样本时是「1/100 尾部」，受调度抳动影响极大
+             *   （c=100 同一份 exe 三轮跑出 8.29 / 28.45 / 36.89），所以只拿它拦
+             *   「粗尾回归」（×3 + 50ms），否则门禁会变成「随机报丧」。 */
+            double l50 = base_p50 * tol + 10.0;
+            double l90 = base_p90 * tol + 10.0;
+            double l99 = base_p99 * 3.0 + 50.0;
+            int pass = (p50 <= l50) && (p90 <= l90) && (p99 <= l99) &&
+                       (bad == 0) && (ok == conns * nreq);
+            printf("CHECK c=%d p50=%.2f<=%.2f p90=%.2f<=%.2f p99=%.2f<=%.2f ok=%d/%d %s\n",
+                   conns, p50, l50, p90, l90, p99, l99, ok, conns * nreq, pass ? "PASS" : "FAIL");
             if (!pass) rc = 3;
         }
     }

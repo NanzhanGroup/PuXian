@@ -61,8 +61,14 @@ run_cmd() {   # $1=期望串 $2..=参数；成功返回 0（输出留在 LAST_OU
 show() { printf '%s' "$LAST_OUT" | grep -E 'RESULT c=|CHECK |BASE |RESULT: |FIRSTERR' | sed 's/^/    /'; }
 
 fail=0
-echo "── ① 记录基线（-record --quick -tol $TOL_REC）"
-if run_cmd "RESULT: BASELINE OK" -record --quick -tol "$TOL_REC"; then show; else show; fail=1; echo "❌ ① 记录档应判 OK"; fi
+echo "── ① 记录基线（-record --quick -tol $TOL_REC，允许重试 2 次躲 wine 偶发 RST）"
+ok1=0
+for attempt in 1 2 3; do
+    if run_cmd "RESULT: BASELINE OK" -record --quick -tol "$TOL_REC"; then ok1=1; break; fi
+    echo "    (第 $attempt 次记录未成：wine 的 keep-alive 偶发 RST ⇒ 不完整的轮次会被拒绝落基线)"
+done
+show
+if [ "$ok1" != 1 ]; then fail=1; echo "❌ ① 记录档应判 OK"; fi
 n=$(ls "$PKG"/baseline/base/*.txt 2>/dev/null | wc -l)
 if [ "$n" -ne 2 ]; then
     echo "❌ 基线文件应有 2 个（c1/c10），实际 $n 个"; fail=1
@@ -85,15 +91,28 @@ else
     echo "    ✅ 基线未被覆盖，比较档判 OK"
 fi
 
-echo "── ③ 负控：把 c10 基线 p99 改成 0.01ms（限 $(awk "BEGIN{printf \"%.2f\", 0.01*$TOL_NEG+20}")ms）⇒ 必须变红"
-cp -f "$PKG/baseline/base/c10.txt" /tmp/w33_c10.bak
-sed -i 's/^p99=.*/p99=0.01/' "$PKG/baseline/base/c10.txt"
-if run_cmd "RESULT: BASELINE FAIL" --quick -tol "$TOL_NEG"; then
+echo "── ③ 负控A：实测值人为抬高 1000ms（-sim-bad）⇒ 必须变红"
+if run_cmd "RESULT: BASELINE FAIL" --quick -sim-bad 1000; then
     show
-    echo "    ✅ 负控生效：基线变小后判红"
+    echo "    ✅ 负控A 生效：时延比较算术真的会开火"
 else
     show
-    echo "    ❌ 负控失效：基线变小了还判绿 —— 判据站不住"; fail=1
+    echo "    ❌ 负控A 失效：把实测值抬高 1000ms 还判绿 —— 比较根本没在跑"; fail=1
+fi
+
+echo "── ④ 负控B：基线本身不完整（base_ok=0）⇒ 必须报 BASEINVALID 并变红"
+cp -f "$PKG/baseline/base/c10.txt" /tmp/w33_c10.bak
+sed -i 's/^ok=.*/ok=0/' "$PKG/baseline/base/c10.txt"
+if run_cmd "RESULT: BASELINE FAIL" --quick; then
+    show
+    if printf '%s' "$LAST_OUT" | grep -q "BASEINVALID"; then
+        echo "    ✅ 负控B 生效：不完整基线被认出来（而不是默默 PASS/FAIL）"
+    else
+        echo "    ⚠️  变红了，但不是因为 BASEINVALID（看看上面的 CHECK 行）"
+    fi
+else
+    show
+    echo "    ❌ 负控B 失效：拿 ok=0 的基线去比还判绿"; fail=1
 fi
 cp -f /tmp/w33_c10.bak "$PKG/baseline/base/c10.txt"
 
