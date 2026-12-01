@@ -513,3 +513,30 @@ poll 50/50、iocp 50/50、负控 `PX_IOCP_NEG=1`（故意「一次性置位」�
    （`12cf7cda…`），旧包同法为 `33dfa10f…` —— 这条是本次的核心判据，不看时间戳只看内容。
 5. **未做（留给下一格，不冒充）**：真机复跑 `storm.cmd` 三档 + 负控尚未执行；0.3.15 尚未在真机装机。
    待真机通路恢复后按 W44 报告 §3 的判据重跑，重点看「第 2 轮容量塌陷」是否仍是 70% 一档。
+
+---
+
+## W46 · 真机测试机定为一台 + 测试套件经 SMB 交付 · 2026-12-01 23:0x
+
+六句话：
+
+1. **基准定案**：真机测试**只在 `84RM-UR2N` / 主机名 `hongfuyuan` / `192.168.1.52` 上执行**。
+   此前 `22:58` 把 0.3.15 包与三个脚本推到了 `KR3S-39BK`（`Mustang` / `192.168.1.56`）——**发错机器**，
+   已在汇报里更正；`22:22–22:39` 那 32 次端侧执行与 W43 取证、第一轮真机结论**全部产自 hongfuyuan**，数据归属不变。
+2. **通路**：hongfuyuan 的 `D:\Temp` 已用 cifs 3.0 挂在服务器 `/mnt/mustang-temp`
+   （`/etc/fstab` + `credentials` 文件 600 + `nofail` + `x-systemd.automount`），实测 12.5 MB/s。
+   测试物料不再走公网 hub（1 MB/s），直接落盘到该共享。
+3. **交付物**（`D:\Temp\w45\`，服务器侧同源留在 `/data/puxian-win/dist/tools/`）：
+   `PuXianWin-0.3.15-x86_64.zip`（14,763,625 B / sha256 `b450f87a…dabe1`，**过 SMB 拷贝后重算一致**）、
+   `w45-verify.cmd`（一键盘：zig → 解包 → `px version/doctor` → `storm` 三档 → `selfcheck`，日志写回共享）、
+   `w45-zig.ps1`（取 zig `0.16.0` x86_64-windows，97,217,739 B / sha256 `68659eb5…75a7e`，
+   校验后解到 `D:\GreenApp\zig-x86_64-windows-0.16.0`，并写 **system PATH**——需一次 UAC，拒绝也不影响本次电池）、
+   `w45-shell.cmd`（可选常驻跑批器：读 `jobs\jobNNN.txt` → 输出 `out\jobNNN.txt`，仅本地便利件）。
+4. **为什么要装 zig**：W44 里 `selfcheck` 3 PASS / 8 FAIL **全部**是 `no C compiler found`；
+   该机既无 zig 也无 mingw（交接单里的 `D:\GreenApp\zig-…` 是另一台机器的路径）。装上编译器，这 8 条才有判读意义。
+5. **云端模式约束（不冒充）**：本轮执行环境为云端模式，端侧 `device_exec` 不可用 —— 服务器**能读写**
+   hongfuyuan 的共享目录，但**不能代跑命令**。故真机电池要么人工双击 `w45-verify.cmd`，
+   要么先启动 `w45-shell.cmd` 由服务器投递 `jobs\` 文件驱动。日志一律落 `D:\Temp\w45\`，服务器侧直接读，
+   不依赖 upload 通道。
+6. **未做**：0.3.15 真机电池**尚未执行**；W45 第 5 条「风暴后粘住 + 第 2 轮塌陷」的复跑结论仍空缺。
+   跑完按同样格式补 W47，判据仍按「内容优先于时间戳」。
