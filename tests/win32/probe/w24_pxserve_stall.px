@@ -1,0 +1,29 @@
+# W24 判据门的服务端：同 W23 vhost 探针（Host 头路由 + handler 拆段 + NULL 回退），仅换端口 18096
+#   以免与 run_w23_vhost.sh(18097) 抢端口；h.test 应答 VHOST-HANDLER（量具的 body 断言据此自证）。
+#   端口 18096 ｜ 默认 docroot=/work/w23_site_n（SITE-N）
+#     site.test → /work/w23_site_a（docroot 覆盖 ⇒ SITE-A）
+#     h.test    → VM handler（返回 dict）⇒ 段1 拆段：px_pxserve_defer(kind=1) + 段2 px_vhost_respond
+#     n.test    → VM handler（返回 null）⇒ 段2 回退 docroot：store vroot + px_http_dispatch(skip_pre=1)
+#                  续管道（静态）—— 这条是 W23 新增覆盖（W22 只覆盖 route kind=0）。
+#     stat.test → VM handler 回显 n.test 的 handler 调用次数（自证：n.test 的响应确实
+#                  「先跑了 handler 返回 null，再回退 docroot」而不是没命中 vhost 直接给默认站点）
+def host_handler(req):
+    return {"status": 200, "body": "VHOST-HANDLER"}
+
+def null_handler(req):
+    STAT["n"] = STAT["n"] + 1
+    return null
+
+def stat_handler(req):
+    return {"status": 200, "body": "n_calls=" + str(STAT["n"])}
+
+def main():
+    print("W24-STALL-READY")
+    vhost("site.test", "/work/w23_site_a")
+    vhost("h.test", host_handler)
+    vhost("n.test", null_handler)
+    vhost("stat.test", stat_handler)
+    px_serve(18096, "/work/w23_site_n", 10000)
+
+STAT = {"n": 0}
+main()

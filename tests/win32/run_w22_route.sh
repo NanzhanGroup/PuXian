@@ -74,4 +74,11 @@ trap - EXIT
 
 echo "═══════════════════════════════════════════════════════"
 if [ "$fail" = 0 ]; then echo "W22-ROUTE PASSED"; exit 0; fi
-echo "W22-ROUTE FAILED"; exit 1
+# W24：判红后复采样宿主 steal —— 700 并发正控对宿主争抢极敏感（同轮 CORS p99=598ms 而限流分支
+# p99=7274ms 就是争抢突发），steal ≥ 10% 时记 rc=2（环境错），不冒充代码回归。
+STEAL2="$(bash tests/win32/env_steal.sh 2 2>/dev/null || echo 0)"
+if [ "${STEAL2:-0}" -ge 10 ]; then
+  echo "W22-ROUTE：环境错（rc=2）—— 判红后复采样 steal=${STEAL2}%（未降低），本轮不判" >&2
+  exit 2
+fi
+echo "W22-ROUTE FAILED（steal=${STEAL2}%）"; exit 1

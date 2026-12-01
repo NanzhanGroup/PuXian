@@ -67,5 +67,9 @@ echo "########## ⑫ W23：px_serve 段1 中间件（CORS 预检 204 / 内置限
 tests/win32/run_w23_mw.sh        || rc=1
 
 echo
+echo "########## ⑬ W24：keep-alive 1×tick 停顿（正控 0 尖峰 + PX_EV_WAKE=0 负控必现）+ 流水线不丢请求 ##########"
+tests/win32/run_w24_stall.sh     || rc=1
+
+echo
 if [ "$rc" = 0 ]; then echo "run_all: ALL PASS"; else echo "run_all: FAILED"; fi
 exit "$rc"
