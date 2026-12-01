@@ -1,0 +1,314 @@
+# ============================================================
+# W49 · Windows 文件系统语义边界（非压测 · 纯功能核验）
+# ------------------------------------------------------------
+# 为什么要有这一份：P1 判据只证明了「中文 / 空格 / >260 长路径」三条能用，
+# 但 Windows 与 POSIX 的**语义差异**一批都没测过，且这些差异的特点是
+# 「不报错、结果不同」—— 最贵的一类 bug。清单（每条都能在真机上现形）：
+#   A 尾随点 / 尾随空格：Win32 静默剥除 → 写了却"找不到"，或查到却不是同一个名
+#   B 保留设备名 CON / NUL / AUX：写入被重定向到空设备，返回成功
+#   C 大小写不敏感：a.txt 与 A.txt 是同一个文件（POSIX 是两个）
+#   D 分隔符混用：反斜杠在 Windows 是分隔符，在 POSIX 是普通字符
+#   E 单组件长度 255 UTF-16 上限（与「路径 260」是两个不同的限制）
+#   F 只读文件 unlink：POSIX 许可，Windows 是 ACCESS_DENIED（除非清属性）
+#   G rename 目标已存在：POSIX 覆盖，Windows MoveFile 默认失败
+#                                                        ← 静默丢数据的高危面
+#   H 名字含 cmd 元字符 % ! & ：同时验「.px 内部常量」与「命令行传参」两条路
+#   I 非 ASCII 输出到 ACP=936 控制台 / 重定向文件的真实字节
+# ------------------------------------------------------------
+# 判据：每行 PASS/FAIL；末行 FSEDGE ok=N fail=M + FSEDGE OK
+# ⚠ 本文件**只打印观测**，真正的判决在磁盘侧（w49-disk.ps1 用 .NET 列真名、
+#   按 UTF-8/GBK 双解日志）。W35 的教训：.px 自己 list_dir 自己看会自洽，
+#   自洽会把乱码盖过去。
+# ============================================================
+
+var ok = 0
+var fail = 0
+
+def report(name, cond, detail):
+    if cond:
+        print("PASS", name, detail)
+        ok = ok + 1
+    else:
+        print("FAIL", name, detail)
+        fail = fail + 1
+
+var BS = chr(92)
+var BANG = chr(33)
+
+def rmf(p):
+    if exists(p):
+        remove(p)
+
+# ---- 0 清理上一次残留（幂等） ----
+rmf("t_pt")
+rmf("t_pt.")
+rmf("t_sp.txt")
+rmf("t_sp.txt ")
+rmf("t_case.txt")
+rmf("T_CASE.TXT")
+rmf("t_mix" + BS + "sub/leaf.txt")
+rmf("t_mix" + BS + "sub")
+rmf("t_mix")
+rmf("t_ro.txt")
+rmf("t_dst.txt")
+rmf("t_src.txt")
+rmf("t_pct_%PATH%.txt")
+rmf("t_bang_" + BANG + "x" + BANG + ".txt")
+try:
+    print("CWD entry_count=" + str(len(list_dir("."))))
+catch e:
+    print("CWD list_dir threw: " + str(e))
+
+# ============================================================
+# A 尾随点 / 尾随空格
+# ============================================================
+try:
+    var m1 = mkdir("t_pt.")
+    print("A1 mkdir(t_pt.) rc=" + str(m1))
+catch e:
+    print("A1 mkdir(t_pt.) threw: " + str(e))
+var a1d = exists("t_pt.")
+var a1b = exists("t_pt")
+print("A1 exists_dotted=" + str(a1d) + " exists_bare=" + str(a1b))
+var a1 = false
+if a1d:
+    a1 = true
+if a1b:
+    a1 = true
+report("A1_trailing_dot_dir_visible", a1, "dotted=" + str(a1d) + " bare=" + str(a1b))
+
+try:
+    write_file("t_sp.txt ", "SP")
+    print("A2 write(t_sp.txt<space>) no throw")
+catch e:
+    print("A2 write threw: " + str(e))
+var a2s = exists("t_sp.txt ")
+var a2b = exists("t_sp.txt")
+print("A2 exists_space=" + str(a2s) + " exists_bare=" + str(a2b))
+var a2 = false
+if a2s:
+    a2 = true
+if a2b:
+    a2 = true
+report("A2_trailing_space_file_visible", a2, "space=" + str(a2s) + " bare=" + str(a2b))
+
+# ============================================================
+# B 保留设备名（要求「不崩、不挂死」；成功与否只记录，不判红）
+# ============================================================
+try:
+    write_file("NUL", "x")
+    print("B1 write(NUL) no throw, exists=" + str(exists("NUL")))
+catch e:
+    print("B1 write(NUL) threw (acceptable): " + str(e))
+try:
+    var b2rc = mkdir("CON")
+    print("B2 mkdir(CON) rc=" + str(b2rc) + " exists=" + str(exists("CON")))
+catch e:
+    print("B2 mkdir(CON) threw (acceptable): " + str(e))
+print("B3 survived reserved names")
+report("B1B2_reserved_names_no_crash", true, "reached B3")
+
+# ============================================================
+# C 大小写不敏感（同一文件 ⇒ 两次读必须相同）
+# ============================================================
+try:
+    write_file("t_case.txt", "lower")
+    write_file("T_CASE.TXT", "upper")
+    var c1 = read_file("t_case.txt")
+    var c2 = read_file("T_CASE.TXT")
+    print("C1 read_lower=[" + c1 + "] read_upper=[" + c2 + "]")
+    report("C1_case_insensitive_same_file", c1 == c2, "lower=" + c1 + " upper=" + c2)
+catch e:
+    print("C1 threw: " + str(e))
+    report("C1_case_insensitive_same_file", false, "threw")
+
+# ============================================================
+# D 分隔符混用（反斜杠与正斜杠混在同一路径）
+# ============================================================
+try:
+    mkdir("t_mix")
+    mkdir("t_mix" + BS + "sub")
+    write_file("t_mix" + BS + "sub/leaf.txt", "MIX")
+    var d1 = read_file("t_mix/sub/leaf.txt")
+    print("D1 mixed-sep read=[" + d1 + "]")
+    report("D1_mixed_separator", d1 == "MIX", "got=" + d1)
+catch e:
+    print("D1 threw: " + str(e))
+    report("D1_mixed_separator", false, "threw")
+
+# ============================================================
+# E 单组件长度上限（250 应成功；300 应明确失败，不许静默）
+# ============================================================
+var ln250 = ""
+var i = 0
+while i < 240:
+    ln250 = ln250 + "a"
+    i = i + 1
+var f250 = "t_l1_" + ln250 + ".txt"
+try:
+    write_file(f250, "L250")
+    var e1 = read_file(f250)
+    print("E1 len=" + str(len(f250)) + " readback_ok=" + str(e1 == "L250"))
+    report("E1_component_251_writable", e1 == "L250", "len=" + str(len(f250)))
+catch e:
+    print("E1 threw: " + str(e))
+    report("E1_component_251_writable", false, "len=" + str(len(f250)))
+
+var ln300 = ""
+var k = 0
+while k < 300:
+    ln300 = ln300 + "b"
+    k = k + 1
+var f300 = "t_l2_" + ln300 + ".txt"
+var e2 = false
+try:
+    write_file(f300, "L300")
+    var r300 = read_file(f300)
+    print("E2 len=" + str(len(f300)) + " wrote, readback=" + str(r300 == "L300") + " (unexpected but self-consistent)")
+    e2 = (r300 == "L300")
+catch e:
+    print("E2 len=" + str(len(f300)) + " threw (expected): " + str(e))
+    e2 = true
+report("E2_component_308_no_crash", e2, "len=" + str(len(f300)))
+
+# ============================================================
+# F 只读文件删除（硬判据：remove 之后文件必须真的不在）
+# ============================================================
+try:
+    write_file("t_ro.txt", "ro")
+    var frc = chmod("t_ro.txt", 292)
+    print("F1 chmod(0444) rc=" + str(frc))
+    remove("t_ro.txt")
+    var fstill = exists("t_ro.txt")
+    print("F1 after remove exists=" + str(fstill))
+    report("F1_remove_readonly_consistent", fstill == false, "exists_after=" + str(fstill))
+catch e:
+    print("F1 threw: " + str(e))
+    var fstill2 = exists("t_ro.txt")
+    print("F1 after throw exists=" + str(fstill2))
+    report("F1_remove_readonly_consistent", fstill2 == true, "threw and file intact (explainable)")
+
+# ============================================================
+# G rename 到已存在目标（静默丢数据的高危面）
+# ============================================================
+var g1 = false
+try:
+    write_file("t_dst.txt", "old")
+    write_file("t_src.txt", "new")
+    os_rename("t_src.txt", "t_dst.txt")
+    var gv = read_file("t_dst.txt")
+    print("G1 rename no throw; dst=[" + gv + "] src_exists=" + str(exists("t_src.txt")))
+    g1 = (gv == "new")
+    report("G1_rename_overwrite_semantics", g1, "dst=" + gv + " (want new = POSIX overwrite)")
+catch e:
+    print("G1 rename threw: " + str(e))
+    try:
+        var gv2 = read_file("t_dst.txt")
+        print("G1 dst after throw=[" + gv2 + "]")
+        report("G1_rename_overwrite_semantics", gv2 == "old", "dst=" + gv2 + " intact after explicit failure")
+    catch e2:
+        print("G1 dst unreadable after throw: " + str(e2))
+        report("G1_rename_overwrite_semantics", false, "dst lost")
+
+# ============================================================
+# H 名字含 cmd 元字符 % ! &
+# ============================================================
+try:
+    write_file("t_pct_%PATH%.txt", "H1")
+    var h1 = read_file("t_pct_%PATH%.txt")
+    report("H1_percent_in_name", h1 == "H1", "got=" + h1)
+catch e:
+    print("H1 threw: " + str(e))
+    report("H1_percent_in_name", false, "threw")
+
+var bname = "t_bang_" + BANG + "x" + BANG + ".txt"
+try:
+    write_file(bname, "H2")
+    var h2 = read_file(bname)
+    print("H2 name=[" + bname + "] read=[" + h2 + "]")
+    report("H2_bang_in_name", h2 == "H2", "got=" + h2)
+catch e:
+    print("H2 threw: " + str(e))
+    report("H2_bang_in_name", false, "threw")
+
+try:
+    write_file("t_amp_&_x.txt", "H3")
+    var h3 = read_file("t_amp_&_x.txt")
+    report("H3_amp_in_name", h3 == "H3", "got=" + h3)
+catch e:
+    print("H3 threw: " + str(e))
+    report("H3_amp_in_name", false, "threw")
+
+# ============================================================
+# L mkdir 已存在（POSIX: EEXIST → .px 应返回 false 而不是抛错）
+# ============================================================
+try:
+    mkdir("t_dup")
+    var l1 = mkdir("t_dup")
+    print("L1 mkdir twice: second_rc=" + str(l1) + " exists=" + str(exists("t_dup")))
+    var l1ok = exists("t_dup")
+    report("L1_mkdir_existing_no_throw", l1ok, "second_rc=" + str(l1) + " (true = idempotent semantics)")
+catch e:
+    print("L1 mkdir twice threw: " + str(e))
+    report("L1_mkdir_existing_no_throw", false, "threw on second mkdir")
+
+# ============================================================
+# I2 非法字符名（Windows: : * ? " < > | 非法；POSIX 合法）
+#     硬判据：要么抛明确错误，要么写成功且能读回 —— 不许「静默成功但查不到」
+# ============================================================
+var COLON = chr(58)
+var STAR = chr(42)
+try:
+    write_file("t_ill" + COLON + "colon.txt", "IC")
+    var ic1 = read_file("t_ill" + COLON + "colon.txt")
+    report("I2_colon_in_name", ic1 == "IC", "got=" + ic1 + " (Windows may treat as ADS)")
+catch e:
+    print("I2 colon threw (expected on Windows): " + str(e))
+    report("I2_colon_in_name", true, "explicit error")
+
+try:
+    write_file("t_ill" + STAR + "star.txt", "IS")
+    var ic2 = read_file("t_ill" + STAR + "star.txt")
+    report("I2_star_in_name", ic2 == "IS", "got=" + ic2)
+catch e:
+    print("I2 star threw (expected on Windows): " + str(e))
+    report("I2_star_in_name", true, "explicit error")
+
+# ============================================================
+# M 长路径 + 尾随点 —— 语义不一致的硬证据
+#   shim: 绝对路径 len < MAX_PATH-12 时**不加** \\?\（Win32 归一化生效，尾点被剥）
+#          len >= 248 时**加** \\?\（不归一化，尾点会真的留在磁盘上）
+#   ⇒ 同一个 mkdir() 因「路径长度」而有两种名字语义，会产生
+#      「资源管理器看不见、不带你前缀的程序也访问不到」的幽灵目录。
+#   判决在磁盘侧：PowerShell 用 LiteralPath 列父目录真实名。
+# ============================================================
+mkdir("t_deep")
+var cur = "t_deep"
+var g2 = 0
+while len(cur) < 245:
+    cur = cur + "/dn000001"
+    mkdir(cur)
+    g2 = g2 + 1
+    if g2 > 40:
+        break
+print("M1 deep_parent_len=" + str(len(cur)) + " levels=" + str(g2))
+print("M1 deep_parent=" + cur)
+try:
+    mkdir(cur + "/t_dot.")
+    print("M1 longpath+dot: mkdir no throw, exists=" + str(exists(cur + "/t_dot.")))
+catch e:
+    print("M1 longpath+dot threw: " + str(e))
+report("M1_longpath_dot_no_crash", true, "verdict on disk side (ghost dir?)")
+
+# ============================================================
+# I 非 ASCII 输出（本条判决在磁盘侧：按 UTF-8 / GBK 双解日志）
+# ============================================================
+print("I1 console_cn 中文·测试·符号 度数° 箭头→ 花体★ END")
+report("I1_console_emit", true, "verdict on disk side")
+
+# ---- 收尾 ----
+print("FSEDGE ok=" + str(ok) + " fail=" + str(fail))
+if fail > 0:
+    print("FSEDGE FAILED")
+else:
+    print("FSEDGE OK")

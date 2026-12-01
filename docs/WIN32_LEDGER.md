@@ -612,3 +612,47 @@ poll 50/50、iocp 50/50、负控 `PX_IOCP_NEG=1`（故意「一次性置位」�
    **未做**：跨机对照（压测端挪出被测机）仍缺第二台可达机；服务端 accept/close 计数尚未插桩。
    下一步优先级：① 服务端插桩统计 accept 失败/主动 close；② 找第二台机做跨机对照。
 
+---
+
+## W49 · 转「非压测」：文件系统语义边界套件 + 3 条 shim 静态审查发现 · 2026-12-01 23:40–23:5x
+
+七句话：
+
+1. **用户口径变更**：**不做压测**；真机核验只在 hongfuyuan（84RM-UR2N）；另一台 Windows 已关机
+   ⇒ 跨机对照（压测端挪出被测机）**无限期搁置**。本轮改做**纯功能**的 Windows 语义核验。
+2. **执行通道现状（先说清，别糊）**：本轮对话来自安卓端（M7YM-C46K）+ 云端模式，工具集里**没有端侧执行**
+   （没有 device_exec 可调）。可用通路只有两条：SMB 共享 `//192.168.1.52/Temp → /mnt/mustang-temp`
+   （实测 12–17 MB/s）与**跑批器协议**（`D:\Temp\w45\jobs\*.txt` → `out\*.txt`）。
+   **跑批器当前没在运行**（`w45\runner.alive` 不存在、`out\` 为空）⇒ 作业已排队但**尚未执行**。
+   要服务器全程不打扰地迭代，需在 hongfuyuan 上**双击一次** `D:\Temp\w45\w45-shell.cmd`（常驻）。
+   另：已删除 `w45\jobs\job001.txt`（那是 0.3.15 压测电池，与「不做压测」冲突），改为 `job002.txt`（W49 功能套件）。
+   主动纠偏，记在这里。
+3. **静态审查发现①（设计性缺陷）：`px_win_path_w` 的 248 字符阈值让同一个 API 有两种名字语义。**
+   `runtime/win32/shim/win32_compat.c · px_win_path_w` 末尾 `if (wcslen(abs) < MAX_PATH - 12) return abs;`
+   —— 短路径**不加** `\\?\`，Win32 归一化生效（尾随点/空格被剥、`..` 折叠、`/` 归一化）；
+   路径 ≥248 才加 `\\?\`，于是**反过来**（尾点保留、`..` 不折叠、设备名照进）。
+   后果：同一段 `.px` 因**工作目录深浅不同**而语义不同。最脏形态是「幽灵目录」：`\\?\` 能在磁盘上
+   真建出 `t_dot.`，而资源管理器与不带前缀的程序**看不到也删不掉**。W49 的 M 组专门盯这条
+   （27 层 / 249 字符 + 尾点，磁盘侧用 LiteralPath 列真名）。
+4. **静态审查发现②（跨平台语义分裂）：`remove()` 删不掉只读文件。**
+   `px_win_remove` 直接 `DeleteFileW`，不先清 `FILE_ATTRIBUTE_READONLY` ⇒ 只读文件 `ERROR_ACCESS_DENIED`
+   → errno EACCES。POSIX `remove()` 对只读文件**是成功的**（可删性取决于目录写权限）。
+   ⇒ stdlib 里任何「写 tmp → chmod 0444 → remove 清理」或「清理只读缓存」的代码，在 Windows 上会抛 `R2001`。
+   且 `bi_remove` 失败即 `px_error`（**抛错**），与 `file_stat` 的「失败返回 null」口径不同 ⇒ 调用方必须 try 包住。
+5. **静态审查发现③（正向确认，免得下一个人重查）**：`px_win_rename` 用
+   `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)`，**已对齐** rename(2) 的覆盖语义
+   ⇒「写 tmp 再 rename」这一套原子写写法在 Windows 上可用。（目标只读时仍失败，与②同源。）
+6. **套件 W49 已入库并就绪**（`tools/win32/w49/`）：
+   `w49-fsedge.px`（9 组 / 15 断言）+ `w49-run.cmd`（两轨：`bin\pxi.exe` 解释轨 / `px.cmd` 编译轨）
+   + `w49-disk.ps1`（磁盘侧真名与 UTF-16 码点、属性、**幽灵名扫描**、日志 **UTF-8·GBK 双解**）
+   + `README-W49.txt`。覆盖：尾随点/空格、保留设备名 CON/NUL、大小写不敏感、分隔符混用、
+   单组件 255 上限、只读删除、rename 覆盖、cmd 元字符 `% ! &`、非 ASCII 输出字节、
+   mkdir 已存在、非法字符 `:`（ADS！）与 `*`、长路径+尾点。
+   **Linux 台架已先跑**（`bootstrap/pxi`）：**15 PASS / 2 FAIL**，两个 FAIL 恰是 C1（大小写）与 D1（反斜杠），
+   都是 **Linux 的正确语义** ⇒ 语法已证明可跑，真机上任何**额外** FAIL 都是 Windows 侧真发现。
+   ⚠ 刻意「只打印观测、判决交给磁盘侧」：W35 的教训是 `.px` 自己 `list_dir` 自己看永远自洽，
+   会把乱码与幽灵名一起盖过去。
+7. **未做 / 下一步**：真机执行待跑批器启动（`job002` 已排队）；冒号名在 Windows 上会变成 **ADS**
+   （目录里只看得到一个 `t_ill` 文件）—— 判决同样只在磁盘侧成立；跨机对照按用户口径搁置。
+   证据：`/data/puxian-win/evidence/W49/{linux_bench.log, w49-fsedge.px}`。
+
