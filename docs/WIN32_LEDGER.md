@@ -249,3 +249,31 @@ Windows 编辑器默认存 BOM ⇒ 高概率撞上。
 
 **必须补的判据**：解释轨跑一次 `verify/paths.px`，并**从磁盘侧（PowerShell）核对真实名字码点**，
 不能只信 `.px` 自己的 `list_dir`（自洽会骗人）；再与编译轨逐码点比对，不一致即红。
+
+---
+
+## W36 · 真机中文路径乱码 —— 根因是「发出去的二进制太老」（2026-12-01 17:0x）
+
+**W35 的结论被推翻**：不是代码里多了一次 ACP 转换，而是 **0.3.9 的 `bin/pxi.exe`
+是 01:16（W11 之前）的产物**，导入 CRT `_mkdir`（ANSI）⇒ 真机 ACP=936 下中文名落成乱码。
+
+判据（硬证据，可复核）：
+```
+sha256 0.3.9/bin/pxi.exe  = 1a7bf95e… = bootstrap/win32/pxi.exe（01:16）
+sha256 0.3.10/bin/pxi.exe = 924b07ba…（16:49 重编）   ← W35 比的是这个，不是包里那个
+strings -a <exe> | grep -qx _mkdir：老货=1，垫片版=0
+```
+
+真机 A/B（同机同脚本，只换 pxi.exe）：老货落盘码点 `28051,57695,26499,…`（乱码）、
+`read_file` 中文名 `ENOENT`；新货 `20013,25991,32,30446,24405`（`中文 目录`）、读到 `PS-MADE`。
+
+同时查出：0.3.10 里 `pxfmt/pxlint/pxlsp/pxcheck/pxtest` **五个工具仍是老产物**
+（打包脚本只从 `bootstrap/win32/` 复制，从不重建）。
+
+修法（四层）：① 五个工具 + pxi 重编；② `audit_pkg.sh` 新增第 7 项 —— `bin/*.exe`
+**任何**一个导入 CRT `_mkdir` ⇒ `AUDIT FAIL`，拒绝出包；③ `make_wintool_pkg.sh`
+`--skip-build` 分支复制后立即查导入表，命中即 `exit 1`；④ `selfcheck.cmd` 新增第 8 项
+`interp`（用 `bin\pxi.exe` 跑 `paths.px`，此前解释轨**没有任何判据**）。
+
+仍开着：UTF-8 **带 BOM** 的 `.px` 跑不了（`R1001: 未定义变量: 'print'`）——
+修它要动 golden 编译器链，本轮不动，单列下一步。

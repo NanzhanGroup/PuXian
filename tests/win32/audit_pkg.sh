@@ -118,6 +118,27 @@ miss=""
 for f in $need; do [ -f "$PKG/verify/$f" ] || miss="$miss $f"; done
 if [ -z "$miss" ]; then ok "verify/ 用例齐全（6 个 .px + iocp_probe.c）"; else bad "verify/ 缺:$miss"; fi
 
+# ---- 7. bin/ 每个 exe 都必须链**垫片版**（W36）----
+#   为什么：0.3.9 的 bin/pxi.exe 与 0.3.10 的 pxfmt/pxlint/pxlsp/pxcheck/pxtest
+#   是直接从 bootstrap/win32/ 拷的 **W11 之前的产物**——它们导入 CRT 的 `_mkdir`
+#   （ANSI，按 ACP 解释字节），于是真机（ACP=936）上中文路径全部落成乱码
+#   而 wine（ACP=65001）永远看不见。判据取导入名：垫片版走 px_win_mkdir →
+#   CreateDirectoryW，**任何 bin 下的 exe 都不该出现 CRT 的 `_mkdir` 导入**。
+SHIM_BAD=""
+SHIM_N=0
+for p in "$PKG"/bin/*.exe; do
+    [ -f "$p" ] || continue
+    SHIM_N=$((SHIM_N+1))
+    if strings -a "$p" | grep -qx "_mkdir"; then
+        SHIM_BAD="$SHIM_BAD $(basename "$p")"
+    fi
+done
+if [ -n "$SHIM_BAD" ]; then
+    bad "bin/ 里有未链垫片的老产物（导入 CRT _mkdir ⇒ 真机中文路径会乱码）:$SHIM_BAD"
+else
+    ok "bin/ 全部 $SHIM_N 个 exe 已链垫片（无 CRT _mkdir 导入）"
+fi
+
 # ---- 汇总 ----
 echo
 if [ "$FAILED" = 0 ]; then

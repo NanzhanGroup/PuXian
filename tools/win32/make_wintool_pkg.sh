@@ -68,6 +68,12 @@ else
     for t in pxc pxi; do
         if [ -f "bootstrap/win32/$t.exe" ]; then
             cp -f "bootstrap/win32/$t.exe" "$PKG/bin/$t.exe"
+            # W36：--skip-build 也不能拷「W11 之前的老产物」—— 它们导入 CRT `_mkdir`
+            #   （ANSI，按 ACP 解释），真机 ACP=936 下中文路径全乱；wine 看不见。
+            if strings -a "$PKG/bin/$t.exe" | grep -qx "_mkdir"; then
+                echo "错误: bootstrap/win32/$t.exe 是未链垫片的老产物（CRT _mkdir）——先跑 tools/win32/build_bootstrap_win.sh（或去掉 --skip-build）" >&2
+                exit 1
+            fi
         else
             echo "错误: 缺 bootstrap/win32/$t.exe（先跑 tools/win32/build_bootstrap_win.sh）" >&2
             exit 1

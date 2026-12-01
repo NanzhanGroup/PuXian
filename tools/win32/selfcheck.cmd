@@ -5,8 +5,9 @@ rem ------------------------------------------------------------
 rem  WHY: the Linux build server can only verify against wine, and wine has
 rem  structural limits (wineserver is a single-threaded dispatcher; cmd.exe's
 rem  CreateFileW rejects >MAX_PATH; see docs/W25_GATE_AUDIT.md). This script is
-rem  the ONE thing to run on a REAL Windows box: it builds and runs 6
-rem  self-asserting programs plus a 7-binary toolchain check.
+rem  the ONE thing to run on a REAL Windows box: it builds and runs 7
+rem  self-asserting programs (six on the compiled track + the same path case on
+rem  the interpreter track) plus an 8-binary toolchain check.
 rem
 rem  Usage:   selfcheck.cmd                 build + run every case
 rem           selfcheck.cmd -keep           keep the .exe after running
@@ -39,7 +40,7 @@ set "OUT=%VW%\build"
 set "PASS=0"
 set "FAIL=0"
 set "NCASE=0"
-set "EXPECT=7"
+set "EXPECT=8"
 set "KEEP=0"
 set "ONLY="
 set "SUMMARY="
@@ -67,6 +68,10 @@ call :check afunix   "W08"                      w08_afunix.px
 call :check paths    "PATHS OK"                 paths.px
 call :check spawn    "W13 DONE"                 w13_spawn_gc.px
 call :check net      "NET OK"                   net.px
+rem W36: the interpreter track (bin\pxi.exe) is a DIFFERENT code path from the
+rem compiled one; 0.3.9 shipped a pre-W11 pxi.exe (imports CRT _mkdir) and every
+rem non-ASCII path landed as mojibake on a real ACP=936 box while wine stayed green.
+call :check_interp
 call :tools
 call :probe_iocp
 
@@ -149,6 +154,55 @@ set "SUMMARY=!SUMMARY!  %NAME%:FAIL(build rc=!BRC!)"
 
 :case_done
 if "%KEEP%"=="0" if exist "%EXE%" del /q "%EXE%" >nul 2>&1
+goto :eof
+
+rem ------------------------------------------------------------
+rem  :check_interp -- the SAME path case, but on the interpreter track.
+rem  Why it must exist: `px run` / `bin\pxi.exe` is not the compiled path -- it
+rem  is a separate binary with its own build history. 0.3.9's pxi.exe turned out
+rem  to be a pre-W11 artifact (CRT _mkdir / ANSI, ACP-decoded) so Chinese names
+rem  were written as mojibake on a real 936-codepage box, while every compiled
+rem  case stayed green and wine could not see it (wine ACP = 65001).
+rem  The disk-side codepoint check still has to be done from PowerShell by hand
+rem  (see docs/W35_PXI_ACP.md) -- a .px that reads back its own list_dir is
+rem  self-consistent and would bless its own mojibake.
+rem ------------------------------------------------------------
+:check_interp
+set "NAME=interp"
+set /a NCASE+=1
+if defined ONLY if /i not "%ONLY%"=="%NAME%" goto :eof
+echo [case %NCASE%/%EXPECT%] interp  (bin\pxi.exe verify\paths.px)
+if not exist "%PXROOT%\bin\pxi.exe" goto interp_missing
+set "RLOG=%OUT%\interp.run.log"
+if exist "%RLOG%" del /q "%RLOG%" >nul 2>&1
+"%PXROOT%\bin\pxi.exe" "%VW%\paths.px" >"%RLOG%" 2>&1
+set "RC=!ERRORLEVEL!"
+set "LSZ=0"
+if exist "%RLOG%" for %%S in ("%RLOG%") do set "LSZ=%%~zS"
+set "FOUND=0"
+findstr /C:"PATHS OK" "%RLOG%" >nul 2>&1
+if not errorlevel 1 set "FOUND=1"
+if "%FOUND%"=="1" if "%RC%"=="0" goto interp_pass
+goto interp_fail
+
+:interp_pass
+echo   PASS  rc=0  log=!LSZ!B  found "PATHS OK"
+set /a PASS+=1
+set "SUMMARY=!SUMMARY!  interp:PASS"
+goto :eof
+
+:interp_fail
+echo   FAIL  rc=!RC!  found=!FOUND!  log=!LSZ!B  (want "PATHS OK")
+echo   ---- run output: "%RLOG%" ----
+if exist "%RLOG%" type "%RLOG%"
+set /a FAIL+=1
+set "SUMMARY=!SUMMARY!  interp:FAIL(rc=!RC!,found=!FOUND!)"
+goto :eof
+
+:interp_missing
+echo   FAIL  bin\pxi.exe is missing
+set /a FAIL+=1
+set "SUMMARY=!SUMMARY!  interp:FAIL(no pxi.exe)"
 goto :eof
 
 rem ------------------------------------------------------------
