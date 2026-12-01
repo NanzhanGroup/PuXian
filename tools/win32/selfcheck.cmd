@@ -45,8 +45,8 @@ call :check afunix   "W08"               w08_afunix.px
 call :check paths    "PATHS OK"          paths.px
 call :check spawn    "W13 DONE"          w13_spawn_gc.px
 call :check net      "NET OK"            net.px
+call :tools
 
-echo.
 echo ============================================================
 if "%FAIL%"=="0" (
   echo  RESULT: ALL PASS   -- %PASS% cases
@@ -88,4 +88,47 @@ if "%FOUND%"=="1" if "%RC%"=="0" (
   set /a FAIL+=1
 )
 if "%KEEP%"=="0" del /q "%OUT%\%NAME%.exe" >nul 2>&1
+goto :eof
+
+rem ------------------------------------------------------------
+rem  :tools -- 7 个原生工具 exe 能否在本机启动
+rem  为什么单列一条：这些是 B 目标（在 Windows 上编码开发）的实体，
+rem  任何一个在本机起不来（缺 DLL / 架构不对 / 被杀软拦）都要立刻看见。
+rem  ⚠️ 刻意**不用 for 循环**：wine 的 cmd 处理 `for %%T in (...) do (...)` 嵌套
+rem  会漏展开（实测 `%%T` 退化成 `%T`、`do` 被当命令），真机与台架行为不一致。
+rem  展开成 7 次 call 最笨也最稳。
+rem ------------------------------------------------------------
+:tools
+echo [case] tools  (7 binaries respond to --version)
+set "TOOLSOK=1"
+call :toolone pxc
+call :toolone pxi
+call :toolone pxfmt
+call :toolone pxlint
+call :toolone pxlsp
+call :toolone pxcheck
+call :toolone pxtest
+if "%TOOLSOK%"=="1" (
+  echo   PASS  ^(all 7 binaries ran^)
+  set /a PASS+=1
+) else (
+  echo   FAIL  ^(see above^)
+  set /a FAIL+=1
+)
+goto :eof
+
+:toolone
+if not exist "%PXROOT%\bin\%~1.exe" (
+  echo   MISSING: bin\%~1.exe
+  set "TOOLSOK=0"
+  goto :eof
+)
+"%PXROOT%\bin\%~1.exe" --version >"%OUT%\tool_%~1.log" 2>&1
+if errorlevel 1 (
+  echo   FAIL: %~1.exe --version
+  type "%OUT%\tool_%~1.log" 2>nul
+  set "TOOLSOK=0"
+  goto :eof
+)
+echo   %~1 ok
 goto :eof
