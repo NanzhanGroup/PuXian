@@ -54,7 +54,7 @@ grep -qF "printf 'px %s\\n\\n' \"\$RELEASE_VER\"" "$PX" && ok "C1b 版本行由 
 [ "$RC" -eq 0 ] && ok "C2a px --help rc=0" || bad "C2a px --help rc=$RC（期望 0）"
 [ -s "$W/e.txt" ] && bad "C2b px --help stderr 非空：$(head -2 "$W/e.txt" | tr '\n' ' ')" \
                   || ok "C2b px --help stderr 为空"
-head -1 "$W/o.txt" | grep -q "^px $VER" && ok "C2c stdout 首行是 'px $VER'" \
+grep -q "^px $VER" <<< "$(head -1 "$W/o.txt")" && ok "C2c stdout 首行是 'px $VER'" \
                                        || bad "C2c stdout 首行不是版本号：$(head -1 "$W/o.txt")"
 
 # ── C3 其它帮助入口 ──
@@ -113,7 +113,7 @@ fi
 # N1：同一判据（C5a/C5b 的口径）在副本上必须红
 N1RED=0
 [ -e "$W3/build" ] && N1RED=1
-snap "$W3" | grep -q '^\./build' && N1RED=1
+grep -q '^\./build' <<< "$(snap "$W3")" && N1RED=1
 [ "$N1RED" -eq 1 ] && ok "N1 负控：未引号副本下「无 build/」判据变红（判据有牙）" \
                   || bad "N1 负控失效：未引号副本仍无 build/，C5 可能是空判据"
 rm -rf "$W3" "$CP"

@@ -44,15 +44,17 @@
 #   - chain-20261201-193913 = /data/gatevm/shard-20261201-193913/shard8.times.tsv（344 行）
 #   - preflight-20261201-161127 = /data/gatevm/preflight-20261201-161127.times.tsv（344 行）
 #   - preflight-20261201-190347 = /data/gatevm/preflight-20261201-190347.times.tsv（344 行）
+#   - preflight-20261202-094541 = /data/gatevm/preflight-20261202-094541.times.tsv（347 行）
+#   - m458-bootstrap = /data/gatevm/m458-bootstrap.times.tsv（3 行）
 #   - retain（只补缺）= /data/code/puxian/selfhost/gate_time_baseline.tsv
-# 生成时间：2026-12-01 21:35:12 +0800
+# 生成时间：2026-12-02 10:42:49 +0800
 #
 # 门名	秒	状态	来源
 bootstrap_prove	12	OK	chain-20261201-105209
 check_all	3	OK	chain-20261201-164752
 check_c	47	OK	chain-20261201-164752
 check_defect_refs	1	OK	preflight-20261201-190347
-check_gate_paths	30	OK	preflight-20261201-161127
+check_gate_paths	31	OK	preflight-20261202-094541
 check_vm	32	OK	chain-20261201-164752
 cross_ports	110	OK	chain-20261201-164752
 diff_codegen	3	OK	chain-20261201-164752
@@ -73,7 +75,7 @@ ex_struct	1	OK	chain-20261201-105209
 fmt_check	27	OK	preflight-20261201-161127
 gate_anchor_sentinel	3	OK	chain-20261201-105209
 gate_inputs	2	OK	chain-20261201-164752
-gate_lock_guard	1	OK	chain-20261201-105209
+gate_lock_guard	2	OK	preflight-20261202-094541
 gate_registry	1	OK	chain-20261201-105209
 gate_timeouts	39	OK	preflight-20261201-190347
 gate_verdict_selftest	0	OK	chain-20261201-105209
@@ -147,15 +149,15 @@ m187_registry_import	323	OK	chain-20261201-164752
 m188_std_face	186	OK	chain-20261201-164752
 m189_bytes_bounds	188	OK	chain-20261201-164752
 m190_arity	303	OK	chain-20261201-164752
-m191_error_codes	46	OK	preflight-20261201-161127
-m192_encfamily	40	OK	preflight-20261201-161127
-m193_errcodes2	49	OK	preflight-20261201-161127
+m191_error_codes	78	OK	preflight-20261202-094541
+m192_encfamily	203	OK	preflight-20261202-094541
+m193_errcodes2	253	OK	preflight-20261202-094541
 m194_arg_guards	129	OK	chain-20261201-164752
 m195_arg_guards2	120	OK	chain-20261201-164752
-m196_msg_parity	65	OK	preflight-20261201-161127
-m197_builtin_arity	49	OK	preflight-20261201-161127
+m196_msg_parity	85	OK	preflight-20261202-094541
+m197_builtin_arity	77	OK	preflight-20261202-094541
 m198_argface	136	OK	chain-20261201-193913
-m199_argtype	442	OK	preflight-20261201-190347
+m199_argtype	516	OK	preflight-20261202-094541
 m200_ffi_globals	157	OK	chain-20261201-105209
 m201_bytes_dec	124	OK	chain-20261201-164752
 m201_interp_ffi	40	OK	chain-20261201-105209
@@ -300,18 +302,18 @@ m420_memsan_cron	79	OK	chain-20261201-105209
 m420_route_intresp	4	OK	chain-20261201-164752
 m421_examples_coverage	69	OK	preflight-20261201-190347
 m422_examples_compile	92	OK	chain-20261201-164752
-m423_pxexec_portable	4	OK	chain-20261201-105209
+m423_pxexec_portable	5	OK	preflight-20261202-094541
 m424_pxexec_direct	6	OK	chain-20261201-193913
-m425_build_cache	33	OK	preflight-20261201-190347
+m425_build_cache	68	OK	preflight-20261202-094541
 m426_examples_run	250	OK	chain-20261201-164752
-m427_opts_whitelist	54	OK	preflight-20261201-190347
-m428_opts_valuerange	61	OK	preflight-20261201-190347
+m427_opts_whitelist	90	OK	preflight-20261202-094541
+m428_opts_valuerange	92	OK	preflight-20261202-094541
 m429_pxrun_signal	10	OK	preflight-20261201-161127
 m430_gate_portscan	8	OK	chain-20261201-105209
-m432_request_framing	88	OK	preflight-20261201-161127
+m432_request_framing	124	OK	preflight-20261202-094541
 m433_publish_scope	1	OK	chain-20261201-105209
-m434_header_syntax	102	OK	chain-20261201-105209
-m435_resp_header_guard	10	OK	chain-20261201-193913
+m434_header_syntax	139	OK	preflight-20261202-094541
+m435_resp_header_guard	44	OK	preflight-20261202-094541
 m436_px_deps	6	OK	chain-20261201-193913
 m436_pxrun_stdin	3	OK	chain-20261201-193913
 m437_dup2_corpus	3	OK	chain-20261201-105209
@@ -347,6 +349,9 @@ m456_server_hooks_smoke	10	OK	chain-20261201-105209
 m457_imap_tls	58	OK	chain-20261201-193913
 m457_mailparse	14	OK	chain-20261201-193913
 m457_mime_smoke	11	OK	chain-20261201-193913
+m458_pre_handler_interp	8	OK	m458-bootstrap
+m458_px_help_pure	1	OK	m458-bootstrap
+m458_std_import_failclosed	4	OK	m458-bootstrap
 m63_langfix	7	OK	chain-20261201-193913
 m64_fmt	1	OK	chain-20261201-193913
 m64_lint	0	OK	chain-20261201-105209
@@ -369,7 +374,7 @@ pkg_latest_guard	2	OK	chain-20261201-164752
 pkg_loadavg_verdict	6	OK	chain-20261201-105209
 pkg_make_release	91	OK	chain-20261201-193913
 pkg_make_tag	6	OK	chain-20261201-193913
-pkg_pipe_grep	5	OK	chain-20261201-105209
+pkg_pipe_grep	6	FAIL	preflight-20261202-094541
 pkg_publish_gh_pages	2	OK	chain-20261201-105209
 pkg_pxrepo_mirror	3	OK	chain-20261201-193913
 pkg_tag_guard	3	OK	chain-20261201-105209
