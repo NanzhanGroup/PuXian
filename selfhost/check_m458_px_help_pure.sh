@@ -90,6 +90,17 @@ diff -q "$W/e.txt" "$W2/e.txt" >/dev/null 2>&1 && ok "C6c 两种 x.px 内容的 
                                               || bad "C6c 两种内容的 stderr 不同"
 rm -rf "$W2"
 
+# ── N0 负控 shim（缺陷 1021）：未引号 heredoc 里的 `px` 走 PATH 解析，
+#    宿主没装 px 就测不到扰动（CI runner 即如此 ⇒ N2 前提不成立、N1 空判据 ⇒ 假红）。
+#    用 wrapper 不用 symlink：tools/px 内 dirname "$0" 必须落到仓库内才算得出 PX_ROOT。
+BASHP="$(command -v bash)"
+SHIM="$(mktemp -d)"
+printf '#!/bin/sh\nexec "%s" "%s/tools/px" "$@"\n' "$BASHP" "$PWD" > "$SHIM/px"
+chmod +x "$SHIM/px"
+PATH="$SHIM:$PATH" px --version >/dev/null 2>&1 \
+    || { echo "❌ 环境不成立：负控 shim 不可用（$SHIM/px）" >&2; exit 3; }
+ok "N0 负控 shim 就绪：PATH 里的 px 由仓库 tools/px 提供，不依赖宿主是否装 px"
+
 # ── N1/N2 负控：副本还原成未引号定界符 ──
 CP="$(mktemp)"; cp -f "$PX" "$CP"
 python3 - "$CP" <<'PY'
@@ -102,9 +113,9 @@ assert old in s, "打桩锚点未命中"
 io.open(p,'w',encoding='utf-8').write(s.replace(old,new,1))
 PY
 [ $? -eq 0 ] || { echo "❌ 负控打桩失败" >&2; exit 3; }
-# N2 前提自证：未引号副本在同一夹具下确实出噪音/产物
+# N2 前提自证：未引号副本在同一夹具下确实出噪音/产物（PATH 隔离到 shim）
 W3="$(mktemp -d)"; cp "$W/x.px" "$W3/x.px"
-(cd "$W3" && bash "$CP" --help >o.txt 2>e.txt)
+(cd "$W3" && PATH="$SHIM:$PATH" bash "$CP" --help >o.txt 2>e.txt)
 if grep -qE "$NOISE_RE" "$W3/e.txt" "$W3/o.txt" || [ -e "$W3/build" ]; then
     ok "N2 前提自证：未引号副本确实产生噪音/产物（扰动真的发生了）"
 else
@@ -117,6 +128,17 @@ grep -q '^\./build' <<< "$(snap "$W3")" && N1RED=1
 [ "$N1RED" -eq 1 ] && ok "N1 负控：未引号副本下「无 build/」判据变红（判据有牙）" \
                   || bad "N1 负控失效：未引号副本仍无 build/，C5 可能是空判据"
 rm -rf "$W3" "$CP"
+
+# ── N3 反溯断言（缺陷 1021）：撤掉 PATH 里的 px ⇒ 扰动必须消失 ──
+#    证明负控靠的正是 PATH 解析（故 shim 隔离有牙）；若撤掉仍有扰动，说明负控与被控同一失效源。
+W4="$(mktemp -d)"; cp "$W/x.px" "$W4/x.px"
+(cd "$W4" && env PATH=/tmp/empty "$BASHP" "$CP" --help >o.txt 2>e.txt)
+if [ ! -e "$W4/build" ] && ! grep -qE "$NOISE_RE" "$W4/e.txt" "$W4/o.txt"; then
+    ok "N3 反溯：撤掉 PATH 里的 px 后扰动消失（负控经 PATH 触发，隔离有效）"
+else
+    bad "N3 反溯失败：撤掉 PATH 后仍有噪音/产物 ⇒ 负控与被控同一失效源（判据不可信）"
+fi
+rm -rf "$W4" "$SHIM"
 
 echo "---"
 echo "m458_px_help_pure: ${PASS}P / ${FAIL}F"
