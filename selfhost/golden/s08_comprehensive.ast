@@ -11,19 +11,6 @@ Program {
                 col: 1,
             },
         },
-        Import {
-            module: [
-                "std",
-                "fs",
-            ],
-            names: [
-                "read_file",
-            ],
-            pos: Pos {
-                line: 3,
-                col: 1,
-            },
-        },
         VarDecl {
             kind: Const,
             name: "MAX_N",
@@ -2518,4 +2505,4 @@ Program {
         },
     ],
 }
-语法分析成功：12 条顶层语句
+语法分析成功：11 条顶层语句
