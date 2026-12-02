@@ -264,12 +264,19 @@ elif [ -n "${DYOPS_PARK_TOOL:-}" ] && [ -n "${DYOPS_PARK_FILE:-}" ] && [ -f "${D
     PARK_SRC=gauge
 fi
 
-# ⑥ 接力载体四：显式收工（必须 UNTIL= + REASON= 两段齐全）
+# ⑥ 接力载体四：显式收工（必须 UNTIL= + REASON= 两段齐全，且 UNTIL **未过期**）
+#   缺陷 1020b（M459）：旧实现只验「文件里有 UNTIL= / REASON= 两行」，**不解析日期**
+#     ⇒ 三个月前写的 CAMPAIGN-IDLE 一样豁免 ⇒ 又变回「光秃秃的永久静音开关」（正是本脚本开头反对的形态）。
+#     现在：UNTIL 可解析且 now < UNTIL 才豁免；解析不了 ⇒ 不豁免（fail-closed：宁可吵，不可静音）。
 exempt=0
 idle_file="$AD/CAMPAIGN-IDLE"
 if [ -f "$idle_file" ]; then
     if grep -q 'UNTIL=' "$idle_file" 2>/dev/null && grep -q 'REASON=' "$idle_file" 2>/dev/null; then
-        exempt=1
+        until_s="$(sed -n 's/^[[:space:]]*UNTIL=//p' "$idle_file" 2>/dev/null | head -1)"
+        if [ -n "$until_s" ] && until_ts="$(date -d "$until_s" +%s 2>/dev/null)" \
+           && [ "$NOW" -lt "$until_ts" ] 2>/dev/null; then
+            exempt=1
+        fi
     fi
 fi
 

@@ -231,11 +231,24 @@ selftest() {
     nscan=$((nscan + 1))
     [ "$rc" = 0 ] && grep -q 'busy=2' <<<"$out" && ok "S7 有单元在跑 ⇒ OK（busy=2）" || bad "S7 rc=$rc out=$out"
 
-    # S8 负控：CAMPAIGN-IDLE 合规（UNTIL+REASON）⇒ EXEMPT，但**不算**「没断」而是显式收工
-    printf 'UNTIL=2026-11-18 09:00\nREASON=用户令暂停\n' > "$ad/CAMPAIGN-IDLE"
+    # S8 负控：CAMPAIGN-IDLE 合规（UNTIL 未过期 + REASON）⇒ EXEMPT，但**不算**「没断」而是显式收工
+    printf 'UNTIL=2027-06-01 00:00\nREASON=用户令暂停\n' > "$ad/CAMPAIGN-IDLE"
     out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" --busy 0 2>&1)"; rc=$?
     nscan=$((nscan + 1))
-    [ "$rc" = 0 ] && grep -q 'CHAIN-TAIL=EXEMPT' <<<"$out" && ok "S8 合规 CAMPAIGN-IDLE ⇒ EXEMPT" || bad "S8 rc=$rc out=$out"
+    [ "$rc" = 0 ] && grep -q 'CHAIN-TAIL=EXEMPT' <<<"$out" && ok "S8 合规 CAMPAIGN-IDLE（UNTIL 未过期）⇒ EXEMPT" || bad "S8 rc=$rc out=$out"
+
+    # S8b 负控（缺陷 1020b · M459）：UNTIL 已过期 ⇒ 豁免失效 ⇒ 仍 STALE
+    #   病史：旧实现只看「有没有 UNTIL= 这行」，不解析日期 ⇒ 忘删的 CAMPAIGN-IDLE 永久静音。
+    printf 'UNTIL=2026-01-01 00:00\nREASON=早已过期\n' > "$ad/CAMPAIGN-IDLE"
+    out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" --busy 0 2>&1)"; rc=$?
+    nscan=$((nscan + 1))
+    [ "$rc" = 1 ] && grep -q 'CHAIN-TAIL=STALE ' <<<"$out" && ok "S8b 负控：UNTIL 过期 ⇒ 豁免失效（仍 STALE）" || bad "S8b rc=$rc out=$out"
+
+    # S8c 负控：UNTIL 解析不了（如「待定」）⇒ 不豁免（fail-closed，不静音）
+    printf 'UNTIL=待定\nREASON=不知道什么时候收工\n' > "$ad/CAMPAIGN-IDLE"
+    out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" --busy 0 2>&1)"; rc=$?
+    nscan=$((nscan + 1))
+    [ "$rc" = 1 ] && grep -q 'CHAIN-TAIL=STALE ' <<<"$out" && ok "S8c 负控：UNTIL 不可解析 ⇒ 不豁免（仍 STALE）" || bad "S8c rc=$rc out=$out"
 
     # S9 负控：CAMPAIGN-IDLE 缺 REASON ⇒ 不生效 ⇒ 仍 STALE
     printf 'UNTIL=2026-11-18 09:00\n' > "$ad/CAMPAIGN-IDLE"
