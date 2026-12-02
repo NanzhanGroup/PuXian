@@ -32,15 +32,27 @@
 # 为什么 CAMPAIGN-IDLE 要这么严：一个光秃秃的「别报我」开关，最后一定会变成永久静音
 #   —— M385 的 idle-unpushed-OFF 就因为没人写 UNTIL/REASON 静默了 4h46m。
 #
+# 病史三（M459 复核 · 2026-12-03 · 缺陷 1020）：
+#   2026-12-02 13eae172（缺陷 1016 修复）只在本地，**没人推、没人接**，躺了 9 小时；
+#   chain-tail 每 30 分钟判 OK（why=commit+1）。同日 M458 的 3 个本地提交又让判据静音 6h30m。
+#   病因：`taken` 数的是本地 HEAD 上的提交 —— 机器随时可被重装，远端没有它 = 没接棒。
+#   ⇒ taken 改为只认 **已交付面** `done_commit..refs/remotes/origin/main`；
+#     本地领先的非 chore 提交 ⇒ why=local-only+N，仍判 STALE-OPEN。
+#     另：存活 park 载体（复用缺陷 1019 的量具，宿主注入）算「已排程接棒」，
+#     但**排除本判据自身的唤醒任务**（chain-tail / idle-unpushed），否则报警会把自己判绿。
+#
 # 用法：
 #   chain_tail.sh [--ad DIR] [--pending DIR] [--max-age SEC] [--now TS]
-#                 [--repo DIR] [--grace SEC] [--busy N | --busy-scan] [--quiet]
+#                 [--repo DIR] [--grace SEC] [--busy N | --busy-scan] [--park N] [--quiet]
+#   --park N：宿主显式注入「存活 park 载体数」（不给则读 DYOPS_PARK_TOOL + DYOPS_PARK_FILE 量具）
 #   退出码：0 = N-A / YOUNG / OK / EXEMPT（有接力或还没到点）
 #           1 = STALE（棒丢了） / STALE-OPEN（棒在没人接）
 #           2 = 参数/环境错
 # 输出（单行，供门与发布链 grep）：
-#   CHAIN-TAIL=<V> done=<basename|none> age=<秒|none> open=<n> open_do=<n> pending=<n> busy=<n> exempt=<0|1> taken=<0|1|-1> taking=<0|1> why=<字>
-#   taken: 1=done 之后有**非 chore** 新 commit · 0=没有（含「只有 chore」）· -1=无法判定
+#   CHAIN-TAIL=<V> done=<basename|none> age=<秒|none> open=<n> open_do=<n> pending=<n> busy=<n> exempt=<0|1> origin=<main|none> park=<n> taken=<0|1|-1> taking=<0|1> why=<字>
+#   taken: 1=done 之后 **origin/main** 上有非 chore 新 commit · 0=没有（含「只有 chore」「只在本地」）· -1=无法判定
+#   origin: main=按 origin/main 判交付 · none=无 origin/main 引用（离线/夹具）⇒ 退回本地 HEAD 口径
+#   park:   存活 park 载体数（排除本判据自身任务，防自喂）
 #          M451（缺陷 973）：`chore(...)` = 机器记账/重烘/回灌，不算有人接棒；
 #          全是 chore 时 taken=0 且 why=only-chore+N（详见实现处注释）。
 #   ⚠️ taken=-1 时**不**据此判绿（不猜）；此时只靠 taking 与实际载体。
@@ -53,6 +65,7 @@ MAXAGE=3600
 NOW=""
 BUSY=""
 SCAN_BUSY=1
+PARK_PARAM=""
 QUIET=0
 # 仓库根按**脚本位置**推导（缺陷 300：门里出现开发机绝对路径 ⇒ 本机绿 / CI 红 / 分片污染被测树）
 CT_HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
@@ -69,6 +82,7 @@ while [ $# -gt 0 ]; do
         --grace)      GRACE="${2:-}"; shift 2 ;;
         --busy)       BUSY="${2:-}"; SCAN_BUSY=0; shift 2 ;;
         --busy-scan)  SCAN_BUSY=1; shift ;;
+        --park)       PARK_PARAM="${2:-}"; shift 2 ;;
         --quiet)      QUIET=1; shift ;;
         -h|--help)    sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "未知参数：$1" >&2; exit 2 ;;
@@ -77,6 +91,9 @@ done
 
 case "$MAXAGE" in ''|*[!0-9]*) echo "❌ --max-age 必须是整数：$MAXAGE" >&2; exit 2 ;; esac
 case "$GRACE"  in ''|*[!0-9]*) echo "❌ --grace 必须是整数：$GRACE" >&2; exit 2 ;; esac
+if [ -n "$PARK_PARAM" ]; then
+    case "$PARK_PARAM" in *[!0-9]*) echo "❌ --park 必须是非负整数：$PARK_PARAM" >&2; exit 2 ;; esac
+fi
 [ -d "$AD" ] || { echo "❌ 目录不存在：$AD" >&2; exit 2; }
 
 # 取「现在」：只从时钟取，不猜；测试时可用 --now 注入（自测需要确定性）
@@ -99,7 +116,7 @@ for f in "$AD"/M*-RELEASE.done; do
 done
 
 if [ -z "$done_file" ]; then
-    [ "$QUIET" = 1 ] || echo "CHAIN-TAIL=N-A done=none age=none open=0 open_do=0 pending=0 busy=0 exempt=0 taken=0 taking=0 why=none"
+    [ "$QUIET" = 1 ] || echo "CHAIN-TAIL=N-A done=none age=none open=0 open_do=0 pending=0 busy=0 exempt=0 origin=none park=0 taken=0 taking=0 why=none"
     exit 0
 fi
 age=$(( NOW - done_mtime ))
@@ -143,40 +160,64 @@ else
 fi
 
 # ⑤ 接棒迹象（M417 新增，与载体分开算：载体是「有棒」，这里才是「有人接」）
-#    taken：RELEASE.done 里的 commit 之后是否有新提交
+#    taken：RELEASE.done 里的 commit 之后，**已交付面 origin/main** 上是否有非 chore 提交
+#           （缺陷 1020：本地 HEAD 不算 —— 机器可重装，远端没有 = 没接棒）
 #    taking：NEXT-QUEUE 里已有 `- [~]` 且文件在宽限期内被改过（接棒的第一秒）
 taken=0
 taking=0
 why=none
+origin_state=none
 done_commit="$(sed -n 's/.*[Cc]ommit=\([0-9a-f]\{7,40\}\).*/\1/p' "$done_file" 2>/dev/null | head -1)"
+# count_nonchore <rev-range> → "<非 chore 数>\t<chore 数>"；取不到输出 "?"
+count_nonchore() {
+    local total chore
+    total="$(git -C "$REPO" rev-list --count "$1" 2>/dev/null || echo "")"
+    case "$total" in ''|*[!0-9]*) echo "?"; return ;; esac
+    chore="$(git -C "$REPO" log --format=%s "$1" 2>/dev/null | grep -c '^chore' || true)"
+    case "$chore" in ''|*[!0-9]*) chore=0 ;; esac
+    printf '%s\t%s\n' "$((total - chore))" "$chore"
+}
 # 缺陷 838（M417 复核实测）：旧判据用 `[ -d "$REPO/.git" ]` 认仓库 ——
 #   分片/worktree 里 .git 是**普通文件**（gitdir: ...），该判据恒假 ⇒ taken 恒 -1
 #   ⇒ 只要 NEXT-QUEUE 有 `- [ ]`／`- [~]` 且宽限期已过，本判据必然 STALE-OPEN 误红，
 #   与代码无关（2026-11-18 M417 链 15:14→17:00 跑 106min，shard8 里 taking 过期 5149s 判红）。
 #   改用 git 自身判仓库（worktree 同样返回成功），只在 git 真不可用时才 taken=-1。
 if [ -n "$done_commit" ] && command -v git >/dev/null 2>&1 && git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
-    # M451 · 缺陷 973：**机器记账提交不算接棒**。
-    #   2026-11-29 实查：M417 RELEASE.done 之后累计 taken=167（恒 1）⇒ 链尾判据静音 10.5 天，
-    #   M448/M449/M450 三整轮的「发布完没人立项」全被盖住。病根是口径太宽：
-    #   任何提交都算「有人接」，包括机器自动的 `chore(基线)：回灌…`（每轮发布后必有一条）。
-    #   口径：只数 **非 chore** 提交（本仓约定 `chore(...)` = 机器记账/重烘/回灌，不代表有人立项）；
-    #   全是 chore 时 taken=0 且 why 写明 only-chore+N —— 告警文案能说清「只有机器在动」。
-    total_after="$(git -C "$REPO" rev-list --count "$done_commit..HEAD" 2>/dev/null || echo "")"
-    case "$total_after" in
-        ''|*[!0-9]*) taken=-1; why=unknown-commit ;;
-        0)           taken=0;  why=no-new-commit ;;
-        *)
-            chore_after="$(git -C "$REPO" log --format=%s "$done_commit..HEAD" 2>/dev/null | grep -c '^chore' || true)"
-            case "$chore_after" in ''|*[!0-9]*) chore_after=0 ;; esac
-            n_after=$((total_after - chore_after))
-            if [ "$n_after" -gt 0 ]; then
-                taken=1; why="commit+$n_after"
-            elif [ "$chore_after" -gt 0 ]; then
-                taken=0; why="only-chore+$chore_after"
-            else
-                taken=0; why=no-new-commit
-            fi ;;
-    esac
+    if git -C "$REPO" rev-parse --verify -q refs/remotes/origin/main >/dev/null 2>&1; then
+        # ── 缺陷 1020：交付面口径（origin/main）─────────────────────────
+        origin_state=main
+        o_pair="$(count_nonchore "$done_commit..refs/remotes/origin/main")"
+        l_pair="$(count_nonchore "$done_commit..HEAD")"
+        o_non="${o_pair%%	*}"; o_chore="${o_pair##*	}"
+        l_non="${l_pair%%	*}"; l_chore="${l_pair##*	}"
+        if [ "$o_non" = "?" ] || [ "$l_non" = "?" ]; then
+            taken=-1; why=unknown-commit
+        elif [ "$o_non" -gt 0 ]; then
+            taken=1; why="commit+$o_non"
+        elif [ "$l_non" -gt "$o_non" ]; then
+            # 本地有非 chore 提交但没进 origin/main ⇒ 没交付，不算接棒
+            taken=0; why="local-only+$((l_non - o_non))"
+        elif [ "$o_chore" -gt 0 ]; then
+            taken=0; why="only-chore+$o_chore"
+        else
+            taken=0; why=no-new-commit
+        fi
+    else
+        # 无 origin/main 引用（离线仓 / 门夹具）⇒ 退回本地口径，但显式标 origin=none
+        #   （口径只朝「不静音」方向偏：能证明交付时才判绿）
+        origin_state=none
+        l_pair="$(count_nonchore "$done_commit..HEAD")"
+        l_non="${l_pair%%	*}"; l_chore="${l_pair##*	}"
+        if [ "$l_non" = "?" ]; then
+            taken=-1; why=unknown-commit
+        elif [ "$l_non" -gt 0 ]; then
+            taken=1; why="commit+$l_non"
+        elif [ "$l_chore" -gt 0 ]; then
+            taken=0; why="only-chore+$l_chore"
+        else
+            taken=0; why=no-new-commit
+        fi
+    fi
 else
     taken=-1; why=unknown-commit
 fi
@@ -198,6 +239,31 @@ if [ "$qstate" != none ]; then
     if [ "$why" = none ]; then why="$qstate"; else why="$why,$qstate"; fi
 fi
 
+# ⑥' 存活 park 载体（缺陷 1020 · 复用缺陷 1019 的量具）
+#    语义：有唤醒条件在等、且判活 ⇒「已排程接棒」（人不在场也会被叫醒）
+#    注入方式：--park N（宿主显式）/ DYOPS_PARK_TOOL + DYOPS_PARK_FILE（量具）/
+#              都没有 ⇒ 0（保守：仓库侧不写宿主绝对路径，CI 与分片不受影响）
+#    ★必须排除本族自身的唤醒任务（chain-tail / idle-unpushed）：
+#      否则「报警 → 自驱任务 park → 判据看见 park 载体 → 判绿 → resolve → 再报」30 分钟振荡。
+PARK_LIVE=0
+PARK_SRC=none
+if [ -n "$PARK_PARAM" ]; then
+    PARK_LIVE="$PARK_PARAM"; PARK_SRC=param
+elif [ -n "${DYOPS_PARK_TOOL:-}" ] && [ -n "${DYOPS_PARK_FILE:-}" ] && [ -f "${DYOPS_PARK_FILE:-}" ] \
+     && command -v python3 >/dev/null 2>&1 && [ -r "${DYOPS_PARK_TOOL}" ]; then
+    park_audit="${DYOPS_PARK_AUDIT:-$(mktemp 2>/dev/null || echo "/tmp/chaintail-park.$$")}"
+    park_raw="$(python3 "$DYOPS_PARK_TOOL" "$DYOPS_PARK_FILE" "$park_audit" "$NOW" 2>/dev/null)"
+    park_n="$(printf '%s\n' "$park_raw" | head -1)"
+    case "$park_n" in ''|*[!0-9]*) park_n=0 ;; esac
+    self_re="${DYOPS_PARK_SELF_RE:-chain-tail|idle-unpushed}"
+    park_self="$(printf '%s\n' "$park_raw" | tail -n +2 \
+        | awk -F'\t' -v re="$self_re" '$2=="live" && $1 ~ re {c++} END{print c+0}')"
+    case "$park_self" in ''|*[!0-9]*) park_self=0 ;; esac
+    PARK_LIVE=$(( park_n - park_self ))
+    [ "$PARK_LIVE" -ge 0 ] || PARK_LIVE=0
+    PARK_SRC=gauge
+fi
+
 # ⑥ 接力载体四：显式收工（必须 UNTIL= + REASON= 两段齐全）
 exempt=0
 idle_file="$AD/CAMPAIGN-IDLE"
@@ -216,7 +282,8 @@ if [ "$verdict" = OK ]; then
         verdict=OK
     elif [ "$open_n" -gt 0 ] || [ "$open_do" -gt 0 ]; then
         # 有棒：区分「有人接」与「没人接」
-        if [ "$taken" = 1 ] || [ "$taking" = 1 ]; then
+        #   有人接 = 交付面上有新提交（taken=1）· 标签刚标（taking=1）· 有存活 park 载体（缺陷 1020）
+        if [ "$taken" = 1 ] || [ "$taking" = 1 ] || [ "$PARK_LIVE" -gt 0 ]; then
             verdict=OK
         else
             verdict=STALE-OPEN
@@ -226,8 +293,8 @@ if [ "$verdict" = OK ]; then
     fi
 fi
 
-[ "$QUIET" = 1 ] || printf 'CHAIN-TAIL=%s done=%s age=%s open=%s open_do=%s pending=%s busy=%s exempt=%s taken=%s taking=%s why=%s\n' \
-    "$verdict" "$(basename "$done_file")" "$age" "$open_n" "$open_do" "$pend_n" "$busy_n" "$exempt" "$taken" "$taking" "$why"
+[ "$QUIET" = 1 ] || printf 'CHAIN-TAIL=%s done=%s age=%s open=%s open_do=%s pending=%s busy=%s exempt=%s origin=%s park=%s taken=%s taking=%s why=%s\n' \
+    "$verdict" "$(basename "$done_file")" "$age" "$open_n" "$open_do" "$pend_n" "$busy_n" "$exempt" "$origin_state" "$PARK_LIVE" "$taken" "$taking" "$why"
 
 if [ "$verdict" = STALE ]; then
     echo "   ❌ 链尾断了：$(basename "$done_file") 已 $((age/60)) 分钟，且没有任何接力载体" >&2
@@ -241,6 +308,10 @@ if [ "$verdict" = STALE-OPEN ]; then
     echo "   ❌ 有棒没人接：$(basename "$done_file") 已 $((age/60)) 分钟，NEXT-QUEUE 有 $open_n 条未开工项，但" >&2
     echo "      既无 $((GRACE/60)) 分钟内标过的 '- [~]'（taking=0），也无可判定的新提交（taken=$taken，why=$why）" >&2
     echo "      修法：把那一条改成 '- [~]' **并立刻产出提交**（只改标签超过 $((GRACE/60)) 分钟不产出提交，仍判红）" >&2
+    case "$why" in
+        *local-only*)
+            echo "      ⚠️ 本地有未交付提交（why=local-only）⇒ **push 到 origin/main 才算接棒**（缺陷 1020）" >&2 ;;
+    esac
     [ "$taken" = -1 ] && echo "      注意：taken=-1 表示拿不到 done 的 commit 或 $REPO 不是 git 仓库 ⇒ 本判据不据此判绿" >&2
     exit 1
 fi

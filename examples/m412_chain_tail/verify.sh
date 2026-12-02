@@ -35,6 +35,8 @@ done
 
 CT="$ROOT/packaging/chain/chain_tail.sh"
 [ -f "$CT" ] || { echo "❌ 缺判据实现：$CT" >&2; exit 2; }
+# 缺陷 1020：park 载体量具由宿主注入；门内必须清空，否则本机把宿主载体带进用例 ⇒ 假绿
+export DYOPS_PARK_TOOL= DYOPS_PARK_FILE= DYOPS_PARK_AUDIT=
 
 n=0; FAIL=0; nscan=0
 ok()  { n=$((n+1)); echo "  ✅ $*"; }
@@ -165,6 +167,47 @@ selftest() {
         && grep -q 'CHAIN-TAIL=STALE-OPEN ' <<<"$out" \
         && ok "S4h 负控：done 之后只有 chore 提交 ⇒ taken=0（only-chore）⇒ STALE-OPEN（缺陷 973）" || bad "S4h rc=$rc out=$out"
 
+    # S4i 负控（M459 · 缺陷 1020）：提交只在**本地**、没进 origin/main ⇒ 不算接棒 ⇒ STALE-OPEN。
+    #   病史：2026-12-02 13eae172（缺陷 1016 修复）只在本地、没人推，chain-tail 每 30 分钟判 OK。
+    git -C "$R4" reset -q --hard "$BASE4" >/dev/null 2>&1
+    git -C "$R4" update-ref refs/remotes/origin/main "$BASE4" >/dev/null 2>&1
+    echo d >> "$R4/f"; git -C "$R4" commit -qam 'fix(M459)：只在本地的新提交' >/dev/null 2>&1
+    printf '# 队列\n- [ ] M459 已开干\n' > "$ad/NEXT-QUEUE.md"
+    touch -d "@$((ECHO_NOW-18000))" "$ad/NEXT-QUEUE.md"
+    printf 'M900-RELEASE-DONE commit=%s\n' "$BASE4" > "$ad/M900-RELEASE.done"
+    touch -d "@$((ECHO_NOW-18000))" "$ad/M900-RELEASE.done"
+    local O4 L4
+    O4="$(git -C "$R4" rev-parse refs/remotes/origin/main 2>/dev/null)"
+    L4="$(git -C "$R4" rev-parse HEAD 2>/dev/null)"
+    nscan=$((nscan + 2))
+    [ "$O4" = "$BASE4" ] && [ "$L4" != "$BASE4" ] && ok "S4i 前提自证：本地 HEAD 领先 origin/main（origin=${O4:0:7} head=${L4:0:7}）" \
+        || bad "S4i 前提：origin=$O4 head=$L4（应 origin=BASE4 且 head≠BASE4）"
+    out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$R4" --busy 0 2>&1)"; rc=$?
+    [ "$rc" = 1 ] && grep -q 'origin=main' <<<"$out" && grep -q 'taken=0' <<<"$out" \
+        && grep -q 'local-only+1' <<<"$out" && grep -q 'CHAIN-TAIL=STALE-OPEN ' <<<"$out" \
+        && ok "S4i 负控：本地有非 chore 提交但未进 origin/main ⇒ taken=0（local-only+1）⇒ STALE-OPEN（缺陷 1020）" \
+        || bad "S4i rc=$rc out=$out"
+
+    # S4j 正控：把 origin/main 推到 HEAD（等价 push）⇒ 同一提交立刻算接棒 ⇒ OK
+    git -C "$R4" update-ref refs/remotes/origin/main HEAD >/dev/null 2>&1
+    nscan=$((nscan + 1))
+    [ "$(git -C "$R4" rev-parse refs/remotes/origin/main 2>/dev/null)" = "$L4" ] && ok "S4j 前提自证：origin/main 已指向本地 HEAD（模拟 push）" \
+        || bad "S4j 前提：origin/main 未更新"
+    out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$R4" --busy 0 2>&1)"; rc=$?
+    [ "$rc" = 0 ] && grep -q 'taken=1' <<<"$out" && grep -q 'why=commit+1' <<<"$out" \
+        && ok "S4j 正控：同一提交进了 origin/main ⇒ taken=1（commit+1）⇒ OK" || bad "S4j rc=$rc out=$out"
+
+    # S4k/S4l（缺陷 1020）：存活 park 载体 = 「已排程接棒」；计数由宿主注入（--park）
+    #   正控：park=2 ⇒ OK（不依赖 git；用 nogit 仓库确保 taken=-1 不参合）
+    out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" --busy 0 --park 2 2>&1)"; rc=$?
+    nscan=$((nscan + 1))
+    [ "$rc" = 0 ] && grep -q 'park=2' <<<"$out" && ok "S4k 正控：有 2 条存活 park 载体 ⇒ OK（park=2）" || bad "S4k rc=$rc out=$out"
+    #   负控：park=0 ⇒ 同一 fixture 仍 STALE-OPEN（证明绿是 park 带来的，不是噪声）
+    out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" --busy 0 --park 0 2>&1)"; rc=$?
+    nscan=$((nscan + 1))
+    [ "$rc" = 1 ] && grep -q 'park=0' <<<"$out" && grep -q 'CHAIN-TAIL=STALE-OPEN ' <<<"$out" \
+        && ok "S4l 负控：park=0 ⇒ 仍 STALE-OPEN（S4k 的绿确实来自载体）" || bad "S4l rc=$rc out=$out"
+
     printf 'M900-RELEASE-DONE tag=v0.2.900\n' > "$ad/M900-RELEASE.done"
     touch -d "@$((ECHO_NOW-18000))" "$ad/M900-RELEASE.done"
     rm -f "$ad/NEXT-QUEUE.md"
@@ -219,7 +262,7 @@ SCTL
     nscan=$((nscan + 1))
     [ "$rc" = 0 ] && grep -q 'busy=1' <<<"$out" && ok "S11 正控：链单元在跑 ⇒ OK（busy=1，重烘那条不计）" || bad "S11 rc=$rc out=$out"
 
-    echo "── 自测：$((n-FAIL))/$n 通过 · 断言 $n（要求 ≥12）· 负控 5（S4/S5/S9/S10 + S6/S7 载体对照）──"
+    echo "── 自测：$((n-FAIL))/$n 通过 · 断言 $n（要求 ≥12）· 负控 10（S4/S4c/S4d/S4f/S4h/S4i/S4l/S5/S9/S10；S6/S7/S4k 载体对照）──"
     [ "$n" -ge 12 ] || { echo "❌ 断言数 $n < 12（自测被削弱）" >&2; return 2; }
     [ "$FAIL" = 0 ] || return 1
     return 0
