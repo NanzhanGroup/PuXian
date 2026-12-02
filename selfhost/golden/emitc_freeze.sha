@@ -523,7 +523,7 @@ selfhost/cases/s04_ctrl.px src=940242dabac2b6e0 dep=72936ea35fbb20a0 rc=0 out=b2
 selfhost/cases/s05_enum.px src=eebc0b932399a289 dep=975a5b7ded8f1a32 rc=0 out=81c1b67c68b155ba98b0d865d37b05c8 err=e3b0c44298fc1c14
 selfhost/cases/s06_result.px src=f0420aa4fcc252aa dep=8add09e77fba05c7 rc=0 out=90f2ea2dd731e1001ef0a966d1de355a err=e3b0c44298fc1c14
 selfhost/cases/s07_interp.px src=de5875b378a9bdfb dep=99ed01f2c9ce14f4 rc=0 out=b851b02cf590d3e522daa7f7cd1f88a5 err=e3b0c44298fc1c14
-selfhost/cases/s08_comprehensive.px src=69c5e5c9a9552133 dep=e0f7aa489dc57511 rc=0 out=bd025accf639c8649793b7a9ee91f6eb err=76bf3f4ca5192da2
+selfhost/cases/s08_comprehensive.px src=68bcc9e72322e1ad dep=d9c62d47cd198c27 rc=0 out=bd025accf639c8649793b7a9ee91f6eb err=e3b0c44298fc1c14
 selfhost/cases/s09_unicode_edge.px src=d5c89d5282286f65 dep=510d30a4a496cba4 rc=0 out=be7c1bb9aa7dcea602d30015d1182bc3 err=e3b0c44298fc1c14
 selfhost/cases/s10_nullable.px src=522794f4a7e3a72a dep=828672035fc841e0 rc=0 out=305046eec6e00db5ffd7efbd8caab036 err=e3b0c44298fc1c14
 selfhost/cases/s11_generics.px src=6149d19f2979ec80 dep=bba7767ca6c5dad5 rc=0 out=b0a69ee7994301ac85b1011947feff12 err=e3b0c44298fc1c14

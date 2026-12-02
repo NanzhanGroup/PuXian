@@ -1,6 +1,6 @@
 # Mini 子集用例 s08：全面语法覆盖（M-B3 parser 压测）
 import std.collections
-from std.fs import read_file
+# 死引用（M458·1018）：std.fs 从不存在且本行从未被使用；1018 收紧后成硬错误 ⇒ 注释掉而**不删行**（px_srcpos 用行号，删行会让整份 golden 失配）
 
 const MAX_N = 100
 
