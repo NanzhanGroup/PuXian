@@ -568,6 +568,11 @@ static int px_want_reuse_port(LXValue opts) {
 //   B 类 = 保护性夹取（max_body_size 下限 / max_conn 上限 / whitelist 上限）⇒ 保留夹取，
 //          但**必须 stderr 留痕** —— 「无声夹取」和「静默忽略」同样让人以为配置生效了。
 static const char* px_opt_typename(const LXValue* v) {
+    // M458（缺陷 1013）：解释轨把用户函数包装成 dict{"__ufn__":…}/{"__builtin__":…}，
+    //   px_type_name（M234）早就会把这族认成 function，这份是另一份实现、没跟上 ⇒
+    //   同一件事两个说法（函数被报成 dict）。取值处的桥接见 px_opt_hook_value。
+    if (v->type == PX_DICT &&
+        (px_dict_has(*v, "__ufn__") || px_dict_has(*v, "__builtin__"))) return "function";
     switch (v->type) {
         case PX_NULL:  return "null";
         case PX_BOOL:  return "bool";
@@ -578,6 +583,15 @@ static const char* px_opt_typename(const LXValue* v) {
         case PX_DICT:  return "dict";
         default:       return "其他类型";
     }
+}
+// M458（缺陷 1013）：解释轨函数值 → 真函数值。bi_interp_bridge 对非包装值原样返回，
+//   所以可以无条件调用。用在 opts 的**函数类取值处**（pre_handler）：M158 的自动桥接
+//   只覆盖 bi_ffi_call 的顶层参数，opts 是顶层 dict 不用桥 ⇒ 里面的包装值一直漏过来。
+static LXValue px_opt_hook_value(LXValue v) {
+    if (v.type == PX_DICT &&
+        (px_dict_has(v, "__ufn__") || px_dict_has(v, "__builtin__")))
+        return bi_interp_bridge(&v, 1, NULL);
+    return v;
 }
 // A 类：整数值域。键不存在（PX_NULL）⇒ 通过（缺省语义不变）。
 static void px_opt_expect_int(const char* key, LXValue v, long long lo, long long hi, const char* range) {
@@ -31396,7 +31410,7 @@ static LXValue bi_px_serve(LXValue* args, int nargs, void* ctx) {
         }
         // ── M456（GA-1 / GA-2）：钩子与可信代理的值域（同一位置口径：任何取值之前）──
         {
-            LXValue ph0 = px_dict_get(args[3], "pre_handler");
+            LXValue ph0 = px_opt_hook_value(px_dict_get(args[3], "pre_handler"));
             if (ph0.type != PX_NULL && ph0.type != PX_FUNC)
                 px_error("R1002: px_serve opts.pre_handler 需要函数 fn(req)，实收类型 %s",
                          px_opt_typename(&ph0));
@@ -31461,7 +31475,7 @@ static LXValue bi_px_serve(LXValue* args, int nargs, void* ctx) {
         //   pre_handler 进全局表（GC 根1）而不是静态 C 变量 —— 静态区不在根面，
         //   函数对象会被 GC 收走（route 表靠保守栈扫描侥幸活着，不复制这种运气）。
         {
-            LXValue ph = px_dict_get(args[3], "pre_handler");
+            LXValue ph = px_opt_hook_value(px_dict_get(args[3], "pre_handler"));
             if (ph.type == PX_FUNC) {
                 px_set_global(PX_PRE_HOOK_KEY, ph);
                 g_px_pre_handler_set = 1;

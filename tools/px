@@ -89,7 +89,7 @@ PXLSP_BIN="$PXC_HOME/bootstrap/pxlsp"   # pxlsp 编译版（px lsp 用，M65-S2�
 PXCHECK_BIN="$PXC_HOME/bootstrap/pxcheck" # pxcheck 诊断器（pxlsp 子进程，M65-S2）
 PXMCP_BIN="$PXC_HOME/bootstrap/pxmcp"   # pxmcp 编译版（px mcp 用，M65-S4）
 RT_DIR="$PXC_HOME/runtime"
-SELFHOST_VER="0.2.457"
+SELFHOST_VER="0.2.458"
 SELFHOST_MILESTONE="M-B9a"   # 自举内核血统标识（M87 起用户可见版本=RELEASE_VER，此标识留内部诊断用）
 
 # 用户可见版本号（M87：对齐 go/python 单版本号心智，一行、无括号长文案）。
@@ -263,9 +263,13 @@ px_memo_write() {
 
 
 usage() {
-    cat <<EOF
-px $RELEASE_VER
-
+    # 缺陷 1011（M458）：定界符必须加引号。
+    #   未引号 heredoc 会把正文里的反引号当命令替换执行 —— 帮助正文里恰好有三段示例
+    #   （`px build` / `px run x.pxe` / `px build x.px`）⇒ 每次看帮助都真跑三条命令，
+    #   cwd 里有合法 x.px 时会真的编译并写出 build/x（3.3MB）。帮助必须零副作用。
+    #   正文唯一有意的展开是版本号 ⇒ 提到 printf，其余一律按字面量。
+    printf 'px %s\n\n' "$RELEASE_VER"
+    cat <<'EOF'
 （M86-S0 起官方命令名为 px；pxc 为兼容别名，等价可用）
 
 用法:

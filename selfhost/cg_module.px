@@ -245,7 +245,15 @@ def cg_load_module(module, names, base_dir, out, std_defined):
         #           PX_STRICT_MODULE=1 仍保留（对所有模块严格，优先级最高）。
         let stdmod = module[0] == "std"
         let lenient = env("PX_LENIENT_MODULE") != null
-        if env("PX_STRICT_MODULE") != null or (not stdmod and not lenient):
+        # M458（缺陷 1018）：std.* 的宽容只该覆盖「stdlib 真没装」这一种安装布局差异。
+        #   旧实现只判前缀 std ⇒ stdlib 装着、纯属模块名拼错也照样放行（fail-open）：
+        #   import std.nosuchmodule 编译 rc=0 且产物照出，跑到那条路径才 R1001。
+        #   理由（安装布局差异）不成立时，判据就不该放行 ⇒ 现在要求 dir==null 才宽容。
+        let stdlib_missing = stdmod and dir == null
+        var fatal = env("PX_STRICT_MODULE") != null
+        if not fatal and not lenient:
+            fatal = not stdlib_missing
+        if fatal:
             cgm_perr("E3005", "找不到模块 '" + key + "'（import 解析失败：路径/文件名是否存在？）" + hint)
         cgm_pwarn("找不到模块 '" + key + "'（已跳过 → 运行期将报未定义）" + hint)
         return

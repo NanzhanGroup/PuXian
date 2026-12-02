@@ -2827,3 +2827,27 @@ run m457_mime_smoke bash examples/m457_mime/verify.sh
 gate_timeout m457_imap_tls 900
 run m457_imap_tls bash selfhost/check_m457_imap955.sh
 
+
+# ── m458_px_help_pure：px 帮助必须零副作用（缺陷 1011 · M458）──
+#   病根 M159（2026-09-20）：tools/px 的 usage() 是未引号 heredoc ⇒ 正文反引号被 bash 执行：
+#     空目录出 3 行噪音；cwd 有合法 x.px 时会真编译并写出 build/x（3.3MB）。
+#   判据：C1 静态锚点 · C2/C3/C4 五入口无编译器噪音 · C5 前后目录快照相同（核心）·
+#     C6 不按内容分叉 · N1 负控（还原未引号 ⇒ 必红）· N2 负控前提自证。
+gate_timeout m458_px_help_pure 120
+run m458_px_help_pure bash selfhost/check_m458_px_help_pure.sh
+
+# ── m458_pre_handler_interp：pre_handler 三轨一致（缺陷 1013 · M458）──
+#   解释轨把函数值包成 dict{"__ufn__"}，opts 是顶层 dict 不走 bi_ffi_call 桥 ⇒ R1002 实收 dict；
+#   px_opt_typename 又是另一份实现、没跟上 M234 的标记映射。
+#   判据：C1/C2 静态锚点 · C3 解释轨 / C4 --fast / C5 build 产物三轨同语义（403 来自钩子）·
+#     N1 测试侧负控（期望改 200 必红且点名 C3）· N2 前提自证（真收到过 200）。
+gate_timeout m458_pre_handler_interp 300
+run m458_pre_handler_interp bash selfhost/check_m458_pre_handler_interp.sh
+
+# ── m458_std_import_failclosed：std.* 缺失模块不许 fail-open（缺陷 1018 · M458）──
+#   M453 立的标准是「除安装布局差异外一律编译错误」，但代码只判前缀 std ⇒ 拼错也放行。
+#   判据：C1 静态锚点（宽容绑定 dir==null）· C2 编译轨 E3005 + 无产物 · C3 解释轨同口径 ·
+#     C4 逃生舱 PX_LENIENT_MODULE · C5 隔离目录（stdlib 真缺失仍宽容）·
+#     N1 测试侧负控（期望 rc 改 0 必红）· N2 前提自证（隔离目录确实没有 stdlib）。
+gate_timeout m458_std_import_failclosed 300
+run m458_std_import_failclosed bash selfhost/check_m458_std_import_failclosed.sh
