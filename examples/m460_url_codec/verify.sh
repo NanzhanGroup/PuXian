@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # M460（缺陷 1035）· URL 编解码原语冒烟（四轨一致：VM 轨 / C 轨 / 解释轨）
 #   用法：bash examples/m460_url_codec/verify.sh
-#   说明：本门**未注册**进 gates.registry.sh（避免加 CI 时长）；它是本缺陷的常驻回归夹具，
-#        改动 runtime 的 url_* / str_split_once 或 stdlib/url.px 时手动跑一遍。
+#   说明：本门已登记进 gates.registry.sh（M460-R1）；手工单跑：bash examples/m460_url_codec/verify.sh
 #   surface.px 同时是 selfhost/check_native_coverage.py 的消费面语料（新 native 必须有语料）。
 set -u
+# M460-R1：本门已登记进 gates.registry.sh（原先「不登记」会被 orphan_gates / m421 / m276 三面判红）
+. "$(dirname "$0")/../../selfhost/gate_lock.sh" || { echo "❌ [M276] 门级互斥锁 source 失败（selfhost/gate_lock.sh）" >&2; exit 2; }
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$DIR/../.." && pwd)"
 W="$(mktemp -d /tmp/m460_url.XXXXXX)"

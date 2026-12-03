@@ -2851,3 +2851,10 @@ run m458_pre_handler_interp bash selfhost/check_m458_pre_handler_interp.sh
 #     N1 测试侧负控（期望 rc 改 0 必红）· N2 前提自证（隔离目录确实没有 stdlib）。
 gate_timeout m458_std_import_failclosed 300
 run m458_std_import_failclosed bash selfhost/check_m458_std_import_failclosed.sh
+
+# ── m460_url_codec：URL 编解码原语四轨冒烟（缺陷 1035 · M460）──────────────────
+#   M460-R1：原注释写「未注册以免加 CI 时长」⇒ orphan_gates（新增孤儿）/ m421（unlisted）/
+#     m276（未 source gate_lock）三面同时判红 —— 门禁体系的规则是「有 verify.sh 就必须有人跑」。
+#     改为正式登记：本门是 4 个 native 原语的常驻回归面，也是 check_native_coverage 的语料消费面。
+gate_timeout m460_url_codec 300
+run m460_url_codec bash examples/m460_url_codec/verify.sh

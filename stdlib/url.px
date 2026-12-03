@@ -24,6 +24,10 @@ import std.strings
 #   原实现每字节 2 次分配（bytes/字符串拼接 + _hex2upper），1KB 串 ≈ 2000 个对象；
 #   C 层一次 malloc + 一次成串，语义由 test_equiv 的 Go 金标准（292 例）逐字节锚定。
 def url_query_escape(s):
+    # M460-R1：旧实现走 `bytes(s)` ⇒ 非字符串入参（true/7/null/[]/{}）按统一渲染器转文本；
+    #   native 只吃 string，若不归一就抛 R1002（M300 契约值变化 22 条）。
+    if type(s) != "string":
+        s = str(s)
     return url_encode(s, 0)
 # url_values_encode — 等价 Go `url.Values.Encode()`：键按**字节序**升序（sort.Strings），
 # 值可以是 str 或 str 列表（列表按插入序重复同名键）。
@@ -49,6 +53,8 @@ def url_values_encode(d):
 #   M460（缺陷 1035）：改由 C 层单趟 `url_decode(s, 0)`；原逐字节实现每字节约 2 次分配
 #   （实测 1840B 串 2000 次解码 = 736 万个对象 / 3.1GB，耗时 15.8s → 27ms）。
 def url_query_unescape(s):
+    if type(s) != "string":
+        s = str(s)
     return url_decode(s, 0)
 # url_parse — Go `url.Parse` 的常用子集：scheme / user / host / path / rawquery / fragment。
 # 说明：`path` 返回**已解码**值（等价 Go `u.Path`，Go 在此处做 unescape）；
@@ -101,6 +107,8 @@ def url_parse(raw):
 # 与 QueryUnescape 的区别是**不把 `+` 当空格**。
 # M460（缺陷 1035）：改由 C 层单趟 `url_decode(s, 1)`（'+' 保持原样）。
 def url_query_unescape_keep_q(s):
+    if type(s) != "string":
+        s = str(s)
     return url_decode(s, 1)
 # ── M136（qg-issue 87 缺陷 91）：PathEscape / ParseQuery ──
 # safe 字符：A-Za-z0-9 - _ . ~ 与 `$ & + : = @`
@@ -109,6 +117,8 @@ def url_query_unescape_keep_q(s):
 # url_path_escape — 等价 Go `url.PathEscape`（逐字节、大写十六进制）
 # M460（缺陷 1035）：改由 C 层单趟 `url_encode(s, 1)`（path 面安全集含 `$ & + : = @`）。
 def url_path_escape(s):
+    if type(s) != "string":
+        s = str(s)
     return url_encode(s, 1)
 # _url_qunesc_ok(s) → [值, ok]：Go `url.QueryUnescape` 的**可判错**版本。
 #   ok=false ⇔ 出现非法 `%` 序列（Go 返回 EscapeError；调用方一律当"整串不可用"）。
