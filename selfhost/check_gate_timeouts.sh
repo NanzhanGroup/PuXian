@@ -387,19 +387,55 @@ selftest() {
     check_all "$W/nonexistent.sh" "$W/base_ok.tsv" "$W/list.txt" > "$W/s7.log" 2>&1
     [ "$?" = 3 ] && st_ok "S7 缺注册源 ⇒ rc=3（不许当绿）" || st_no "S7 缺输入时的退出码不是 3"
 
-    # S8 ⭐ **动态**：注册源的声明真的被执行器采用（假注册源声明 2s + sleep 30）
-    cat > "$W/reg_dyn.sh" <<'EOS'
+    # S8 ⭐ **动态**：注册源的声明真的被执行器采用（假注册源声明 2s + sleep 15）
+    #   判据（M459 补 · 缺陷 1024 · 2026-12-03）：**语义三条**，不是「TSV 里逐字 2 秒」。
+    #     ① 运行器日志自报「上限 2s · 来源 注册源」（声明被读到、来源正确）
+    #     ② 结束码 rc=124（被 timeout 砍断，不是自己跑完）
+    #     ③ 实测耗时落在 [2,10] 秒（整数秒计时 + 调度延迟的边界内；sleep 15 跑满 ≥15s）
+    #   为什么改：旧判据要求 el 逐字 =2，而 el 是 bash 整数 SECONDS 差 ⇒ 慢 runner 上 t0 的
+    #     小数部分 + 信号投递延迟一旦跨秒边界就写 3，门无端判红。现场：CI run 47048538040
+    #     @1652cb9 的 m400 pass=16 fail=1，唯一红是 S8；本机带载复跑 40 次 el 全 =2（复现不到）。
+    #     而**取证本身是断的**：$W 在 selftest 收尾被 rm -rf，失败只说「见 $W/s8.log」。
+    #   ⇒ 本条同时修「量具精度」与「取证盲区」；下一条 S8b 是牙 —— 否则放开窗口就等于把门改哑。
+    _s8_sleep=15; _s8_cap_max=10
+    cat > "$W/reg_dyn.sh" <<EOS
 step "dyn"
 gate_timeout dyn_probe 2
-run dyn_probe bash -c 'sleep 30'
+run dyn_probe bash -c 'sleep $_s8_sleep'
 EOS
+    # 判据本体（S8 正控与 S8b 负控共用同一份，避免两处口径漂移）
+    _s8_pred(){   # $1=TSV $2=运行器日志；rc 0 = 声明真被采用
+        local tsv="$1" log="$2" el rc
+        grep -q '上限 2s · 来源 注册源' "$log" 2>/dev/null || return 1
+        el=$(awk -F'\t' '$1=="dyn_probe"{print $3}' "$tsv" 2>/dev/null | tail -1)
+        rc=$(awk -F'\t' '$1=="dyn_probe"{print $4}' "$tsv" 2>/dev/null | tail -1)
+        [ "$rc" = 124 ] || return 1
+        case "$el" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$el" -ge 2 ] && [ "$el" -le "$_s8_cap_max" ] || return 1
+        return 0
+    }
     GATE_REGISTRY="$W/reg_dyn.sh" GATE_TSV="$W/dyn.tsv" \
     PX_GATE_PIDLOCK="$W/dyn.lock" PX_GATE_LOCK="$W/dyn.glock" \
         ./selfhost/run_gates.sh --allow-dirty > "$W/s8.log" 2>&1
-    if grep -q '上限 2s · 来源 注册源' "$W/s8.log" && grep -q 'dyn_probe	FAIL	2	124' "$W/dyn.tsv"; then
-        st_ok "S8 动态：注册源声明 2s 真被运行器执行（rc=124）"
+    if _s8_pred "$W/dyn.tsv" "$W/s8.log"; then
+        st_ok "S8 动态：注册源声明 2s 真被运行器执行（rc=124 · 实测 $(awk -F'\t' '$1=="dyn_probe"{print $3}' "$W/dyn.tsv")s）"
     else
-        st_no "S8 动态：声明没被执行器采用（见 $W/s8.log）"
+        # 诊断**就地**打进 ❌ 行：$W 在 selftest 收尾被 rm -rf，事后取不到（现场就是这么丢的）
+        st_no "S8 动态：声明没被执行器采用 · tsv=[$(tr '\n' ' ' < "$W/dyn.tsv" 2>/dev/null)] · 日志=[$(grep -E 'dyn_probe|上限' "$W/s8.log" 2>/dev/null | tail -2 | tr '\n' ' ')]"
+    fi
+    # S8b 负控：**去掉声明**（同夹具同 sleep）⇒ 默认上限 900s 生效、门自己跑完（rc=0 / el≈15）
+    #   ⇒ _s8_pred 必须判红。没有这条，S8 的 [2,10] 窗口就成了「怎么跑都绿」的通道。
+    cat > "$W/reg_dyn_nocap.sh" <<EOS
+step "dyn"
+run dyn_probe bash -c 'sleep $_s8_sleep'
+EOS
+    GATE_REGISTRY="$W/reg_dyn_nocap.sh" GATE_TSV="$W/dyn_nocap.tsv" \
+    PX_GATE_PIDLOCK="$W/dynb.lock" PX_GATE_LOCK="$W/dynb.glock" \
+        ./selfhost/run_gates.sh --allow-dirty > "$W/s8b.log" 2>&1
+    if _s8_pred "$W/dyn_nocap.tsv" "$W/s8b.log"; then
+        st_no "S8b 负控失败：没有声明也被判绿 ⇒ S8 的判据没有牙（tsv=[$(tr '\n' ' ' < "$W/dyn_nocap.tsv" 2>/dev/null)]）"
+    else
+        st_ok "S8b 负控：去掉 gate_timeout 声明 ⇒ 判据判红（S8 的绿来自声明被采用，不是恒真）"
     fi
 
     # ── S9 P6 覆盖：缺一门 ⇒ 红；补齐 ⇒ 绿（正控+负控成对，不吃「文件变了」那套自证）──
