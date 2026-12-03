@@ -1145,6 +1145,32 @@ def i_call_builtin(name, args, pos):
         if len(args) != 2:
             return Err(i_r1002("str_index_of 需要 (s, sub) 参数", pos))
         return Ok(str_index_of(args[0], args[1]))
+    if name == "str_split_once":
+        # M460（缺陷 1035）：str_split_once(s, sep) → [head, tail] / null（字节定位）
+        if len(args) != 2:
+            return Err(i_r1002("str_split_once 需要 (s, sep) 参数", pos))
+        return Ok(str_split_once(args[0], args[1]))
+    if name == "url_encode":
+        # M460（缺陷 1035）：url_encode(s[, mode]) → str（0=query / 1=path）
+        if len(args) != 1 and len(args) != 2:
+            return Err(i_r1002("url_encode 需要 (s, [mode]) 参数", pos))
+        if len(args) == 2:
+            return Ok(url_encode(args[0], args[1]))
+        return Ok(url_encode(args[0]))
+    if name == "url_decode":
+        # M460（缺陷 1035）：url_decode(s[, mode]) → str（宽容：非法 % 原样保留）
+        if len(args) != 1 and len(args) != 2:
+            return Err(i_r1002("url_decode 需要 (s, [mode]) 参数", pos))
+        if len(args) == 2:
+            return Ok(url_decode(args[0], args[1]))
+        return Ok(url_decode(args[0]))
+    if name == "url_decode_ok":
+        # M460（缺陷 1035）：url_decode_ok(s[, mode]) → [值, ok]（严格：非法 % ⇒ ["", false]）
+        if len(args) != 1 and len(args) != 2:
+            return Err(i_r1002("url_decode_ok 需要 (s, [mode]) 参数", pos))
+        if len(args) == 2:
+            return Ok(url_decode_ok(args[0], args[1]))
+        return Ok(url_decode_ok(args[0]))
     if name == "tls_connect":
         # tls_connect(host, port[, opts]) → dict{ok,id,fd,peer,version,version_num,cipher,cipher_id,verify,stage,errno,err}
         if len(args) != 2 and len(args) != 3:

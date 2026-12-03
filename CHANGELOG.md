@@ -1,4 +1,47 @@
-## M459（2026-12-03）：chain-tail 只认交付面 + CAMPAIGN-IDLE 豁免必须未过期 + S8 量具与取证盲区（缺陷 1020 / 1020b · 1017 R2 否证留档 · 1024）
+## M460（2026-12-03）：URL 编解码下沉 C 层 + str_split_once（缺陷 1035）
+
+> **一句话**：把 `stdlib/url.px` 里「每字节 2 次分配」的逐字节实现换成 runtime 单趟原语 ——
+> 1840B 查询串解码 2000 次：**736 万个对象 / 3.1GB / 15.8s → 2398 个对象 / 3MB / 27ms**（墙钟 586×）。
+> 这不是新功能，是**语言级缺口收口**：M459 的 1017-A 在应用侧发现同一形状（httpd.px 每请求
+> 48 个 BYTES 全部出自手写 `url_decode_q`）——修在应用里只救一个服务，修在 runtime 里所有服务受益。
+>
+> **用户令**：2026-12-03 14:54「自主立项方向往产品缺陷倾斜，不要总是在判据里跑」。
+
+### ① 新增 4 个 native 原语（`runtime/runtime.c`）
+
+| 原语 | 语义锚点 | 分配模型 |
+|---|---|---|
+| `url_encode(s[, mode])` | Go `url.QueryEscape`（mode 0，空格→`+`）/ `url.PathEscape`（mode 1） | 1 次 malloc + 1 次成串 |
+| `url_decode(s[, mode])` | 宽容解码：非法 `%` **原样保留**；`+`→空格仅在 mode 0 | 同上 |
+| `url_decode_ok(s[, mode])` | 严格解码：等价 Go `QueryUnescape`/`PathUnescape`，非法 `%` ⇒ `["", false]` | 同上 |
+| `str_split_once(s, sep)` | Go `strings.Cut`（字节定位）；未找到 ⇒ `null`；空分隔符 ⇒ R1002 | 2 次成串、无 LIST |
+
+- 全部走**显式字节长**（`as.str.len`）⇒ 含 NUL 的串不被截断（M390 同款纪律）。
+- 解释轨同步：`selfhost/interp.px` 名册 + `selfhost/ibuiltin.px` 直调分支（含 arity 文案对齐）。
+
+### ② `stdlib/url.px` 出口改线（152 行，原 230 行）
+
+`url_query_escape` / `url_path_escape` / `url_query_unescape` / `url_query_unescape_keep_q` /
+`_url_qunesc_ok` 五个执行体改为一行转发；随之删除 4 段死代码（`_URL_SAFE` / `_hex2upper` /
+`_hexval` / `_url_path_safe`）。**导出签名与语义零变更**。
+
+### ③ 判据（292 例 Go 金标准 + 负控）
+
+- 金标准由 `go run golden.go` 生成（Go `net/url` + `strings.Cut` 实测）：0x00–0xFF 单字节全量
+  + 边界串（空 / `a+b` / 残损 `%` / 中文 / NUL / `;` `,` `/` `?` 等）。
+- `test_equiv.px`：**2618 断言全过**（编码/严格解码/宽容解码/切分/切分不变式）。
+  宽容面不以 Go 为锚（Go 无宽容版），改以**旧 stdlib 实现逐字节对拍**。
+- `test_stdlib.px`：经 5 个导出函数再跑一遍（1460 断言全过）⇒ 包装层接线正确。
+- 负控：篡改金标准一行 ⇒ rc=1 且点名 `FAIL qesc in=00 got=253030 want=DEADBEEF`。
+- 三轨：VM 轨 / C 轨 / 解释轨（rebake 后）逐字节同值。
+
+### ④ 边界
+
+- 只在 x86_64 + px 0.2.459→0.2.460 上实测；aarch64 未跑。
+- `url_parse` 等未改（其内部走 `index_of`，不在本缺陷面）。
+- 1034（`s[i:i+n]` 逐字符切片仍是分配炸弹）**未修**，仍在队列。
+
+
 
 > **一句话**：本轮两笔都是「静音开关」类缺陷的收口 ——
 > ① `chain-tail` 把**本地未推提交**当成交付（13eae172 躺 9h / M458 三个提交静音 6h30m 的直接原因）；

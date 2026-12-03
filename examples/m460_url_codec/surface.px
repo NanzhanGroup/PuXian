@@ -1,0 +1,45 @@
+# M460（缺陷 1035）· 四个新 native 的门语料冒烟
+#   为什么要有：selfhost/check_native_coverage.py 的消费面只扫 examples/ 与 registry/ 下的 .px。
+#   新注册的 native 若没有任何语料触碰 ⇒ 判据③「未覆盖不许扩大」当场红。
+#   本文件是它们的**常驻语料**（并被 examples 的 verify.sh 实跑，不是死文本）。
+#   语义锚点：Go net/url（QueryEscape / PathEscape / QueryUnescape）+ strings.Cut。
+
+def main():
+    var ok = 0
+    # ① url_encode：query 面（空格 → '+'，'/' 与 ':' 转义）
+    if url_encode("a b/c:d~") == "a+b%2Fc%3Ad~":
+        ok += 1
+    # ② url_encode：path 面（'/' 仍转义，':' 安全，空格 → %20）
+    if url_encode("a b/c:d", 1) == "a%20b%2Fc:d":
+        ok += 1
+    # ③ url_decode：宽容（'+' → 空格；非法 % 原样保留）
+    if url_decode("a+b%2Fc") == "a b/c":
+        ok += 1
+    if url_decode("%zz%4") == "%zz%4":
+        ok += 1
+    # ④ url_decode mode 1：'+' 保持
+    if url_decode("a+b", 1) == "a+b":
+        ok += 1
+    # ⑤ url_decode_ok：合法 ⇒ [值, true]；非法 ⇒ ["", false]
+    var r1 = url_decode_ok("a%41b")
+    if str(r1[0]) == "aAb" and bool(r1[1]):
+        ok += 1
+    var r2 = url_decode_ok("bad%zz")
+    if str(r2[0]) == "" and not bool(r2[1]):
+        ok += 1
+    # ⑥ str_split_once：首处分隔 / 未找到 / 空 tail
+    var c1 = str_split_once("Host: a:8080", ":")
+    if c1 != null and str(c1[0]) == "Host" and str(c1[1]) == " a:8080":
+        ok += 1
+    var c2 = str_split_once("no-sep", "=")
+    if c2 == null:
+        ok += 1
+    var c3 = str_split_once("k=", "=")
+    if c3 != null and str(c3[0]) == "k" and str(c3[1]) == "":
+        ok += 1
+    print("m460_url_codec surface: " + str(ok) + "/10")
+    if ok != 10:
+        exit(1)
+    exit(0)
+
+main()

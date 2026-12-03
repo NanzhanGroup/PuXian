@@ -11,40 +11,20 @@
 #   · 空格 → `+`（查询分量特有；Go 的 encodeQueryComponent 行为）
 #   · 其余字节一律 `%XX`（**大写**十六进制，逐 UTF-8 字节转义）
 #   · 注意 `/ : @ & = + , ; $` 在 Go 的 query 分量里**全部转义**（与 PathEscape 不同）
+#
+# M460（缺陷 1035）：编码/解码的**执行体**已下沉到 runtime 单趟原语
+#   （url_encode / url_decode / url_decode_ok），本文件只保留 Go 语义出口与 url_parse。
+#   原逐字节实现每字节约 2 次分配 —— 1840B 查询串解码 2000 次 = 736 万个对象 / 3.1GB /
+#   15.8s；改后 2398 个对象 / 3MB / 27ms。语义由 292 例 Go 金标准逐字节锚定
+#   （/data/autodrive/20261203-M460-1035/test_equiv.px）。
 # ═══════════════════════════════════════════════════════════════════════
 import std.strings
-# 66 个安全字符（下标即编码所需序号，避免依赖 chr/ord —— native 表无此二者）
-let _URL_SAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~"
-def _hex2upper(c):
-    return to_upper(int_to_hex(c, 2))
 # url_query_escape — 等价 Go `url.QueryEscape`
+#   M460（缺陷 1035）：逐字节实现改为 C 层单趟 `url_encode(s, 0)`。
+#   原实现每字节 2 次分配（bytes/字符串拼接 + _hex2upper），1KB 串 ≈ 2000 个对象；
+#   C 层一次 malloc + 一次成串，语义由 test_equiv 的 Go 金标准（292 例）逐字节锚定。
 def url_query_escape(s):
-    var b = bytes(s)
-    var n = bytes_len(b)
-    var out = ""
-    var i = 0
-    while i < n:
-        var c = bytes_get(b, i)
-        if c >= 65 and c <= 90:
-            out += _URL_SAFE[c - 65]
-        elif c >= 97 and c <= 122:
-            out += _URL_SAFE[26 + c - 97]
-        elif c >= 48 and c <= 57:
-            out += _URL_SAFE[52 + c - 48]
-        elif c == 45:
-            out += _URL_SAFE[62]
-        elif c == 95:
-            out += _URL_SAFE[63]
-        elif c == 46:
-            out += _URL_SAFE[64]
-        elif c == 126:
-            out += _URL_SAFE[65]
-        elif c == 32:
-            out += "+"
-        else:
-            out += "%" + _hex2upper(c)
-        i += 1
-    return out
+    return url_encode(s, 0)
 # url_values_encode — 等价 Go `url.Values.Encode()`：键按**字节序**升序（sort.Strings），
 # 值可以是 str 或 str 列表（列表按插入序重复同名键）。
 def url_values_encode(d):
@@ -63,37 +43,13 @@ def url_values_encode(d):
                 out += "&"
             out += ke + "=" + url_query_escape(str(v))
     return out
-# _hexval — 1 个 hex 字符 → 数值（非法返回 -1）
-def _hexval(ch):
-    var v = hex_to_int(ch)
-    if v == null:
-        return -1
-    return v
 # url_query_unescape — 等价 Go `url.QueryUnescape`（`+` → 空格；
 # 非法 `%` 序列按 Go 的宽容语义**原样保留**，不抛错、不吞字符）。
+#
+#   M460（缺陷 1035）：改由 C 层单趟 `url_decode(s, 0)`；原逐字节实现每字节约 2 次分配
+#   （实测 1840B 串 2000 次解码 = 736 万个对象 / 3.1GB，耗时 15.8s → 27ms）。
 def url_query_unescape(s):
-    var b = bytes(s)
-    var n = bytes_len(b)
-    var acc = bytes("")
-    var i = 0
-    while i < n:
-        var c = bytes_get(b, i)
-        if c == 37 and i + 2 < n:
-            var h1 = _hexval(bytes_to_str(bytes_slice(b, i + 1, i + 2)))
-            var h2 = _hexval(bytes_to_str(bytes_slice(b, i + 2, i + 3)))
-            if h1 >= 0 and h2 >= 0:
-                acc = bytes_concat(acc, int_to_bytes(h1 * 16 + h2, 1))
-                i += 3
-                continue
-            acc = bytes_concat(acc, int_to_bytes(c, 1))
-            i += 1
-            continue
-        if c == 43:
-            acc = bytes_concat(acc, int_to_bytes(32, 1))
-        else:
-            acc = bytes_concat(acc, int_to_bytes(c, 1))
-        i += 1
-    return bytes_to_str(acc)
+    return url_decode(s, 0)
 # url_parse — Go `url.Parse` 的常用子集：scheme / user / host / path / rawquery / fragment。
 # 说明：`path` 返回**已解码**值（等价 Go `u.Path`，Go 在此处做 unescape）；
 #       `rawquery` 原样返回（Go `u.RawQuery` 不解码）。
@@ -143,77 +99,22 @@ def url_parse(raw):
     }
 # url_query_unescape_keep_q — Go `url.Parse` 对 u.Path 使用的 unescape 模式：
 # 与 QueryUnescape 的区别是**不把 `+` 当空格**。
+# M460（缺陷 1035）：改由 C 层单趟 `url_decode(s, 1)`（'+' 保持原样）。
 def url_query_unescape_keep_q(s):
-    var b = bytes(s)
-    var n = bytes_len(b)
-    var acc = bytes("")
-    var i = 0
-    while i < n:
-        var c = bytes_get(b, i)
-        if c == 37 and i + 2 < n:
-            var h1 = _hexval(bytes_to_str(bytes_slice(b, i + 1, i + 2)))
-            var h2 = _hexval(bytes_to_str(bytes_slice(b, i + 2, i + 3)))
-            if h1 >= 0 and h2 >= 0:
-                acc = bytes_concat(acc, int_to_bytes(h1 * 16 + h2, 1))
-                i += 3
-                continue
-        acc = bytes_concat(acc, int_to_bytes(c, 1))
-        i += 1
-    return bytes_to_str(acc)
+    return url_decode(s, 1)
 # ── M136（qg-issue 87 缺陷 91）：PathEscape / ParseQuery ──
 # safe 字符：A-Za-z0-9 - _ . ~ 与 `$ & + : = @`
 #   （Go `shouldEscape(c, encodePathSegment)`：`,` `;` `/` `?` 与其它一律转义；
 #     实测 go1.26.7：`a!b`→`a%21b`、`a'b`→`a%27b`、`a*b`→`a%2Ab`、`a(b)`→`a%28b%29`）
-def _url_path_safe(c):
-    if c >= 65 and c <= 90:
-        return true
-    if c >= 97 and c <= 122:
-        return true
-    if c >= 48 and c <= 57:
-        return true
-    if c == 45 or c == 95 or c == 46 or c == 126:
-        return true
-    if c == 36 or c == 38 or c == 43 or c == 58 or c == 61 or c == 64:
-        return true
-    return false
 # url_path_escape — 等价 Go `url.PathEscape`（逐字节、大写十六进制）
+# M460（缺陷 1035）：改由 C 层单趟 `url_encode(s, 1)`（path 面安全集含 `$ & + : = @`）。
 def url_path_escape(s):
-    var b = bytes(s)
-    var n = bytes_len(b)
-    var out = ""
-    var i = 0
-    while i < n:
-        var c = bytes_get(b, i)
-        if _url_path_safe(c):
-            out += bytes_to_str(int_to_bytes(c, 1))
-        else:
-            out += "%" + _hex2upper(c)
-        i += 1
-    return out
+    return url_encode(s, 1)
 # _url_qunesc_ok(s) → [值, ok]：Go `url.QueryUnescape` 的**可判错**版本。
 #   ok=false ⇔ 出现非法 `%` 序列（Go 返回 EscapeError；调用方一律当"整串不可用"）。
+# M460（缺陷 1035）：改由 C 层 `url_decode_ok(s, 0)`（单趟；非法 % ⇒ ["", false]）。
 def _url_qunesc_ok(s):
-    var b = bytes(s)
-    var n = bytes_len(b)
-    var acc = bytes("")
-    var i = 0
-    while i < n:
-        var c = bytes_get(b, i)
-        if c == 37:
-            if i + 2 < n:
-                var h1 = _hexval(bytes_to_str(bytes_slice(b, i + 1, i + 2)))
-                var h2 = _hexval(bytes_to_str(bytes_slice(b, i + 2, i + 3)))
-                if h1 >= 0 and h2 >= 0:
-                    acc = bytes_concat(acc, int_to_bytes(h1 * 16 + h2, 1))
-                    i += 3
-                    continue
-            return ["", false]
-        if c == 43:
-            acc = bytes_concat(acc, int_to_bytes(32, 1))
-        else:
-            acc = bytes_concat(acc, int_to_bytes(c, 1))
-        i += 1
-    return [bytes_to_str(acc), true]
+    return url_decode_ok(s, 0)
 # url_parse_query(raw) → [values, ok]：等价 Go `url.ParseQuery`。
 #   values：键 → 值列表（按出现序）；ok=false ⇔ 出现解码错误/Segment 含 ';'。
 #   语义细节（逐条对齐 Go）：

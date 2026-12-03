@@ -11279,6 +11279,165 @@ static LXValue bi_str_index_of(LXValue* args, int nargs, void* ctx) {
     return px_int(px_str_index_of_runes(args[0].as.obj, args[1].as.obj));
 }
 
+// ═══ M460（缺陷 1035）：URL 编解码 / str_split_once 的 C 层原语 ═══
+// 病史：stdlib/url.px 的逐字节实现每字节约 2 次分配（bytes_concat + int_to_bytes）——
+//   1KB query 解出 2000+ 个对象；而各服务作者手写的版本同样是分配炸弹（M459 · 1017-A
+//   实测 httpd.px 每请求 48 个 BYTES 全部出自手写 url_decode_q 的逐字符建串）。
+//   ⇒ 收进 runtime 单一实现：单趟扫描 + 单次输出分配。
+// 语义锚点：url_encode / url_decode_ok 与 Go net/url **逐字节**一致（golden 由 go 实测生成）；
+//   url_decode 的宽容语义（非法 % 序列原样保留；'+'→空格仅 query 模式）与既有 stdlib 一致。
+// 显式字节长：全部走 as.str.len（含 NUL 的串不被截断 —— 与 M390 同款纪律）。
+static int px_url_hexv(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// url_decode(s, [mode]) → str
+//   mode 0（默认）= query 面：'+' → 空格（Go QueryUnescape 的 '+' 语义）
+//   mode 1        = path 面：'+' 原样（Go PathUnescape）
+//   非法 % 序列（含尾部残缺）**原样保留**，不抛错、不吞字符（与 stdlib 既有实现一致）。
+static LXValue bi_url_decode(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs < 1 || nargs > 2) px_error("R1002: url_decode 需要 (s, [mode]) 参数");
+    if (args[0].type != PX_STR) px_error("R1002: url_decode 参数需要 string");
+    int mode = 0;
+    if (nargs >= 2) {
+        if (args[1].type != PX_INT) px_error("R1002: url_decode 的 mode 需要 int");
+        mode = (int)args[1].as.i;
+    }
+    LXObject* so = args[0].as.obj;
+    const unsigned char* s = (const unsigned char*)so->as.str.data;
+    int n = so->as.str.len;
+    char* out = (char*)xmalloc((size_t)n + 1);
+    int oi = 0;
+    for (int i = 0; i < n; i++) {
+        unsigned char c = s[i];
+        if (c == '%' && i + 2 < n) {
+            int h = px_url_hexv(s[i + 1]), l = px_url_hexv(s[i + 2]);
+            if (h >= 0 && l >= 0) { out[oi++] = (char)(h * 16 + l); i += 2; continue; }
+            out[oi++] = (char)c;
+            continue;
+        }
+        if (c == '+' && mode == 0) out[oi++] = ' ';
+        else out[oi++] = (char)c;
+    }
+    LXValue r = px_str_len(out, oi);
+    xfree(out);
+    return r;
+}
+
+// url_decode_ok(s, [mode]) → [value, ok]
+//   等价 Go QueryUnescape / PathUnescape 的**可判错**版本：出现非法 % 序列 ⇒ ["", false]。
+//   为什么要两个函数：宽容版给请求路径用（不因一个坏字节丢整段），严格版给签名/校验用
+//   （Go 的 EscapeError 语义，一处非法即整串不可用）。
+static LXValue bi_url_decode_ok(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs < 1 || nargs > 2) px_error("R1002: url_decode_ok 需要 (s, [mode]) 参数");
+    if (args[0].type != PX_STR) px_error("R1002: url_decode_ok 参数需要 string");
+    int mode = 0;
+    if (nargs >= 2) {
+        if (args[1].type != PX_INT) px_error("R1002: url_decode_ok 的 mode 需要 int");
+        mode = (int)args[1].as.i;
+    }
+    LXObject* so = args[0].as.obj;
+    const unsigned char* s = (const unsigned char*)so->as.str.data;
+    int n = so->as.str.len;
+    char* out = (char*)xmalloc((size_t)n + 1);
+    int oi = 0;
+    int bad = 0;
+    for (int i = 0; i < n; i++) {
+        unsigned char c = s[i];
+        if (c == '%') {
+            int h = (i + 2 < n) ? px_url_hexv(s[i + 1]) : -1;
+            int l = (i + 2 < n) ? px_url_hexv(s[i + 2]) : -1;
+            if (h < 0 || l < 0) { bad = 1; break; }
+            out[oi++] = (char)(h * 16 + l);
+            i += 2;
+            continue;
+        }
+        if (c == '+' && mode == 0) out[oi++] = ' ';
+        else out[oi++] = (char)c;
+    }
+    if (bad) { xfree(out); out = NULL; }
+    LXValue r = px_list(2);
+    px_root_push_keep(r);
+    px_list_push(r, bad ? px_empty_str_get() : px_str_len(out, oi));
+    px_list_push(r, px_bool(!bad));
+    px_root_pop();
+    if (out) xfree(out);
+    return r;
+}
+
+// URL 转义的安全字节集
+//   query（Go QueryEscape）：A-Z a-z 0-9 - _ . ~ 共 66 个；空格 → '+'；其余 %XX（大写）
+//   path （Go PathEscape） ：上面 66 个 + `$ & + : = @`（实测 go1.26：`,` `;` `/` `?` 仍转义）
+static int px_url_safe_byte(unsigned char c, int mode) {
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) return 1;
+    if (c == '-' || c == '_' || c == '.' || c == '~') return 1;
+    if (mode == 1 && (c == '$' || c == '&' || c == '+' || c == ':' || c == '=' || c == '@')) return 1;
+    return 0;
+}
+
+// url_encode(s, [mode]) → str（mode 0=query 默认 · 1=path）
+static LXValue bi_url_encode(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs < 1 || nargs > 2) px_error("R1002: url_encode 需要 (s, [mode]) 参数");
+    if (args[0].type != PX_STR) px_error("R1002: url_encode 参数需要 string");
+    int mode = 0;
+    if (nargs >= 2) {
+        if (args[1].type != PX_INT) px_error("R1002: url_encode 的 mode 需要 int");
+        mode = (int)args[1].as.i;
+    }
+    LXObject* so = args[0].as.obj;
+    const unsigned char* s = (const unsigned char*)so->as.str.data;
+    int n = so->as.str.len;
+    char* out = (char*)xmalloc((size_t)n * 3 + 1);
+    static const char* HEXU = "0123456789ABCDEF";
+    int oi = 0;
+    for (int i = 0; i < n; i++) {
+        unsigned char c = s[i];
+        if (px_url_safe_byte(c, mode)) { out[oi++] = (char)c; continue; }
+        if (c == ' ' && mode == 0) { out[oi++] = '+'; continue; }
+        out[oi++] = '%';
+        out[oi++] = HEXU[(c >> 4) & 0xF];
+        out[oi++] = HEXU[c & 0xF];
+    }
+    LXValue r = px_str_len(out, oi);
+    xfree(out);
+    return r;
+}
+
+// str_split_once(s, sep) → [head, tail] / null（未找到）
+//   等价 Go strings.Cut（按**字节**定位）；分隔符为空串 ⇒ R1002（不猜语义）。
+//   为什么要它：`split(h, ":")` 每行必建一个 LIST；头部/键值解析只需**第一处**分隔，
+//   多出来的 LIST 是纯浪费（M459 · 1017-A 实测每请求 13 个 LIST）。
+static LXValue bi_str_split_once(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 2) px_error("R1002: str_split_once 需要 (s, sep) 参数");
+    if (args[0].type != PX_STR || args[1].type != PX_STR)
+        px_error("R1002: str_split_once 需要两个字符串参数");
+    LXObject* so = args[0].as.obj;
+    LXObject* po = args[1].as.obj;
+    const char* s = so->as.str.data;
+    int slen = so->as.str.len;
+    const char* sep = po->as.str.data;
+    int seplen = po->as.str.len;
+    if (seplen == 0) px_error("R1002: str_split_once 的分隔符不能为空串");
+    int idx = -1;
+    for (int i = 0; i + seplen <= slen; i++) {
+        if (memcmp(s + i, sep, (size_t)seplen) == 0) { idx = i; break; }
+    }
+    if (idx < 0) return px_null();
+    LXValue r = px_list(2);
+    px_root_push_keep(r);
+    px_list_push(r, px_str_len(s, idx));
+    px_list_push(r, px_str_len(s + idx + seplen, slen - idx - seplen));
+    px_root_pop();
+    return r;
+}
+
 // ═══ M188 结束（M188-SHA1-FAMILY）═══
 
 static LXValue bi_pbkdf2_sha256(LXValue* args, int nargs, void* ctx) {
@@ -14488,6 +14647,11 @@ void px_register_builtins(void) {
     px_set_global("bytes_zeros", px_native("bytes_zeros", bi_bytes_zeros));
     px_set_global("byte", px_native("byte", bi_byte));
     px_set_global("str_index_of", px_native("str_index_of", bi_str_index_of));   // M188：方法面 .find 的同一实现
+    // M460（缺陷 1035）：C 层 URL 编解码 / 单次切分（替换 stdlib 逐字节实现）
+    px_set_global("str_split_once", px_native("str_split_once", bi_str_split_once));
+    px_set_global("url_encode", px_native("url_encode", bi_url_encode));
+    px_set_global("url_decode", px_native("url_decode", bi_url_decode));
+    px_set_global("url_decode_ok", px_native("url_decode_ok", bi_url_decode_ok));
     px_set_global("hmac_sha256", px_native("hmac_sha256", bi_hmac_sha256));  // M84-S2 (Issue 21 GAP-HMAC-1)
     px_set_global("hmac_sha256_strict", px_native("hmac_sha256_strict", bi_hmac_sha256_strict));  // M386（缺陷 691）
     px_set_global("hmac_sha1", px_native("hmac_sha1", bi_hmac_sha1));                 // M202 (PX-DEF-033)

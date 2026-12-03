@@ -1,7 +1,7 @@
 {
  "generator": "tools/gen_native_table.sh",
  "source": "runtime/*.c px_set_global(px_native)",
- "count": 427,
+ "count": 431,
  "names": [
   "Err",
   "Ok",
@@ -366,6 +366,7 @@
   "starts_with",
   "str",
   "str_index_of",
+  "str_split_once",
   "sum",
   "tan",
   "tcp_accept",
@@ -403,6 +404,9 @@
   "udp_serve",
   "unique",
   "unix_connect",
+  "url_decode",
+  "url_decode_ok",
+  "url_encode",
   "vhost",
   "write",
   "write_at",

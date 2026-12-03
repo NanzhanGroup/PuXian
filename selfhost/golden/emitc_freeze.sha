@@ -288,7 +288,7 @@ examples/m297_quic_path_switch/cli_migrate.px src=fdc71dad9d7b9043 dep=a7f7540aa
 examples/m297_quic_path_switch/srv.px src=9ed7e6345b51d66c dep=0a3fccdac1b1f115 rc=0 out=0a3a4798a694eef67f396ed7bde96ead err=e3b0c44298fc1c14
 examples/m298_quic_write_wait/cli_migrate.px src=fdc71dad9d7b9043 dep=b7ccf5561c8c11ea rc=0 out=804c5aba050704af49b0d42bd2f06308 err=e3b0c44298fc1c14
 examples/m298_quic_write_wait/srv.px src=9ed7e6345b51d66c dep=0287a29ed329cff6 rc=0 out=0a3a4798a694eef67f396ed7bde96ead err=e3b0c44298fc1c14
-examples/m300_stdlib_surface2/drv.px src=440f447d49654660 dep=8bee8374ce34e344 rc=0 out=73c70dc4d5a2d2e1a7645f00d8f37ee9 err=e3b0c44298fc1c14
+examples/m300_stdlib_surface2/drv.px src=440f447d49654660 dep=cd415d2718280591 rc=0 out=4e5238416857ece8aca61faa989e8a6e err=e3b0c44298fc1c14
 examples/m302_stdlib_surface3/drv.px src=44cc52c23e1afe84 dep=4c351c6f23b6e5fa rc=0 out=8948b3b68119f00341e63a975e55f5d3 err=e3b0c44298fc1c14
 examples/m306_onnx_quant/quant_exec.px src=ac8fbf1ea1ad5371 dep=64e0fdf520e92880 rc=0 out=21c84ddae46c2529d5e4e83bb5cfe38f err=e3b0c44298fc1c14
 examples/m308_onnx_ops/onnx_exec.px src=880931d77d6c137b dep=bcc7f431f574d9a7 rc=0 out=84cac4be8f4b0d4e9c2676ea033d4a46 err=e3b0c44298fc1c14
@@ -358,6 +358,7 @@ examples/m456_server_hooks/pre_hook.px src=c458101b2de68d12 dep=e6ad522c17f90764
 examples/m457_mime/mail_api_test.px src=2d0794f184ec1665 dep=68201a9bd205636e rc=0 out=df49b9b9396fbb6a4866594b65379643 err=e3b0c44298fc1c14
 examples/m457_mime/mail_parse_test.px src=9b1a86dcf0a477f9 dep=bf5ebec5d89317a6 rc=0 out=e4af1944bd4d205e6a418e8615c94ef8 err=e3b0c44298fc1c14
 examples/m45_pkgdemo/local_helper.px src=be7c14a12d94f951 dep=0f5d71544f113b95 rc=0 out=add2f6dcdf7ed18daca068691da34b75 err=e3b0c44298fc1c14
+examples/m460_url_codec/surface.px src=da7dd8f740db5f70 dep=0e271506c0602e36 rc=0 out=e495b7f407a60e5f55c4cf68c88e011d err=e3b0c44298fc1c14
 examples/m58_hwmond/collect.px src=eaeca76c00659539 dep=5f87dd16bf786d58 rc=0 out=f119135f8dfdfdc71063dfd809f12a7d err=e3b0c44298fc1c14
 examples/m58_hwmond/main.px src=60474f36b57eca28 dep=938ba3d1b0a04d0e rc=0 out=9a99af45f9f1da83e316f0614c95397f err=e3b0c44298fc1c14
 examples/m58_hwmond/notify.px src=55c6fe1813951024 dep=3ba790f5ad60447e rc=0 out=6b0e7b43c3d18d6faf92251f42a06b84 err=e3b0c44298fc1c14
