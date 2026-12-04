@@ -9,41 +9,175 @@
 # 判据：任何全量门跑完都必须留下**机械可见**的收口：
 #   rc=0 ⇒ $OPS/M<N>-PIPELINE-EXIT=OK + p0
 #   rc≠0 ⇒ $OPS/M<N>-PIPELINE-EXIT=fullgate-FAIL rc=<n> red=<门名…> + p1（带日志与红门清单）
+# ------------------------------------------------------------
+# R2（M461-R4 · 缺陷 1040 · 2026-12-04 15:4x）：
+#   上一版的通知调用**全是哑的**，且哑得看不出来：
+#     p0 少给正文（dy-notify p0 要求 $#≥3）、p1 少给 key+正文（要求 $#≥4 或 $#=3 派生 key）
+#     ⇒ 两个分支都走 usage + exit 2，而调用点写着 `>/dev/null 2>&1` ⇒ 一声不响。
+#     实测：12-04 14:44 M461 判红，inbox.log 里**一条都没有**，靠看门狗 15:24 才叫。
+#   教训与缺陷 800-b 同一族：**调用点静默吞掉通知失败 = 判红叫醒这条路全哑**。
+#   ⇒ 现在 ① 参数按 dy-notify 的真实签名给全；② **验回执**（不看 rc 就完事的判据没用）：
+#        p1 ⇒ rc=0 **且** /var/log/dy-ops/pending/<key> 落盘；
+#        p0 ⇒ rc=0 **且** inbox.log 新增行的标题片段命中；
+#      ③ 回执不成立 ⇒ 写 M<N>-NOTIFY-FAIL 标记 + 走 `dy-notify user` 直投兜底（链路断了自己才是事故）；
+#      ④ `--selftest` 四例：正控 2 + 负控 2（回执不写 ⇒ 必须判失败；旧 2 参调用 ⇒ 必须判失败并兜底）。
 # 用法：
 #   bash packaging/chain/local_full_gate.sh --ms 461 [--log DIR] [--no-notify] [-- shard_run 额外参数]
-# 退出码：0 全绿 · 非 0 = shard_run 的 rc（原样透传）
+#   bash packaging/chain/local_full_gate.sh --selftest
+# 退出码：0 全绿 · 非 0 = shard_run 的 rc（原样透传）· selftest：0 全过 / 1 有例失败
 # ============================================================
 set -uo pipefail
 
-MS=""; LOGDIR="/data/gatevm"; NOTIFY=1; EXTRA=()
+MS=""; LOGDIR="/data/gatevm"; NOTIFY=1; SELFTEST=0; EXTRA=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --ms)        MS="${2:-}"; shift 2 ;;
     --log)       LOGDIR="${2:-}"; shift 2 ;;
     --no-notify) NOTIFY=0; shift ;;
+    --selftest)  SELFTEST=1; MS=0; shift ;;
     --)          shift; EXTRA=("$@"); break ;;
-    *)           echo "用法: $0 --ms <NNN> [--log DIR] [--no-notify] [-- shard_run 参数]" >&2; exit 2 ;;
+    *)           echo "用法: $0 --ms <NNN> [--log DIR] [--no-notify] [--selftest] [-- shard_run 参数]" >&2; exit 2 ;;
   esac
 done
-[ -n "$MS" ] || { echo "❌ 缺 --ms <NNN>（里程碑号，用于 PIPELINE-EXIT 与通知）" >&2; exit 2; }
+
+if [ "$SELFTEST" = 0 ]; then
+  [ -n "$MS" ] || { echo "❌ 缺 --ms <NNN>（里程碑号，用于 PIPELINE-EXIT 与通知）" >&2; exit 2; }
+fi
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OPS="${DY_OPS_DIR:-/data/autodrive}"
+# dy-notify 自己的台账根（待办 pending / inbox）—— 回执判据读这里，别和 PIPELINE-EXIT 的 OPS 混。
+NE_OPS="${DY_NOTIFY_OPS:-/var/log/dy-ops}"
 NOTIFY_BIN="${DY_NOTIFY_BIN:-/usr/local/sbin/dy-notify.sh}"
-cd "$ROOT" || exit 9
-mkdir -p "$LOGDIR" "$OPS"
+if [ "$SELFTEST" = 0 ]; then
+  cd "$ROOT" || exit 9
+  mkdir -p "$LOGDIR" "$OPS"
+  TS="$(date +%Y%m%d-%H%M%S)"
+  LOG="$LOGDIR/m${MS}-fullgate-$TS.log"
+  HEAD="$(git rev-parse --short HEAD)"
+  EXIT_MARK="$OPS/M${MS}-PIPELINE-EXIT"
+else
+  TS="selftest"; LOG=/dev/null; HEAD=selftest; EXIT_MARK=/dev/null
+fi
+KEY="m${MS}-pipeline-fullgate"
 
-TS="$(date +%Y%m%d-%H%M%S)"
-LOG="$LOGDIR/m${MS}-fullgate-$TS.log"
-HEAD="$(git rev-parse --short HEAD)"
-EXIT_MARK="$OPS/M${MS}-PIPELINE-EXIT"
+# ── 通知 + 回执校验 ────────────────────────────────────────────
+# notify_gate <p0|p1> <标题> <正文>
+#   0 = 回执成立（真的落账/真的投出去） · 1 = 不成立（调用出错 / 台账没动）
+notify_gate() {
+  local prio="$1" title="$2" body="$3" out rc2 before after tmark
+  tmark="$(printf '%s' "$title" | cut -c1-20)"
+  case "$prio" in
+    p1)
+      out=$(DY_NOTIFY_MUTATE=local "$NOTIFY_BIN" p1 "$KEY" "$title" "$body" 2>&1); rc2=$?
+      [ -n "$out" ] && printf '%s\n' "$out" >> "$LOG"
+      [ "$rc2" -eq 0 ] && [ -f "$NE_OPS/pending/$KEY" ] && return 0
+      return 1 ;;
+    p0)
+      before=$(wc -l < "$NE_OPS/inbox.log" 2>/dev/null || echo 0)
+      out=$("$NOTIFY_BIN" p0 "$title" "$body" 2>&1); rc2=$?
+      [ -n "$out" ] && printf '%s\n' "$out" >> "$LOG"
+      after=$(wc -l < "$NE_OPS/inbox.log" 2>/dev/null || echo 0)
+      if [ "$rc2" -eq 0 ] && [ "$after" -gt "$before" ] && \
+         tail -n "$((after-before))" "$NE_OPS/inbox.log" | grep -qF "$tmark"; then
+        return 0
+      fi
+      return 1 ;;
+    *) return 1 ;;
+  esac
+}
+
+# notify_or_fallback <p0|p1> <标题> <正文>
+#   通知失败 ⇒ ① 落 M<N>-NOTIFY-FAIL 标记（机械可见）② user 直投兜底（能自己叫到人就不算事故）
+notify_or_fallback() {
+  local prio="$1" title="$2" body="$3" out
+  if notify_gate "$prio" "$title" "$body"; then
+    echo "NOTIFY-OK($prio)" >> "$LOG"; return 0
+  fi
+  echo "NOTIFY-FAIL($prio)：dy-notify $prio 的 rc 或台账回执不成立 ⇒ 走 user 直投兜底" >> "$LOG"
+  printf 'M%s-NOTIFY-FAIL prio=%s ts=%s\n' "$MS" "$prio" "$(date '+%F %T')" > "$OPS/M${MS}-NOTIFY-FAIL"
+  out=$("$NOTIFY_BIN" user "$title" "[通知链路自检失败·$prio] $body" 2>&1)
+  [ -n "$out" ] && printf '%s\n' "$out" >> "$LOG"
+  if printf '%s' "$out" | grep -qE 'USER-NOTIFY-OK|DEV-PUSH-OK'; then
+    echo "NOTIFY-FALLBACK-OK(user)" >> "$LOG"
+  else
+    echo "NOTIFY-FALLBACK-FAIL：连 user 直投都没回执" >> "$LOG"
+    printf 'M%s-NOTIFY-FAIL-TOTAL ts=%s\n' "$MS" "$(date '+%F %T')" >> "$OPS/M${MS}-NOTIFY-FAIL"
+  fi
+  return 1
+}
+
+# ── 自测：证明回执判据有牙（正控 2 + 负控 2）────────────────────────
+if [ "$SELFTEST" = 1 ]; then
+  T="$(mktemp -d)"; ok_n=0; bad_n=0
+  ok()  { echo "✅ $*"; ok_n=$((ok_n+1)); }
+  bad() { echo "❌ $*"; bad_n=$((bad_n+1)); }
+  mk_stub() {  # $1=路径 $2=good|noledger|oldarity
+    cat > "$1" <<'STUB'
+#!/usr/bin/env bash
+case "${STUB_MODE:-good}" in
+  good)
+    case "$1" in
+      p1)   [ $# -ge 4 ] || { echo USAGE >&2; exit 2; }
+            mkdir -p "$NE_OPS/pending"; echo PENDING > "$NE_OPS/pending/$2"
+            printf 'P1\t%s\n' "$3" >> "$NE_OPS/inbox.log"; exit 0 ;;
+      p0)   [ $# -ge 3 ] || { echo USAGE >&2; exit 2; }
+            printf 'P0\t%s\n' "$2" >> "$NE_OPS/inbox.log"; exit 0 ;;
+      user) [ $# -ge 3 ] || exit 2; echo USER-NOTIFY-OK; exit 0 ;;
+    esac ;;
+  noledger)
+    case "$1" in
+      p1)   exit 0 ;;                       # 回 rc=0 但**不落台账** ⇒ 必须被判失败
+      user) echo USER-NOTIFY-OK; exit 0 ;;
+    esac ;;
+  oldarity)
+    case "$1" in
+      p1)   [ $# -ge 4 ] || { echo USAGE >&2; exit 2; } ;;   # 模拟真实现的 arity 闸
+      user) echo USER-NOTIFY-OK; exit 0 ;;
+    esac ;;
+esac
+exit 2
+STUB
+    chmod +x "$1"
+  }
+  mk_stub "$T/stub"
+  run_case() {  # $1=stubmode $2=prio $3=期望(0/1)
+    NE_OPS="$T/ne_$1_$2"; OPS="$T/ops_$1_$2"; MS=99; KEY="m99-pipeline-fullgate"; LOG="$T/log.$1.$2"
+    export NE_OPS STUB_MODE="$1"
+    : > "$LOG"; mkdir -p "$NE_OPS" "$OPS"; : > "$NE_OPS/inbox.log"
+    NOTIFY_BIN="$T/stub" notify_or_fallback "$2" "M99 自测标题abc" "正文"
+    return $?
+  }
+  # S1 正控：p1 正常落账 ⇒ 回执成立
+  rm -rf "$T/ne_good_p1"; if run_case good p1 0 && [ -f "$T/ne_good_p1/pending/m99-pipeline-fullgate" ]; then
+    ok "S1 正控：p1 落台账 ⇒ 回执成立"; else bad "S1 p1 正常却被判失败"; fi
+  # S2 正控：p0 正常写 inbox ⇒ 回执成立
+  rm -rf "$T/ne_good_p0"; if run_case good p0 0 && grep -q "M99 自测标题abc" "$T/ne_good_p0/inbox.log" 2>/dev/null; then
+    ok "S2 正控：p0 inbox 命中 ⇒ 回执成立"; else bad "S2 p0 正常却被判失败"; fi
+  # S3 负控：rc=0 但台账没动 ⇒ 必须判失败，且走 user 兜底 + 落 NOTIFY-FAIL 标记
+  rm -rf "$T/ne_noledger_p1"; run_case noledger p1 1; rc=$?
+  if [ "$rc" -eq 1 ] && [ -f "$T/ops_noledger_p1/M99-NOTIFY-FAIL" ] && grep -q "NOTIFY-FALLBACK-OK" "$T/log.noledger.p1"; then
+    ok "S3 负控：rc=0 但台账没动 ⇒ 判失败 + user 兜底（判据有牙）"; else bad "S3 回执判据没牙（rc=0 就放行）"; fi
+  # S4 负控：旧的 2 参调用形态（少 key/正文）⇒ 真实现的 arity 闸会 exit 2 ⇒ 必须判失败
+  rm -rf "$T/ne_oldarity_p1"
+  NE_OPS="$T/ne_oldarity_p1"; OPS="$T/ops_oldarity_p1"; MS=99; LOG="$T/log.oldarity.p1"
+  mkdir -p "$NE_OPS" "$OPS"; : > "$NE_OPS/inbox.log"; : > "$LOG"
+  STUB_MODE=oldarity NOTIFY_BIN="$T/stub" "$T/stub" p1 "旧形态只有一个标题" >/dev/null 2>&1
+  stub_rc=$?
+  if [ "$stub_rc" -eq 2 ]; then ok "S4 前提自证：stub 的 arity 闸真的拒了 2 参调用（rc=2）"; else bad "S4 前提不成立（stub 没拒）"; fi
+  if ! grep -q 'p1 "\$KEY"' "$0"; then bad "S4 本脚本仍存在 2 参 p1 调用（缺陷 1040 回流）"; else ok "S4 正控：本脚本 p1 调用带 key（4 参）"; fi
+  echo "SELFTEST pass=$ok_n fail=$bad_n"
+  rm -rf "$T"
+  [ "$bad_n" -eq 0 ] && exit 0 || exit 1
+fi
 
 echo "M${MS}-FULLGATE-START ts=$TS head=$HEAD engine=shard_run" | tee "$LOG"
 # 树脏 ⇒ 判据读到的不是提交内容（门内负控还会 snapshot/restore 覆盖未提交改动）
 if [ -n "$(git status --porcelain)" ]; then
   echo "❌ 工作树不干净，拒绝起全量门（先提交）" | tee -a "$LOG"
   printf 'M%s-PIPELINE-EXIT=fullgate-FAIL rc=3 red=DIRTY-TREE ts=%s\n' "$MS" "$(date '+%F %T')" > "$EXIT_MARK"
-  [ "$NOTIFY" = 1 ] && "$NOTIFY_BIN" p1 "M${MS} 全量门未起：工作树脏（判据会读到未提交改动）" >/dev/null 2>&1
+  [ "$NOTIFY" = 1 ] && notify_or_fallback p1 \
+    "M${MS} 全量门未起：工作树脏" "判据会读到未提交改动，已拒绝起门。先提交再起。"
   exit 3
 fi
 
@@ -66,11 +200,12 @@ echo "M${MS}-FULLGATE-END rc=$RC ts=$(date '+%F %T') green=${GREEN:-?} red=${RED
 if [ "$RC" -eq 0 ]; then
   printf 'M%s-PIPELINE-EXIT=OK ts=%s green=%s head=%s log=%s\n' \
     "$MS" "$(date '+%F %T')" "${GREEN:-?}" "$HEAD" "$LOG" > "$EXIT_MARK"
-  [ "$NOTIFY" = 1 ] && "$NOTIFY_BIN" p0 "M${MS} 全量门全绿 · 绿 ${GREEN:-?} · head=$HEAD · $LOG" >/dev/null 2>&1
+  [ "$NOTIFY" = 1 ] && notify_or_fallback p0 \
+    "M${MS} 全量门全绿 · ${GREEN:-?} 门 · head=$HEAD" "日志 $LOG"
 else
   printf 'M%s-PIPELINE-EXIT=fullgate-FAIL rc=%s red=%s ts=%s log=%s\n' \
     "$MS" "$RC" "${RED:-未解析}" "$(date '+%F %T')" "$LOG" > "$EXIT_MARK"
-  [ "$NOTIFY" = 1 ] && DY_NOTIFY_MUTATE=local "$NOTIFY_BIN" p1 \
-    "M${MS} 全量门判红 rc=$RC · 红门: ${RED:-未解析} · 日志 $LOG" >/dev/null 2>&1
+  [ "$NOTIFY" = 1 ] && notify_or_fallback p1 \
+    "M${MS} 全量门判红 rc=$RC" "红门: ${RED:-未解析} · 日志 $LOG · 复跑 8 红请先看 M411 台账（脏树会毒死复跑）"
 fi
 exit "$RC"
