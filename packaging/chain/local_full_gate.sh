@@ -69,7 +69,9 @@ notify_gate() {
   tmark="$(printf '%s' "$title" | cut -c1-20)"
   case "$prio" in
     p1)
-      out=$(DY_NOTIFY_MUTATE=local "$NOTIFY_BIN" p1 "$KEY" "$title" "$body" 2>&1); rc2=$?
+      # 档位必须是 publish：判红后的处置必然含「重烘/复跑/再发布」，local 档醒来 push 不了，
+      # 每次都要人手提档（M461 12-04 的实测死结）。立项+发通知＝长期授权，见此调用点。
+      out=$(DY_NOTIFY_MUTATE=publish "$NOTIFY_BIN" p1 "$KEY" "$title" "$body" 2>&1); rc2=$?
       [ -n "$out" ] && printf '%s\n' "$out" >> "$LOG"
       [ "$rc2" -eq 0 ] && [ -f "$NE_OPS/pending/$KEY" ] && return 0
       return 1 ;;
@@ -202,6 +204,25 @@ if [ "$RC" -eq 0 ]; then
     "$MS" "$(date '+%F %T')" "${GREEN:-?}" "$HEAD" "$LOG" > "$EXIT_MARK"
   [ "$NOTIFY" = 1 ] && notify_or_fallback p0 \
     "M${MS} 全量门全绿 · ${GREEN:-?} 门 · head=$HEAD" "日志 $LOG"
+  # ── M461-R5 · 缺陷 1042：判绿后必须有人接力发布 ──────────────────────
+  #   病史（2026-12-04）：全量门入口判绿只发 p0 给用户，**不立项** ⇒ 「绿」与「发布」
+  #   之间没有机械接力；而判红时挂的任务档位是 local ⇒ 醒来也 push 不了。
+  #   两个缺口叠起来 = 每轮都要人手提档，用户被迫当调度。
+  #   ⇒ 判绿的当场挂一条 **publish 档**的发布任务，交接单里写明机械段入口。
+  if [ "$NOTIFY" = 1 ]; then
+    RELKEY="m${MS}-release"
+    RELBODY="全量门已判绿（green=${GREEN:-?} head=$HEAD log=$LOG）。
+发布机械段：bash /data/autodrive/m${MS}-postgate.sh（等标记→判绿才动→make_tag --push→镜像核验→本机升级→p0）。
+若 postgate 缺失：bash packaging/make_tag.sh --milestone ${MS} --push 后跑 packaging/chain/release_watch.sh --ms ${MS} + release_postupgrade.sh --ms ${MS}。"
+    if DY_NOTIFY_MUTATE=publish "$NOTIFY_BIN" p1 "$RELKEY" \
+         "M${MS} 全量门全绿，待发布 v0.2.${MS}" "$RELBODY" >> "$LOG" 2>&1 \
+       && [ -f "$NE_OPS/pending/$RELKEY" ]; then
+      echo "RELEASE-TASK-OK($RELKEY)" >> "$LOG"
+    else
+      echo "RELEASE-TASK-FAIL($RELKEY)：p1 未落账 ⇒ 判绿后没人接力发布" >> "$LOG"
+      printf 'M%s-RELEASE-TASK-FAIL ts=%s\n' "$MS" "$(date '+%F %T')" > "$OPS/M${MS}-RELEASE-TASK-FAIL"
+    fi
+  fi
 else
   printf 'M%s-PIPELINE-EXIT=fullgate-FAIL rc=%s red=%s ts=%s log=%s\n' \
     "$MS" "$RC" "${RED:-未解析}" "$(date '+%F %T')" "$LOG" > "$EXIT_MARK"
