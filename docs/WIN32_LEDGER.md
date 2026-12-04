@@ -1271,3 +1271,126 @@ Windows：进程在出错那一刻消失，退出码 `-1073741784`（`0xC0000028
   与 `tcp_opt` / `tcp_recv_ex` 族不对称 ⇒ 使用者只能靠 `fd_wait` 自己兜。
   建议补 `udp_opt(fd,{read_timeout_ms})` 与 `udp_recv_ex`（返回 `{ok,data,timeout,eof}`），口径对齐 M149 家族。
 - pxfd 侧可继续做（未做）：peer 扫描并发化（现在是串行，慢）；同批 peer 去重；PEX 扩 peer。
+
+---
+
+# W57 · pxfd magnet 端到端（新磁力 Win11 ISO）+ 旧磁力下线（2026-12-04 深夜）
+
+**本轮输入**：本源师兄换磁力 `btih b73d1398…`（zh-cn_windows_11_business_editions_version_26h2_x64_dvd，9,264,506,880 B），
+并要求把上一轮磁力（`650c7269…` 豪门劫案）及其相关文件删除。
+
+## 1. 旧磁力下线（已执行，可复查）
+
+- 停止进行中的测试进程（pid 8624 = `main.exe magnet 650c7269… -d D:\tmp\magtest2`）
+- 删除 `D:\tmp\magtest2\`（含控制文件 `.pxfd-bt-650c7269…`）与 `D:\tmp\magnet-test\`（69 个探针/日志）
+- 复查：`D:\tmp`、`D:\Temp`、`C:\Users\yuhou` 下已无 `650c7269|magtest|magnet-test|豪门|dygang` 命中；
+  无残留进程；6881/6891/8080/8443 全空闲
+- 删除前最后一批输出（23:20 起）已取值：并发探活生效（并发=8，51/52，40s）、**metadata 拿到**
+  （豪门劫案 9,629,076,155 B / piece 1 MiB）、下载阶段派 4 peer 后无 unchoke
+  ⇒ W56 里「magnet 不可用」已被推翻一半：元数据可拿，卡在下载阶段
+
+## 2. 新磁力真机测试（hongfuyuan · Windows 10 19045 · PuXian 0.3.16 · pxfd 源码 23:12 版）
+
+### 2.1 第一轮（23:25，旧二进制）
+
+- 4 个 UDP tracker 共 170 peers → 去重 100 → 探活 98/100（40 s）→ **握手 0/28，metadata 失败**
+
+### 2.2 独立复核（PowerShell 自建 BEP15 announce + 握手，不经过 pxfd）
+
+- 4 tracker 合并 83 peers，抽 40 个：TCP 可连 8、**握手回包且 info_hash 一致 5**
+- 可用 peer：123.14.255.215:35335 / 117.85.58.232:20016 / 114.223.146.82:20041 /
+  117.84.191.36:20003 / 119.109.58.75:56650
+- ⇒ swarm 是活的，`0/28` 不是网络问题，是客户端侧
+
+### 2.3 打点定位后重跑（23:36）
+
+- peers 147 → 探活 122/147（40 s）→ **握手 5/7 → metadata ok**
+  （zh-cn_windows_11_…iso，9,264,506,880 B，piece 2 MiB）
+- 下载阶段：`[dl] 第 1 批：派 4 个 peer` 之后挂住 >3.5 min，无数据落盘，CPU 4.9 s
+
+### 2.4 两条新根因（都属 pxfd）
+
+| # | 现象 | 根因 | 修法 |
+|---|---|---|---|
+| 1 | 握手被判失败（`readn=48`，耗时 22–28 ms） | **对端握手首包会被拆包**（实测 20 B + 28 B，第三段未到）；`pfd_tcp_readn` 在 `tcp_recv` 返回空时立即返回 —— `tcp_opt(read_timeout_ms)` 对 `tcp_recv` 生效不稳定 | `readn` 改成「recv 空则 `fd_wait(fd, 剩余预算)` 轮询」，不依赖 socket 超时 |
+| 2 | 下载阶段派 4 peer 后永久挂住 | worker 等 `unchoke` 没有截止时间；派批次也无进度打印 | unchoke 等待加 deadline（与 W56 的 peer 换批同口径），批次加进度输出 |
+
+## 3. 提交
+
+- pxfd 上游 **`e12b614`**（已推 `banshanhanfu/pxfd` main）：
+  8 协程并发探活（只做 `tcp_connect_ex`+`tcp_close`）、DHT/tracker 双路合并去重、
+  内置公共 tracker 兜底、`_ex` 系列网络原语、元数据优先使用刚给出元数据的 peer
+- 提交信息里已写明两条残余：拆包握手判失败、下载阶段挂住
+
+## 4. 环境与手法备注
+
+- `px build` 的源路径**必须用正斜杠**（W55 陷阱 #32）：`px build D:/tmp/pxfd/src/main.px` 可用，反斜杠报 E3005
+- 后台起进程用 `Invoke-CimMethod Win32_Process Create`；`Start-Process` 会让网关 exec 等子进程退出
+- 本机 `Get-Content`/`Set-Content` 改 .px 源码会带 CRLF，写回前统一按 LF 落盘，否则提交 diff 满天飞
+
+## 5. 下一步
+
+1. 修 2.4 的两条（readn 轮询 / unchoke deadline），同一磁力复测，才能给「能下 / 不能下」的终局结论
+2. 端到端跑通后再看是否需要 PEX 扩 peer
+
+---
+
+# W58 · pxfd magnet **端到端下载跑通**（Win11 ISO 磁力）+ 四条根因（2026-12-05 凌晨）
+
+**本轮输入**：师兄「继续」，接着 W57 的两条未修（拆包握手判死 / 下载阶段挂死）。
+同一条磁力：`b73d139893f28f3b77b49b18c9218405030cba6f`，
+`zh-cn_windows_11_business_editions_version_26h2_updated_nov_2026_x64_dvd_946c126d.iso`，
+9,264,506,880 B / 4418 片 / piece 2 MiB。真机：hongfuyuan（Windows 10 19045）· PuXian 0.3.16 · zig 0.16.0。
+
+## 1. 结论（真机实测）
+
+| 面 | W57 | W58 |
+|---|---|---|
+| 元数据 | 15.7 s，常 0/22 握手 | **1.9 s / 0.6 s / 5.6 s 三次，首尝试即成功** |
+| 下载 | 派 4 peer 后永久挂住，0 字节 | **落盘 24 片 = 48 MiB**，每片 2,097,152 B |
+| 数据正确性 | — | 24/24 片通过 torrent 自带 sha1（代码只在 sha1 通过后写片文件） |
+| 速率 | — | 单 peer 22 片 / 202.8 s = **227 KB/s ≈ 1.8 Mbit/s**；首片 70.5 s 出现 |
+| 可观测性 | 全程无输出，只能靠猜 | 每 10 s 心跳 + worker 每条退出路径留痕（connect 失败 / 握手失败 / 未 unchoke / 读失败） |
+| 收尾 | 需人工杀进程 | 正常批间轮换、进程 0 残留、片目录已清、端口空闲 |
+
+## 2. 四条根因（都属 pxfd，都已在真机上定位到机制）
+
+| # | 现象 | 取证 | 根因 | 修法 |
+|---|---|---|---|---|
+| 1 | 握手被判失败（`readn=48`，22–28 ms） | 临时打点：`ask=68 got=20` / `ask=48 got=28` / `ask=20 got=0` | 对端把 68 B 握手拆成 **20 + 28 + 20** 三段发；旧 `readn` 把「recv 返回空」当 **EOF** ⇒ 第三段还没到就判死 | `pfd_readn_budget`：`fd_wait(fd, 剩余预算)` 轮询可读再 recv；只有「poll 报可读 + recv 0 B」才是真 EOF。握手给 3 s 预算（沉默 peer 不能把扫描退化成 22×15 s） |
+| 2 | 批次静默挂死 3.5 min、零输出 | 日志只有 `[dl] 第 1 批：派 4 个 peer`；`Get-NetTCPConnection` 显示只有 1 条 Established | 3 个 worker 快速退出、第 4 个卡住 ⇒ `wdone` 永远差 1；批次等待既无墙钟截止也无心跳 | 加**墙钟截止**（110 s 无进展才换批；有进展则续命）+ 10 s 心跳 + worker 每条退出路径 `print` |
+| 3 | 连上了却不给数据 | 独立探针 `peer_probe2.px`（不经 pxfd）：对端位图 **4418/4424 = 完整做种者**，`interested` 之后 **38.25 s** 才 `id=1` unchoke | unchoke 等待只有 20 s ⇒ 真做种者在截止后才放行，被判「不给数据」换掉 | 20 s → **65 s** |
+| 4 | 10 批全砸在死 peer 上 | 探活 128 个里只有 27 个真能连上（PowerShell 独立复核：`14.145.64.15:10110` 等 3 s 超时、`59.35.80.192:46441` 拒绝） | 探活结果只用于抓元数据，下载阶段仍按原始 287 个候选轮换 | 探活集 `PFD_ALIVE` 前置：`[dl] 候选 287 个，其中探活通过 27 个优先` |
+
+## 3. 一条 PuXianWin 缺陷（已改源码，**0.3.16 不含**）
+
+`tcp_recv_ex` 的 timeout 语义跨平台不一致：`SO_RCVTIMEO` 到期时 winsock 报 **WSAETIMEDOUT** ⇒ `errno=ETIMEDOUT(138)` ⇒
+`{ok:false, timeout:false}`；Linux 报 EAGAIN ⇒ `{ok:false, timeout:true}`。
+任何「按 `timeout` 分支重试」的代码在 Windows 上直接走失败路径（本轮 pxfd 的 `readn` 首版就吃到这一条）。
+
+- 修法（最小面）：只对 **recv 路径**把 `WSAETIMEDOUT` 映射成 `EAGAIN`；connect 的超时仍由 poll 判定、保留 ETIMEDOUT 文案
+- 位置：`runtime/win32/shim/win32_compat.c` `px_win_recv`
+- 状态：**源码已改，尚未编译验证、随 0.3.17 出包生效**；0.3.16 上 pxfd 已用「非 ok 即放弃」绕开，不依赖该标志
+
+## 4. 未解决（下一轮）
+
+1. **槽位空转**：6 个 worker 里只有 1 个拿到数据，另 5 个 65 s 后退出就**不再回填** ⇒ 27 个探活 peer 里只用到 6 个。需「worker 退出即补位」或按历史成绩排序复用
+2. **自耗偏高**：150 s 墙钟 / 72.5 s CPU（单 peer）。`pfd_bytes_splice` 每 16 KiB 块都在 2 MiB 片上整体复制 ⇒ 每片 128×2 MiB = 256 MiB memcpy。应改为「片内按 begin 收集、片完成时一次拼装」
+3. PEX 扩 peer、tracker 定时 re-announce 未做
+4. **没有**下完 9.26 GB（按师兄口径不做长时间跑；片级 sha1 已证明数据正确性，速率可按 227 KB/s 外推约 11 h）
+
+## 5. 环境与手法备注
+
+- `px build` 的源路径**必须用正斜杠**（W55 陷阱 #32）
+- 后台起进程用 `Invoke-CimMethod Win32_Process Create`（`Start-Process` 会让网关 exec 等子进程退出）
+- `.px` 源码写回必须按 LF 落盘（`Get-Content/Set-Content` 会带 CRLF）
+- 调试要先确认**跑的是不是最新二进制**：本轮 W57 的两轮观测（23:25 / 23:36）实际跑的是 21:22 的旧 exe，源码 23:07–23:38 的修改根本没进那次运行 —— 差一点把「已经修好的」当成「还没修」
+- 探针要能自证：`peer_probe2.px` 让对端位图与 unchoke 时间戳直接可见，才敢把「20 s 太短」写进结论
+
+## 6. 证据
+
+- `/data/puxian-win/evidence/W58/{dbg.log, fix2.log, fix3.log}`
+  - `dbg.log`：拆包握手的三段原始读长（根因 1 的直接取证）
+  - `fix2.log`：加墙钟截止 + 退出留痕后的批次轮换（根因 2 修复后仍 0 字节，暴露根因 3/4）
+  - `fix3.log`：端到端下载 24 片、心跳与 unchoke 时间线（最终通过）
+

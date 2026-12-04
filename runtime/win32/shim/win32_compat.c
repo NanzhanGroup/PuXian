@@ -1111,7 +1111,17 @@ int px_win_recv(int fd, void *buf, size_t n, int flags) {
         if (r != -2) return r;
     }
     int rc = recv((SOCKET)(INT_PTR)fd, (char *)buf, (int)n, flags);
-    if (rc < 0) errno = px_wsa_to_errno(WSAGetLastError());
+    if (rc < 0) {
+        int we = WSAGetLastError();
+        /* W58：SO_RCVTIMEO 到期时 winsock 报 **WSAETIMEDOUT**，而 POSIX 报 EAGAIN/EWOULDBLOCK
+         *   ⇒ 同一份 `tcp_recv_ex(fd, n)` 在 Linux 上得到 `timeout=true`、在 Windows 上得到
+         *   「硬错误 errno=138」，任何「按 timeout 分支重试」的代码在 Windows 上直接走失败路径。
+         *   实测（W58，pxfd magnet）：Windows 侧读超时全被判成 err，与 Linux 语义不一致。
+         *   这里只对 **recv 路径**做等价映射（connect 的超时仍由 poll 判定、保留 ETIMEDOUT 文案），
+         *   恢复 POSIX「读超时 = EAGAIN」这一条外部可见语义。 */
+        if (we == WSAETIMEDOUT) errno = EAGAIN;
+        else errno = px_wsa_to_errno(we);
+    }
     return rc;
 }
 /* W08 附带修：`read()/write()` 在 POSIX 上对**套接字**与**文件**是同一组调用
