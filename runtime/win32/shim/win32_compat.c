@@ -389,6 +389,20 @@ int px_win_rename(const char *from, const char *to) {
     /* MOVEFILE_REPLACE_EXISTING：对齐 rename(2) 的「目标已存在则覆盖」 */
     BOOL ok = MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING);
     DWORD e = ok ? 0 : GetLastError();
+    /* W54（2026-12-04 真机）：目标带只读位时 MoveFileExW 报 ACCESS_DENIED，
+     *   而 POSIX rename(2) **允许覆盖只读目标**（只读位挡的是内容修改，
+     *   不挡目录项替换 —— 与 W53 修过的 unlink 同源）。
+     *   做法与删除保持一致：清位重试一次；仍失败则把原属性还原回去，
+     *   绝不在用户的文件上留副作用（宁可报错，也不悄悄改属性）。 */
+    if (!ok && e == ERROR_ACCESS_DENIED) {
+        DWORD attr = GetFileAttributesW(b);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY)) {
+            SetFileAttributesW(b, attr & ~(DWORD)FILE_ATTRIBUTE_READONLY);
+            ok = MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING);
+            e = ok ? 0 : GetLastError();
+            if (!ok) SetFileAttributesW(b, attr);   /* 还原 */
+        }
+    }
     free(a); free(b);
     if (ok) return 0;
     errno = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? ENOENT

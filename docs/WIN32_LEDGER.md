@@ -1004,3 +1004,124 @@ px build (pxc + 新 lib 对象)            -> PROBE content=[ORIG]     正确拒
 | m311 输出 `px1.out`（改后重跑） | `4f27b92c10d2d89d` | 25,079 |
 
 最后一行与 W52 基线**逐字节相同** ⇒ 垫片改动对数值零影响（`platform_identical_after_w53.txt`）。
+
+---
+
+# W54 · rename(2) 覆盖只读目标 + 0.3.16 重编七个 exe（2026-12-04）
+
+> **一句话**：W53 把三条语义改进了 `lib/win32_compat.o`，但**包里的 7 个 exe 还是旧的** ——
+> 同一台机上 `px run`（预编译 pxi）照样静默覆盖，`px build`（链新对象）才拒绝。
+> 于是本轮把包真正重出成 0.3.16，并顺手补上同族第 4 条：**rename 覆盖只读目标**。
+
+## 1. 环境指纹
+
+| 项 | 值 |
+|---|---|
+| 机器 | 84RM-UR2N / hongfuyuan / 192.168.1.52（Windows 10 19045，ACP=936，4 核） |
+| 工具链 | zig 0.16.0（`D:\GreenApp\zig-x86_64-windows-0.16.0`，`zig cc -target x86_64-windows-gnu`） |
+| 基线 SDK | `D:\tmp\pxtest-0315\PuXianWin-0.3.15-x86_64`（pxc/pxi 0.2.454） |
+| 新包 | `D:\tmp\build0316\pkg\PuXianWin-0.3.16-x86_64` |
+| 服务端 | 无 mingw、无 zig、无 wine ⇒ **本轮是「真机自编」，不是服务器交叉编译** |
+
+## 2. 改了什么
+
+### ① `rename` 覆盖只读目标（`runtime/win32/shim/win32_compat.c`）
+
+POSIX `rename(2)` 替换的是**目录项**，目标的只读位保护的是**内容**不是目录项 ⇒ Linux 上
+`mv src dst`（dst 只读）成功。`MoveFileExW(REPLACE_EXISTING)` 报 `ACCESS_DENIED`。
+影响面不是边角：只读位来自**代码检出 / 光盘拷入 / 部分安装器**，而「写 tmp 再 rename」正是
+原子写的标准做法 —— 失败点还在**数据已经落盘之后**。
+
+修法与 W53 的删除一致：`ACCESS_DENIED` + 目标确带只读位 ⇒ 清位重试一次；仍失败则**还原属性**
+（不在用户文件上留副作用）再报错。
+
+### ② `px.cmd` 的 argv 顺序（W51 陷阱 #28 的落地）
+
+`:do_run` 由 `pxi.exe "%SRC%" !REST!` 改成 `pxi.exe !REST! "%SRC%"`（解释器约定脚本是最后一个参数）。
+
+## 3. 真机判据（同一条命令、同一台机，只换 exe/对象）
+
+| 套件 | arm OLD（0.3.15 bins + 旧对象） | arm NEW（0.3.16 bins） |
+|---|---|---|
+| W54（rename 契约，8 断言） | **4 ok / 4 fail** | **8 ok / 0 fail** |
+| W54 磁盘侧（.NET，4 条） | — | **4 ok / 0 fail** |
+| W53（守门 + 只读删除，16 断言） | 8 ok / 8 fail | **16 ok / 0 fail（ALL-PASS）** |
+| selfcheck | — | **11/11 ALL PASS**，IOCP `nfail=0` |
+| m311 真实模型 | 基线 `px1.out` | **HEX 逐字节相同**（24,576 字符，sha256 `8b8099d1…`） |
+
+OLD 臂的具体红（可复算）：
+
+```
+OBS A1 renamed=false content=[OLD] src_exists=true
+FAIL A1_rename_over_readonly_target renamed=false
+OBS B1 write threw: io: 写入文件失败 dst_ro.txt
+```
+
+磁盘侧不信 .px 自己的视图（W35/W49/W50 的教训），用 .NET 直读：
+`dst_ro.txt` = `AGAIN`、`ReadOnly=False`、`src.txt` 已消失、目录里**没有**以空格或点结尾的名字。
+
+### `px run` 带参数（P0 的自证）
+
+```
+0.3.15: px run hello.px foo bar  -> 运行时错误 [main 行328]: io: 读取文件失败 bar   (rc=1)
+0.3.16: px run hello.px foo bar  -> HELLO, 普贤                                  (rc=0)
+         px run hello.px         -> HELLO, 普贤                                  (rc=0)  对照不变
+```
+
+## 4. 一个必须先说清的坑（本轮自己踩到）
+
+第一次跑 m311 时 `px_new.out` 与 `px1.out` **不逐字节相同**（24,804 vs 25,079 B）。
+逐行 diff 后确认：差的**只有一行** `[PuXian/gc] …` —— W52 那次把 stderr 合并进了 stdout，
+本轮分开重定向，它就落到了 `.err` 里。**HEX / DIMS / NBYTES / OPS 三行完全一致**，
+HEX 的 sha256 两边都是 `8b8099d1…`。⇒ 判据仍然是「逐字节相同」，但**红线要落在载荷上，
+不是落在整个重定向文件上**。
+
+## 5. 0.3.16 出包
+
+| 件 | 字节 | sha256（前 16） |
+|---|---|---|
+| `dist/PuXianWin-0.3.16-x86_64.zip` | 18,111,399 | `fca8d398edb981d2` |
+| `bin/pxc.exe` | 4,414,464 | `a67c1341c3e95870` |
+| `bin/pxi.exe` | 3,868,672 | `cd759d44e224d1e2` |
+| `bin/pxcheck.exe` | 3,641,856 | `699fadff0d5e5c29` |
+| `bin/pxfmt.exe` | 3,500,544 | `9007ec9e845e6db7` |
+| `bin/pxlint.exe` | 3,644,416 | `cd54a0a4a9be01b1` |
+| `bin/pxlsp.exe` | 3,483,648 | `95636bc492646c38` |
+| `bin/pxtest.exe` | 3,446,272 | `128636fb69405d07` |
+| `lib/win32_compat.o` | 271,421 | `75797a8034fae670` |
+| `runtime/win32/shim/win32_compat.c`（W53+W54） | 157,028 | `423c7ac65e6c951a` |
+
+- `tools/win32/write_provenance.sh` 重写 `bootstrap/win32/PROVENANCE.tsv`（7 行，src_digest 各 92 个输入源）
+- `tools/win32/check_pkg_bins.sh` 对包内 7 个 exe 全绿（导入表无 `_mkdir` + mtime + 内容指纹）
+- 打包时剔掉了自检留下的 `verify\build\*.pdb`、`storm\*`、`lib\win32_compat.pre_w53.o` ——
+  否则 zip 会从 14.7 MB 涨到 43.7 MB（第一次就打成 43.7 MB，被自己抓到）
+
+## 6. 产出
+
+- `runtime/win32/shim/win32_compat.c`（+W54 rename 修复）
+- `tools/win32/px.cmd`（argv 顺序，W51 陷阱 #28）
+- `tools/win32/w54/`：`w54-rename.px`（8 断言）、`w54-disk.ps1`（磁盘侧 4 条）、`w54-run.cmd`（两臂编排）、`README-W54.txt`
+- `docs/PORTING_WINDOWS.md`：陷阱 #28 标注「已修（0.3.16）」、新增陷阱 #31、缺陷表补 W49–W54
+- `dist/PuXianWin-0.3.16-x86_64.zip`、`bootstrap/win32/*.exe` + `PROVENANCE.tsv`
+
+## 7. 未做 / 待决
+
+- **macOS**（`epoll`→`kqueue` 24 处）：手上一台 mac 都没有，只能台架，没动。
+- **ONNX 性能**：按口径不做压测。
+- **QUIC**：能力缺失（`--no-quic`），见 `docs/QUIC_WINDOWS_GAP.md`。
+- 服务端仍无 mingw/zig/wine ⇒ **Windows 出包只能在真机上做**。这是流程性风险，建议后续把
+  工具链固化到服务器（或改用容器），否则每次出包都依赖师傅那台机器在线。
+
+## 8. 取证时自己踩到的第二个坑（记下来免得下一个人重踩）
+
+修好之后，`w54-rename.px` / `w53-winonly.px` 的产物**故意不清理**（磁盘侧判决要用）。于是
+**用旧垫片跑第二遍时，第一遍留下的只读文件把第二遍直接打死**：
+
+```
+cleanup-skip ro.txt
+运行时错误 [<top> 行100]: io: 写入文件失败 ro.txt     ← 进程连汇总行都没打出来
+```
+
+这不是回归，**正是缺陷本身**：旧垫片的 `remove()` 删不掉只读文件，删不掉就留着，留着就毒化下一次。
+⇒ 旧臂取证前必须从 PowerShell 用 .NET 清 `ReadOnly` 位再删（`$_.Attributes = $_.Attributes -bxor 'ReadOnly'`）。
+`w54-run.cmd` 里 arm OLD 现在是「跑一遍就走」，需要重复跑时先手工清场。

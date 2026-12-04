@@ -1,3 +1,53 @@
+## 0.3.16（2026-12-04）：Windows 版落地四条语义 + 驱动 P0 —— 包第一次真正带着垫片发出去
+
+> **一句话**：0.3.15 及之前的包里，`bin/*.exe` 与 `lib/*.o` **不是同一次构建** ——
+> 垫片修好了、对象换了，七个 exe 还是旧的。用户拿到的行为由 exe 决定，所以「修了」等于没修。
+> 0.3.16 把七个 exe 全部重编（zig + 同一套 lib 对象），并把同族第 4 条语义一起补上。
+
+**判据**（hongfuyuan 真机，Windows 10 19045 / ACP=936 / 4 核 / zig 0.16.0）：
+
+| 套件 | 0.3.15 包 | **0.3.16 包** |
+|---|---|---|
+| W53 文件系统契约（16 断言） | 8 ok / 8 fail | **16 ok / 0 fail** |
+| W54 rename 覆盖只读（8 断言） | 4 ok / 4 fail | **8 ok / 0 fail** |
+| W54 磁盘侧（.NET，4 条） | — | **4 ok / 0 fail** |
+| selfcheck | — | **11/11 ALL PASS**（IOCP `nfail=0`） |
+| m311 真实模型（int8 bge） | 基线 | **HEX 逐字节相同**（24,576 字符，sha256 `8b8099d1…`） |
+
+### ① `px run <file> [args...]` 带参数必挂（P0，W51 记录、0.3.16 修）
+
+解释器约定「脚本是最后一个参数」，而 `tools/win32/px.cmd` 的 `:do_run` 把脚本放在首位。
+不带参数的探针、以及 `build` 后直跑 exe 都不受影响，所以从 W43 到 W52 一直没暴露。
+
+```
+0.3.15: px run hello.px foo bar -> 运行时错误 [main 行328]: io: 读取文件失败 bar  (rc=1)
+0.3.16: px run hello.px foo bar -> HELLO, 普贤                                 (rc=0)
+```
+
+### ② 文件系统四条语义落到**唯一转换点**（W50 测出 → W53 落地 → W54 补齐）
+
+- **名字守门**（`px_win_path_w()`，唯一切换点）：组件以空格/点结尾、或含 `:` ⇒ `EINVAL`。
+  Windows 会静默改写 —— `write_file("a.txt ")` **越过目标去改写 `a.txt`**；`:` 会变成 NTFS
+  数据流，本体 0 字节而备份/校验看不见。
+- **删除对齐 POSIX**：只读位不阻止 unlink/rmdir（与 Linux 一致）。
+- **rename 覆盖只读目标**（W54 新增）：`MoveFileExW` 报 `ACCESS_DENIED` 而 POSIX 允许 ——
+  「写 tmp 再 rename」在目标带只读位时整条断掉。
+- 逃逸阀 `PX_WIN_PATH_STRICT=0`（逐进程），用于负控与兼容老代码。
+
+`examples/` 里 7 处未包 `try` 的 `remove()` 在 Windows 上不再抛 R2001。
+
+### ③ 发行纪律（新增陷阱 #31）
+
+**发行判据只有一条：包内 7 个 exe 的 `bootstrap/win32/PROVENANCE.tsv` 指纹等于当前源码。**
+对象新、exe 旧 = 未修。`check_pkg_bins.sh` 对 0.3.16 全绿（导入表 + mtime + 内容摘要，各 92 个输入源）。
+
+### ④ 未做
+
+macOS `kqueue`（无 mac 机器可验）、ONNX 性能（按口径不压测）、QUIC（能力缺失，见
+`docs/QUIC_WINDOWS_GAP.md`）。服务端仍无 mingw/zig/wine ⇒ Windows 出包目前只能在真机上做。
+
+---
+
 ## M454（2026-11-30）：发布链三洞 —— aarch64 缺 pxvm / 管道吞退出码 / 缺件免检（缺陷 976、977、978）
 
 > **一句话**：用户报「pxvm 官方预编译只随 x86_64 RPM 分发」——实测更准确是

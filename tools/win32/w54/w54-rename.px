@@ -1,0 +1,126 @@
+# ============================================================
+# W54 - rename(2) over a readonly target (POSIX contract)
+# ------------------------------------------------------------
+# Contract under test (runtime/win32/shim/win32_compat.c, W54):
+#   POSIX rename(2) replaces the *directory entry*. The readonly bit on the
+#   target protects its CONTENT, not the entry -- `mv src dst` on a readonly
+#   `dst` succeeds on Linux. Windows' MoveFileExW(REPLACE_EXISTING) returns
+#   ACCESS_DENIED instead, so "write tmp then rename" (the atomic-write idiom)
+#   silently breaks as soon as the destination has ever been marked readonly
+#   (checked-out files, files copied from CD, files touched by an installer).
+#   Fix: on ACCESS_DENIED + readonly target -> clear bit, retry once, restore
+#   the original attribute if the retry also fails (no side effect on failure).
+#
+#   A  rename over readonly target  -> must SUCCEED, dst content = src content
+#   B  the replaced file must not inherit the stale readonly bit
+#   R  regressions: plain rename-overwrite / rename to new name / missing src /
+#      rename over a directory must still fail
+#
+# arms (w54-run.cmd):
+#   OLD : lib/win32_compat.pre_w53.o (pre-W53 shim; also pre-W54)
+#   NEW : lib/win32_compat.o         (W53 + W54)
+# Last line: W54 ok=N fail=M
+# ============================================================
+
+var ok = 0
+var fail = 0
+
+def report(name, cond, detail):
+    if cond:
+        print("PASS", name, detail)
+        ok = ok + 1
+    else:
+        print("FAIL", name, detail)
+        fail = fail + 1
+
+def rmf(p):
+    if exists(p):
+        try:
+            remove(p)
+        catch e:
+            print("cleanup-skip " + p)
+
+# ---- 0 cleanup ----
+rmf("dst_ro.txt")
+rmf("src.txt")
+rmf("dst_plain.txt")
+rmf("dst_new.txt")
+rmf("d_target")
+
+# ============================================================
+# A  rename over a readonly target
+# ============================================================
+write_file("dst_ro.txt", "OLD")
+chmod("dst_ro.txt", 292)          # 0444
+write_file("src.txt", "NEW")
+
+var a1 = false
+try:
+    a1 = os_rename("src.txt", "dst_ro.txt")
+catch e1:
+    print("OBS A1 rename threw: " + str(e1))
+var c1 = ""
+try:
+    c1 = read_file("dst_ro.txt")
+catch e2:
+    c1 = "<unreadable:" + str(e2) + ">"
+print("OBS A1 renamed=" + str(a1) + " content=[" + c1 + "] src_exists=" + str(exists("src.txt")))
+report("A1_rename_over_readonly_target", a1 == true, "renamed=" + str(a1))
+report("A1_content_replaced", c1 == "NEW", "content=[" + c1 + "]")
+report("A1_src_gone", exists("src.txt") == false, "src_exists=" + str(exists("src.txt")))
+
+# ---- B  no stale readonly bit left behind on the replaced file ----
+# The entry now points at what used to be src.txt (mode 0644). If the shim
+# cleared the bit but never restored/kept the new file's own attributes we
+# would see a writable-looking file that is actually still readonly.
+var b1 = true
+try:
+    write_file("dst_ro.txt", "AGAIN")
+catch e3:
+    b1 = false
+    print("OBS B1 write threw: " + str(e3))
+var c2 = ""
+try:
+    c2 = read_file("dst_ro.txt")
+catch e4:
+    c2 = "<unreadable>"
+report("B1_replaced_file_is_writable", (b1 == true) and (c2 == "AGAIN"), "content=[" + c2 + "]")
+
+# ============================================================
+# R  regressions
+# ============================================================
+write_file("dst_plain.txt", "old")
+write_file("src.txt", "new")
+var r1 = os_rename("src.txt", "dst_plain.txt")
+var rc1 = read_file("dst_plain.txt")
+report("R1_plain_rename_overwrite", (r1 == true) and (rc1 == "new"), "rc=" + str(r1) + " content=[" + rc1 + "]")
+
+write_file("src.txt", "fresh")
+var r2 = os_rename("src.txt", "dst_new.txt")
+report("R2_rename_to_new_name", (r2 == true) and (read_file("dst_new.txt") == "fresh"), "rc=" + str(r2))
+
+var r3 = true
+try:
+    r3 = os_rename("nope_missing.txt", "dst_new.txt")
+catch e5:
+    r3 = false
+print("OBS R3 rename_missing_src=" + str(r3))
+report("R3_missing_src_rejected", r3 == false, "rc=" + str(r3))
+
+mkdir("d_target")
+var r4 = true
+try:
+    r4 = os_rename("dst_new.txt", "d_target")
+catch e6:
+    r4 = false
+print("OBS R4 rename_over_dir=" + str(r4))
+report("R4_rename_over_directory_rejected", r4 == false, "rc=" + str(r4))
+
+# ---- artifacts are LEFT ON PURPOSE ----
+# w54-disk.ps1 (the NEW arm's disk-side verdict) reads dst_ro.txt / src.txt
+# straight from the filesystem with .NET. A .px process reporting on its own
+# view is self-consistent by construction (W35/W49 discipline), so the bytes
+# and the attributes are judged out-of-process.
+# The suite cleans them at the top of the next run (step 0), so re-running is
+# idempotent.
+print("W54 ok=" + str(ok) + " fail=" + str(fail))

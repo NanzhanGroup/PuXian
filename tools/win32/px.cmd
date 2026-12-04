@@ -175,7 +175,13 @@ set "REST=!REST! %1"
 shift
 goto run_args
 :run_go
-"%PXBIN%\pxi.exe" "%SRC%" !REST!
+rem W54 (P0): interpreter contract is "script is the LAST argument"
+rem   (selfhost/interp.px: let f = a[len(a) - 1]).  tools/px fixed the same
+rem   thing in M106-S4; this driver still put the script first, so
+rem   "px run file.px arg" interpreted the FIRST ARG as the script and died
+rem   with "io: cannot read file <arg>".  Both are equivalent only when the
+rem   script takes no arguments -- which is why every probe until W51 missed it.
+"%PXBIN%\pxi.exe" !REST! "%SRC%"
 exit /b !errorlevel!
 
 rem ============================================================
