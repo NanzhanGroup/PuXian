@@ -22,7 +22,7 @@
 ##   **不要**在语言层再写「逐字符切片比较」的定位循环 —— 那是分配炸弹（缺陷 1034 同族）。
 def index_of(s, sub):
     if type(s) != "string" or type(sub) != "string":
-        return _index_of_legacy(s, sub)     # 毒值面：旧实现的逐位置行为就是契约（m300 锁住）
+        return _index_of_legacy(s, sub)  # 毒值面：旧实现的逐位置行为就是契约（m300 锁住）
     return str_index_of(s, sub)
 ## index_of_from(s, sub, start) → 自 start（含）起首次出现的下标；不存在返回 -1。
 ## M461：转 C 层 `str_index_of_from`（单趟扫描、零分配）；start < 0 钳 0，start > len(s) 给 -1。
@@ -178,7 +178,6 @@ def is_hex(s):
             return false
         i = i + 1
     return true
-
 # ═══ M461：毒值面兼容实现（**只在实参不是字符串时**走这里）═══════════════════════
 # 为什么留：旧实现的第一句是 len(s) / len(sub)，毒值（null/true/7/[]/{}）在**不同位置**
 #   产生不同的可观测结果（s 位置 ⇒ R1002；sub 位置 ⇒ 有时 -1/0 而不报错）——
@@ -198,7 +197,6 @@ def _index_of_legacy(s, sub):
             return i
         i += 1
     return -1
-
 def _index_of_from_legacy(s, sub, start):
     var n = len(s)
     var st = start
@@ -210,7 +208,6 @@ def _index_of_from_legacy(s, sub, start):
     if r < 0:
         return -1
     return r + st
-
 def _last_index_of_legacy(s, sub):
     var n = len(s)
     var m = len(sub)
@@ -224,7 +221,6 @@ def _last_index_of_legacy(s, sub):
             return i
         i -= 1
     return -1
-
 def _count_of_legacy(s, sub):
     var m = len(sub)
     if m == 0:
