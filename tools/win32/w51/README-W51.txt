@@ -80,3 +80,22 @@ NOT IN SCOPE / STILL OPEN
 - performance (this box is 4 cores; no load testing per instruction)
 - real third-party models (m311/m315 need downloads) -- not run here
 - ONNX quant surface (examples/m306_onnx_quant) -- not run this round
+
+ADDENDUM -- ONNX quant surface (examples/m306_onnx_quant), same session
+-----------------------------------------------------------------------
+SDK: same 0.3.15 + zig 0.16.0.  quant_exec.px -> quant_exec.exe 3,431,936 B.
+
+positive 27/27 rc=0     (q01..q23 quant ops + c01..c04 fp16/bf16 read/write)
+negative 14/14 rc=4     every message names ITS OWN op and gives a real reason
+judge on Linux          python3 tools/quant_ref.py <c_dir> models/spec.json \
+                          models/expected.json models/feeds
+                        -> M306-REF: 27 OK / 0 BAD
+
+RUN TRAP (cost me one wrong round):
+  the negatives do NOT use models/neg/<name>.json -- that file does not exist.
+  verify.sh feeds ALL negatives the same empty json:
+      models/feeds/q01_dq_u8_pertensor.json
+  Feeding per-name paths makes all 14 die with "io: 读取文件失败 <name>.json",
+  which looks like 14 failures but is a driver-side mistake, not a product bug.
+
+Coverage still open: real third-party models (m311/m315 need downloads).

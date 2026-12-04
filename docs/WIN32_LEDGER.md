@@ -765,7 +765,22 @@ SDK `PuXianWin-0.3.15-x86_64`（`px.cmd` sha256 `bba32375…`，`bin/pxi.exe` sh
 | ③d 等价腿（`kv_equiv.py`） | KV cache「逐步 ScatterND」⇄「一次性 Concat」**6 点严格相等**；且**写入真的发生**（落在第 2 槽，其余槽逐值未动） |
 
 ⇒ **P3 的 ONNX 从「⛔ 未做」更正为「🟡 功能面真机通过、性能未测」**（见 PORTING 状态速览）。
-覆盖面边界：真实第三方模型（m311/m315 需下载）与量化面（m306）本轮**没跑**，SKIP 不算 PASS。
+
+### 2.5 量化面（`examples/m306_onnx_quant`）—— 27/27 全绿
+
+`px.cmd build quant_exec.px` → `build\quant_exec.exe` 3,431,936 B。
+
+| 判据 | 结果 |
+|---|---|
+| 正例 **27** 个（q01–q23 量化 + c01–c04 fp16/bf16） | **27/27 rc=0**，JSON 120–248 B |
+| 行为负控 **14** 个 | **14/14 rc=4 + `RUN-ERR`**，且消息里**指名算子 + 给出实质原因**（block_size≠0 / saturate=0 / scale 长度 / zp 类型 / x 类型两向 / axis 越界 / scale 含 0 / scale rank / a_zero_point 长度 / 内维不一致 / arity / zp 类型 / x 类型） |
+| 三方对拍（`quant_ref.py`：手算真值 ↔ 自写半精度位运算的独立参考 ↔ 真机 C 侧） | **`M306-REF: 27 OK / 0 BAD`** |
+
+注意：负控的 feeds 是门内统一指定的空 feeds（`models/feeds/q01_dq_u8_pertensor.json`），
+**不是** `models/neg/<name>.json`（后者不存在）—— 第一次按名字拼路径跑出来 14 条都是
+「io: 读取文件失败」，那是跑法错误，不是产品缺陷。这条已写进 `tools/win32/w51/README-W51.txt`。
+
+覆盖面边界：真实第三方模型（m311/m315 需下载）本轮**没跑**，SKIP 不算 PASS。
 
 ### 3. 新缺陷（P0 契约级）：Windows 驱动的 `px run` 参数顺序漏了 M106-S4 的修正
 
@@ -812,6 +827,5 @@ Linux 侧 `tools/px` 在 M106-S4 就修过同一处并留了长注释（"旧版�
 ### 6. 未做 / 下一步
 
 1. `px.cmd` 那一行**没有改**（等一句批准）。改完要重出 0.3.16 并过 `audit_pkg.sh`。
-2. 真实模型（m311/m315）与量化面（m306）未跑 —— 前者要下模型（这台机到 HF 的链路未测），
-   后者只需再解一个包。
+2. 真实模型（m311/m315）未跑 —— 要下模型（这台机到 HF 的链路未测）。量化面 m306 已跑（27/27，见 §2.5）。
 3. 性能面**按用户口径不做**；P3 里 ONNX 的「性能」一格仍是空的，不许写成已验。
