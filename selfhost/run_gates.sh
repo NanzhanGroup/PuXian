@@ -451,5 +451,18 @@ if [ "$DIRTY1" != "$DIRTY0" ]; then
     FAIL=$((FAIL+1))
 fi
 
+# ── 宿主设备节点完好性（M461 round3 事故 · 缺陷 1056）──
+# 现象：round3 跑到 15:57 时宿主 /dev/null 被换成**普通文件**（0644 · Birth 15:57:01），
+#       shard5 的 m150_tls_crypto 因 cgo 编译期 `gcc: open /dev/null: no such file or directory` 假红。
+# 判据（有牙）：跑完全量门后 /dev/null 必须仍是字符设备 1,3；否则本轮判红并指名修法。
+# 注：只查「类型」不查 mtime —— 只读打开不该改它；类型变了就一定是有人在 /dev 下 unlink 过。
+if [ ! -c /dev/null ]; then
+    echo ""
+    echo "❌ 宿主 /dev/null 不是字符设备（$(stat -c '%F %a %U:%G' /dev/null 2>/dev/null || echo MISSING)）"
+    echo "   ⇒ 本轮有门（或门拉起的工具）改坏了宿主设备节点，cgo/编译类门的红不可信"
+    echo "   修：rm -f /dev/null && mknod -m 666 /dev/null c 1 3"
+    FAIL=$((FAIL+1))
+fi
+
 gate_summary
 exit $((FAIL > 0))

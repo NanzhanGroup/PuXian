@@ -1,0 +1,32 @@
+# M461 · 子串定位/计数三个 native 的「合法侧最小冒烟」（**提交入库**）
+# ------------------------------------------------------------
+# 用途与 examples/m250_onnx_tensor/surface.px 同款：
+#   selfhost/check_native_coverage.py 的消费面**只扫 .px**
+#   （examples/ + registry/，不含 stdlib/），而 m461_strings_loc 的对拍语料
+#   equiv.px 走的是 stdlib 出口（index_of/index_of_from/last_index_of/count_of），
+#   **没有直接点到** str_index_of_from / str_last_index_of / str_count
+#   ⇒ 台账会把这三个新 native 记成「新增未覆盖」（M461 round3 m250 判红即此）。
+#   约定（m250 逼出来的）：**生成式/间接调用的语料，仓库里必须另有一份直接触碰的 .px 冒烟。**
+#
+# 真值（独立算，非引用 stdlib）：
+#   "abcabc" 中 "bc" 出现在 1 与 4
+#   str_index_of_from("abcabc","bc",0) = 1 · ,start=2 → 4 · ,start=5 → -1
+#   str_last_index_of("abcabc","bc") = 4 · 空 sub → len(s) = 6
+#   str_count("aaaa","aa") = 2（非重叠）· str_count("abcabc","bc") = 2 · 空 sub → 0
+def check(name, got, want):
+    if got != want:
+        print("FAIL " + name + " got=" + str(got) + " want=" + str(want))
+        exit(1)
+
+def run():
+    check("index_of_from.s0", str_index_of_from("abcabc", "bc", 0), 1)
+    check("index_of_from.s2", str_index_of_from("abcabc", "bc", 2), 4)
+    check("index_of_from.s5", str_index_of_from("abcabc", "bc", 5), -1)
+    check("last_index_of", str_last_index_of("abcabc", "bc"), 4)
+    check("last_index_of.empty", str_last_index_of("abcabc", ""), 6)
+    check("count.nonoverlap", str_count("aaaa", "aa"), 2)
+    check("count.pair", str_count("abcabc", "bc"), 2)
+    check("count.empty", str_count("abcabc", ""), 0)
+    print("M461-SURFACE-OK")
+
+run()

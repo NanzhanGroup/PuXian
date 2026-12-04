@@ -80,10 +80,15 @@ notify_gate() {
       out=$("$NOTIFY_BIN" p0 "$title" "$body" 2>&1); rc2=$?
       [ -n "$out" ] && printf '%s\n' "$out" >> "$LOG"
       after=$(wc -l < "$NE_OPS/inbox.log" 2>/dev/null || echo 0)
+      # 注：不写成 `tail … | grep -qF` —— grep -q 命中即退出 ⇒ 上游 tail 撞 SIGPIPE，
+      #     在 pipefail 下整条判据随机假红（pkg_pipe_grep 度量口径）。用临时文件承接。
+      tail -n "$((after-before))" "$NE_OPS/inbox.log" > "$OPS/.notify-tail.$$" 2>/dev/null
       if [ "$rc2" -eq 0 ] && [ "$after" -gt "$before" ] && \
-         tail -n "$((after-before))" "$NE_OPS/inbox.log" | grep -qF "$tmark"; then
+         grep -qF "$tmark" "$OPS/.notify-tail.$$"; then
+        rm -f "$OPS/.notify-tail.$$"
         return 0
       fi
+      rm -f "$OPS/.notify-tail.$$"
       return 1 ;;
     *) return 1 ;;
   esac
@@ -100,7 +105,7 @@ notify_or_fallback() {
   printf 'M%s-NOTIFY-FAIL prio=%s ts=%s\n' "$MS" "$prio" "$(date '+%F %T')" > "$OPS/M${MS}-NOTIFY-FAIL"
   out=$("$NOTIFY_BIN" user "$title" "[通知链路自检失败·$prio] $body" 2>&1)
   [ -n "$out" ] && printf '%s\n' "$out" >> "$LOG"
-  if printf '%s' "$out" | grep -qE 'USER-NOTIFY-OK|DEV-PUSH-OK'; then
+  if grep -qE 'USER-NOTIFY-OK|DEV-PUSH-OK' <<< "$out"; then
     echo "NOTIFY-FALLBACK-OK(user)" >> "$LOG"
   else
     echo "NOTIFY-FALLBACK-FAIL：连 user 直投都没回执" >> "$LOG"
