@@ -1,0 +1,194 @@
+# ============================================================
+# W53 - Windows name gate + readonly delete (NEW contract)
+# ------------------------------------------------------------
+# Contract under test (win32_compat.c, W53):
+#   A  name gate (ON by default, PX_WIN_PATH_STRICT=0 turns it off)
+#      a. component ending in space  -> EINVAL  (Windows strips it => silent overwrite)
+#      b. component ending in dot    -> EINVAL  (same)
+#      c. ':' inside a component     -> EINVAL  (Windows => NTFS ADS, base file 0 bytes)
+#   B  delete is POSIX-aligned: the readonly bit on the *target* must not block
+#      unlink/rmdir (POSIX only needs write permission on the *parent* dir).
+#   R  regressions: plain names, nested dirs, non-ASCII names, rename-overwrite,
+#      >260 char path, stat/size.
+#
+# This file ONLY prints observations; the verdict on disk state (real names,
+# alternate data streams, attributes) is made by w53-disk.ps1 (.NET), same
+# discipline as W49/W50: a .px process listing its own view is self-consistent
+# by construction and would hide exactly the bugs we are hunting.
+#
+# Run three arms (w53-run.cmd does it):
+#   arm OLD : original lib/win32_compat.o   -> A must be RED (pre-fix baseline)
+#   arm NEW : W53 lib/win32_compat.o        -> A must be GREEN
+#   arm OFF : NEW + PX_WIN_PATH_STRICT=0    -> A must go RED again (proves the gate,
+#                                             not the path, is what changed)
+# Last line: W53 ok=N fail=M
+# ============================================================
+
+var ok = 0
+var fail = 0
+var BS = chr(92)
+
+def report(name, cond, detail):
+    if cond:
+        print("PASS", name, detail)
+        ok = ok + 1
+    else:
+        print("FAIL", name, detail)
+        fail = fail + 1
+
+def rmf(p):
+    if exists(p):
+        try:
+            remove(p)
+        catch e:
+            print("cleanup-skip " + p)
+
+# ---- 0 cleanup (idempotent; also clears junk left by the OLD arm) ----
+rmf("a.txt")
+rmf("d_pt")
+rmf("d_sp")
+rmf("adsbase")
+rmf("ro.txt")
+rmf("ro_dir")
+rmf("n1.txt")
+rmf("n2.txt")
+rmf("d_nest/sub/x.txt")
+rmf("d_nest/sub")
+rmf("d_nest")
+rmf("rn_src.txt")
+rmf("rn_dst.txt")
+var uni = chr(0x4E2D) + chr(0x6587) + ".txt"
+rmf(uni)
+
+# ============================================================
+# A1  trailing space on a FILE: must not silently overwrite a.txt
+# ============================================================
+rmf("a.txt")
+write_file("a.txt", "ORIG")
+var w1 = "no-throw"
+try:
+    write_file("a.txt ", "HIJACK")
+catch e:
+    w1 = "throw"
+var c1 = read_file("a.txt")
+print("OBS A1 write_result=" + w1 + " content=[" + c1 + "] exists_space=" + str(exists("a.txt ")))
+report("A1_no_silent_overwrite", c1 == "ORIG", "content=[" + c1 + "] (want ORIG)")
+report("A1_trailing_space_name_rejected", exists("a.txt ") == false, "write_result=" + w1)
+
+# ============================================================
+# A2  trailing dot on a DIR
+# ============================================================
+var r2 = mkdir("d_pt.")
+print("OBS A2 mkdir_rc=" + str(r2) + " exists_bare=" + str(exists("d_pt")) + " exists_dot=" + str(exists("d_pt.")))
+report("A2_trailing_dot_dir_not_created", exists("d_pt") == false, "exists_bare=" + str(exists("d_pt")))
+
+# ============================================================
+# A3  ':' => NTFS alternate data stream (base file 0 bytes)
+# ============================================================
+var w3 = "no-throw"
+try:
+    write_file("adsbase:colon.txt", "PAYLOAD")
+catch e:
+    w3 = "throw"
+print("OBS A3 write_result=" + w3 + " exists_base=" + str(exists("adsbase")))
+report("A3_colon_not_turned_into_ads", exists("adsbase") == false, "exists_base=" + str(exists("adsbase")))
+
+# ============================================================
+# A4  readonly FILE: POSIX allows unlink
+# ============================================================
+rmf("ro.txt")
+write_file("ro.txt", "X")
+chmod("ro.txt", 292)
+var r4 = true
+try:
+    remove("ro.txt")
+catch e4:
+    r4 = false
+    print("OBS A4 remove threw: " + str(e4))
+print("OBS A4 removed=" + str(r4) + " exists=" + str(exists("ro.txt")))
+report("A4_remove_readonly_file_allowed", r4, "removed=" + str(r4))
+report("A4_readonly_file_gone", exists("ro.txt") == false, "exists=" + str(exists("ro.txt")))
+
+# ============================================================
+# A5  trailing space on a DIR
+# ============================================================
+var r5 = mkdir("d_sp ")
+print("OBS A5 mkdir_rc=" + str(r5) + " exists_bare=" + str(exists("d_sp")))
+report("A5_trailing_space_dir_not_created", exists("d_sp") == false, "exists_bare=" + str(exists("d_sp")))
+
+# ============================================================
+# A6  readonly DIR: POSIX allows rmdir
+# ============================================================
+var r6 = true
+try:
+    mkdir("ro_dir")
+    chmod("ro_dir", 292)
+    remove("ro_dir")
+catch e6:
+    r6 = false
+    print("OBS A6 remove threw: " + str(e6))
+print("OBS A6 removed=" + str(r6) + " exists=" + str(exists("ro_dir")))
+report("A6_remove_readonly_dir_allowed", r6, "removed=" + str(r6))
+
+# ============================================================
+# R  regressions (must be GREEN in every arm)
+# ============================================================
+write_file("n1.txt", "HELLO")
+var rc1 = read_file("n1.txt")
+report("R1_plain_write_read", rc1 == "HELLO", "content=[" + rc1 + "]")
+report("R1_plain_size", file_size("n1.txt") == 5, "size=" + str(file_size("n1.txt")))
+
+var m2 = mkdir("d_nest/sub")
+write_file("d_nest/sub/x.txt", "DEEP")
+var rc2 = read_file("d_nest" + BS + "sub" + BS + "x.txt")
+report("R2_nested_dir_and_slash_mix", (m2 == true) and (rc2 == "DEEP"), "content=[" + rc2 + "]")
+
+var r3 = mkdir("d_nest/sub")
+report("R3_mkdir_existing_is_true", r3 == true, "rc=" + str(r3))
+
+write_file(uni, "UNICODE-OK")
+var rc3 = read_file(uni)
+report("R4_nonascii_name", rc3 == "UNICODE-OK", "file=" + uni + " content=[" + rc3 + "]")
+
+write_file("rn_dst.txt", "old")
+write_file("rn_src.txt", "new")
+var m4 = os_rename("rn_src.txt", "rn_dst.txt")
+var rc4 = read_file("rn_dst.txt")
+report("R5_rename_overwrite", (m4 == true) and (rc4 == "new"), "rc=" + str(m4) + " dst=[" + rc4 + "]")
+
+var rm6 = false
+try:
+    remove("n1.txt")
+    rm6 = true
+catch e5:
+    print("OBS R6 remove threw: " + str(e5))
+report("R6_remove_plain_file", rm6, "removed=" + str(rm6))
+
+# ---- R7 >260-char path (the dir tree is prepared by w53-run.cmd) ----
+# env() 对未设置的变量返回 null（不是 ""）—— 直接 len(null) 会 R1002 打死进程，
+# W50 就踩过这个坑（T7 之后整份汇总都没了）。这里先归一化成字符串再判长度。
+var deep0 = env("W53_DEEP")
+var deep = ""
+if type(deep0) == "string":
+    deep = deep0
+if len(deep) > 0:
+    var dp = deep + BS + "leaf.txt"
+    var r7 = false
+    try:
+        write_file(dp, "LONGOK")
+        var rc7 = read_file(dp)
+        r7 = (rc7 == "LONGOK")
+        print("OBS R7 pathlen=" + str(len(dp)) + " content=[" + rc7 + "]")
+    catch e7:
+        print("OBS R7 threw: " + str(e7))
+    report("R7_long_path_gt260", r7, "wrote and read back")
+else:
+    print("OBS R7 skipped (W53_DEEP unset)")
+
+# ---- R8 control: normal dotted name inside a normal dir must still work ----
+write_file("n2.txt", "DOT")
+report("R8_control_plain_name", read_file("n2.txt") == "DOT", "ok")
+
+print("W53 ok=" + str(ok) + " fail=" + str(fail))
+if fail == 0:
+    print("W53 ALL-PASS")

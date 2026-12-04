@@ -921,3 +921,86 @@ PORTING 陷阱 #29（「已知缺陷会自己过期，而把它写成区间的�
    但也不能留一条没人看得懂的红。
 2. `px.cmd` 那一行 argv 顺序（W51 缺陷）仍未改 —— 等同一句批准，可顺手并进 0.3.16。
 3. SMB 反向不通要不要修（开 SMB-In 入站规则）。当前「机器拉」方案够用，但每次都要临时开端口。
+
+## W53 · 把 W50 的三条语义落地：名字守门 + 只读删除（hongfuyuan 直连执行）· 2026-12-04 18:23–19:0x
+
+### 1. 口径
+
+师兄指令：「把 W50 那三条 shim 语义（尾随空格覆盖 / 冒号变 ADS / 只读文件删不掉）落地」。
+真机只在 84RM-UR2N / hongfuyuan / 192.168.1.52 上执行，不做压测。
+
+### 2. 改了什么（`runtime/win32/shim/win32_compat.c`，+5.5 KB 源码）
+
+**① 名字守门挂在唯一转换点 `px_win_path_w()`**
+组件以空格结尾 / 以点结尾 / 含 `':'` → `errno=EINVAL`，返回 NULL。
+一处生效于 open/fopen/stat/mkdir/rename/opendir/unlink/truncate/access/chdir
+⇒ 没有「漏改某个调用点」的余地。`"." / ".."`、盘符 `X:`、`\\?\` / `\\.\` 前缀不参与判定；
+`X:name`（盘符相对）单独拒收。逃逸阀 `PX_WIN_PATH_STRICT=0`（逐进程）。
+
+**② 删除对齐 POSIX（`px_win_unlink_w` / `px_win_rmdir_w`）**
+`ACCESS_DENIED` 且目标确带 `FILE_ATTRIBUTE_READONLY` ⇒ 清位重试一次；仍失败则**还原属性**
+（不在用户文件上留副作用）再报错。`unlink` / `rmdir` / `remove` 三者共用。
+影响面（W49 静态发现）：`examples/` 里 7 处 `remove()` 未包 try，以前遇只读/占用直接 R2001。
+
+### 3. 真机结果（Win10 19045 / 4 核 / zig 0.16.0 / ACP=936）
+
+三条改动**分别**验，同一份源码、同一台机、只换 `lib/win32_compat.o`：
+
+| 臂 | 条件 | 套件 | 磁盘侧判决 |
+|---|---|---|---|
+| OLD | 改前对象（`pre_w53.o`） | **ok=9 fail=8**（A1–A6 全红 = W50 基线） | — |
+| NEW | W53 对象 | **ok=17 fail=0** | **ok=9 fail=0** |
+| OFF | NEW + `PX_WIN_PATH_STRICT=0` | **ok=12 fail=5** | **ok=5 fail=4** |
+
+- OFF 臂 A1/A2/A3/A5 重新变红、**A4/A6（只读删除）保持绿** ⇒ 守门与删除是**两处独立改动**，
+  各自被自己的判据钉住。
+- 磁盘侧（.NET 直读，不信 .px 自己的视图）：OFF 臂实测 `a.txt` 内容 `HIJACK`、
+  `adsbase :colon.txt` 数据流**真实存在**、`d_pt` / `d_sp` 被建出来；NEW 臂三者全部干净。
+- OLD 臂 `OBS A4 remove threw: fs: 删除失败 ro.txt` —— 与 W50 记录一字不差，缺陷复现可复算。
+
+### 4. 回归（同一台机、同一份 SDK）
+
+- **m311 真实模型**（int8 bge / 1177 节点）：重跑后 `px1.out` 与 W52 基线**逐字节相同**
+  （sha256 `4f27b92c…`）⇒ 垫片改动对数值零影响。
+- **selfcheck**：11/11 ALL PASS，IOCP `nfail=0`。
+- **W50 套件**在新 shim 下的读法变了：T2/T4/T6 绿、T1/T3 报 `threw`（那正是本轮要的行为）、
+  T5 仍红（M184 把 `mkdir` 定义成 MkdirAll，已存在 ⇒ true，与 W50 原断言相反，属另一件事）。
+
+### 5. 顺手修的一个门缺陷
+
+`w50-winonly.px` 的 T7 用 `env("W50_DEEP")` 后直接 `len()`，而 **`env()` 对未设置变量返回 `null`**
+（不是 `""`）⇒ `R1002: len 不支持类型 null`，进程死在该行，**连汇总行都没有**（我第一次跑就踩到）。
+改为先 `type()=="string"` 归一化；W53 同写法照此实现（未设 `W53_DEEP` 时优雅跳过 R7，16/16）。
+
+### 6. **未落地（必须说清）**
+
+改动只进了**源码 + `lib/win32_compat.o`**。包里预编译的 7 个 exe 仍是改前垫片：
+
+```
+px run   (pxi.exe 0.2.454, 包内预编译)  -> PROBE content=[HIJACK]   静默覆盖仍在
+px build (pxc + 新 lib 对象)            -> PROBE content=[ORIG]     正确拒绝
+```
+
+⇒ 要对外生效必须**重出 0.3.16**（重编 pxc/pxi/pxcheck/pxfmt/pxlint/pxlsp/pxtest）。
+这是 W32/W36「包里的二进制与源码不一致」同一类问题，不掩饰。
+`rename` 覆盖只读目标仍 `ACCESS_DENIED`（POSIX 可覆盖）—— 同类，本轮**未动**，留 W54 候选。
+
+### 7. 产出
+
+- `runtime/win32/shim/win32_compat.c`（守门 + 删除）、`runtime/win32/shim/pxcompat.h`（§1b 设计说明）
+- `runtime/win32/README.md` 纪律第 15 条
+- `tools/win32/w53/`：`w53-winonly.px`（17 断言）、`w53-disk.ps1`（磁盘侧 9 条）、
+  `w53-prepare.ps1`（>260 字符树）、`w53-run.cmd`（三臂编排，真机实跑自测通过）、`README-W53.txt`
+- `tools/win32/w50/w50-winonly.px`（env-null 崩溃修复 + 读法说明）
+- 证据：`/data/puxian-win/evidence/W53/`
+
+### 8. 指纹（可复算）
+
+| 件 | sha256（前 16） | 字节 |
+|---|---|---|
+| `runtime/win32/shim/win32_compat.c`（W53） | `f5571dfe340f7190` | 156,140 |
+| 真机编出的 `lib/win32_compat.o`（W53） | `bcadff7f5abddb19` | 271,107 |
+| 改前 `lib/win32_compat.pre_w53.o` | `6f63f1e6056a15fe` | 266,019 |
+| m311 输出 `px1.out`（改后重跑） | `4f27b92c10d2d89d` | 25,079 |
+
+最后一行与 W52 基线**逐字节相同** ⇒ 垫片改动对数值零影响（`platform_identical_after_w53.txt`）。

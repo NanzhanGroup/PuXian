@@ -10,6 +10,15 @@
 #   红不是回归，红是**基线**：任何一条变绿，都说明 shim 语义被改动过，
 #   必须解释清楚再合并。
 #
+# ⚠ W53 之后本套件的读法变了（历史基线，别再当回归跑）：
+#   契约已改在 shim 层（名字守门 + 只读删除）。新 shim 下的预期是
+#     T2/T4/T6 → 绿       （不再产生 d_pt / d_sp、只读文件删得掉）
+#     T1/T3    → 报 "threw" —— 那个 throw **就是**本轮要的行为，本套件表达不了
+#                             「必须拒绝」，故新契约的断言另写在 ../w53/w53-winonly.px
+#     T5       → 仍红：M184 把 mkdir 定义成 MkdirAll（已存在 ⇒ true），
+#                        与这里的断言相反，属另一件事，不在 W53 范围。
+#   保留本文件的目的是**留一份改前基线可复算**（配 arm OLD 对象）。
+#
 # 覆盖：
 #   T1 尾随空格：write_file("a.txt ") 会不会静默改写 a.txt   ← 数据丢失面
 #   T2 尾随点目录：mkdir("d_pt.") 与 mkdir("d_pt") 是不是同一个
@@ -114,7 +123,12 @@ catch e:
     report("T6_trailing_space_dir_distinct", false, "threw")
 
 # ---- T7 深层路径下的尾随点（观测，不判定）----
-var deep = env("W50_DEEP")
+# 修（W53 顺手）：env() 对未设置变量返回 **null**（不是 ""），此前 `len(deep)` 直接
+#   R1002 打死进程 ⇒ T7 之后连汇总行都没有。先归一化成字符串再判长度。
+var deep0 = env("W50_DEEP")
+var deep = ""
+if type(deep0) == "string":
+    deep = deep0
 if len(deep) > 0:
     var target = deep + BS + "dotdir."
     try:

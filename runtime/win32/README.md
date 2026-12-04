@@ -91,6 +91,11 @@ shim/linux/futex.h     FUTEX_* 常量
    都「接受注册」，但 `pthread_kill(tid, SIGRTMIN+2)` 返回 `ESRCH` 且处理器永不执行。
    若把 `ESRCH` 当「线程已退出」忽略，GC 会在**活线程仍在跑**时扫描并回收
    ⇒ 随机 use-after-free。判能力的唯一办法是**真发一次**（见 runtime 的 `gc_stop_channel_ok`）。
+15. **名字要守门，不能只测**（W53）—— Windows 会**静默改写**两类名字：尾随空格/尾随点被剥掉
+   （`write_file("a.txt ")` 改的是 `a.txt`），`:` 变成 NTFS 备用数据流（本体 0 字节、数据隐身）。
+   都在 `px_win_path_w()` 里拒收（`EINVAL`），组件级判定；`PX_WIN_PATH_STRICT=0` 可关（负控）。
+   删除则对齐 POSIX：只读位不阻止 `unlink/rmdir`（清位重试一次，失败还原属性）。
+   **语义差异只写进文档不算修好** —— 必须在唯一转换点定契约，否则每个调用点都会重新踩一遍。
 
 ## 标「真实现」还是「桩」的规矩
 

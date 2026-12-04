@@ -126,6 +126,13 @@ typedef unsigned long long rlim_t;
  *      （与 §5 第 8 条同一条纪律：平台差异不外溢到 runtime.c）。
  * 逃逸阀：`PX_WIN_PATH_ANSI=1` → 退回 ANSI / 相对路径语义。
  *   **它只用于负控**：打开后 w11 用例必须变红，否则说明判据没在测转换。
+ *
+ * 名字守门（W53）：Windows 会把「尾随空格 / 尾随点」**静默剥掉**（`"a.txt "` 与
+ *   `"a.txt"` 是同一个文件 ⇒ 静默覆盖），并把 `':'` 当成 **NTFS 备用数据流**
+ *   （`"x:y"` 落盘是 `x` 0 字节 + 数据流 `y` ⇒ 资源管理器/备份/sha256 看到空文件）。
+ *   两类都是「不报错、结果不同」，故在本函数同一处**拒收**（errno=EINVAL）：
+ *   组件级判定，`"." / ".."`、盘符 `X:`、`\\?\` 前缀不参与。
+ *   逃逸阀：`PX_WIN_PATH_STRICT=0`（负控 / 兼容老产物；只读删除不受它影响）。
  * ============================================================ */
 wchar_t *px_win_path_w(const char *path);       /* malloc 的绝对宽路径；失败 NULL + errno */
 wchar_t *px_win_u8_to_w(const char *s);         /* malloc 的宽串（不绝对化，给 symlink target 用） */

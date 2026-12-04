@@ -92,6 +92,79 @@ static int px_win_no_longpath(void) {
     return cached;
 }
 
+/* ============================================================
+ * 0b-1. 名字守门（W53）：把「Windows 静默改写名字」变成显式错误
+ * ------------------------------------------------------------
+ * 真机实测（W50，hongfuyuan / Win10 19045 / ACP=936）：
+ *   · write_file("a.txt ") **改写的是 a.txt** —— 尾随空格被剥离，
+ *     两个不同的名字指向同一个文件 ⇒ 静默覆盖、数据丢失；
+ *   · write_file("x:y") 落盘是 x（0 字节）+ 数据流 y ⇒ 资源管理器、
+ *     备份、sha256 看到的是个空文件，数据「看起来存在」其实隐身；
+ *   · mkdir("d_sp ") → d_sp，mkdir("d_pt.") → d_pt。
+ * POSIX 上这些都是**不同的名字**。守门把差异暴露在调用点（EINVAL），
+ * 而不是让程序在 Windows 上悄悄改到别的文件。
+ * 关闭：PX_WIN_PATH_STRICT=0（负控 / 兼容老产物），逐进程生效。
+ * ============================================================ */
+enum { PX_GATE_OK = 0, PX_GATE_TRAIL_SPACE, PX_GATE_TRAIL_DOT,
+       PX_GATE_COLON, PX_GATE_DRIVE_REL };
+
+static int px_win_path_strict(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char *v = getenv("PX_WIN_PATH_STRICT");
+        cached = (v && v[0] == '0' && v[1] == 0) ? 0 : 1;
+    }
+    return cached;
+}
+
+/* 每个原因每进程只报一次：批量扫描里几千次失败不该刷屏 */
+static void px_win_gate_report(const char *path, int why) {
+    static int seen[5];
+    if (why < 0 || why > 4 || seen[why]++) return;
+    fprintf(stderr,
+        "[PuXian/win32] 拒绝路径 \"%s\"；%s\n"
+        "              名字守门（W53，POSIX 语义对齐）；临时放行：set PX_WIN_PATH_STRICT=0\n",
+        path,
+        why == PX_GATE_TRAIL_SPACE ? "组件以空格结尾（Windows 会静默剥掉 ⇒ 与去掉空格的名字是同一个文件）"
+      : why == PX_GATE_TRAIL_DOT   ? "组件以点结尾（Windows 会静默剥掉 ⇒ 同上）"
+      : why == PX_GATE_COLON       ? "组件里有 ':'（Windows 会当成 NTFS 备用数据流 ⇒ 本体 0 字节，数据隐身）"
+      :                              "盘符相对路径 X:name（Windows 特有，与 X:\\name 不是一回事）");
+    fflush(stderr);
+}
+
+/* 0=可接受；否则返回 PX_GATE_* */
+static int px_win_name_gate(const char *path) {
+    const char *p = path;
+    /* \\?\ / \\.\ 前缀：内部已加，此处放行，免得把 "?" 当普通组件 */
+    if (p[0] == '\\' && p[1] == '\\' && (p[2] == '?' || p[2] == '.') &&
+        (p[3] == '\\' || p[3] == '/')) {
+        p += 4;
+        if ((p[0] == 'U' || p[0] == 'u') && (p[1] == 'N' || p[1] == 'n') &&
+            (p[2] == 'C' || p[2] == 'c') && (p[3] == '\\' || p[3] == '/')) p += 4;
+    }
+    /* 盘符：X:\ / X:/ / X: —— ':' 唯一合法出现位置 */
+    if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':') {
+        if (p[2] == '\0' || p[2] == '/' || p[2] == '\\') p += 2;
+        else return PX_GATE_DRIVE_REL;
+    }
+    while (*p) {
+        const char *s = p;
+        size_t n;
+        while (*p && *p != '/' && *p != '\\') p++;
+        n = (size_t)(p - s);
+        /* "." / ".." 不参与判定（它们本来就是相对段） */
+        if (n && !(n == 1 && s[0] == '.') && !(n == 2 && s[0] == '.' && s[1] == '.')) {
+            size_t i;
+            for (i = 0; i < n; i++)
+                if (s[i] == ':') return PX_GATE_COLON;
+            if (s[n - 1] == ' ') return PX_GATE_TRAIL_SPACE;
+            if (s[n - 1] == '.') return PX_GATE_TRAIL_DOT;
+        }
+        if (*p) p++;
+    }
+    return PX_GATE_OK;
+}
+
 /* 路径层计数（单线程测试用；计数不精确到竞态，只用于自证「代码被走到」） */
 static long px_path_conv_n, px_path_long_n, px_path_fallback_n;
 
@@ -155,6 +228,12 @@ static wchar_t *px_win_prefix_long(const wchar_t *abs) {
 /* UTF-8 路径 → 绝对宽路径（超长自动 \\?\）。返回值由调用方 free。 */
 wchar_t *px_win_path_w(const char *path) {
     if (!path) { errno = EINVAL; return NULL; }
+    /* W53：名字守门在**唯一转换点**做，一处生效于 open/fopen/stat/mkdir/rename/
+     * opendir/unlink… 全部路径 API —— 不存在「漏改一处」的余地。 */
+    if (px_win_path_strict()) {
+        int why = px_win_name_gate(path);
+        if (why != PX_GATE_OK) { px_win_gate_report(path, why); errno = EINVAL; return NULL; }
+    }
     px_path_conv_n++;
     wchar_t *raw = px_win_u8_to_w(path);
     if (!raw) return NULL;
@@ -231,13 +310,44 @@ int px_win_mkdir(const char *path, int mode) {
     return -1;
 }
 
+/* ---- 删除：POSIX 的 unlink/rmdir 只看**父目录**写权限，不看目标本身的只读位 ----
+ * W53：Windows 的 DeleteFileW / RemoveDirectoryW 对 FILE_ATTRIBUTE_READONLY 直接
+ *   ACCESS_DENIED ⇒ 同一段程序在 Linux 上删得掉、在 Windows 上抛 R2001
+ *   （examples/ 里有 7 处 remove() 未包 try，W49 静态发现）。
+ *   这里按 POSIX 语义补一步：ACCESS_DENIED 且确实带只读位 ⇒ 清位重试一次；
+ *   仍失败则**把属性还原**（不在用户文件上留副作用），再如实报错。 */
+static DWORD px_win_unlink_w(wchar_t *w) {
+    if (DeleteFileW(w)) return ERROR_SUCCESS;
+    DWORD e = GetLastError();
+    if (e != ERROR_ACCESS_DENIED) return e;
+    DWORD at = GetFileAttributesW(w);
+    if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_READONLY)) return e;
+    if (!SetFileAttributesW(w, at & ~FILE_ATTRIBUTE_READONLY)) return GetLastError();
+    if (DeleteFileW(w)) return ERROR_SUCCESS;
+    e = GetLastError();
+    SetFileAttributesW(w, at);
+    return e;
+}
+
+static DWORD px_win_rmdir_w(wchar_t *w) {
+    if (RemoveDirectoryW(w)) return ERROR_SUCCESS;
+    DWORD e = GetLastError();
+    if (e != ERROR_ACCESS_DENIED) return e;
+    DWORD at = GetFileAttributesW(w);
+    if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_READONLY)) return e;
+    if (!SetFileAttributesW(w, at & ~FILE_ATTRIBUTE_READONLY)) return GetLastError();
+    if (RemoveDirectoryW(w)) return ERROR_SUCCESS;
+    e = GetLastError();
+    SetFileAttributesW(w, at);
+    return e;
+}
+
 int px_win_rmdir(const char *path) {
     wchar_t *w = px_win_path_w(path);
     if (!w) return -1;
-    BOOL ok = RemoveDirectoryW(w);
-    DWORD e = ok ? 0 : GetLastError();
+    DWORD e = px_win_rmdir_w(w);
     free(w);
-    if (ok) return 0;
+    if (e == ERROR_SUCCESS) return 0;
     errno = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? ENOENT
           : (e == ERROR_DIR_NOT_EMPTY) ? ENOTEMPTY
           : (e == ERROR_ACCESS_DENIED) ? EACCES : EIO;
@@ -247,10 +357,9 @@ int px_win_rmdir(const char *path) {
 int px_win_unlink(const char *path) {
     wchar_t *w = px_win_path_w(path);
     if (!w) return -1;
-    BOOL ok = DeleteFileW(w);
-    DWORD e = ok ? 0 : GetLastError();
+    DWORD e = px_win_unlink_w(w);
     free(w);
-    if (ok) return 0;
+    if (e == ERROR_SUCCESS) return 0;
     errno = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? ENOENT
           : (e == ERROR_ACCESS_DENIED) ? EACCES : EIO;
     return -1;
@@ -260,11 +369,11 @@ int px_win_unlink(const char *path) {
 int px_win_remove(const char *path) {
     wchar_t *w = px_win_path_w(path);
     if (!w) return -1;
-    if (DeleteFileW(w)) { free(w); return 0; }
-    DWORD e = GetLastError();
-    if (RemoveDirectoryW(w)) { free(w); return 0; }
-    DWORD e2 = GetLastError();
+    DWORD e = px_win_unlink_w(w);
+    if (e == ERROR_SUCCESS) { free(w); return 0; }
+    DWORD e2 = px_win_rmdir_w(w);
     free(w);
+    if (e2 == ERROR_SUCCESS) return 0;
     DWORD e3 = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? e : e2;
     errno = (e3 == ERROR_FILE_NOT_FOUND || e3 == ERROR_PATH_NOT_FOUND) ? ENOENT
           : (e3 == ERROR_DIR_NOT_EMPTY) ? ENOTEMPTY
