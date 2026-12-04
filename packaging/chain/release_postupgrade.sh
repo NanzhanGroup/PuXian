@@ -59,19 +59,44 @@ run_pu() {
     local deadline=$(( start + MAXH * 3600 ))
     say "=== postupgrade start ms=$MS target=$TARGET mirror=$MIRROR dry=$DRY pid=$$ ==="
 
-    # ① 等本轮的 GREEN
-    #   不能用「mtime ≥ 本进程启动」严格比：两者都是秒级精度，同一秒起单元/写 STAMP 会判成「旧」，
-    #   结果是等满 6h 都不升级（自测首跑就是这样卡死 124s 超时的）。给 300s 容差：
-    #   容差内 ⇒ 认作本轮；早于容差 ⇒ 一定是上一轮遗留（不采信，这就是 M392 的漏）。
+    # ① 等本轮的 GREEN —— 判据来源**两选一**（2026-12-04 M460 升级超时收口）
+    #   病史：M460 的发布走的是 postgate 直调 make_tag（不经 run_release_chain.sh），
+    #     而 M<MS>-GATE-DONE 只有链会写 ⇒ 本单元空等 6h 后 rc=3，本机连着 459/460 两版没升。
+    #     判据绑死在某一条链路的产物上 = 换条发布路径就必然超时。
+    #   E1 链 STAMP：含 CHAIN-VERDICT=GREEN 且 mtime 在本轮容差内（原口径，容差理由见下）
+    #     不能用「mtime ≥ 本进程启动」严格比：两者都是秒级精度，同一秒起单元/写 STAMP 会判成「旧」，
+    #     结果是等满 6h 都不升级（自测首跑就是这样卡死 124s 超时的）。给 300s 容差：
+    #     容差内 ⇒ 认作本轮；早于容差 ⇒ 一定是上一轮遗留（不采信，这就是 M392 的漏）。
+    #   E2 全量门标记 M<MS>-PIPELINE-EXIT=OK（M461 起 local_full_gate.sh 是唯一机械入口，缺陷 1038）：
+    #     新鲜度用**内容**判而不是 mtime —— 标记每轮覆盖写，里面的 head=<sha> 指向本轮被测 commit，
+    #     与当前 HEAD 不一致就说明「门测的不是这棵树」，比时间窗更硬。
+    #     没有 head 字段（或不在 git 仓里）⇒ 退回 mtime 容差口径。
+    #   ⚠️ 两者都不成立 ⇒ 照旧等满超时；**绝不把「tag 已经推出去了」当成绿**。
     local GRACE=${PU_STAMP_GRACE:-300}
+    local OPS="${DY_OPS_DIR:-/data/autodrive}"
+    local EXITMARK="$OPS/M${MS}-PIPELINE-EXIT"
+    local repo_root head_short
+    repo_root="${PU_REPO:-$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)}"
+    head_short="$(cd "$repo_root" 2>/dev/null && git rev-parse --short HEAD 2>/dev/null || true)"
+    local src mtime_ok eh
     while :; do
-        if [ -f "$STAMP" ] && [ "$(stat -c %Y "$STAMP" 2>/dev/null || echo 0)" -ge $((start - GRACE)) ] \
-           && grep -q 'CHAIN-VERDICT=GREEN' "$STAMP" 2>/dev/null; then
-            say "① GREEN（STAMP mtime 在容差内 ${GRACE}s）"; break
-        fi        # 本轮 STAMP 含 NO-GO ⇒ 等用户/东月修完重跑，本单元不退出（这正是 M392 的漏）
+        src=""; mtime_ok=0
+        [ -f "$STAMP" ] && [ "$(stat -c %Y "$STAMP" 2>/dev/null || echo 0)" -ge $((start - GRACE)) ] && mtime_ok=1
+        if [ "$mtime_ok" = 1 ] && grep -q 'CHAIN-VERDICT=GREEN' "$STAMP" 2>/dev/null; then
+            src="stamp($STAMP)"
+        elif [ -f "$EXITMARK" ] && grep -qE "^M${MS}-PIPELINE-EXIT=OK( |\$)" "$EXITMARK" 2>/dev/null; then
+            eh="$(grep -oE 'head=[0-9a-f]+' "$EXITMARK" 2>/dev/null | head -1 | cut -d= -f2)"
+            if [ -n "$head_short" ] && [ -n "$eh" ]; then
+                [ "$eh" = "$head_short" ] && src="pipeline-exit(head=$eh)"
+            elif [ "$mtime_ok" = 1 ]; then
+                src="pipeline-exit(mtime)"
+            fi
+        fi
+        if [ -n "$src" ]; then say "① GREEN（来源=$src）"; break; fi
+        # 本轮判红 ⇒ 等用户/东月修完重跑，本单元不退出（这正是 M392 的漏）
         [ "$(date +%s)" -ge "$deadline" ] && {   # -ge：--max-hours 0 首轮即到点（N1 钉这条；-gt 会死循环）
             alert "m${MS}-postupgrade-timeout" "M${MS} 升级等待超时（${MAXH}h）" \
-                "STAMP=$STAMP 未出现本轮 GREEN；本机未升级。"
+                "绿判据两条都不成立：STAMP=$STAMP（本轮 ${GRACE}s 内无 CHAIN-VERDICT=GREEN）· EXIT=$EXITMARK（无 M${MS}-PIPELINE-EXIT=OK，或 head≠${head_short:-?}）；本机未升级。"
             return 3
         }
         sleep "$INTERVAL"
@@ -196,6 +221,8 @@ STUB
     # 自测不许碰真仓库：PU_REPO 指向不存在的目录 ⇒ ①' 走「跳过回灌」分支
     #   （既隔离，又顺带证明「缺件不挡升级」）
     export PU_REPO="$T/norepo"
+    # E2 判据隔离：PIPELINE-EXIT 一律读夹具目录，绝不读真 /data/autodrive
+    export DY_OPS_DIR="$T/ops"; mkdir -p "$DY_OPS_DIR"
     n=0; FAIL=0
     ok()  { n=$((n+1)); echo "  ✅ $*"; }
     bad() { n=$((n+1)); FAIL=$((FAIL+1)); echo "  ❌ $*"; }
@@ -222,6 +249,38 @@ STUB
         bash "$0" --ms 995 --stamp "$T/stamp2" --max-hours 0 >/dev/null 2>&1
     rc=$?; [ "$rc" = 3 ] && ok "N2 负控：镜像滞后 ⇒ rc=3" || bad "N2 rc=$rc（应 3）"
     grep -q 'mirror-stale' "$STUB_ALERTS" 2>/dev/null && ok "N2 报出 mirror-stale" || bad "N2 键不对"
+
+    # ── E2（M<MS>-PIPELINE-EXIT=OK）判据的四例：正控 / FAIL / head 不一致 / 前提自证 ──
+    # 夹具仓：只为造 head=<sha> 与当前 HEAD 的一致性/不一致性，不碰真仓库
+    git init -q "$T/repo" 2>/dev/null || true
+    ( cd "$T/repo" && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m x ) >/dev/null 2>&1 || true
+    FH="$( cd "$T/repo" && git rev-parse --short HEAD 2>/dev/null || echo nosha )"
+    PU_REPO_FIX="$T/repo"
+
+    # P2 正控：OK + head 与夹具 HEAD 一致 ⇒ 认绿（STAMP 根本不存在，只能来自 E2）
+    printf 'M993-PIPELINE-EXIT=OK ts=x green=341 head=%s log=/dev/null\n' "$FH" > "$DY_OPS_DIR/M993-PIPELINE-EXIT"
+    : > "$PU_LOG"
+    PU_REPO="$PU_REPO_FIX" STAMP="$T/nostamp993" PU_MIRROR_CMD="echo 0.2.993" \
+        bash "$0" --ms 993 --stamp "$T/nostamp993" --dry-run >/dev/null 2>&1
+    rc=$?; [ "$rc" = 0 ] && ok "P2 正控：EXIT=OK 且 head 一致 ⇒ rc=0" || bad "P2 rc=$rc（应 0）"
+    grep -q '来源=pipeline-exit(head=' "$PU_LOG" 2>/dev/null && ok "P2 日志写明绿判据来源（可审计）" || bad "P2 没写来源"
+
+    # N4 负控：EXIT=fullgate-FAIL ⇒ 不许认绿 ⇒ 超时 rc=3
+    printf 'M992-PIPELINE-EXIT=fullgate-FAIL rc=1 red=x ts=x log=/dev/null\n' > "$DY_OPS_DIR/M992-PIPELINE-EXIT"
+    : > "$STUB_ALERTS"
+    PU_REPO="$PU_REPO_FIX" STAMP="$T/nostamp992" PU_MIRROR_CMD="echo 0.2.992" \
+        bash "$0" --ms 992 --stamp "$T/nostamp992" --max-hours 0 >/dev/null 2>&1
+    rc=$?; [ "$rc" = 3 ] && ok "N4 负控：EXIT=FAIL 不认绿 ⇒ rc=3" || bad "N4 rc=$rc（应 3）"
+    grep -q 'postupgrade-timeout' "$STUB_ALERTS" 2>/dev/null && ok "N4 报出 postupgrade-timeout" || bad "N4 没报警"
+
+    # N5 负控：EXIT=OK 但 head 不是当前 HEAD（门测的是别的树）⇒ 不许认绿 ⇒ rc=3
+    printf 'M991-PIPELINE-EXIT=OK ts=x green=341 head=deadbeef log=/dev/null\n' > "$DY_OPS_DIR/M991-PIPELINE-EXIT"
+    : > "$STUB_ALERTS"
+    PU_REPO="$PU_REPO_FIX" STAMP="$T/nostamp991" PU_MIRROR_CMD="echo 0.2.991" \
+        bash "$0" --ms 991 --stamp "$T/nostamp991" --max-hours 0 >/dev/null 2>&1
+    rc=$?; [ "$rc" = 3 ] && ok "N5 负控：head 不一致（门测的不是这棵树）⇒ rc=3" || bad "N5 rc=$rc（应 3）"
+    # 前提自证：夹具 HEAD 确实不是 deadbeef（否则 N5 的「不认」不成立）
+    [ -n "$FH" ] && [ "$FH" != "deadbeef" ] && ok "N5 前提自证：夹具 HEAD=$FH ≠ deadbeef" || bad "N5 前提缺失：夹具 HEAD 取不到或恰为 deadbeef"
 
     # N3 负控：缺 --ms ⇒ rc=2
     bash "$0" >/dev/null 2>&1; [ "$?" = 2 ] && ok "N3 负控：缺 --ms ⇒ rc=2" || bad "N3 没报错"
