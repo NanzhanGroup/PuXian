@@ -21,7 +21,7 @@
 | **P0** | 纯计算档（编译 → exe → 运行、GC、try/catch） | ✅ **完成** | 真机 `selfcheck` 11/11；Linux↔Windows 逐字节对拍 `PASS 9 / FAIL 0` |
 | **P1** | 文件 / 进程 / 路径 / 锁 | ✅ **完成** | 中文·空格·**364 字符**长路径真机通过（按磁盘侧码点核对）；`LockFileEx` 双实例带负控 |
 | **P2** | 服务面（HTTP / TLS / SSE / vhost / WS） | 🟡 **功能全通，事件模型部分** | 真机 c=700 `ok=7000 bad=0`；IOCP 后端可用（`PX_WIN_IO=iocp`，探针 `nfail=0`） |
-| **P3** | QUIC / ONNX / 图形 | 🟡 **ONNX 功能面已过真机（W51）**；QUIC / 图形 ⛔ 未做 | ONNX（W51，hongfuyuan 真机）：解析面 12/12 三方一致 + 4/4 负控判红 + head16 逐字节 + 三轨 JSON 同 sha256；算子面 5/5 跑通 + 7/7 负控指名算子 + 复算/分档/等价三腿全绿；**性能未测**。见 `docs/WIN32_LEDGER.md` W51。QUIC 是**能力缺失**：`--no-quic` 构建，四个入口都显式报错（门⑭）；缺件逐条清点见 `docs/QUIC_WINDOWS_GAP.md` |
+| **P3** | QUIC / ONNX / 图形 | 🟡 **ONNX 功能面已过真机（W51）**；QUIC / 图形 ⛔ 未做 | ONNX（W51，hongfuyuan 真机）：解析面 12/12 三方一致 + 4/4 负控判红 + head16 逐字节 + 三轨 JSON 同 sha256；算子面 5/5 跑通 + 7/7 负控指名算子 + 复算/分档/等价三腿全绿；量化面 27/27 三方一致 + 14/14 负控指名算子；**性能未测**。见 `docs/WIN32_LEDGER.md` W51。QUIC 是**能力缺失**：`--no-quic` 构建，四个入口都显式报错（门⑭）；缺件逐条清点见 `docs/QUIC_WINDOWS_GAP.md` |
 
 **真机验收面板**（Windows 11 Home China · ACP=936 · 2026-12-01 · `D:\tmp`，跑完已删）
 
