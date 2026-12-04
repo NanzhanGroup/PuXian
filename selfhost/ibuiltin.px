@@ -1145,6 +1145,21 @@ def i_call_builtin(name, args, pos):
         if len(args) != 2:
             return Err(i_r1002("str_index_of 需要 (s, sub) 参数", pos))
         return Ok(str_index_of(args[0], args[1]))
+    if name == "str_index_of_from":
+        # M461（缺陷 1039）：str_index_of_from(s, sub, start) → rune 下标 / -1（start 钳 0）
+        if len(args) != 3:
+            return Err(i_r1002("str_index_of_from 需要 (s, sub, start) 参数", pos))
+        return Ok(str_index_of_from(args[0], args[1], args[2]))
+    if name == "str_last_index_of":
+        # M461（缺陷 1039）：str_last_index_of(s, sub) → rune 下标 / -1 / 空 sub → len(s)
+        if len(args) != 2:
+            return Err(i_r1002("str_last_index_of 需要 (s, sub) 参数", pos))
+        return Ok(str_last_index_of(args[0], args[1]))
+    if name == "str_count":
+        # M461（缺陷 1039）：str_count(s, sub) → 非重叠出现次数 / 空 sub → 0
+        if len(args) != 2:
+            return Err(i_r1002("str_count 需要 (s, sub) 参数", pos))
+        return Ok(str_count(args[0], args[1]))
     if name == "str_split_once":
         # M460（缺陷 1035）：str_split_once(s, sep) → [head, tail] / null（字节定位）
         if len(args) != 2:

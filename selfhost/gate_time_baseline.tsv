@@ -6,20 +6,9 @@
 # 刷新：不用手跑 —— packaging/chain/release_postupgrade.sh 判绿后自动调 selfhost/refresh_gate_baseline.sh。
 #
 # 本次输入：
-#   - chain-20261204-003707 = /data/gatevm/shard-20261204-003707/quiet-lane1.times.tsv（348 行）
-#   - chain-20261204-003707 = /data/gatevm/shard-20261204-003707/quiet-lane2.times.tsv（348 行）
-#   - chain-20261204-003707 = /data/gatevm/shard-20261204-003707/quiet-lane3.times.tsv（348 行）
-#   - chain-20261204-003707 = /data/gatevm/shard-20261204-003707/quiet.times.tsv（17 行）
-#   - chain-20261204-003707 = /data/gatevm/shard-20261204-003707/shard1.times.tsv（348 行）
-#   - chain-20261204-003707 = /data/gatevm/shard-20261204-003707/shard2.times.tsv（348 行）
-#   - chain-20261204-003707 = /data/gatevm/shard-20261204-003707/shard3.times.tsv（348 行）
-#   - chain-20261204-003707 = /data/gatevm/shard-20261204-003707/shard4.times.tsv（348 行）
-#   - chain-20261204-003707 = /data/gatevm/shard-20261204-003707/shard5.times.tsv（348 行）
-#   - chain-20261204-003707 = /data/gatevm/shard-20261204-003707/shard6.times.tsv（348 行）
-#   - chain-20261204-003707 = /data/gatevm/shard-20261204-003707/shard7.times.tsv（348 行）
-#   - chain-20261204-003707 = /data/gatevm/shard-20261204-003707/shard8.times.tsv（348 行）
-#   - retain（只补缺）= /data/code/puxian/selfhost/gate_time_baseline.tsv
-# 生成时间：2026-12-04 08:52:58 +0800
+#   - m461-local = /tmp/m461-measured/m461local.times.tsv（1 行）
+#   - retain（只补缺）= selfhost/gate_time_baseline.tsv
+# 生成时间：2026-12-04 11:49:55 +0800
 #
 # 门名	秒	状态	来源
 bootstrap_prove	11	OK	chain-20261204-003707
@@ -325,6 +314,7 @@ m458_pre_handler_interp	5	OK	chain-20261204-003707
 m458_px_help_pure	2	OK	chain-20261204-003707
 m458_std_import_failclosed	3	OK	chain-20261204-003707
 m460_url_codec	5	OK	chain-20261204-003707
+m461_strings_loc	26	OK	m461-local
 m63_langfix	5	OK	chain-20261204-003707
 m64_fmt	1	OK	chain-20261204-003707
 m64_lint	0	OK	chain-20261204-003707

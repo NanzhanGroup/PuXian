@@ -1,4 +1,47 @@
-## M460（2026-12-03）：URL 编解码下沉 C 层 + str_split_once（缺陷 1035）
+## M461（2026-12-04）：子串定位/计数下沉 C 层 —— `strings.px` 四个分配炸弹收口（缺陷 1039）
+
+> **一句话**：`stdlib/strings.px` 的 `index_of` / `index_of_from` / `last_index_of` / `count_of`
+> 从「逐位置 `s[i:i+m] == sub`」改为 4 个 runtime 原语 —— 66KB 串一次未命中：
+> **66,733 个对象 / 60ms → 2 个对象 / 1.3ms**（对象约 3.3 万倍、墙钟约 48×）；
+> `count_of` 56,836 → 2 个对象（约 2.8 万倍）。
+>
+> **怎么发现的**：M460 修 url 时量到「语言层逐字符切片 = 分配炸弹」（缺陷 1034 同族），
+> 回头审 stdlib 自身的定位/计数函数，形状完全相同；`path.px` / `url.px` / `yaml*.px` 全都依赖它们
+> ⇒ 一个 stdlib 函数的写法拖慢所有服务，修在 stdlib 里也仍然慢，必须收到 runtime。
+>
+> **用户令**：2026-12-04 11:31「继续向产品缺陷方向：自主立项、自主决策、自主迭代」。
+
+### ① 三个新 native（`runtime/runtime.c`，+107 行）
+
+| 原语 | 语义 | 实现 |
+|---|---|---|
+| `str_index_of_from(s, sub, start)` | rune 下标 ≥ start；start<0 钳 0；start>len → -1；空 sub → start | 单趟扫描、零分配 |
+| `str_last_index_of(s, sub)` | 最后一次出现的 rune 下标；空 sub → len(s) | 单趟扫描、零分配 |
+| `str_count(s, sub)` | 非重叠出现次数；空 sub → 0 | 单趟扫描，命中跳整段 |
+
+- 复用了 M188 的 `str_index_of` / `px_str_index_of_runes`（rune 轴、与 `len`/`s[i]`/切片同轴）。
+- 解释轨同步：`selfhost/interp.px` 名册 + `selfhost/ibuiltin.px` 直调分支（arity 文案对齐）。
+
+### ② `stdlib/strings.px` 四个出口改一行转发（207 → 172 行）
+
+导出的签名与语义零变更；`split_n` 走 `index_of` ⇒ 自动受益。
+
+### ③ 判据（3048 例对拍 + 负控，VM 轨与 C 轨各跑）
+
+- **对拍**：旧实现内联副本 vs 新实现 —— 15 haystack × 16 needle × (`index_of` / `last_index_of` /
+  `count_of` + `index_of_from` 遍历 start ∈ [-2, len+2]) + `split_n` 重建 = **3048 例，0 失败**；
+  两种轨（VM 字节码 / `--c`）分别 rc=0。
+- **负控**：把 `last_index_of` 换成「返回首次命中」⇒ **34 例红、rc=1**（点的正是它）。
+- **边界**：空 sub / sub 长于 s / 中文 / emoji / 重叠 `aaaa` / start 越界钳制 / 非字符串实参归一。
+
+### ④ 修的过程中否证了自己一版实现（记账）
+
+第一版把 `count_of` / `last_index_of` 写成「`s[p:n]` 切片 + `str_index_of`」——语义对、C 轨/VM 轨
+全绿，但**每次命中都复制剩余全长** ⇒ 66KB 串 3300 次命中 × 200 轮 = 43GB 拷贝，基准直接跑不完。
+⇒ 语言层没有「带起点定位」的原语时，任何「切片推进」的写法都是 O(命中数 × 串长)；
+   这条与缺陷 1034 同族，写进注释防复发。
+
+
 
 > **一句话**：把 `stdlib/url.px` 里「每字节 2 次分配」的逐字节实现换成 runtime 单趟原语 ——
 > 1840B 查询串解码 2000 次：**736 万个对象 / 3.1GB / 15.8s → 2398 个对象 / 3MB / 27ms**（墙钟 586×）。

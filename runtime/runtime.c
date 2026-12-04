@@ -11279,6 +11279,109 @@ static LXValue bi_str_index_of(LXValue* args, int nargs, void* ctx) {
     return px_int(px_str_index_of_runes(args[0].as.obj, args[1].as.obj));
 }
 
+// ═══ M461（缺陷 1039）：「从 start 起定位 / 最后一次 / 非重叠计数」三原语 ═══
+// 病史：stdlib/strings.px 的 index_of_from / last_index_of / count_of 用「切片 + str_index_of」
+//   实现 —— 每次命中都要 s[p:n] 复制**剩余全长** ⇒ 命中多时 O(命中数 × 串长) 字节拷贝
+//   （66KB 串 3300 次命中 × 200 轮 = 43GB，实测直接跑不完）。旧实现则是逐位置切片（每位置 1 个对象）。
+//   两种都是分配/拷贝炸弹 ⇒ 收进 runtime：单趟扫描、rune 轴、零分配。
+// 语义：rune 轴（与 len / s[i] / 切片 / str_index_of 同轴）；空 sub ⇒ index_of_from=start（钳制后）、
+//   last_index_of=len(s)、count_of=0（与既有 stdlib 口径逐条一致，见 test_equiv 3048 例）。
+static int px_str_match_at(const unsigned char* s, int slen, int sbi,
+                           const unsigned char* u, int ublen, int ul) {
+    int p = sbi;
+    for (int k = 0; k < ul; k++) {
+        if (p >= slen) return 0;
+        p += px_utf8_step(s + p, slen - p);
+    }
+    int w = p - sbi;
+    return (w == ublen) && memcmp(s + sbi, u, (size_t)w) == 0;
+}
+
+static int px_str_index_of_from_runes(LXObject* so, LXObject* uo, int start) {
+    int sl = px_unicode_len_n(so->as.str.data, so->as.str.len);
+    int st = start < 0 ? 0 : start;
+    if (st > sl) return -1;
+    int ul = px_unicode_len_n(uo->as.str.data, uo->as.str.len);
+    if (ul == 0) return st;
+    if (ul > sl) return -1;
+    const unsigned char* s = (const unsigned char*)so->as.str.data;
+    const unsigned char* u = (const unsigned char*)uo->as.str.data;
+    int slen = so->as.str.len, ublen = uo->as.str.len;
+    int bi = 0;
+    for (int i = 0; i < st; i++) bi += px_utf8_step(s + bi, slen - bi);
+    for (int ri = st; ri + ul <= sl; ri++) {
+        if (px_str_match_at(s, slen, bi, u, ublen, ul)) return ri;
+        bi += px_utf8_step(s + bi, slen - bi);
+    }
+    return -1;
+}
+
+static int px_str_last_index_of_runes(LXObject* so, LXObject* uo) {
+    int sl = px_unicode_len_n(so->as.str.data, so->as.str.len);
+    int ul = px_unicode_len_n(uo->as.str.data, uo->as.str.len);
+    if (ul == 0) return sl;
+    if (ul > sl) return -1;
+    const unsigned char* s = (const unsigned char*)so->as.str.data;
+    const unsigned char* u = (const unsigned char*)uo->as.str.data;
+    int slen = so->as.str.len, ublen = uo->as.str.len;
+    int last = -1, bi = 0;
+    for (int ri = 0; ri + ul <= sl; ri++) {
+        if (px_str_match_at(s, slen, bi, u, ublen, ul)) last = ri;
+        bi += px_utf8_step(s + bi, slen - bi);
+    }
+    return last;
+}
+
+static int px_str_count_runes(LXObject* so, LXObject* uo) {
+    int sl = px_unicode_len_n(so->as.str.data, so->as.str.len);
+    int ul = px_unicode_len_n(uo->as.str.data, uo->as.str.len);
+    if (ul == 0) return 0;
+    if (ul > sl) return 0;
+    const unsigned char* s = (const unsigned char*)so->as.str.data;
+    const unsigned char* u = (const unsigned char*)uo->as.str.data;
+    int slen = so->as.str.len, ublen = uo->as.str.len;
+    int c = 0, bi = 0, ri = 0;
+    while (ri + ul <= sl) {
+        if (px_str_match_at(s, slen, bi, u, ublen, ul)) {
+            c++;
+            for (int k = 0; k < ul; k++) bi += px_utf8_step(s + bi, slen - bi);  // 非重叠：跳整段
+            ri += ul;
+            continue;
+        }
+        bi += px_utf8_step(s + bi, slen - bi);
+        ri++;
+    }
+    return c;
+}
+
+// str_index_of_from(s, sub, start) → int（rune 下标 / -1）
+static LXValue bi_str_index_of_from(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 3) px_error("R1002: str_index_of_from 需要 (s, sub, start) 参数");
+    if (args[0].type != PX_STR || args[1].type != PX_STR)
+        px_error("R1002: str_index_of_from 需要两个字符串参数");
+    if (args[2].type != PX_INT) px_error("R1002: str_index_of_from 的 start 需要 int");
+    return px_int(px_str_index_of_from_runes(args[0].as.obj, args[1].as.obj, (int)args[2].as.i));
+}
+
+// str_last_index_of(s, sub) → int（rune 下标 / -1 / 空 sub → len(s)）
+static LXValue bi_str_last_index_of(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 2) px_error("R1002: str_last_index_of 需要 (s, sub) 参数");
+    if (args[0].type != PX_STR || args[1].type != PX_STR)
+        px_error("R1002: str_last_index_of 需要两个字符串参数");
+    return px_int(px_str_last_index_of_runes(args[0].as.obj, args[1].as.obj));
+}
+
+// str_count(s, sub) → int（非重叠出现次数 / 空 sub → 0）
+static LXValue bi_str_count(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 2) px_error("R1002: str_count 需要 (s, sub) 参数");
+    if (args[0].type != PX_STR || args[1].type != PX_STR)
+        px_error("R1002: str_count 需要两个字符串参数");
+    return px_int(px_str_count_runes(args[0].as.obj, args[1].as.obj));
+}
+
 // ═══ M460（缺陷 1035）：URL 编解码 / str_split_once 的 C 层原语 ═══
 // 病史：stdlib/url.px 的逐字节实现每字节约 2 次分配（bytes_concat + int_to_bytes）——
 //   1KB query 解出 2000+ 个对象；而各服务作者手写的版本同样是分配炸弹（M459 · 1017-A
@@ -14647,6 +14750,10 @@ void px_register_builtins(void) {
     px_set_global("bytes_zeros", px_native("bytes_zeros", bi_bytes_zeros));
     px_set_global("byte", px_native("byte", bi_byte));
     px_set_global("str_index_of", px_native("str_index_of", bi_str_index_of));   // M188：方法面 .find 的同一实现
+    // M461（缺陷 1039）：定位/计数的「从 start 起 / 最后一次 / 计数」三原语（单趟扫描、零分配）
+    px_set_global("str_index_of_from", px_native("str_index_of_from", bi_str_index_of_from));
+    px_set_global("str_last_index_of", px_native("str_last_index_of", bi_str_last_index_of));
+    px_set_global("str_count", px_native("str_count", bi_str_count));
     // M460（缺陷 1035）：C 层 URL 编解码 / 单次切分（替换 stdlib 逐字节实现）
     px_set_global("str_split_once", px_native("str_split_once", bi_str_split_once));
     px_set_global("url_encode", px_native("url_encode", bi_url_encode));

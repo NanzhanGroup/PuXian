@@ -2858,3 +2858,12 @@ run m458_std_import_failclosed bash selfhost/check_m458_std_import_failclosed.sh
 #     改为正式登记：本门是 4 个 native 原语的常驻回归面，也是 check_native_coverage 的语料消费面。
 gate_timeout m460_url_codec 300
 run m460_url_codec bash examples/m460_url_codec/verify.sh
+
+# ── m461_strings_loc：子串定位/计数原语对拍（缺陷 1039 · M461）──────────────────
+#   stdlib/strings.px 的 index_of / index_of_from / last_index_of / count_of 从「逐位置切片」
+#   改为 runtime str_index_of / str_index_of_from / str_last_index_of / str_count。
+#   判据：3048 例新旧对拍（解释轨 / VM 轨 / C 轨各跑，fail=0）· 负控（last_index_of 当首次⇒红）·
+#     性能锚点（200 轮三次定位/计数总对象 ≤ 20000；旧实现约 1.2 亿）。
+#   equiv.px 同时是 check_native_coverage.py 的消费面语料（三个新 native 必须被 .px 触碰）。
+gate_timeout m461_strings_loc 300
+run m461_strings_loc bash examples/m461_strings_loc/verify.sh

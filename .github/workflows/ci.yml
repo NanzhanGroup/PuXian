@@ -903,6 +903,17 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m460_url_codec rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m460_url_codec PASS"
+      - name: m461_strings_loc（子串定位/计数原语对拍 · M461 · 缺陷 1039）
+        #   stdlib/strings.px 四个出口由「逐位置切片」改为 runtime 原语后的常驻回归面：
+        #   3048 例新旧对拍（解释轨 / VM 轨 / C 轨）+ 负控（last_index_of 当首次 ⇒ 红）+
+        #   性能锚点（200 轮总对象 ≤ 20000）。equiv.px 是 check_native_coverage.py 的消费面语料。
+        if: always()
+        run: |
+          set +e
+          bash examples/m461_strings_loc/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m461_strings_loc rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m461_strings_loc PASS"
       - name: m458_px_help_pure（px 帮助零副作用 · M458 · 缺陷 1011）
         #   病根 M159：usage() 未引号 heredoc ⇒ 正文反引号被 bash 执行（cwd 有 x.px 时真编一遍）。
         #   判据：五入口无编译器噪音 · 前后目录快照相同（核心）· 不按内容分叉 ·

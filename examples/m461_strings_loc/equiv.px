@@ -1,0 +1,121 @@
+# m461_strings_loc · 子串定位/计数原语对拍（缺陷 1039 · M461）
+#   旧实现（逐位置切片）内联副本 vs stdlib 出口（转 runtime str_index_of* / str_count）
+#   用法：./equiv           正控，应打印 "fail=0" 且 rc=0
+#         ./equiv --neg     负控，故意把 last_index_of 当「首次命中」，应 rc=1
+import std.strings
+
+def idx_legacy(s, sub):
+    var n = len(s)
+    var m = len(sub)
+    if m == 0:
+        return 0
+    if m > n:
+        return -1
+    var i = 0
+    var lim = n - m
+    while i <= lim:
+        if s[i:i + m] == sub:
+            return i
+        i += 1
+    return -1
+
+def idx_from_legacy(s, sub, start):
+    var n = len(s)
+    var st = start
+    if st < 0:
+        st = 0
+    if st > n:
+        return -1
+    var r = idx_legacy(s[st:n], sub)
+    if r < 0:
+        return -1
+    return r + st
+
+def last_legacy(s, sub):
+    var n = len(s)
+    var m = len(sub)
+    if m == 0:
+        return n
+    if m > n:
+        return -1
+    var i = n - m
+    while i >= 0:
+        if s[i:i + m] == sub:
+            return i
+        i -= 1
+    return -1
+
+def cnt_legacy(s, sub):
+    var m = len(sub)
+    if m == 0:
+        return 0
+    var c = 0
+    var i = 0
+    var n = len(s)
+    while i + m <= n:
+        if s[i:i + m] == sub:
+            c += 1
+            i += m
+        else:
+            i += 1
+    return c
+
+def main():
+    var a = args()
+    var neg = false
+    if len(a) > 1 and a[1] == "--neg":
+        neg = true
+    var hay = ["", "a", "ab", "aaa", "aaaa", "abcabcabc", "中文ab", "中x", "中文中文",
+               "😀ab😀", "a.b.c", "path/to/file.txt", "[x]abc]]",
+               "0123456789abcdefghij0123456789abcdefghij"]
+    var nee = ["", "a", "aa", "aaa", "b", "ab", "abc", "中", "文", "中文", "😀", ".",
+               "/", "NOPE", "ghij", "abcdefghij"]
+    var ncase = 0
+    var nfail = 0
+    for s in hay:
+        for sub in nee:
+            ncase += 1
+            var got = index_of(s, sub)
+            var want = idx_legacy(s, sub)
+            if got != want:
+                nfail += 1
+                print("FAIL index_of s=" + s + " sub=" + sub + " got=" + str(got) + " want=" + str(want))
+            got = last_index_of(s, sub)
+            if neg:
+                want = idx_legacy(s, sub)          # 负控：拿「首次」当期望
+            else:
+                want = last_legacy(s, sub)
+            if got != want:
+                nfail += 1
+                print("FAIL last_index_of s=" + s + " sub=" + sub + " got=" + str(got) + " want=" + str(want))
+            got = count_of(s, sub)
+            want = cnt_legacy(s, sub)
+            if got != want:
+                nfail += 1
+                print("FAIL count_of s=" + s + " sub=" + sub + " got=" + str(got) + " want=" + str(want))
+            var st = -2
+            while st <= len(s) + 2:
+                ncase += 1
+                got = index_of_from(s, sub, st)
+                want = idx_from_legacy(s, sub, st)
+                if got != want:
+                    nfail += 1
+                    print("FAIL index_of_from s=" + s + " sub=" + sub + " start=" + str(st) + " got=" + str(got) + " want=" + str(want))
+                st += 1
+    var sp = ["a,b,c", "", "a", "a,,b,", "中文,ab,中文", ",,,,"]
+    for s in sp:
+        for p in [",", "中", "b"]:
+            var k = 1
+            while k <= 4:
+                ncase += 1
+                var parts = split_n(s, p, k)
+                if join(p, parts) != s:
+                    nfail += 1
+                    print("FAIL split_n rebuild s=" + s + " sep=" + p + " n=" + str(k))
+                k += 1
+    print("cases=" + str(ncase) + " fail=" + str(nfail) + (neg ? " [NEG]" : " [POS]"))
+    if nfail > 0:
+        exit(1)
+    exit(0)
+
+main()

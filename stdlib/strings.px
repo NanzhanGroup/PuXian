@@ -6,6 +6,8 @@
 ##   supervisor/util.px:76 `str_index` · chat/px/util.px:18 `index_of` + :33 `last_index_of`
 ##   ws-install/env.px:275 `index_of` · sup-prefix/util.px:76 `str_index` · ws-install/fileutil.px:88 `last_index`
 ## 五处重复实现 = 语言级缺口，按「发现即修、不绕过」收进 stdlib 统一提供。
+## **M461 更新**：native 表现已有 `str_index_of`（rune 轴，缓存偏移表）⇒ 本文件四个实现体
+##   改为一行转发，不再自己扫（旧扫描实现每次比较建一个临时串，见下方 index_of 段病史）。
 ##
 ## 语义对齐 Go `strings.Index` / `strings.LastIndex`（空 needle → 0 / len(s)）。
 ## 下标为**字符（rune）序**下标 —— 与 `len(s)` / `s[i]` / `s[a:b]` 切片**同轴**
@@ -13,62 +15,41 @@
 ##   而本文件的 `index_of`/`last_index_of` 也是 rune 轴；实测 `index_of("中文ab","b") == 3`、
 ##   `index_of("中x","x") == 1`）。
 ## 需要 Go 那种**字节**下标时用 `stdlib/go_strings.px` 的 `go_index` / `go_slice`（缺陷 45 一族）。
-## index_of(s, sub) → sub 在 s 中**首次**出现的下标；不存在返回 -1；sub 为空串返回 0。
+## ⚠️ M461（缺陷 1039）：下面四个定位/计数函数**不再自己扫**，改为转 C 层 `str_index_of`。
+##   病史：旧实现逐位置 `s[i:i+m] == sub` ⇒ 每次比较建一个 m 长的临时串。
+##   实测 66KB 串未命中一次 `index_of` = 66,014 个对象（13.2M/200 次）；native 一侧 18 个。
+##   rune 轴语义两边一致（native 走 px_str_index_of_runes，与 len/s[i]/切片同轴），导出签名不变。
+##   **不要**在语言层再写「逐字符切片比较」的定位循环 —— 那是分配炸弹（缺陷 1034 同族）。
 def index_of(s, sub):
-    var n = len(s)
-    var m = len(sub)
-    if m == 0:
-        return 0
-    if m > n:
-        return -1
-    var i = 0
-    var lim = n - m
-    while i <= lim:
-        if s[i:i + m] == sub:
-            return i
-        i += 1
-    return -1
+    if type(s) != "string":
+        s = str(s)
+    if type(sub) != "string":
+        sub = str(sub)
+    return str_index_of(s, sub)
 ## index_of_from(s, sub, start) → 自 start（含）起首次出现的下标；不存在返回 -1。
+## M461：转 C 层 `str_index_of_from`（单趟扫描、零分配）；start < 0 钳 0，start > len(s) 给 -1。
 def index_of_from(s, sub, start):
-    var n = len(s)
-    var st = start
-    if st < 0:
-        st = 0
-    if st > n:
-        return -1
-    var r = index_of(s[st:n], sub)
-    if r < 0:
-        return -1
-    return r + st
+    if type(s) != "string":
+        s = str(s)
+    if type(sub) != "string":
+        sub = str(sub)
+    return str_index_of_from(s, sub, start)
 ## last_index_of(s, sub) → sub 在 s 中**最后**一次出现的下标；不存在返回 -1；sub 为空串返回 len(s)。
+## M461：转 C 层 `str_last_index_of`（单趟扫描；旧实现从右往左逐位置切片，66KB 串 66,014 个对象/次）。
 def last_index_of(s, sub):
-    var n = len(s)
-    var m = len(sub)
-    if m == 0:
-        return n
-    if m > n:
-        return -1
-    var i = n - m
-    while i >= 0:
-        if s[i:i + m] == sub:
-            return i
-        i -= 1
-    return -1
+    if type(s) != "string":
+        s = str(s)
+    if type(sub) != "string":
+        sub = str(sub)
+    return str_last_index_of(s, sub)
 ## count_of(s, sub) → sub 在 s 中**非重叠**出现次数；sub 为空串返回 0（对齐 Go strings.Count 之约定除外）。
+## M461：转 C 层 `str_count`（单趟扫描、零分配；旧实现逐位置切片 56,118 个对象/次）。
 def count_of(s, sub):
-    var m = len(sub)
-    if m == 0:
-        return 0
-    var c = 0
-    var i = 0
-    var n = len(s)
-    while i + m <= n:
-        if s[i:i + m] == sub:
-            c += 1
-            i += m
-        else:
-            i += 1
-    return c
+    if type(s) != "string":
+        s = str(s)
+    if type(sub) != "string":
+        sub = str(sub)
+    return str_count(s, sub)
 ## split_n(s, sep, n) → 至多切成 n 段（第 n 段含剩余全部），对齐 Go `strings.SplitN`。
 ## n < 1 视为 1；sep 为空串返回 [s]。
 def split_n(s, sep, n):
