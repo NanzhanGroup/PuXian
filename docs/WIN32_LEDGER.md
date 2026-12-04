@@ -1214,3 +1214,60 @@ Windows：进程在出错那一刻消失，退出码 `-1073741784`（`0xC0000028
 - `docs/PORTING_WINDOWS.md` 陷阱 #32（反斜杠 import）/ #33（协程隔离）/ #34（CA 路径）/ #35（模块顶层语句）
 - 源码侧未改动；pxfd 的一行 has() 补丁只落在本地取证副本，未提交上游
 
+
+---
+
+# W56 · pxfd「magnet 真机不可用」六处根因（真磁力链接实测，2026-12-04）
+
+**触发**：本源师兄给的**真实磁力链接**（`btih 650c7269…`，dn=豪门劫案，xl=9,629,076,155）。
+口径：只在 hongfuyuan 跑，不做压测；分账三桶（PuXian / PuXianWin / pxfd）。
+
+## 1. 环境与手法
+
+- hongfuyuan：Windows 10 19045 · PowerShell 7.6.10 · PuXian SDK 0.3.16 · zig 0.16.0
+- pxfd 源码 `ae877bd` 先复制到 `D:\tmp\pxfd`，用 `px build src/main.px -o <绝对路径>` 重编（单次约 60–95 s）
+- 后台起进程一律 `Invoke-CimMethod Win32_Process Create`（`Start-Process` 会让网关 exec 等到子进程退出）
+- 判据取证：`Get-NetUDPEndpoint`（每次 krpc 新开一个端口 → 端口不变 = 卡在同一次 recv）、
+  自建本地 UDP 监听器 dump 出 pxfd 实际发出的字节、`Get-NetTCPConnection` 看 SynSent
+
+## 2. 六处根因（全部属 **pxfd**，非 Windows）
+
+| # | 现象（真机） | 根因 | 修法 |
+|---|---|---|---|
+| 1 | `pxfd magnet` **0 CPU 挂死 12 分钟**，无任何输出 | `pfd_krpc` 直接 `udp_recv`；`udp_recv` 是裸 `recvfrom`（阻塞、无超时，PuXian 无 `udp_opt`）；首个引导点 router.bittorrent.com 本网不回包 | `fd_wait(sock,1200)` 等到可读再收，等不到跳过；`udp_send` 解析失败包 try/catch |
+| 2 | 有 peer 但**永远拿不到元数据** | 握手 reserved 8 字节全 0 ⇒ 对端认为不支持 BEP-10，永不回扩展握手（实测 `ut_metadata=-1 metadata_size=-1`） | `reserved[5] |= 0x10`；修后同一 peer `ut_metadata=1 metadata_size=184581`，metadata 4 字段返回 |
+| 3 | 一个连不上的 peer **直接杀进程** | `tcp_connect` 失败是 `px_error`（实测 RC=1） | `tcp_connect_ex(…,{timeout_ms:5000})` + try/catch，失败换 peer |
+| 4 | 扩展握手/取元数据抛错也杀进程 | 同上 | 包 try/catch |
+| 5 | HTTP tracker 响应非 dict ⇒ `R1002` 杀进程 | `pfd_bt_peers` 无类型/键判空（实测 4 个 tracker 全挂这一行） | 判空 + try/catch |
+| 6 | 引导点在本网不可用 | `router.bitcomet.com` **不解析**（`udp_send` 抛错杀进程）；`router.bittorrent.com` 不回包（DNS 被投毒到 31.13.85.34） | transmissionbt 提首位 + 增 `dht.libtorrent.org:25401` |
+
+**第 1 条不是 Windows 独有**：同一份 pxi 在 Linux（`/tmp/mt/fn.px`）打 router.bittorrent.com 同样永久阻塞。
+⇒ 记账在 pxfd，不记 Windows。
+
+## 3. 顺带查清的两件事（负结果也算结果）
+
+- **DHT 引导节点返回垃圾**：`87.98.162.88` 的 find_node 回 8 条**完全相同**的记录（同 id 同 ip 同 port）。
+  用 PowerShell 独立收包 + 独立解析复核，确认是节点侧的数据，不是 pxfd 解析错 —— RT 去重后只剩 1 个节点属正确行为。
+- **`tcp_connect_ex` 的超时在 Windows 上有效**：黑洞 192.0.2.1 实测 3008 ms 返回（应 3000 ms）。
+  ⇒ 之前看到的「SynSent 挂几分钟」是**未关闭的失败连接残留**，不是超时失效。
+
+## 4. 验证
+
+- Linux 侧 `px build src/main.px` 通过（3,651,768 B）⇒ 改动跨平台可编
+- Windows 侧重编后：magnet 不再挂死；peers 由 0 → 49–96（tracker + DHT）；
+  与真实 peer 完成 BT 握手并协商出 `ut_metadata=1`；`pfd_bt_get_metadata` 在可达 peer 上返回 4 字段
+- 仍未完成端到端下载：**swarm 可达性差**（89 个 peer 里多数 TCP 不可达 / 不回包），
+  单轮扫描在 6 s 读超时下约 90 s 走完，未获得完整 metadata 就进入下一轮 —— 属**环境**，已在报告里分开说
+
+## 5. 提交
+
+- pxfd 上游：`642d4d1`（seed 兜底）+ `d940422`（本轮六处）已推 GitHub `banshanhanfu/pxfd` main
+- 改的是 `src/dht.px`、`src/bt_transport.px`、`src/bt_core.px`（+ 上一轮 `src/seed.px` 一行）
+- 注意：Windows 侧写回的文件是 CRLF，提交前必须 `sed -i 's/\r$//'`，否则整文件 diff
+
+## 6. 待办 / 交接
+
+- **转东月（PuXian 核心）**：`udp_recv` 无超时参数、且没有 `udp_opt` / `udp_recv_ex`，
+  与 `tcp_opt` / `tcp_recv_ex` 族不对称 ⇒ 使用者只能靠 `fd_wait` 自己兜。
+  建议补 `udp_opt(fd,{read_timeout_ms})` 与 `udp_recv_ex`（返回 `{ok,data,timeout,eof}`），口径对齐 M149 家族。
+- pxfd 侧可继续做（未做）：peer 扫描并发化（现在是串行，慢）；同批 peer 去重；PEX 扩 peer。
