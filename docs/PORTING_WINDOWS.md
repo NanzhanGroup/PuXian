@@ -1,6 +1,6 @@
 # PuXian 运行时 Windows / macOS 原生移植 —— 缺口清单与施工图
 
-> 状态：**P0 / P1 已完成并过真机验收；P2 功能全通、事件模型部分落地**（2026-12-01 更新）
+> 状态：**P0 / P1 已完成并过真机验收；P2 功能全通、事件模型部分落地；P3 的 ONNX 功能面已过真机**（2026-12-04 更新）
 > 读者：接手这件事的工程师（不需要读过 M442/M453 的上下文）
 > 一句话结论：编译链早已通（zig cc + 垫片 → 真 PE32+ exe）；当前**真机自检 11/11 全绿、
 > IOCP 完成端口在本机可用、700 并发 `ok=7000 bad=0`**；剩下的不是字节码、不是编译器、
@@ -12,7 +12,7 @@
 
 ---
 
-## 状态速览（2026-12-01 更新）
+## 状态速览（2026-12-04 更新）
 
 > 本表是**唯一权威的现状**；每个单元的目标 / 判据 / 提交号见 `docs/WIN32_LEDGER.md`。
 
@@ -21,7 +21,7 @@
 | **P0** | 纯计算档（编译 → exe → 运行、GC、try/catch） | ✅ **完成** | 真机 `selfcheck` 11/11；Linux↔Windows 逐字节对拍 `PASS 9 / FAIL 0` |
 | **P1** | 文件 / 进程 / 路径 / 锁 | ✅ **完成** | 中文·空格·**364 字符**长路径真机通过（按磁盘侧码点核对）；`LockFileEx` 双实例带负控 |
 | **P2** | 服务面（HTTP / TLS / SSE / vhost / WS） | 🟡 **功能全通，事件模型部分** | 真机 c=700 `ok=7000 bad=0`；IOCP 后端可用（`PX_WIN_IO=iocp`，探针 `nfail=0`） |
-| **P3** | QUIC / ONNX / 图形 | ⛔ 未做 | QUIC 是**能力缺失**：`--no-quic` 构建，四个入口都显式报错（门⑭）；缺件逐条清点见 `docs/QUIC_WINDOWS_GAP.md` |
+| **P3** | QUIC / ONNX / 图形 | 🟡 **ONNX 功能面已过真机（W51）**；QUIC / 图形 ⛔ 未做 | ONNX（W51，hongfuyuan 真机）：解析面 12/12 三方一致 + 4/4 负控判红 + head16 逐字节 + 三轨 JSON 同 sha256；算子面 5/5 跑通 + 7/7 负控指名算子 + 复算/分档/等价三腿全绿；**性能未测**。见 `docs/WIN32_LEDGER.md` W51。QUIC 是**能力缺失**：`--no-quic` 构建，四个入口都显式报错（门⑭）；缺件逐条清点见 `docs/QUIC_WINDOWS_GAP.md` |
 
 **真机验收面板**（Windows 11 Home China · ACP=936 · 2026-12-01 · `D:\tmp`，跑完已删）
 
@@ -200,6 +200,8 @@ runtime/win32/shim/linux/futex.h
 - **仍然没验 / 验不了的**：
   · 2000 并发档的**绝对时延**（真机只取到 700 档）；
   · **`p99` 的归因**（换事件模型只 −3%~−26%，池大小尚未做判决性实验）；
+  · **ONNX 的性能**（W51 只取了功能面：解析 12/12 + 算子四腿 + 7 负控；真实模型 m311/m315
+    与量化面 m306 也未跑）；
   · Windows 侧 QUIC（能力缺失，见 §5-10）。
 
 ---
@@ -294,7 +296,7 @@ s3 4 · sha256 4 · zip 2 · tz 2 · env 3 · file 3 · ed25519 3 · bus 3 · �
 | **A 纯计算** | 不碰内核对象：str/bytes/json/regex/base64/hex/base32/aes/rsa/ed25519/sha/hmac/zlib/zip/xml/时间日期/字典列表/math | 大约一半以上 | 直接编，零改动 |
 | **B 文件与进程** | file_/dir_/os_/env/exec/stat/rename/chmod/cwd/argv/exit/sleep | 数十 | 走 Win32 API 映射（`_stat64`/`CreateFile`/`FindFirstFile`），**注意路径分隔符与 UTF-16** |
 | **C 网络与服务** | tcp_/udp_/http_/ws_/tls_/session_/s3_/sqlite_/mysql_/bus_/quic|h3 | 数十 | ~~必须 IOCP~~ **实测：WSAPoll 模拟 epoll 够用**（W08 起，W19 起 keep-alive 空闲连接交事件循环）；TLS 走 mbedtls（已有 windows 静态库）；QUIC 无（见 D）；IOCP 是性能项（`docs/IOCP_DESIGN.md`，未立项） |
-| **D 无实现** | ~~onnx（依赖 onnxruntime 面）~~ **更正：onnx 是纯 C 实现**（`runtime/onnx_proto.c/onnx_tensor.c/onnx_ops.c`，不链 onnxruntime） | 9 | QUIC(quic_/h3_) 是唯一真缺件（默认 `--no-quic`，逐条清点见 **`docs/QUIC_WINDOWS_GAP.md`**）；onnx 在 Windows 上「可编」，**性能/算子覆盖待真机实测** |
+| **D 无实现** | ~~onnx（依赖 onnxruntime 面）~~ **更正：onnx 是纯 C 实现**（`runtime/onnx_proto.c/onnx_tensor.c/onnx_ops.c`，不链 onnxruntime） | 9 | QUIC(quic_/h3_) 是唯一真缺件（默认 `--no-quic`，逐条清点见 **`docs/QUIC_WINDOWS_GAP.md`**）；onnx 在 Windows 上「可编」，**W51 已过真机功能面**（解析 12/12 + 算子四腿 + 7 负控全红），**性能仍未测** |
 
 ### 3.4 D 层：外部 C 库
 
@@ -453,6 +455,13 @@ QUIC/HTTP3（ngtcp2 或 msquic）· ONNX · 字体渲染 · 图形。
     ⇒ 文件读取必须留在主干；③ `call :sub %%a` 的传参会被 `=` 二次切分
     （`ok=100` → `ok` `100`）⇒ 参数一律加引号，子程序用 `%~1`。
     **推论：任何要推给客户的 `.cmd` 必须先在本机 `pxwin --cmd` 跑通同一分支。**
+28. **Windows 驱动 `px run` 漏了「脚本放末尾」这条中文（W51）**：解释器约定脚本是**最后一个参数**
+    （`selfhost/interp.px`：`a[len(a)-1]`），Linux 的 `tools/px` 在 M106-S4 就修过并留了长注释；
+    但 `tools/win32/px.cmd` 的 `:do_run` 仍是 `pxi.exe "%SRC%" !REST!`（脚本在首位）⇒
+    **Windows 上 `px run <file> [args...]` 只要带参数就必挂**，报的是 `io: 读取文件失败 <最后一个参数>`
+    （与真实病因毫不相干）。不带参数的探针、以及 `build` 后直跑 exe 都不受影响，所以 W43/W49/W50
+    一直没暴露。修法一行：`pxi.exe !REST! "%SRC%"`；自证方式：故意传一个不存在的数据文件名，
+    修前报「读取文件失败 <data>」、修后报数据侧真实错误。**这条对 `verify.sh` 类脚本影响面最大**。
 
 ---
 

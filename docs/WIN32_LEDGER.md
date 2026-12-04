@@ -726,3 +726,92 @@ A1/A2 的断言写成 `dotted=true bare=true` ⇒ 尾点被剥之后两条都为
    **未做**：① 上述 6 条的修法都还没动代码（等批）；② 跨机对照仍搁置（另一台已关机）；
    ③ `list_dir` 对 ADS 的可见性只验了"只看得见本体"，没验 FindFirstFile 是否返回流（属 W51）。
 
+
+## W51 · ONNX 解析面 + 算子面真机首验（hongfuyuan 直连执行）· 2026-12-04 17:52–18:1x
+
+**为什么做**：`PORTING_WINDOWS.md` 的 P3 行把 ONNX 与 QUIC 并列成「⛔ 未做」，而 §3.3 D 层
+自己写着「onnx 是纯 C 实现（不链 onnxruntime）… 在 Windows 上『可编』，**性能/算子覆盖待真机实测**」。
+两处口径不一致，而且「待真机实测」是本轮唯一能推进的 P3 格子（QUIC 是能力缺失，要移植 ngtcp2；
+图形没素材）。**压测按用户口径不做**，所以只取功能面。
+
+**环境**（真机实测）：Windows 10 专业版 build 19045 · ACP=936 · 4 逻辑核 · PowerShell 7.6.10
+SDK `PuXianWin-0.3.15-x86_64`（`px.cmd` sha256 `bba32375…`，`bin/pxi.exe` sha256 `fcd4879e…`）
+编译器 zig 0.16.0（`D:\GreenApp\zig-x86_64-windows-0.16.0`，系统 PATH）
+
+### 1. 解析面（`examples/m156_onnx`）—— 全通
+
+`px.cmd build onnx_dump.px` → `build\onnx_dump.exe` 3,431,936 B（sha256 `67fbac0a…`），16 秒内完成。
+
+| 判据 | 结果 |
+|---|---|
+| 正例 12 个（t01–t09,t13–t15） | **12/12 rc=0**，JSON 落盘 183–628 B |
+| 负控 4 个（t10_nograph / t11_truncated / t12_field0 / t16_rank9） | **4/4 rc=3 + `ONNX-ERR`** |
+| 权重 head16（t01 `W`，float32） | `0000803f000000400000404000008040` ✔ 与门内期望逐字符相同 |
+| 权重 head16（t04 `f16`，窄类型低 2 字节） | `003c00c0` ✔ |
+| 三方对拍（构造真值 ↔ 独立 protobuf 参考 ↔ 真机 C 侧） | **12/12 PASS**（判读在服务器侧 python3 跑 `onnx_ref.py --triple`） |
+| 三轨一致（VM 轨 vs 解释轨） | 两份 JSON **逐字节相同**，同为 sha256 `56afb105…` |
+
+### 2. 算子面（`examples/m308_onnx_ops`）—— 四腿全绿
+
+`px.cmd build onnx_exec.px` → `build\onnx_exec.exe` 3,431,936 B（sha256 `9c41f438…`）。
+
+| 判据 | 结果 |
+|---|---|
+| 正例 5/5（e13_s4_ops / e14_rms_axis_eps / e15_trilu_alias / e16_kv_decode / e17_rope） | rc=0，`M308-RUN-OK`，输出 8/3/1/2/7 项 |
+| 行为负控 7/7 | rc=4 + `RUN-ERR`，**每条都指名自己那个算子**：ScatterND×4（越界 / updates 长度 / k>rank / dtype）、Gelu（approximate=relu）、RMSNormalization×2（axis 越界 / scale 长度） |
+| ③a 三方对拍（`exec_ref.py`） | 5/5 绿，独立参考覆盖 **11 个算子** |
+| ③b 复算腿（`ops_ref.py`，不复用 ③a 的参考） | 12 项复算，**最大绝对误差 2.23e-07**（阈值 1e-06） |
+| ③c 分档腿（`gelu_tiers.py`） | erf / tanh 两档各自闭式吻合（8.39e-08 / 7.82e-08），**两档逐元素可判异，最小间距 1.72e-05**（阈值 1e-05） |
+| ③d 等价腿（`kv_equiv.py`） | KV cache「逐步 ScatterND」⇄「一次性 Concat」**6 点严格相等**；且**写入真的发生**（落在第 2 槽，其余槽逐值未动） |
+
+⇒ **P3 的 ONNX 从「⛔ 未做」更正为「🟡 功能面真机通过、性能未测」**（见 PORTING 状态速览）。
+覆盖面边界：真实第三方模型（m311/m315 需下载）与量化面（m306）本轮**没跑**，SKIP 不算 PASS。
+
+### 3. 新缺陷（P0 契约级）：Windows 驱动的 `px run` 参数顺序漏了 M106-S4 的修正
+
+**症状**（真机复现，两次）：
+```
+> px.cmd run onnx_dump.px models\t02_attrs.onnx out\tr_cmd.json
+运行时错误 [main 行328]: io: 读取文件失败 out\tr_cmd.json
+```
+**根因**：解释器约定**脚本是最后一个参数**（`selfhost/interp.px`：`a[len(a)-1]`），
+Linux 侧 `tools/px` 在 M106-S4 就修过同一处并留了长注释（"旧版放首位 → `px run prog.px data.txt`
+会把 data.txt 当源码编译，症状是…「读取文件失败」，与真实病因毫不相干，极难定位"）。
+`tools/win32/px.cmd` 的 `:do_run` 仍是旧版形状：
+```
+"%PXBIN%\pxi.exe" "%SRC%" !REST!
+```
+⇒ Windows 上 `px run <file> [args...]` **只要带参数就必挂**，而 `px run <file>`（无参）正常，
+`px build` + 直接跑 exe 也正常（所以此前的 W43/W49/W50 探针不带参数，一直没暴露）。
+
+**影响面**：`docs/PORTING_WINDOWS.md §1.2` 把「Windows 侧驱动提供 build/run/fmt/lint/lsp/test」
+记为 ✅ —— `run` 这一项在有参数时是**不成立**的；仓内大量 `verify.sh` 依赖 `px run x.px args`。
+`px.cmd` 里 `pxi.exe` 只有这一处调用点（第 178 行），其余子命令走 `pxc/pxtest`，不受影响。
+
+**修法**（一行，未落盘，等批准 —— 改的是随包发出的驱动脚本）：
+```
+-"%PXBIN%\pxi.exe" "%SRC%" !REST!
++"%PXBIN%\pxi.exe" !REST! "%SRC%"
+```
+连带要补一条自证：`px run` 后跟一个**故意不存在的数据文件名**，修复前报「读取文件失败 <data>」、
+修复后报数据侧真实错误（或正常运行），据此区分「参数顺序」与「真读不到文件」。
+
+### 4. 顺带确认的两条（不新，但真机第一次跑到）
+
+- `px.cmd build` 在 zig 就位后**任何例子都是一条命令**（--emit-c → zig cc → link），
+  两个 exe 都是 3,431,936 B（同一 runtime 全量链接，未裁剪）。
+- 解释轨在真机上**能跑 ONNX 全套**（只要把脚本放末尾）—— 与 W50 记的「控制台乱码」不冲突：
+  这次所有输出都走重定向/文件，管道侧是干净 UTF-8。
+
+### 5. 本轮新增
+
+- `tools/win32/w51/w51-onnx.cmd`（一键复现：build 两个驱动 → 16+5+7 例 → 打包 `w51-onnx-out.tgz`）
+- `tools/win32/w51/README-W51.txt`（判据表、复现步骤、参数顺序陷阱、未覆盖面）
+- 证据：`/data/puxian-win/evidence/W51/`（真机 5 个算子输出 JSON + m156 VM/解释轨 JSON + 四腿判读日志）
+
+### 6. 未做 / 下一步
+
+1. `px.cmd` 那一行**没有改**（等一句批准）。改完要重出 0.3.16 并过 `audit_pkg.sh`。
+2. 真实模型（m311/m315）与量化面（m306）未跑 —— 前者要下模型（这台机到 HF 的链路未测），
+   后者只需再解一个包。
+3. 性能面**按用户口径不做**；P3 里 ONNX 的「性能」一格仍是空的，不许写成已验。
