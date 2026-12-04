@@ -660,3 +660,69 @@ poll 50/50、iocp 50/50、负控 `PX_IOCP_NEG=1`（故意「一次性置位」�
    （目录里只看得到一个 `t_ill` 文件）—— 判决同样只在磁盘侧成立；跨机对照按用户口径搁置。
    证据：`/data/puxian-win/evidence/W49/{linux_bench.log, w49-fsedge.px}`。
 
+
+---
+
+## W50 · 0.3.15 真机核验（hongfuyuan 直连执行）：6 条 Windows-only 语义陷阱 + 控制台乱码取证 · 2026-12-04 17:40–18:0x
+
+**先纠一条判断**：W49 结束时我以为「跑批器没在跑、只能靠共享目录」，本轮用户在 hongfuyuan 上把模式切成
+智能模式 + 完全访问后，`device_exec` 直接可用 —— 这一轮**全部命令都是我在这台机器上自己跑的**，
+服务器不再依赖 SMB（`/mnt/mustang-temp` 本轮实测**未挂载**，automount 未拉起，已不影响工作流）。
+
+**关于"跑批器卡住 5 分钟"的澄清（用户此问的正面回答）**：
+`job002`（W49 套件）其实 **17:32:54 起、17:32:59 结束，`out\job002.rc=0`**，五秒就跑完了；
+用户看到的"一直在跑"是 `w45-shell.cmd` 的**常驻轮询**（`for /f dir /b` + `ping -n 3` 心跳，
+每 2 秒重写 `runner.alive`）。它是设计成不退出的，不是卡死。
+停止口径原本就写死：往 `jobs\` 丢一个首行为 `stop` 的作业即退出。
+
+**W49 job002 真机结果（要注意判读口径）**：双轨 **17 PASS / 0 FAIL**，但这是**套件自己写宽了**：
+A1/A2 的断言写成 `dotted=true bare=true` ⇒ 尾点被剥之后两条都为 true，于是"通过"。
+真判决要看磁盘侧 —— 本轮已改成 W50 的写法：**断言 POSIX 语义，Windows 上就该红**。
+
+1. **新发现①（数据丢失面，最高优先级）：尾随空格会静默覆盖同名文件。**
+   `write_file("a.txt ", "HIJACK")` 之后，磁盘上仍只有一个 `a.txt`，内容变成 HIJACK，
+   而 `exists("a.txt ")` 返回 true（指向同一个文件）。POSIX 下这是两个不同文件。
+   ⇒ 任何"用户输入/CSV 表头/配置项直接拼成文件名"的写法，在 Windows 上会**越过目标文件去改写另一个**，
+   且**全程无异常、无警告**。同类：`mkdir("d_sp ")` 落盘为 `d_sp`；`mkdir("d_pt.")` 落盘为 `d_pt`。
+2. **新发现②（静默隐藏）：名字里的 `:` 在 Windows 变成 ADS。**
+   `write_file("adsbase:colon.txt", "PAYLOAD")` ⇒ 磁盘上出现 `adsbase`（**本体 0 字节**）
+   + 数据流 `colon.txt`（7 字节）。语言内部按同一条路径读回 PAYLOAD，一切正常；
+   **任何别的程序（编辑器、资源管理器、备份、sha256）看到的都是一个空文件**。
+   备份/同步工具默认不搬 ADS ⇒ 数据在"看起来存在"的前提下丢失。
+3. **新发现③（W49 静态发现②的真机确认）：`remove()` 删不掉只读文件。**
+   `chmod(f, 0444)` 后 `remove(f)` 抛 `fs: 删除失败`，文件仍在（磁盘侧 attr=ReadOnly,Archive）。
+   `px_win_remove` 直接 `DeleteFileW`，不清 `FILE_ATTRIBUTE_READONLY` ⇒ EACCES；POSIX 是成功的。
+   影响面沿用 W49 addendum：`stdlib/` 干净，`examples/` 有 7 处无 try 包裹的 `remove()`。
+4. **新发现④：`mkdir` 对已存在目录返回 `true`（POSIX 报 EEXIST）。**
+   shim 层 `px_win_mkdir` 正确地把 `ERROR_ALREADY_EXISTS` 映成 `EEXIST` 并返回 -1，
+   **但语言层 `mkdir` 把 EEXIST 吞成 true** ⇒ 静默幂等。好处是"建目录不用先判存在"，
+   坏处是"我建成功了"这句话不再可信：**你能确认目录存在，却无法确认是自己建的**（并发/误配时难查）。
+   要不要保留这个语义，需要一句明确的规范，现在属于**未定义行为**。
+5. **W49 假设①被推翻（负结果，价值等同正结果）：幽灵目录（尾点真名）在本机不成立。**
+   W49 静态审查推断「`px_win_path_w` 的 248 字符阈值 ⇒ 带 `\\?\` 前缀时尾点会被保留，
+   能建出资源管理器看不见的 `t_dot.`」。真机做了两口径对照（目标绝对路径 278 字符）：
+   - 默认（`PX_WIN_PATH_DEBUG` 显示 `longpath_prefix=4`）：`mkdir` 返回 true，**磁盘原始名仍是 `t_ghost`（尾点被剥）**
+   - 负控 `PX_WIN_NO_LONGPATH=1`（`longpath_prefix=0`）：`mkdir` 直接失败（超 MAX_PATH → ENOENT）
+   ⇒ **NTFS 在对象层就把尾点剥掉，`\\?\` 只解决长度、不解决名字**。所以那个阈值分裂的表现**不是幽灵名**，
+   而是"短路径静默改名 / 超长路径直接失败"两种结果 —— 依旧是同一 API 两种语义，但危害方向不同，
+   **不要再按"幽灵目录"去排期修**。W49 M 组保留（它现在测的是这个负结果）。
+6. **新发现⑤（用户可见面最大）：中文 Windows 控制台下 `print` 的中文与全部诊断 100% 乱码。**
+   系统 ACP=936；`pxi.exe` **不调 `SetConsoleOutputCP`、不调 `WriteConsoleW`**（导入表实证），
+   `bi_print` 走 `printf`/`fwrite(stdout)` ⇒ **裸 UTF-8 字节**直出；
+   控制台按 936 解码 ⇒ 乱码。取证不是"看截图猜"，是用 `AttachConsole` +
+   `ReadConsoleOutputCharacterW` **直读控制台屏幕缓冲区**：
+   `中文·测试 ★ → ° 度数 花体` 实际显示为 `涓枃路娴嬭瘯 鈽?鈫?掳 搴︽暟 鑺变綋`，
+   连 `[PuXian/gc]` 的诊断行本身也是乱码 —— 中文 Windows 用户打开程序看到的第一句话就是烂的。
+   好消息：**管道路径是对的**（非 tty 时 `_setmode(_O_BINARY)`，重定向/日志/`2>&1` 全是干净 UTF-8），
+   所以只影响"人到控制台看"这一路。修法三选一见 `evidence/W50/console-codepage.txt` §6：
+   (a) 启动 `SetConsoleOutputCP(CP_UTF8)`（一行，但控制台是共享资源）；
+   (b) stdout 为控制台时改 `WriteConsoleW`（最稳，要重排 print 的实时刷写）；
+   (c) 折中：只让诊断/`px_error` 走 `WriteConsoleW`。
+   **未实施，等一句批准**（改的是 runtime 公共路径，影响所有程序的 stdout 语义）。
+7. **本轮新增**：`tools/win32/w50/{w50-winonly.px, w50-disk.ps1, README-W50.txt}`
+   —— 7 组探针（T1–T7），真机 **ok=0 fail=6**、T7 只观测。**红即基线**：
+   这是 POSIX 语义一致性套件，Windows 上全红是预期；任何一条变绿都说明 shim 被改过、必须解释。
+   证据：`/data/puxian-win/evidence/W50/{w50-run.log, console-codepage.txt}`。
+   **未做**：① 上述 6 条的修法都还没动代码（等批）；② 跨机对照仍搁置（另一台已关机）；
+   ③ `list_dir` 对 ADS 的可见性只验了"只看得见本体"，没验 FindFirstFile 是否返回流（属 W51）。
+
