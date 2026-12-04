@@ -1125,3 +1125,92 @@ cleanup-skip ro.txt
 这不是回归，**正是缺陷本身**：旧垫片的 `remove()` 删不掉只读文件，删不掉就留着，留着就毒化下一次。
 ⇒ 旧臂取证前必须从 PowerShell 用 .NET 清 `ReadOnly` 位再删（`$_.Attributes = $_.Attributes -bxor 'ReadOnly'`）。
 `w54-run.cmd` 里 arm OLD 现在是「跑一遍就走」，需要重复跑时先手工清场。
+
+---
+
+# W55 · 用 pxfd 当 Windows 移植的压力样本（真实第三方项目）
+
+**日期**：2026-12-04 · **机器**：hongfuyuan（84RM-UR2N，192.168.1.52，Win10 19045，4 核，ACP=936，PS 7.6.10）
+**工具链**：PuXianWin 0.3.16（pxc/pxi 0.2.454）+ zig 0.16.0 · **Linux 基线**：px 0.2.456
+**样本**：`https://github.com/banshanhanfu/pxfd`（`ae877bd`，15 个 .px / 4877 行 / 452 KB）
+
+## 1. 为什么拿它做样本
+
+自造探针（W49–W54）验的是「我想到的语义」，pxfd 验的是「**别人按自己理解写的 5000 行、真协议栈**」：
+HTTP Range 分段、HLS/DASH/Metalink/FTP、BitTorrent（peer wire/块调度/做种）、DHT（Kademlia/UDP）、
+aria2 兼容 JSON-RPC + WebSocket + 内置 WebUI。它踩到的坑，是真实用户会踩的坑。
+
+## 2. 基线（先做，否则所有红都记错账）
+
+Linux：`px build src/main.px` 48.6 s → 3,651,672 B；`version/help`/`get -x 4`/`hls` 全通。
+Windows：`px build src/main.px` 95 s → `main.exe` 3,720,704 B。
+
+## 3. 功能矩阵（源：服务器 192.168.1.5 上自建的带 Range 静态服务器 + 最小 tracker + 最小 BEP3 做种端）
+
+| 项 | 判据 | Windows |
+|----|------|---------|
+| version / help | rc=0 | PASS |
+| 单连接 get | 28 B 一致 | PASS |
+| 多连接分段 `-x 4` | 8,388,608 B，sha256 = `28f183ac…` | PASS（0.59 s）|
+| `--checksum` 不符 | 非 0 + got/want | PASS |
+| `-c` 配置 | 生效 | PASS |
+| 中文名 + 空格目录 | 磁盘名 = `中文文件.txt` | PASS（控制台显示乱码 = W50 已知编码问题）|
+| 超长路径（268 字符）| .NET 长路径 API 读回内容 | PASS（W53 的 `\\?\` 生效）|
+| HLS（master→media→4 片）| 524,288 B + 变体选择 | PASS |
+| DASH | — | **源缺陷**（`pfd_xml_child` R1002），Linux 一比一复现 |
+| Metalink | — | **源缺陷**（同上），Linux 复现 |
+| BT 下载（2 MiB / 8 片 / 块调度）| 片 sha1 + sha256 一致 | PASS（0.38 s）|
+| BT 做种 + 回环 leech | 8/8 片 sha1 ok | PASS（本地补一行 has() 判空后）|
+| RPC serve + WebUI | getVersion / `GET /` 3020 B | PASS |
+| RPC addUri（目录存在）| 落地 sha256 一致 | PASS |
+| RPC addUri（目录不存在）| 宿主应继续、该任务失败 | **进程死亡** ← 缺陷 A |
+| DHT 节点（UDP 6881）| 合法 KRPC ping 回 `y=r` | PASS |
+| HTTPS | — | **失败** R1010（缺陷 C）；`PX_TLS_INSECURE=1` 时正常 |
+
+## 4. 三条记在 Windows 账上的缺陷
+
+**A（P0）· 协程错误隔离在 Windows 上失效 —— 单点失败放大成整进程死亡。**
+`repro-coro-spawn.px`：`spawn` 一个会 `write_file` 到不存在目录的协程。
+Linux：`[px-coro] 协程运行时错误已隔离（第 1 次…）` → `HOST-ALIVE-1/2` → `MAIN-END`，退出码修正为 1。
+Windows：进程在出错那一刻消失，退出码 `-1073741784`（`0xC0000028 STATUS_BAD_STACK`），
+`HOST-ALIVE-1` 一次没打印，**`[px-coro]` 那行也没有** ⇒ `setjmp/longjmp` 隔离点没落到。
+产品级后果：pxfd 的 RPC `serve` 只因一条任务落盘目录不存在就整体退出；BT worker、分段 worker、
+`udp_serve` 回调同理。**这条比任何单个 API 语义 bug 都重**（W51 的 px.cmd argv 还有「带参数必挂」的味道，
+但那条只毁一条命令，这条毁一个守护进程）。
+
+**B · `import` 的模块解析只认正斜杠。**
+`px build src\main.px` / `px build D:\…\src\main.px` ⇒ `E3005: 找不到模块 'globals.px'`；
+`px build src/main.px` ⇒ build OK。Windows 的原生写法就是反斜杠，**这是 Windows 用户第一步就会踩的**。
+
+**C · TLS 的 CA 只认三个 Linux 路径。**
+`runtime.c` 候选表写死 `/etc/pki/tls/...`，无 Windows 候选、不读 `SSL_CERT_FILE`、不导出系统证书
+⇒ 所有 https 下载 `R1010`。`PX_TLS_INSECURE=1` 时同一请求正常（example.com 577 B）⇒ 缺的只是「CA 从哪儿来」。
+
+**D（运维面）· 入站端口默认被 Windows 防火墙拦。**
+做种端口 6891 / DHT 的 UDP 在 LAN 不可达（本机回环正常）；pxfd 不注册防火墙规则，
+图形界面第一次会弹「Windows 安全警报」，无人值守就是静默不可达。判「端口不通」前先分清代码/防火墙。
+
+## 5. 两条不是 Windows 的账（Linux 一比一复现，记给源码/运行时契约）
+
+1. **`--seed` 必崩** `R1008: 字典没有键 'max-overall-upload-limit'`（`seed.px:141` 未判 has）。
+   根因更深一层：`globals.px` 顶层用 `PFD_GLOBAL_OPTS.set(...)` 写默认值，而 **import 模块的顶层语句不执行**
+   （`var SCALAR = 42` 生效、`M.set(...)` 与 `print` 都不生效 ⇒ 运行时该字典是空 `{}`）。见陷阱 #35。
+2. **DASH / Metalink 全红**：`xml_parse` 把空白文本节点当 **string** 塞进 `children`，
+   pxfd 的 `pfd_xml_child` 假定 `children[i]` 必是 dict ⇒ `R1002: 索引必须是整数，实际是 string`。
+
+## 6. 取证手法（可复现）
+
+- 源：`rangeserv.py`（Range + `?delay=ms` 限速）· `tracker.py`（BEP3 compact，可钉静态做种端）·
+  `pyseed.py`（最小 BEP3 做种）· `pyleech.py`（最小 BEP3 下载，验 sha256）—— 均在
+  `/data/puxian-win/work/pxfd-test/`
+- 后台起进程用 `Invoke-CimMethod Win32_Process Create`（PowerShell `Start-Process` 会让网关的
+  exec 一直等子进程退出而超时 —— 本轮踩了两次）
+- 别用 `pkill -f '<pattern>'`，pattern 会命中自己的 `bash -c` 命令行（本轮把自己 kill 了一次）
+
+## 7. 产出
+
+- `tools/win32/w55/repro-coro-spawn.px`、`w55-pxfd.cmd`（一键复现：分隔符判据 + 协程隔离 + 功能矩阵）、
+  `README-W55.txt`
+- `docs/PORTING_WINDOWS.md` 陷阱 #32（反斜杠 import）/ #33（协程隔离）/ #34（CA 路径）/ #35（模块顶层语句）
+- 源码侧未改动；pxfd 的一行 has() 补丁只落在本地取证副本，未提交上游
+

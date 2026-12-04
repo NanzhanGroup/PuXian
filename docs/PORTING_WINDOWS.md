@@ -496,6 +496,42 @@ QUIC/HTTP3（ngtcp2 或 msquic）· ONNX · 字体渲染 · 图形。
     ⇒ **发行判据只有一条：包内 7 个 exe 的 `bootstrap/win32/PROVENANCE.tsv` 指纹等于当前源码；
     对象新、exe 旧，等于没修。**
 
+32. **`import "x.px"` 的模块解析只认正斜杠 —— Windows 的原生写法直接编不过（W55）**：
+    `px build src\main.px` 与 `px build D:\tmp\pxfd\src\main.px` 都在 `[1/3] emit C` 之后报
+    `E3005: 找不到模块 'globals.px'`；把同一个路径写成 `src/main.px` 就一次过（build OK 3.7 MB）。
+    根因是模块搜索目录从**输入路径字符串**里剥（找最后一个 `/`），反斜杠不参与切分 ⇒ 目录算成空。
+    Linux 上没人用反斜杠，所以这条永远暴露不出来。**判据：同一份源，两种分隔符必须同结果。**
+    （临时规避：一律用正斜杠调用；根治：解析时同时认 `\` 与 `/`。）
+
+33. **spawn 协程内的运行时错误在 Windows 上打死整个进程（`0xC0000028 STATUS_BAD_STACK`）**：
+    最小复现（`tools/win32/w55/repro-coro-spawn.px`）：主协程 `spawn` 一个会 `write_file` 到
+    不存在目录的协程 → Linux 打印 `[px-coro] 协程运行时错误已隔离（第 1 次…）` 后继续跑完
+    `HOST-ALIVE-1/2`、`MAIN-END`，退出码修正为 1；**Windows 上进程在出错那一刻就没了**
+    （退出码 `-1073741784` = `0xC0000028`），`HOST-ALIVE-1` 一次都没打印，**`[px-coro]` 那行也没有**。
+    ⇒ 隔离用的 `setjmp/longjmp`（`px_spawn_isolate_begin`，TLS `g_err_jmp`）在 Windows 上没落到捕获点，
+    而是以坏栈收场。对产品的影响不是「少一条日志」，是**单点失败放大为整进程死亡**：
+    pxfd 的 RPC `serve` 只因一条任务的落盘目录不存在，整个守护进程就退出（Linux 只是该任务失败）。
+    同理 BT worker、分段下载 worker、`udp_serve` 回调里的任何运行时错误，在 Windows 上都会带走进程。
+    回避写法：`spawn` 的协程体里**只用 Result/`?` 收敛可预期错误**，不要让它抛运行时错误。
+
+34. **TLS 的 CA 只认三个 Linux 路径 —— Windows 上所有 https 下载都失败（W55）**：
+    `runtime.c` 的候选表写死 `/etc/pki/tls/certs/ca-bundle.crt` · `/etc/ssl/certs/ca-certificates.crt`
+    · `/etc/ssl/cert.pem`，没有 Windows 候选、不读 `SSL_CERT_FILE`、不导出系统证书store ⇒ 每个 https
+    请求都 `R1010: 无可用 CA 证书 ⇒ 拒绝建立加密连接`（不静默降级，这点是对的）。
+    实测 `PX_TLS_INSECURE=1` 时 TLS 栈本身**完全正常**（example.com 取回 577 B），
+    ⇒ 缺的只是「去哪儿找 CA」，不是 TLS 不能跑。待办：加 Windows 候选（`%ProgramData%\...`、
+    `C:\Windows\System32\...` 或直接从 `cert:\LocalMachine\Root` 导出成 PEM 落盘）并支持
+    `PX_CA_BUNDLE`/`SSL_CERT_FILE` 覆盖。
+    另：CA 失败后 pxfd 报 `R1002: 此类型不支持索引: result` —— `pfd_probe` 没有处理 `http_request`
+    的错误返回，属套件侧的健壮性问题。
+35. **`import` 进来的模块，顶层「语句」不执行，只有声明初始化生效（W55，与平台无关）**：
+    最小复现：`mod.px` 顶层写 `var M = {}` / `M.set("k","v")` / `print("[mod] top-level executed")`，
+    被 `import` 后 —— `M` 是 `{}`（`.set()` 没跑）、`print` 没输出，而 `var SCALAR = 42` 正常是 42。
+    ⇒ 真实后果：pxfd 的 `globals.px` 用 `PFD_GLOBAL_OPTS.set(...)` 写默认值，全部丢失
+    （实测 `PFD_GLOBAL_OPTS` 为空字典），`--seed` 走到 `PFD_GLOBAL_OPTS["max-overall-upload-limit"]`
+    直接 `R1008: 字典没有键`，**做种功能在这个运行时上起不来**（Linux 同样复现，不是 Windows 的账）。
+    回避：模块顶层的初始化改成字面量（`var M = {"k":"v"}`）或延迟到 `main()` 里做。
+
 ---
 
 ## 6 复现方法（可重跑，30 分钟）
