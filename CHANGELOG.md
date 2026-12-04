@@ -297,6 +297,33 @@ allow.tsv / 基线 tsv / freeze golden 四个「判据输入」上，各自只�
 回滚   git revert 本提交即回到「已知红」状态；基线可用 refresh_gate_baseline.sh 由链实测重新生成
 ```
 
+### ⑧ 第四轮 5 红的定性收口（2026-12-05）· 金标准未随版本重定基 / m410 两处一次性脚本误报
+
+```
+现象   第四轮全量门（PIN 4da0123，12-04 21:43）5 红：version_golden / bootstrap_prove / gate_timeouts /
+        m400_baseline_feedback / m410_criteria_scan；M411 复跑 5/5 仍红（PIN 被测物自证通过）⇒ 定产品红
+根因   a) 版本常量 0.2.462 只落在 selfhost/compiler.px 与 interp.px，C 轨 / BC 轨 golden 未重定基
+          ⇒ version_golden 与 bootstrap_prove 是同一根因的两张脸（B.c 差异行正是 PXC_VER 0.2.461→0.2.462）
+       b) gate_timeouts / m400_baseline_feedback：m317 无 gate_timeout 声明走默认 900s（756s=84% 破 80% 线）·
+          upstream_tests 2460 裕度跌破 1.5× · m462_strings_mem 无基线行（⑦ 9250c515 已修）
+       c) m410_criteria_scan：本轮两处一次性编排脚本（宿主面 m462-r-postfix.sh / m462-r2-watch.sh）
+          命中 R1「判绿未证扫描面」—— 判据是 run_gates.sh 返回码与 DONE 标记里的 RC 字段，无自有扫描面
+          ⇒ 启发式误报（同形状先例 m454-after-preflight.sh / m460r1-postgate.sh）
+修     a) selfhost/golden/compiler.c + compiler.bc.dump 由 bootstrap_prove[_bc].sh --update-golden 重定基（67fb29b）
+       b) 见 ⑦；c) examples/m410_criteria_scan/allow.tsv +2 行（均注明「与脚本同存亡：删脚本须同时删本条」，d77213d）
+自证   干净工作树（HEAD=67fb29b9 → d77213d6，git status 0）跑 run_gates.sh --only 五门：
+       · 首轮（00:00–00:08）：version_golden ✅0s · bootstrap_prove ✅0s · gate_timeouts ✅49s ·
+         m400_baseline_feedback ✅439s · m410 ❌6s（只剩 m462-r-postfix / m462-r2-watch 两条）
+       · 登记 c) 后五门整跑：失败 0 项（version_golden 0s · bootstrap_prove 0s · gate_timeouts 47s ·
+         m400 435s · m410 5s，共 490s）
+       · m317 隔离复量（无并行）：688s / 上限 1140s = 60% ⇒ 全量门里的 756s 是并行放大，声明 1140 有裕度
+负控   判据一字未改：四门红→绿全部来自输入（golden 常量 / 声明值 / 基线行）；m410 只改例外表（判据输入）
+副作用 examples/m410_criteria_scan/allow.tsv 两行 + 生成物 golden + 基线 tsv；产品面（runtime / stdlib /
+       tools / bootstrap）零改动
+回滚   git revert 本系列（9250c515 / 67fb29b / d77213d）⇒ 回到「已知红」；golden 由 --update-golden 再生，
+       基线由 refresh_gate_baseline.sh 再生
+```
+
 ## M458（2026-12-02）：三条「判据与语义漂移」缺陷 —— 帮助有副作用 / 三轨不一致 / std import fail-open（缺陷 1011 / 1013 / 1018 · 含 1016 收口）
 
 > **一句话**：本轮三条都不是新功能，是「判据/实现与它自己声明的语义漂移」——
