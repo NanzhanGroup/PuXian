@@ -21,34 +21,18 @@
 ##   rune 轴语义两边一致（native 走 px_str_index_of_runes，与 len/s[i]/切片同轴），导出签名不变。
 ##   **不要**在语言层再写「逐字符切片比较」的定位循环 —— 那是分配炸弹（缺陷 1034 同族）。
 def index_of(s, sub):
-    if type(s) != "string":
-        s = str(s)
-    if type(sub) != "string":
-        sub = str(sub)
     return str_index_of(s, sub)
 ## index_of_from(s, sub, start) → 自 start（含）起首次出现的下标；不存在返回 -1。
 ## M461：转 C 层 `str_index_of_from`（单趟扫描、零分配）；start < 0 钳 0，start > len(s) 给 -1。
 def index_of_from(s, sub, start):
-    if type(s) != "string":
-        s = str(s)
-    if type(sub) != "string":
-        sub = str(sub)
     return str_index_of_from(s, sub, start)
 ## last_index_of(s, sub) → sub 在 s 中**最后**一次出现的下标；不存在返回 -1；sub 为空串返回 len(s)。
 ## M461：转 C 层 `str_last_index_of`（单趟扫描；旧实现从右往左逐位置切片，66KB 串 66,014 个对象/次）。
 def last_index_of(s, sub):
-    if type(s) != "string":
-        s = str(s)
-    if type(sub) != "string":
-        sub = str(sub)
     return str_last_index_of(s, sub)
 ## count_of(s, sub) → sub 在 s 中**非重叠**出现次数；sub 为空串返回 0（对齐 Go strings.Count 之约定除外）。
 ## M461：转 C 层 `str_count`（单趟扫描、零分配；旧实现逐位置切片 56,118 个对象/次）。
 def count_of(s, sub):
-    if type(s) != "string":
-        s = str(s)
-    if type(sub) != "string":
-        sub = str(sub)
     return str_count(s, sub)
 ## split_n(s, sep, n) → 至多切成 n 段（第 n 段含剩余全部），对齐 Go `strings.SplitN`。
 ## n < 1 视为 1；sep 为空串返回 [s]。
