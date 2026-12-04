@@ -266,6 +266,37 @@ allow.tsv / 基线 tsv / freeze golden 四个「判据输入」上，各自只�
 
 版本 0.2.458 → 0.2.459；重烘 14 件（`--check-all` 14/14）；C 轨 / BC 轨自举 golden 随版本常量重定基并复验；发射冻结 `--check`；门 347 → 347（`m412_chain_tail` 断言 23→31，`ci.yml` 无需变更）。
 
+### ⑦ CI 红门收口（缺陷 1057）· m317 无声明上限 / upstream_tests 裕度再破线 / 新门基线缺口
+
+```
+现象   CI @ bb5a813（12-04 20:57 推）「工具链自举质量门」红 2 步：
+         gate_timeouts（step 10）
+           ❌ m317_gc_time_trigger 实测 756s / 上限 900s = 84%（≥80%）
+           ❌ upstream_tests 声明 2460s / 实测 1683s = 1.46×（< 1.5×）
+         m400_baseline_feedback（step 183）  pass=13 fail=4（N1b / N2b / N2d / N2c 全报同一行）
+       运维对账器（dy-ops-ci-parity）报 GAP 2：两扇门都不在 ci_known_red.tsv 账上 —— 不是「登记」问题，
+       是**真红**：本机复现 check_gate_timeouts = 63 通过 / 3 失败（第 3 条 P6 是 m462_strings_mem 无基线行）
+根因   ① m317_gc_time_trigger 从生下来**没有** gate_timeout 声明 ⇒ 走默认 900s。三条已完成链实测
+          712 / 756 / 695s ⇒ 756/900 = 84% 越 P2 的 80% 线。此前一直「静默」是因为基线行是
+          FAIL（12-02 那轮），P2 明确跳过非 OK 行（S3c 判据）——基线转 OK 的这一刻它才第一次被看见。
+       ② upstream_tests 的 2460 是缺陷 968 按 1601s 算的；基线已升到 1683s（chain-20261204-182951）
+          ⇒ 1.46× 跌破 P3 的 1.5×（12-02 1499s → 12-03 1594s → 12-04 1683s，单调上升）
+       ③ m462_strings_mem（本里程碑 4da01230 新增）已入册、350 行基线里缺它 ⇒ P6 判红
+          （CI 上还没有这扇门，所以远端只红 2 条；本机是 3 条 —— 这条不修，一 push 就会变成 CI 第 3 条红）
+修     selfhost/gates.registry.sh
+         + gate_timeout m317_gc_time_trigger 1140      （ceil(1.5×756/60)×60 = 1140 · 1.51× · M330 公式）
+         · gate_timeout upstream_tests 2460 → 2580     （ceil(1.5×1683/60)×60 = 2580 · 1.53×）
+       selfhost/gate_time_baseline.tsv（生成物，经 refresh_gate_baseline.sh 重生成）
+         --extra-tsv 新门 bootstrap 实测（m462_strings_mem 本机 6s，PASS=6 FAIL=0）
+         ⇒ 350 门 / 350 行 / 覆盖缺 0
+自证   修后本机实跑：check_gate_timeouts ⇒ 68 通过 / 0 失败（rc=0，40s）
+                     m400_baseline_feedback ⇒ 17 通过 / 0 失败（rc=0）
+负控   不加新负控：P2/P3/P6 三条判据在修前对**同一份输入**各自判红（rc=1，日志 /tmp/gt-local.log），
+       改的只是声明值与基线输入，判据一字未动 ⇒ 红→绿的原因可归因到那两处改动
+副作用 两个文件（registry 两行声明 + 基线生成物）；产品面（runtime / stdlib / tools / spec / bootstrap）零改动
+回滚   git revert 本提交即回到「已知红」状态；基线可用 refresh_gate_baseline.sh 由链实测重新生成
+```
+
 ## M458（2026-12-02）：三条「判据与语义漂移」缺陷 —— 帮助有副作用 / 三轨不一致 / std import fail-open（缺陷 1011 / 1013 / 1018 · 含 1016 收口）
 
 > **一句话**：本轮三条都不是新功能，是「判据/实现与它自己声明的语义漂移」——

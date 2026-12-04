@@ -1170,7 +1170,7 @@ step "M190 · 上游 registry-px 真实用例回归（238 用例 × 双轨 · EX
 #     （M310 D2 段2 rc=124）。此前只有宿主侧 `/data/gatevm/shard_run.sh` 硬写 1800 兜着
 #     ⇒ 同一件事实有两份真相，且**仓里那份缺失**。现在：1800 = 1.87× 实测（≥1.5× 裕度），
 #     守卫 `selfhost/check_gate_timeouts.sh` 用基线逐门盯裕度。
-gate_timeout upstream_tests 2460   # 缺陷 968：基线回升到 1601s（chain-20261127-222520）⇒ 2400 仅 1.499× < 1.5× ⇒ 2460（1.54×）；M409 原值 2400（当时实测 1213s）
+gate_timeout upstream_tests 2580   # 缺陷 1057：基线再升到 1683s（chain-20261204-182951）⇒ 2460 仅 1.46× < 1.5× ⇒ 2580（1.53×）；缺陷 968 曾 2400 → 2460（当时实测 1601s）；M409 原值 2400（当时实测 1213s）
 run upstream_tests bash selfhost/run_upstream_tests.sh
 # ── M287s2：上游回归的「失败确认步 / FLAKE」自证 ─────────────────────────
 #   动机（实测）：上游 `mock_test` 的桩服务器 `mk_start_server` = `spawn mk_server_loop(...)`
@@ -1905,6 +1905,11 @@ run m315_onnx_ort_kernel bash examples/m315_onnx_ort_kernel/verify.sh
 #   缺陷面三处（bi_http_request · bi_http_unix · sse_cli_connect_slot 的 Host 漏判）；
 #   判据只看**线上字节**（原始请求头 hex），负控撤回 ⇒ 双 Host 必须复现。
 run m316_http_dup_host bash examples/m316_http_dup_host/verify.sh
+#   ⚠️ M462 补（2026-12-04 · 缺陷 1057）：本门此前**没有** gate_timeout 声明 ⇒ 走默认 900s，
+#      而基线实测已是 756s（chain-20261204-155128）/ 695s（182951）/ 712s（122827）——
+#      756/900 = 84% ≥ 80% ⇒ P2 当场判红（CI @ bb5a813 的 gate_timeouts 2 红之一），
+#      且真顶到 124 只是时间问题。声明 1140 = ceil(1.5×756/60)×60（M330 公式，1.51×）。
+gate_timeout m317_gc_time_trigger 1140
 run m317_gc_time_trigger bash examples/m317_gc_time_trigger/verify.sh
 # M318（第 190 轮）：内存分层可观测性（gc_diagnose / live_bytes / slab 单一实现）。
 #   三层模型：① 活对象 ② 分配器 ③ 非 GC 内存 —— 修前「RSS 涨了」无法分解到层。
