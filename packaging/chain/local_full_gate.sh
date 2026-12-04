@@ -55,8 +55,9 @@ GREEN=$(grep -oP '^  合计：绿 \K[0-9]+' "$LOG" 2>/dev/null | tail -1)
 #   打印 nscan=<红门个数>，并带零值守卫：rc≠0 却抽不到任何红门名 ⇒ 扫描面为空，
 #   不许当「无红」放行（判据读不到 = 判据失效，不是绿）。
 NRED=$(printf '%s' "$RED" | wc -w); NRED=${NRED:-0}
-echo "nscan=$NRED" | tee -a "$LOG"
-if [ "$RC" -ne 0 ] && [ "$NRED" -le 0 ]; then
+nscan=$NRED
+echo "nscan=$nscan" | tee -a "$LOG"
+if [ "$RC" -ne 0 ] && [ "$nscan" -le 0 ]; then
   echo "SCAN-FACE-EMPTY（rc=$RC 但日志里抽不到红门名 ⇒ 判据失效，按红处理）" | tee -a "$LOG"
   RED="SCAN-FACE-EMPTY"
 fi

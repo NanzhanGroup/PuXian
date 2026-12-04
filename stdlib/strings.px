@@ -21,18 +21,26 @@
 ##   rune 轴语义两边一致（native 走 px_str_index_of_runes，与 len/s[i]/切片同轴），导出签名不变。
 ##   **不要**在语言层再写「逐字符切片比较」的定位循环 —— 那是分配炸弹（缺陷 1034 同族）。
 def index_of(s, sub):
+    if type(s) != "string" or type(sub) != "string":
+        return _index_of_legacy(s, sub)     # 毒值面：旧实现的逐位置行为就是契约（m300 锁住）
     return str_index_of(s, sub)
 ## index_of_from(s, sub, start) → 自 start（含）起首次出现的下标；不存在返回 -1。
 ## M461：转 C 层 `str_index_of_from`（单趟扫描、零分配）；start < 0 钳 0，start > len(s) 给 -1。
 def index_of_from(s, sub, start):
+    if type(s) != "string" or type(sub) != "string":
+        return _index_of_from_legacy(s, sub, start)
     return str_index_of_from(s, sub, start)
 ## last_index_of(s, sub) → sub 在 s 中**最后**一次出现的下标；不存在返回 -1；sub 为空串返回 len(s)。
 ## M461：转 C 层 `str_last_index_of`（单趟扫描；旧实现从右往左逐位置切片，66KB 串 66,014 个对象/次）。
 def last_index_of(s, sub):
+    if type(s) != "string" or type(sub) != "string":
+        return _last_index_of_legacy(s, sub)
     return str_last_index_of(s, sub)
 ## count_of(s, sub) → sub 在 s 中**非重叠**出现次数；sub 为空串返回 0（对齐 Go strings.Count 之约定除外）。
 ## M461：转 C 层 `str_count`（单趟扫描、零分配；旧实现逐位置切片 56,118 个对象/次）。
 def count_of(s, sub):
+    if type(s) != "string" or type(sub) != "string":
+        return _count_of_legacy(s, sub)
     return str_count(s, sub)
 ## split_n(s, sep, n) → 至多切成 n 段（第 n 段含剩余全部），对齐 Go `strings.SplitN`。
 ## n < 1 视为 1；sep 为空串返回 [s]。
@@ -170,3 +178,64 @@ def is_hex(s):
             return false
         i = i + 1
     return true
+
+# ═══ M461：毒值面兼容实现（**只在实参不是字符串时**走这里）═══════════════════════
+# 为什么留：旧实现的第一句是 len(s) / len(sub)，毒值（null/true/7/[]/{}）在**不同位置**
+#   产生不同的可观测结果（s 位置 ⇒ R1002；sub 位置 ⇒ 有时 -1/0 而不报错）——
+#   m300_stdlib_surface2 的 MODEL.tsv 按「每个位置 × 六种毒值」把这条锁成了契约。
+#   ⇒ 快路径走 native（字符串），毒值路径原样保留旧实现：契约零变更，性能只在热路径上要。
+def _index_of_legacy(s, sub):
+    var n = len(s)
+    var m = len(sub)
+    if m == 0:
+        return 0
+    if m > n:
+        return -1
+    var i = 0
+    var lim = n - m
+    while i <= lim:
+        if s[i:i + m] == sub:
+            return i
+        i += 1
+    return -1
+
+def _index_of_from_legacy(s, sub, start):
+    var n = len(s)
+    var st = start
+    if st < 0:
+        st = 0
+    if st > n:
+        return -1
+    var r = _index_of_legacy(s[st:n], sub)
+    if r < 0:
+        return -1
+    return r + st
+
+def _last_index_of_legacy(s, sub):
+    var n = len(s)
+    var m = len(sub)
+    if m == 0:
+        return n
+    if m > n:
+        return -1
+    var i = n - m
+    while i >= 0:
+        if s[i:i + m] == sub:
+            return i
+        i -= 1
+    return -1
+
+def _count_of_legacy(s, sub):
+    var m = len(sub)
+    if m == 0:
+        return 0
+    var c = 0
+    var i = 0
+    var n = len(s)
+    while i + m <= n:
+        if s[i:i + m] == sub:
+            c += 1
+            i += m
+        else:
+            i += 1
+    return c
