@@ -2867,3 +2867,13 @@ run m460_url_codec bash examples/m460_url_codec/verify.sh
 #   equiv.px 同时是 check_native_coverage.py 的消费面语料（三个新 native 必须被 .px 触碰）。
 gate_timeout m461_strings_loc 300
 run m461_strings_loc bash examples/m461_strings_loc/verify.sh
+
+# ── m462_strings_mem：反转/字符集裁剪/补齐原语对拍（缺陷 1034 · M462）────────────
+#   stdlib/strings.px 的 str_reverse / trim_chars / trim_left_chars / trim_right_chars /
+#   pad_left / pad_right 从「逐字符建临时串」改为 runtime str_reverse_utf8 / str_trim_set /
+#   单次 repeat（pad 的 out = out + c 循环取消）。
+#   判据：新旧逐条对拍（解释轨 / VM 轨 / C 轨，fail=0，含多字节/emoji/全裁空/空集）·
+#     负控（trim_chars 当「只裁左」⇒ 红）· 性能锚点（200 轮 8KB 反转+全裁总对象 ≤ 20000）。
+#   surface.px 是 check_native_coverage.py 的消费面语料（string native 必须被 .px 直接触碰）。
+gate_timeout m462_strings_mem 300
+run m462_strings_mem bash examples/m462_strings_mem/verify.sh

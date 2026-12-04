@@ -81,7 +81,20 @@ def repeat_str(s, n):
         i += 1
     return out
 ## pad_left(s, width, ch) → 左侧补齐到 width（ch 取首字符，默认 "0"）。数字定宽输出用。
+## M462（缺陷 1034）：旧实现逐字符 out = c + out ⇒ 每次建整串（O(k·n)）。
+##   改为单次 repeat（c * need 走 px_str_repeat 单次分配）。毒值走 legacy 原样。
 def pad_left(s, width, ch):
+    if type(s) != "string" or type(ch) != "string" or type(width) != "int":
+        return _pad_left_legacy(s, width, ch)
+    var c = ch
+    if len(c) == 0:
+        c = "0"
+    c = c[0:1]
+    var need = width - len(s)
+    if need <= 0:
+        return s
+    return c * need + s
+def _pad_left_legacy(s, width, ch):
     var c = ch
     if len(c) == 0:
         c = "0"
@@ -91,7 +104,19 @@ def pad_left(s, width, ch):
         out = c + out
     return out
 ## pad_right(s, width, ch) → 右侧补齐到 width。
+## M462（缺陷 1034）：同 pad_left，改单次 repeat。
 def pad_right(s, width, ch):
+    if type(s) != "string" or type(ch) != "string" or type(width) != "int":
+        return _pad_right_legacy(s, width, ch)
+    var c = ch
+    if len(c) == 0:
+        c = " "
+    c = c[0:1]
+    var need = width - len(s)
+    if need <= 0:
+        return s
+    return s + c * need
+def _pad_right_legacy(s, width, ch):
     var c = ch
     if len(c) == 0:
         c = " "
@@ -101,7 +126,13 @@ def pad_right(s, width, ch):
         out = out + c
     return out
 ## str_reverse(s) → 反转字符串。
+## M462（缺陷 1034）：C 层单趟反转（rune 轴，单次分配）。旧实现「逐字符 out = out + s[i]」
+##   每字符建一个临时串且平方级拷贝（8KB 串 ≈ 8K 对象 + 32MB 拷贝）。毒值走 legacy 原样。
 def str_reverse(s):
+    if type(s) != "string":
+        return _str_reverse_legacy(s)
+    return str_reverse_utf8(s)
+def _str_reverse_legacy(s):
     var out = ""
     var i = len(s) - 1
     while i >= 0:
@@ -110,7 +141,13 @@ def str_reverse(s):
     return out
 ## trim_chars(s, cutset) → 去掉首尾出现在 cutset 中的**任意**字符，对齐 Go `strings.Trim`。
 ## 与 `trim(s)`（只去空白）不同；典型用途 YAML/清单里的 `strings.Trim(v, "\"'")` 去引号。
+## M462（缺陷 1034）：旧实现每字符建一个 1 字节临时串 + contains 再扫一遍；
+##   改 C 层 str_trim_set(s, cutset, 0)。毒值走 legacy 原样（m300 按位置锁死契约）。
 def trim_chars(s, cutset):
+    if type(s) != "string" or type(cutset) != "string":
+        return _trim_chars_legacy(s, cutset)
+    return str_trim_set(s, cutset, 0)
+def _trim_chars_legacy(s, cutset):
     if len(cutset) == 0:
         return s
     var a = 0
@@ -121,7 +158,12 @@ def trim_chars(s, cutset):
         b -= 1
     return s[a:b]
 ## trim_left_chars(s, cutset) → 只去左侧，对齐 Go `strings.TrimLeft`。
+## M462（缺陷 1034）：改 C 层 str_trim_set(s, cutset, 1)。毒值走 legacy 原样。
 def trim_left_chars(s, cutset):
+    if type(s) != "string" or type(cutset) != "string":
+        return _trim_left_chars_legacy(s, cutset)
+    return str_trim_set(s, cutset, 1)
+def _trim_left_chars_legacy(s, cutset):
     if len(cutset) == 0:
         return s
     var a = 0
@@ -129,7 +171,12 @@ def trim_left_chars(s, cutset):
         a += 1
     return s[a:len(s)]
 ## trim_right_chars(s, cutset) → 只去右侧，对齐 Go `strings.TrimRight`。
+## M462（缺陷 1034）：改 C 层 str_trim_set(s, cutset, 2)。毒值走 legacy 原样。
 def trim_right_chars(s, cutset):
+    if type(s) != "string" or type(cutset) != "string":
+        return _trim_right_chars_legacy(s, cutset)
+    return str_trim_set(s, cutset, 2)
+def _trim_right_chars_legacy(s, cutset):
     if len(cutset) == 0:
         return s
     var b = len(s)

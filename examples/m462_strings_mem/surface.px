@@ -1,0 +1,38 @@
+# m462_strings_mem · 直接触碰两个新 native（check_native_coverage 的消费面语料）
+#   equiv.px 走 stdlib 出口（间接）；本文件直接调 str_reverse_utf8 / str_trim_set，
+#   让自举门「新增 native 必须有 .px 语料直接触碰」这条判据成立（M461 的教训）。
+def main():
+    var f = 0
+    if str_reverse_utf8("ab中") != "中ba":
+        f += 1
+        print("FAIL surface str_reverse_utf8 ab中")
+    if str_reverse_utf8("") != "":
+        f += 1
+        print("FAIL surface str_reverse_utf8 empty")
+    if str_reverse_utf8("😀a😀") != "😀a😀":
+        f += 1
+        print("FAIL surface str_reverse_utf8 emoji")
+    if str_trim_set("  x  ", " ", 0) != "x":
+        f += 1
+        print("FAIL surface str_trim_set both")
+    if str_trim_set("  x  ", " ", 1) != "x  ":
+        f += 1
+        print("FAIL surface str_trim_set left")
+    if str_trim_set("  x  ", " ", 2) != "  x":
+        f += 1
+        print("FAIL surface str_trim_set right")
+    if str_trim_set("xxaxx", "x", 0) != "a":
+        f += 1
+        print("FAIL surface str_trim_set xxaxx")
+    if str_trim_set("中文x中文", "中文", 0) != "x":
+        f += 1
+        print("FAIL surface str_trim_set cjk")
+    if str_trim_set("axb", "", 0) != "axb":
+        f += 1
+        print("FAIL surface str_trim_set empty cutset")
+    print("surface fail=" + str(f))
+    if f > 0:
+        exit(1)
+    exit(0)
+
+main()

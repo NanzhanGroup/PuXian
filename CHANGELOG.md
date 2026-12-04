@@ -1,4 +1,65 @@
-## M461（2026-12-04）：子串定位/计数下沉 C 层 —— `strings.px` 四个分配炸弹收口（缺陷 1039）
+## M462（2026-12-04）：strings 反转/裁剪/补齐下沉 C 层 + M411 复跑被测物改按 PIN（缺陷 1034 · 1041）
+
+> **一句话**：`stdlib/strings.px` 还剩六个「逐字符建临时串」的实现（`str_reverse` / `trim_chars` /
+> `trim_left_chars` / `trim_right_chars` / `pad_left` / `pad_right`），全部落到 2 个 runtime 原语
+> （`str_reverse_utf8` / `str_trim_set`）与单次 `repeat` —— 8KB 串反转 + 全裁 200 轮：
+> **约 320 万个对象 → 1,774 个**；同轮把 M411 复跑分类的「被测物」从「复跑时的 REPO HEAD」改为
+> 「分片实际检出的 PIN」，堵住「门跑期间一次提交 ⇒ 整轮红门分类全丢」。
+>
+> **用户令**：2026-12-04 18:41「按你的建议顺序来自主推进」· 21:14「继续向产品缺陷方向：
+> 自主立项、自主决策、自主迭代」。
+>
+> **为什么是这两件**：按上一轮报的顺序 1041 → 1037/1034。1041 每轮都在放大成本
+> （12-04 那轮 8 红全被拒跑、只能人工查），1034 是语言层税（每个 import std.strings 的服务都付）。
+> 1037（协程异常终止不回收 fd）设计草案已出，动 runtime 生命周期，单独一轮。
+
+### ① 缺陷 1034 · strings 六个出口的分配炸弹
+
+| 函数 | 旧实现 | 新执行体 |
+|---|---|---|
+| `str_reverse` | `out = out + s[i]` 逐字符追加 | `str_reverse_utf8`（单次 malloc + 单次成串，rune 轴） |
+| `trim_chars` / `trim_left_chars` / `trim_right_chars` | `contains(cutset, s[a:a+1])` 每字符一个 1 字节串 | `str_trim_set(s, cutset, 0/1/2)`（rune 字符集） |
+| `pad_left` / `pad_right` | `out = c + out` 逐字符重拷 | `c * need`（`px_str_repeat` 单次分配，M270） |
+
+毒值面**契约零变更**：六个出口统一成「实参是字符串 ⇒ 走 native / 否则 ⇒ 走 `_*_legacy`
+原样实现」；`m300_stdlib_surface2` 的 MODEL.tsv（按「位置 × 毒值」锁定）仍全绿。
+
+新门 `m462_strings_mem`（已登记 registry + ci.yml + 300s 超时）：
+- `equiv.px` 532 例新旧逐条对拍（12 串 × 10 字符集 × 3 个 trim + 反转 + 补齐 4×5×4），
+  含多字节 / emoji / 全裁空 / 空集；解释轨 / VM 轨 / C 轨各 `fail=0`
+- 负控：`trim_chars` 期望换成「只裁左」⇒ 8 例红、rc=1（点的正是 `trim_chars`）
+- `surface.px` 直接触碰两个新 native（`check_native_coverage.py` 的消费面语料，
+  M461 的教训：只走 stdlib 出口不算覆盖）
+- 性能锚点：8KB 串反转 + 全裁 200 轮总对象 ≤ 20000（实测 1,774；旧实现约 320 万）
+
+### ② 缺陷 1041 · M411 复跑的被测物口径
+
+M461 round3 全量门 345 绿 / 8 红，按 M411 口径应对 8 个候选做同轮低负载复跑，
+结果 **8 个候选全部被拒跑**（`被测物自证失败：WT(d4b757d) != HEAD(bc355f0)`）⇒ 机械账断。
+两个独立成因一并修：
+
+- **A 主树前进**：分类器拿「复跑时 REPO 的当前 HEAD」当被测物判据，而门跑期间任何一次提交
+  都会让分片 worktree 与主树 HEAD 不等（本次是 17:58 提交的 1055 修复）。改为
+  **PIN = 分片实际检出的 commit**：`shard_run.sh` 落盘 `chain-head.txt` 并 `--pin-head` 传入；
+  主树前进只打印「主树已前进」，不判失败。
+- **B 派生文件门弄脏 wt**：恢复清单只有 `selfhost/runtime/tools`，`eco_index` 这类门就地重写
+  `docs/native_index.json`、`runtime/native_mod_map.txt` 会留脏 ⇒ 拒跑。恢复改为全树
+  `checkout -- .`；仍脏时打印前 10 条路径。
+
+判据：`recheck --selftest` 16/16（S6 正控：主树前进仍按 PIN 复跑豁免 / S7 负控：WT≠PIN 不豁免）·
+`m411 verify --selftest` 4/4（P5 负控：旧口径必被抓红）· `m411_loadsensitive` / `m446_tree_clean` /
+`check_defect_refs` / `fmt_check` 全绿。
+
+### ③ 边界
+
+- 只在 x86_64 / px 0.2.462 实测；aarch64 未跑。
+- `s[i:i+n]` 逐字符切片本身（1034 的语言层缺口）仍未修：本次只把 stdlib 自己六个热点函数
+  改为 native；应用方手写的 `s[i:i+1]` 仍会分配。
+- 1037（协程异常终止不回收 fd）设计已完成（`/data/autodrive/20261204-M461-R7-stage/1037-design.md`），
+  动 runtime 生命周期，单独一轮。
+- 1041 未做**真实门**的端到端复跑（需额外负载），门绿后补，证据写回 README-1041。
+
+
 
 > **一句话**：`stdlib/strings.px` 的 `index_of` / `index_of_from` / `last_index_of` / `count_of`
 > 从「逐位置 `s[i:i+m] == sub`」改为 4 个 runtime 原语 —— 66KB 串一次未命中：

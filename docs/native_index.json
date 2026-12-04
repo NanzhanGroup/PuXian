@@ -1,7 +1,7 @@
 {
  "generator": "tools/gen_native_table.sh",
  "source": "runtime/*.c px_set_global(px_native)",
- "count": 434,
+ "count": 436,
  "names": [
   "Err",
   "Ok",
@@ -369,7 +369,9 @@
   "str_index_of",
   "str_index_of_from",
   "str_last_index_of",
+  "str_reverse_utf8",
   "str_split_once",
+  "str_trim_set",
   "sum",
   "tan",
   "tcp_accept",

@@ -1,0 +1,121 @@
+# m462_strings_mem · 反转 / 字符集裁剪 / 补齐 的原语对拍（缺陷 1034 · M462）
+#   旧实现（逐字符实现）内联副本 vs stdlib 出口（字符串实参走 runtime 原语）
+#   用法：./equiv           正控，应打印 fail=0 且 rc=0
+#         ./equiv --neg     负控，把 trim_chars 当「只裁左」，应 rc=1
+import std.strings
+
+def rev_legacy(s):
+    var out = ""
+    var i = len(s) - 1
+    while i >= 0:
+        out = out + s[i]
+        i -= 1
+    return out
+
+def trim_legacy(s, cutset):
+    if len(cutset) == 0:
+        return s
+    var a = 0
+    var b = len(s)
+    while a < b and contains(cutset, s[a:a + 1]):
+        a += 1
+    while b > a and contains(cutset, s[b - 1:b]):
+        b -= 1
+    return s[a:b]
+
+def triml_legacy(s, cutset):
+    if len(cutset) == 0:
+        return s
+    var a = 0
+    while a < len(s) and contains(cutset, s[a:a + 1]):
+        a += 1
+    return s[a:len(s)]
+
+def trimr_legacy(s, cutset):
+    if len(cutset) == 0:
+        return s
+    var b = len(s)
+    while b > 0 and contains(cutset, s[b - 1:b]):
+        b -= 1
+    return s[0:b]
+
+def padl_legacy(s, width, ch):
+    var c = ch
+    if len(c) == 0:
+        c = "0"
+    c = c[0:1]
+    var out = s
+    while len(out) < width:
+        out = c + out
+    return out
+
+def padr_legacy(s, width, ch):
+    var c = ch
+    if len(c) == 0:
+        c = " "
+    c = c[0:1]
+    var out = s
+    while len(out) < width:
+        out = out + c
+    return out
+
+def main():
+    var a = args()
+    var neg = false
+    if len(a) > 1 and a[1] == "--neg":
+        neg = true
+    var ss = ["", "a", "ab", "abc", "aaabaaa", "中文", "中文abc中文", "😀a😀",
+              "  x  ", "x", "abcabc", "aabb"]
+    var cuts = ["", "a", "b", " ", "中", "文", "😀", "ab", "xa", "-"]
+    var ncase = 0
+    var nfail = 0
+    for s in ss:
+        ncase += 1
+        var got = str_reverse(s)
+        var want = rev_legacy(s)
+        if got != want:
+            nfail += 1
+            print("FAIL str_reverse s=[" + s + "] got=[" + got + "] want=[" + want + "]")
+        for c in cuts:
+            ncase += 3
+            got = trim_chars(s, c)
+            if neg:
+                want = triml_legacy(s, c)      # 负控：把「只裁左」当期望
+            else:
+                want = trim_legacy(s, c)
+            if got != want:
+                nfail += 1
+                print("FAIL trim_chars s=[" + s + "] cut=[" + c + "] got=[" + got + "] want=[" + want + "]")
+            got = trim_left_chars(s, c)
+            want = triml_legacy(s, c)
+            if got != want:
+                nfail += 1
+                print("FAIL trim_left_chars s=[" + s + "] cut=[" + c + "] got=[" + got + "] want=[" + want + "]")
+            got = trim_right_chars(s, c)
+            want = trimr_legacy(s, c)
+            if got != want:
+                nfail += 1
+                print("FAIL trim_right_chars s=[" + s + "] cut=[" + c + "] got=[" + got + "] want=[" + want + "]")
+    var ws = [0, 1, 3, 5, 8]
+    var chs = ["", "0", "-", "中"]
+    var ps = ["", "a", "12", "中文"]
+    for s in ps:
+        for w in ws:
+            for ch in chs:
+                ncase += 2
+                got = pad_left(s, w, ch)
+                want = padl_legacy(s, w, ch)
+                if got != want:
+                    nfail += 1
+                    print("FAIL pad_left s=[" + s + "] w=" + str(w) + " ch=[" + ch + "] got=[" + got + "] want=[" + want + "]")
+                got = pad_right(s, w, ch)
+                want = padr_legacy(s, w, ch)
+                if got != want:
+                    nfail += 1
+                    print("FAIL pad_right s=[" + s + "] w=" + str(w) + " ch=[" + ch + "] got=[" + got + "] want=[" + want + "]")
+    print("cases=" + str(ncase) + " fail=" + str(nfail) + (neg ? " [NEG]" : " [POS]"))
+    if nfail > 0:
+        exit(1)
+    exit(0)
+
+main()

@@ -11382,6 +11382,96 @@ static LXValue bi_str_count(LXValue* args, int nargs, void* ctx) {
     return px_int(px_str_count_runes(args[0].as.obj, args[1].as.obj));
 }
 
+// ═══ M462（缺陷 1034）：反转 / 按字符集裁剪的 C 层原语 ═══
+// 病史：stdlib/strings.px 的 str_reverse 是「逐字符 out = out + s[i]」⇒ 每字符建串 + 平方级拷贝；
+//   trim_chars / trim_left_chars / trim_right_chars 是「contains(cutset, s[a:a+1])」⇒ 每字符一个
+//   1 字节临时串，且 contains 再走一遍子串定位。YAML/清单/HTTP 头处理全依赖它们。
+// 语义锚点：str_reverse_utf8 与旧实现按 rune 轴逐条对拍（examples/m462_strings_mem）；
+//   str_trim_set 与 Go strings.Trim/TrimLeft/TrimRight 的「字符集」语义一致，且与旧实现逐字节对拍。
+// 毒值面：stdlib 出口在实参不是 string 时走 _*_legacy 原样实现 ⇒ 契约零变更（m300 按位置锁死）。
+static int px_utf8_rune_len_at(const unsigned char* s, int n, int i) {
+    if (i >= n) return 0;
+    unsigned char c = s[i];
+    int len = 1;
+    if (c >= 0xF0) len = 4;
+    else if (c >= 0xE0) len = 3;
+    else if (c >= 0xC0) len = 2;
+    if (i + len > n) len = 1;   // 截断的多字节序列按单字节处理（与旧实现 len/切片口径一致）
+    return len;
+}
+
+static int px_cutset_has(const unsigned char* cut, int cn, const unsigned char* r, int rl) {
+    int i = 0;
+    while (i < cn) {
+        int L = px_utf8_rune_len_at(cut, cn, i);
+        if (L == rl && memcmp(cut + i, r, (size_t)rl) == 0) return 1;
+        i += L;
+    }
+    return 0;
+}
+
+// str_reverse_utf8(s) → str（rune 轴反转；单次分配）
+static LXValue bi_str_reverse_utf8(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 1) px_error("R1002: str_reverse_utf8 需要 1 个参数");
+    if (args[0].type != PX_STR) px_error("R1002: str_reverse_utf8 参数需要 string");
+    LXObject* so = args[0].as.obj;
+    const unsigned char* s = (const unsigned char*)so->as.str.data;
+    int n = so->as.str.len;
+    if (n <= 0) return px_empty_str_get();
+    char* out = (char*)xmalloc((size_t)n + 1);
+    int w = 0, i = n;
+    while (i > 0) {
+        int j = i - 1;
+        while (j > 0 && (s[j] & 0xC0) == 0x80) j--;
+        int L = i - j;
+        memcpy(out + w, s + j, (size_t)L);
+        w += L;
+        i = j;
+    }
+    out[w] = 0;
+    LXValue r = px_str_len(out, w);
+    xfree(out);
+    return r;
+}
+
+// str_trim_set(s, cutset, mode) → str
+//   mode 0 = 首尾都裁（Go strings.Trim）/ 1 = 只裁左（TrimLeft）/ 2 = 只裁右（TrimRight）
+static LXValue bi_str_trim_set(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 3) px_error("R1002: str_trim_set 需要 (s, cutset, mode) 参数");
+    if (args[0].type != PX_STR || args[1].type != PX_STR)
+        px_error("R1002: str_trim_set 需要两个字符串参数");
+    if (args[2].type != PX_INT) px_error("R1002: str_trim_set 的 mode 需要 int");
+    int mode = (int)args[2].as.i;
+    LXObject* so = args[0].as.obj;
+    LXObject* co = args[1].as.obj;
+    const unsigned char* s = (const unsigned char*)so->as.str.data;
+    int n = so->as.str.len;
+    const unsigned char* cut = (const unsigned char*)co->as.str.data;
+    int cn = co->as.str.len;
+    if (cn == 0) return args[0];   // 空集 ⇒ 原样（不校验 s 类型，对齐旧实现 len(cutset)==0 → return s）
+    int a = 0, b = n;
+    if (mode == 0 || mode == 1) {
+        while (a < b) {
+            int L = px_utf8_rune_len_at(s, n, a);
+            if (L <= 0 || !px_cutset_has(cut, cn, s + a, L)) break;
+            a += L;
+        }
+    }
+    if (mode == 0 || mode == 2) {
+        while (b > a) {
+            int j = b - 1;
+            while (j > a && (s[j] & 0xC0) == 0x80) j--;
+            int L = b - j;
+            if (!px_cutset_has(cut, cn, s + j, L)) break;
+            b = j;
+        }
+    }
+    if (a == 0 && b == n) return args[0];
+    return px_str_len((const char*)s + a, b - a);
+}
+
 // ═══ M460（缺陷 1035）：URL 编解码 / str_split_once 的 C 层原语 ═══
 // 病史：stdlib/url.px 的逐字节实现每字节约 2 次分配（bytes_concat + int_to_bytes）——
 //   1KB query 解出 2000+ 个对象；而各服务作者手写的版本同样是分配炸弹（M459 · 1017-A
@@ -14754,6 +14844,9 @@ void px_register_builtins(void) {
     px_set_global("str_index_of_from", px_native("str_index_of_from", bi_str_index_of_from));
     px_set_global("str_last_index_of", px_native("str_last_index_of", bi_str_last_index_of));
     px_set_global("str_count", px_native("str_count", bi_str_count));
+    // M462（缺陷 1034）：反转 / 字符集裁剪（单次分配，替换 stdlib 逐字符实现）
+    px_set_global("str_reverse_utf8", px_native("str_reverse_utf8", bi_str_reverse_utf8));
+    px_set_global("str_trim_set", px_native("str_trim_set", bi_str_trim_set));
     // M460（缺陷 1035）：C 层 URL 编解码 / 单次切分（替换 stdlib 逐字节实现）
     px_set_global("str_split_once", px_native("str_split_once", bi_str_split_once));
     px_set_global("url_encode", px_native("url_encode", bi_url_encode));

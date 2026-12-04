@@ -1160,6 +1160,16 @@ def i_call_builtin(name, args, pos):
         if len(args) != 2:
             return Err(i_r1002("str_count 需要 (s, sub) 参数", pos))
         return Ok(str_count(args[0], args[1]))
+    if name == "str_reverse_utf8":
+        # M462（缺陷 1034）：str_reverse_utf8(s) → rune 轴反转（单次分配）
+        if len(args) != 1:
+            return Err(i_r1002("str_reverse_utf8 需要 1 个参数", pos))
+        return Ok(str_reverse_utf8(args[0]))
+    if name == "str_trim_set":
+        # M462（缺陷 1034）：str_trim_set(s, cutset, mode) → 0=both / 1=left / 2=right
+        if len(args) != 3:
+            return Err(i_r1002("str_trim_set 需要 (s, cutset, mode) 参数", pos))
+        return Ok(str_trim_set(args[0], args[1], args[2]))
     if name == "str_split_once":
         # M460（缺陷 1035）：str_split_once(s, sep) → [head, tail] / null（字节定位）
         if len(args) != 2:
