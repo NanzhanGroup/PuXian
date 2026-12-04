@@ -59,7 +59,34 @@ M460-R1 全量门（stamp `shard-20261204-003707`）343 绿 / 5 红，5 条**没
 allow.tsv / 基线 tsv / freeze golden 四个「判据输入」上，各自只被上述 5 门消费）。
 另修：本文件 M459 段头在 3bf21a5f 插入 M460 时被吃掉（M459 正文当时挂在 M460 段下），已补回段头。
 
-## M459（2026-12-03）：chain-tail 只认交付面 + CAMPAIGN-IDLE 豁免必须未过期 + S8 量具与取证盲区（缺陷 1020 / 1020b · 1017 R2 否证留档 · 1024）
+### ⑥ 运维对账器：CI 绿时不再抓 jobs + 在跑的 run 不再当红（缺陷 1054）
+
+**事故**：2026-12-04 09:02 `dy-ops-ci-parity.timer` 判 ENV-FAIL 并 p1 叫醒 —— 事实是远端 CI
+最后一次 push（`638cac1`，12-03 08:36）**10:33 就 success**，对账器却取不到数。
+
+**根因（两条都在 `packaging/chain/ci_parity_check.sh`）**：
+1. 正式跑**无条件** `fetch_ci_jobs`，CI 绿也照样抓 jobs 明细 ⇒ 每次例行巡检都白挂一次
+   GitHub edge 最容易抖的端点。09:02 那轮连吃三次 502（默认 3 次 / 2s 退避 ≈ 6s 窗口）⇒ rc=4。
+2. `conclusion` 为空时把 `status` 当结论 ⇒ 在跑的 run 既非 success ⇒ 也去抓 jobs（半成品）并按下文判 SYNC。
+
+**修法**：
+- 只有 `conclusion != success` 才抓 jobs；jobs 取数单独放大重试面（`CIP_JOBS_RETRY` 默认 5 / 基数 3s ≈ 30s），
+  语义答案（401/403/404）仍一次就够（不变）。
+- `status != completed` ⇒ `CI-PARITY-PENDING`（rc=0：不判红、也不冒充绿）；但 `created_at` 超 **6h** 仍未完成
+  ⇒ 仍判 ENV-FAIL(2)（卡死必须响亮）。
+- 字段解析用 `0x1f` 分隔（tab 属 IFS 空白符，`read` 会折叠连续空字段 —— 本轮踩过并已修）。
+
+**证据**（本机 2026-12-04 09:2x）：
+- `ci_parity_check.sh --selftest` → **13/13**（新增 F5 在跑⇒PENDING(0)、F6 跑 7h⇒ENV-FAIL(2)，两条都是先红后绿）。
+- 假 API（本地 502 server）双控：绿 ⇒ jobs 请求 **0 次**、rc=0；红+502 ⇒ jobs 请求 **5 次**、rc=2 响亮。
+- 真环境：`CI-PARITY-OK sha=638cac1 ci=success` rc=0；`bash -x` 对照旧版可见 `fetch_ci_jobs` 调用，新版无。
+
+**副作用面**：单文件 `packaging/chain/ci_parity_check.sh`（+日志/README 无）。无新依赖，环境变量全带默认值。
+**回滚**：`git revert` 该提交即可；台账 `packaging/ci_known_red.tsv` 与判据口径未动。
+**遗留**：`bash -x` 跟踪 gh_get 调用会把令牌打进 trace（M415 只护住了 argv），本轮排查已发生一次，
+后续排查请用 `GH_DEBUG=1`（只打状态码/错误文本）而不是 `bash -x`。
+
+
 
 > **一句话**：本轮两笔都是「静音开关」类缺陷的收口 ——
 > ① `chain-tail` 把**本地未推提交**当成交付（13eae172 躺 9h / M458 三个提交静音 6h30m 的直接原因）；

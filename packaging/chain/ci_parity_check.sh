@@ -59,7 +59,12 @@ fetch(){
 }
 fetch_ci_jobs(){   # $1 = run id
     [ -n "$FIXTURE" ] && return 0
-    ( . "$ROOT/packaging/gh_get.sh"
+    # 缺陷 1054（2026-12-04 09:02 实测）：jobs 端点是 GitHub edge 上最容易抖的一段。
+    #   那一轮连吃三次 502（默认 3 次 / 2s 退避 ⇒ 总共只有 ~6s 窗口），而 CI 本身早已 success。
+    #   ⇒ 只对 jobs 取数放大重试面（默认 5 次 / 3s 基数 ≈ 30s），仍失败才 rc=4 响亮；
+    #   语义答案（401/403/404）依旧一次就够 —— 那条语义在 gh_get 里，不在这里改。
+    ( GH_RETRY="${CIP_JOBS_RETRY:-5}" GH_RETRY_SLEEP="${CIP_JOBS_RETRY_SLEEP:-3}"
+      . "$ROOT/packaging/gh_get.sh"
       gh_get "/repos/NanzhanGroup/PuXian/actions/runs/$1/jobs?per_page=100" "$TMP/jobs.json" ) || return $?
     return 0
 }
@@ -228,6 +233,18 @@ J
     ck "F2 别名：中文 step → 门名在册 ⇒ SYNC(0)"            "$(run_case "$T/red_cn" "$T/k_gate.tsv" "$T/alias.tsv")" 0
     ck "F3 无别名表 ⇒ 同一中文 step 必报 GAP(1)"            "$(run_case "$T/red_cn" "$T/k_gate.tsv" "")" 1
     ck "F4 别名指向的门未入账 ⇒ 仍 GAP(1)（别名不洗白）"    "$(run_case "$T/red_cn" "$T/empty.tsv" "$T/alias.tsv")" 1
+
+    # ── 缺陷 1054：未完成的 run 不判红（PENDING），但卡死 >6h 仍必须响亮 ──
+    mkdir -p "$T/pending" "$T/pending_stuck"
+    ago_iso(){ date -u -d "-$1 minutes" +%Y-%m-%dT%H:%M:%SZ; }
+    cat > "$T/pending/runs.json" <<J
+{"workflow_runs":[{"name":"PuXian CI","head_branch":"main","head_sha":"deadbeefcafe","status":"in_progress","conclusion":null,"created_at":"$(ago_iso 10)"}]}
+J
+    cat > "$T/pending_stuck/runs.json" <<J
+{"workflow_runs":[{"name":"PuXian CI","head_branch":"main","head_sha":"deadbeefcafe","status":"in_progress","conclusion":null,"created_at":"$(ago_iso 420)"}]}
+J
+    ck "F5 在跑的 run ⇒ PENDING(0)（不判红、不冒充绿）"      "$(run_case "$T/pending" "$T/empty.tsv" "")" 0
+    ck "F6 跑 7h 仍未完成 ⇒ ENV-FAIL(2)（卡死必须响亮）"     "$(run_case "$T/pending_stuck" "$T/empty.tsv" "")" 2
     echo
     if [ "$fail" = 0 ]; then echo "CI-PARITY-SELFTEST-OK pass=$pass"; exit 0; fi
     echo "CI-PARITY-SELFTEST-FAIL pass=$pass fail=$fail"; exit 1
@@ -239,8 +256,49 @@ if [ "$rc" != 0 ]; then
     echo "CI-PARITY-ENV-FAIL 取数失败 rc=$rc（令牌失效 / 网络 / 无 fixture）——测量失败不等于没有红"
     exit 2
 fi
-run_id=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));r=[x for x in d["workflow_runs"] if x.get("name")=="PuXian CI" and x.get("head_branch")=="main"];print(r[0]["id"] if r else "")' "$TMP/runs.json" 2>/dev/null || echo "")
-if [ -n "$run_id" ] && [ -z "$FIXTURE" ]; then
+# 最新一条 main 上的 PuXian CI：id / status / conclusion / created_at / sha
+# 字段分隔用 0x1f（US），不用 tab：tab 属 IFS 空白符，read 会把连续空字段折叠（实测踩过）
+IFS=$'\x1f' read -r run_id run_status run_conc run_created run_sha < <(python3 - "$TMP/runs.json" <<'PY'
+import json,sys
+try:
+    d=json.load(open(sys.argv[1],encoding='utf-8'))
+except Exception:
+    d={}
+r=[x for x in d.get("workflow_runs",[]) if x.get("name")=="PuXian CI" and x.get("head_branch")=="main"]
+if not r:
+    print("\x1f\x1f\x1f\x1f"); raise SystemExit(0)
+x=r[0]
+print("\x1f".join([str(x.get("id") or ""), x.get("status",""), x.get("conclusion") or "",
+                  x.get("created_at",""), (x.get("head_sha") or "")[:7]]))
+PY
+) 2>/dev/null || run_id=""
+
+# ── 缺陷 1054：未跑完的 run 既不是红也不是绿 ──────────────────
+# 原实现把 conclusion 为空当成「非 success ⇒ 去抓 jobs」，而跑着的 run 的 jobs 是半成品，
+# GitHub 对这类请求还容易回 502 ⇒ 测量失败被报成「有问题」的 p1（2026-12-04 09:02 那轮就是这样：
+# CI 早在 12-03 10:33 就 success，对账却因 jobs 端点 502 判 ENV-FAIL）。
+# 新口径：status != completed ⇒ PENDING（rc=0，不判红、也不冒充绿）；
+#         但 >6h 仍未完成是卡死，仍然是 ENV-FAIL(2) 响亮失败，不许静音。
+if [ -n "${run_status:-}" ] && [ "${run_status:-}" != "completed" ]; then
+    age_min=$(python3 - "${run_created:-}" <<'PY'
+import sys,datetime
+try:
+    t=datetime.datetime.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    print(int((datetime.datetime.now(datetime.timezone.utc)-t).total_seconds()//60))
+except Exception:
+    print(-1)
+PY
+)
+    if [ "${age_min:--1}" -ge 360 ]; then
+        echo "CI-PARITY-ENV-FAIL 最新 run=${run_id} status=${run_status} 已 ${age_min}m 未完成（>360m 视为卡死，须人看）"
+        exit 2
+    fi
+    echo "CI-PARITY-PENDING run=${run_id} sha=${run_sha} status=${run_status} 已 ${age_min}m（未完成：不判红，也不算绿）"
+    exit 0
+fi
+
+# 只有「结论非 success」才需要 jobs 明细。CI 绿时抓 jobs 只是白加一次失败面（缺陷 1054 的直接触发点）。
+if [ -n "${run_id:-}" ] && [ -z "$FIXTURE" ] && [ "${run_conc:-}" != "success" ]; then
     fetch_ci_jobs "$run_id" || { echo "CI-PARITY-ENV-FAIL 取不到 jobs.json（run=$run_id）"; exit 2; }
 fi
 judge
