@@ -49,6 +49,7 @@ while [ $# -gt 0 ]; do
         --max)     MAX="${2:-}"; shift 2 ;;
         --budget)  BUDGET="${2:-}"; shift 2 ;;
         --history) HIST="${2:-}"; shift 2 ;;
+        --pin-head) PIN_ARG="${2:-}"; shift 2 ;;
         --selftest) SELFTEST=1; shift ;;
         -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "未知参数：$1" >&2; exit 2 ;;
@@ -81,9 +82,11 @@ STUB
         && git -c user.email=a@b -c user.name=t commit -qm x >/dev/null 2>&1 )
   }
   mklog() { mkdir -p "$1"; printf '%s\n' "${2:-❌ gate_one（12s）}" > "$1/shard1.log"; }
-  runrc() {  # runrc <log> <repo> <hist> [wt] → 打印 rc
-    local _wt="${4:-$2}"
+  runrc() {  # runrc <log> <repo> <hist> [wt] [pin] → 打印 rc
+    local _wt="${4:-$2}" _pin="${5:-}" _pa=()
+    [ -n "$_pin" ] && _pa=(--pin-head "$_pin")
     PXC_RECHECK_RUNNER="$2/stub_runner.sh" bash "$SELF_P" --log "$1" --repo "$2" --wt "$_wt" \
+      ${_pa[@]+"${_pa[@]}"} \
       --history "$3" --budget 60 > "$1.out" 2>&1
     echo $?
   }
@@ -125,6 +128,33 @@ STUB
   _rc="$(runrc "$T/l5" "$T/r5" "$T/h5.tsv")"
   [ "$_rc" = 0 ] && grep -q 'candidates=0' "$T/l5/recheck-summary.txt" 2>/dev/null \
     && ok "S5 无候选 ⇒ candidates=0 且 rc=0" || bad "S5 无候选处理不对"
+
+  # S6 正控（缺陷 1041）：主树前进了（REPO HEAD ≠ PIN）但 WT == PIN ⇒ 仍可复跑/豁免
+  mkrepo "$T/r6"; mklog "$T/l6"
+  H1="$(git -C "$T/r6" rev-parse HEAD)"
+  ( cd "$T/r6" && git worktree add -q --detach "$T/r6wt" "$H1" >/dev/null 2>&1 )
+  ( cd "$T/r6" && printf 'z\n' > later \
+      && git -c user.email=a@b -c user.name=t add -A >/dev/null 2>&1 \
+      && git -c user.email=a@b -c user.name=t commit -qm z >/dev/null 2>&1 )
+  _rc="$(runrc "$T/l6" "$T/r6" "$T/h6.tsv" "$T/r6wt" "$H1")"
+  [ "$_rc" = 0 ] && ok "S6 rc=0" || bad "S6 rc=$_rc（应 0）"
+  grep -qx 'gate_one' "$T/l6/loadsens-exempt.txt" 2>/dev/null \
+    && ok "S6 正控：主树前进不影响「按 PIN 复跑」" || bad "S6 主树前进仍导致拒跑（1041 未修）"
+  grep -q '主树已前进' "$T/l6.out" 2>/dev/null \
+    && ok "S6 打印了「主树已前进」（不静默）" || bad "S6 没打印主树前进"
+
+  # S7 负控（前提）：WT ≠ PIN（复跑的确实是另一份代码）⇒ 一律不豁免
+  mkrepo "$T/r7"; mklog "$T/l7"
+  H1="$(git -C "$T/r7" rev-parse HEAD)"
+  ( cd "$T/r7" && printf 'w\n' > moved \
+      && git -c user.email=a@b -c user.name=t add -A >/dev/null 2>&1 \
+      && git -c user.email=a@b -c user.name=t commit -qm w >/dev/null 2>&1 )
+  H2="$(git -C "$T/r7" rev-parse HEAD)"
+  ( cd "$T/r7" && git worktree add -q --detach "$T/r7wt" "$H2" >/dev/null 2>&1 )
+  _rc="$(runrc "$T/l7" "$T/r7" "$T/h7.tsv" "$T/r7wt" "$H1")"
+  [ -s "$T/l7/loadsens-exempt.txt" ] && bad "S7 负控失效：WT≠PIN 仍豁免（换代码豁免红）" \
+    || ok "S7 负控：WT≠PIN ⇒ 不豁免"
+  grep -q '≠ PIN' "$T/l7.out" 2>/dev/null && ok "S7 报出了 WT≠PIN" || bad "S7 没报原因"
 
   echo "── 自测：$((N-F))/$N 通过 ──"
   [ "$F" = 0 ] || exit 1
@@ -171,27 +201,46 @@ if [ "$nscan" -eq 0 ]; then
   exit 0
 fi
 
-# ── 2) 被测物自证：worktree 必须存在、HEAD 与本轮一致、工作树干净 ──────────
-HEAD_FULL="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo '')"
-HEAD7="$(printf '%s' "$HEAD_FULL" | cut -c1-7)"
+# ── 2) 被测物自证：worktree 必须等于「本轮分片实际跑的 HEAD（PIN）」且干净 ────
+#   缺陷 1041：旧口径拿 REPO **当前** HEAD 当判据 ⇒ 门跑期间任何一次提交都会让整轮
+#   候选全部「被测物自证失败」（M461 round3 的 8 红因此只能人工逐条查，机械账断）。
+#   被测物的定义应是「分片实际检出的那个 commit」= shard_run 记在 chain-head.txt 的 HEAD_SHA。
+PIN_ARG="${PIN_ARG:-${PXC_PIN_HEAD:-}}"
+PIN_SRC=""
+if [ -n "$PIN_ARG" ]; then
+  PIN="$PIN_ARG"; PIN_SRC="--pin-head"
+elif [ -s "$LOG/chain-head.txt" ]; then
+  PIN="$(head -1 "$LOG/chain-head.txt")"; PIN_SRC="日志 chain-head.txt"
+else
+  PIN="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo '')"; PIN_SRC="REPO HEAD（旧口径兜底）"
+fi
+PIN_FULL="$(git -C "$REPO" rev-parse "$PIN^{commit}" 2>/dev/null || echo '')"
+PIN7="$(printf '%s' "$PIN_FULL" | cut -c1-7)"
+REPO_FULL="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo '')"
+if [ -n "$REPO_FULL" ] && [ -n "$PIN_FULL" ] && [ "$REPO_FULL" != "$PIN_FULL" ]; then
+  say "ℹ️ 主树已前进：REPO HEAD=$(printf '%s' "$REPO_FULL" | cut -c1-7) ≠ PIN=$PIN7 ⇒ 按 PIN 复跑（被测物＝分片实际跑的代码）"
+fi
+say "被测物 PIN=$PIN7（来源：$PIN_SRC）"
 WT_HEAD="$(git -C "$WT" rev-parse HEAD 2>/dev/null || echo '')"
 WT_OK=1
-if [ -z "$HEAD_FULL" ] || [ -z "$WT_HEAD" ]; then
-  WT_OK=0; say "⚠️ 被测物自证失败：REPO HEAD=${HEAD_FULL:-无} WT HEAD=${WT_HEAD:-无（$WT）}"
-elif [ "$HEAD_FULL" != "$WT_HEAD" ]; then
-  WT_OK=0; say "⚠️ 被测物自证失败：WT($(printf '%s' "$WT_HEAD" | cut -c1-7)) ≠ HEAD($HEAD7) ⇒ 不许换代码豁免红"
+if [ -z "$PIN_FULL" ] || [ -z "$WT_HEAD" ]; then
+  WT_OK=0; say "⚠️ 被测物自证失败：PIN=${PIN:-无}（来源 $PIN_SRC） WT HEAD=${WT_HEAD:-无（$WT）}"
+elif [ "$WT_HEAD" != "$PIN_FULL" ]; then
+  WT_OK=0; say "⚠️ 被测物自证失败：WT($(printf '%s' "$WT_HEAD" | cut -c1-7)) ≠ PIN($PIN7) ⇒ 不许换代码豁免红"
 fi
 if [ "$WT_OK" = 1 ] && [ -n "$(git -C "$WT" status --porcelain 2>/dev/null)" ]; then
   WT_OK=0; say "⚠️ 被测物自证失败：worktree 脏（复跑测的会是另一份代码）"
 fi
 if [ "$WT_OK" = 1 ]; then
-  # 恢复被负控改过的受管目录（与 shard_run 的 quiet 档同一手法），再确认干净
-  git -C "$WT" checkout -q -- selfhost runtime tools 2>/dev/null || true
+  # 恢复被门/负控改过的**全部跟踪文件**（旧版只恢复 selfhost runtime tools ⇒
+  # eco_index 这类「派生文件门」就地重写 docs/native_index.json 后整轮被拒，缺陷 1041）
+  git -C "$WT" checkout -q -- . 2>/dev/null || true
   if [ -n "$(git -C "$WT" status --porcelain 2>/dev/null)" ]; then
-    WT_OK=0; say "⚠️ 被测物自证失败：checkout 恢复后 worktree 仍脏"
+    WT_OK=0; say "⚠️ 被测物自证失败：checkout 恢复后 worktree 仍脏（前 10 条）"
+    git -C "$WT" status --porcelain 2>/dev/null | head -10 | sed 's/^/      /' | tee -a "$LOG/recheck.log"
   fi
 fi
-[ "$WT_OK" = 1 ] && say "被测物自证：WT HEAD=$HEAD7 工作树干净 ⇒ 复跑有效"
+[ "$WT_OK" = 1 ] && say "被测物自证：WT HEAD=$PIN7 == PIN 且工作树干净 ⇒ 复跑有效"
 
 # ── 3) 上一轮台账（判断「连续两轮 LOAD-SENSITIVE」）──────────────────────
 PREV_TS="$(awk -F'\t' 'NR>1{print $1}' "$HIST" 2>/dev/null | sort -u | tail -1)"
@@ -247,7 +296,7 @@ for g in $(cat "$CAND"); do
     say "  ❌ $g：复跑仍红（rc=$_rc 状态=$_st ${_sec}s）⇒ 产品红"
   fi
   # 每门复跑后恢复受管目录，避免上一门的负控痕迹影响下一门
-  git -C "$WT" checkout -q -- selfhost runtime tools 2>/dev/null || true
+  git -C "$WT" checkout -q -- . 2>/dev/null || true
 done
 
 # ── 5) 汇总（计数与门名单都必须出现在链日志里：静默吞 = 自欺）──────────────
@@ -267,7 +316,7 @@ say "RECHECK-SUMMARY nscan=$nscan 复跑绿=$NLS 豁免=$NEX 仍红=$NRED 超预
 {
   echo "nscan=$nscan"; echo "candidates=$nscan"; echo "loadsensitive=$NLS"; echo "exempt=$NEX"
   echo "still_red=$NRED"; echo "skipped_budget=$NSKIP"; echo "escalated=$NESC"
-  echo "head=$HEAD7"; echo "wt_selfproof=$WT_OK"
+  echo "head=$PIN7"; echo "pin_src=$PIN_SRC"; echo "wt_selfproof=$WT_OK"
 } > "$SUMF"
 
 # 台账：每门一行（chain_ts · gate · verdict）

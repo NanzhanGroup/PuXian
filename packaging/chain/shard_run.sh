@@ -502,6 +502,10 @@ fi
 
 # ── 4) 准备分片环境 —— 实现见文件上方 prep_worktrees()（M371 抽出，供 --prep-only 单测）──
 HEAD_SHA="$(git -C "$SRC" rev-parse HEAD)"
+# 被测物 PIN（缺陷 1041）：分片 worktree 就是在这个 commit 上检出的。把它落盘，
+# 复跑分类器按它自证，而不是按「复跑时 REPO 的当前 HEAD」——否则门跑期间任何一次
+# 提交都会让整轮候选全部「被测物自证失败」，红门失去机械分类（M461 round3 实测）。
+printf '%s\n' "$HEAD_SHA" > "$LOG/chain-head.txt"
 prep_worktrees "$HEAD_SHA"
 
 # ── 5) 启动 ──
@@ -761,7 +765,7 @@ if [ "${TOT_FAIL:-0}" -gt 0 ]; then
   _rcs="$SRC/packaging/chain/recheck_loadsensitive.sh"
   if [ -f "$_rcs" ]; then
     _rlog="$LOG/recheck.log"
-    bash "$_rcs" --log "$LOG" --repo "$SRC" --wt "$BASE/wt1" > "$_rlog" 2>&1
+    bash "$_rcs" --log "$LOG" --repo "$SRC" --wt "$BASE/wt1" --pin-head "$HEAD_SHA" > "$_rlog" 2>&1
     _rrc=$?
     cat "$_rlog" 2>/dev/null || true
     if [ "$_rrc" != 0 ]; then

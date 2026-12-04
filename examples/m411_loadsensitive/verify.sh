@@ -81,6 +81,11 @@ if [ "$SELFTEST" = 1 ]; then
         || sok "P3 正控：只扣不加必被判红"
     grep -q 'TOT_OK=$((TOT_OK+NEX))' "$T/shard_ok.sh" && sok "P3 负控：正确写法不误报" \
         || sbad "P3 负控误报"
+    # P5 负控（缺陷 1041）：旧口径「WT vs REPO HEAD」必须被判红
+    printf 'elif [ "$HEAD_FULL" != "$WT_HEAD" ]; then\n' > "$T/recheck_old.sh"
+    grep -q 'WT_HEAD" != "$PIN_FULL"' "$T/recheck_old.sh" \
+        && sbad "P5 自检失效：旧口径没被抓" \
+        || sok "P5 正控：旧口径（WT vs REPO HEAD）必被判红"
     echo "── 自测：$((n-f))/$n 通过 ──"
     [ "$f" = 0 ] && { echo "M411-LOADSENSITIVE-SELFTEST-OK nscan=$nscan"; exit 0; }
     echo "M411-LOADSENSITIVE-SELFTEST-FAIL fails=$f nscan=$nscan"; exit 1
@@ -140,6 +145,27 @@ if [ -s "$VERDICT" ]; then
     else
         bad "P4 chain_verdict 的「红 != 0 ⇒ RED」不见了（豁免可能被用来改判据）"
     fi
+fi
+
+# ── P5 PIN 口径（缺陷 1041）──────────────────────────────────
+#   旧口径拿「复跑时 REPO 的当前 HEAD」当被测物判据 ⇒ 门跑期间任何一次提交都会让
+#   整轮候选全部「被测物自证失败」（M461 round3 8 红只能人工查，机械账断）。
+#   现在要求：被测物 = 分片实际检出的 commit（PIN），且必须是 shard_run 落盘的那一个。
+say "[P5] 复跑 PIN 口径（缺陷 1041）"
+if grep -q 'chain-head.txt' "$SHARD" 2>/dev/null; then
+    ok "P5 shard_run 落盘本轮 HEAD（chain-head.txt）"
+else
+    bad "P5 shard_run 没落盘本轮 HEAD（复跑只能按当前 HEAD 自证 ⇒ 主树一前进全拒跑）"
+fi
+if grep -q -- '--pin-head' "$SHARD" 2>/dev/null; then
+    ok "P5 shard_run 把 PIN 传给分类器"
+else
+    bad "P5 shard_run 没传 --pin-head（分类器退回旧口径）"
+fi
+if grep -q 'WT_HEAD" != "$PIN_FULL"' "$RECHECK" 2>/dev/null; then
+    ok "P5 分类器按 PIN 自证（不是按 REPO 当前 HEAD）"
+else
+    bad "P5 分类器仍按 REPO 当前 HEAD 自证（缺陷 1041 未修）"
 fi
 
 say "[5] 扫描面核对：nscan=${nscan}"
