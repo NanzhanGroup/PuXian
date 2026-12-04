@@ -41,7 +41,25 @@
 - `url_parse` 等未改（其内部走 `index_of`，不在本缺陷面）。
 - 1034（`s[i:i+n]` 逐字符切片仍是分配炸弹）**未修**，仍在队列。
 
+### ⑤ R2 收口（2026-12-04）：全量门 5 红全部是「新门入册的账没结」
 
+M460-R1 全量门（stamp `shard-20261204-003707`）343 绿 / 5 红，5 条**没有一条是产品缺陷**，
+全是新增门 `m460_url_codec` 与 `stdlib/url.px` 改动带来的**登记/基线/冻结账**：
+
+| 红门 | 真因 | 修法 |
+|---|---|---|
+| `gate_registry` | `examples/m460_url_codec/verify.sh` 只在本地清单、ci.yml 未逐步登记 | ci.yml 加 m460_url_codec step（本门无 rc=3 环境分支） |
+| `gate_timeouts` P6 / `m400_baseline_feedback` T3b | 基线 347 行 ⇄ 门清单 348 门，新门没有实测行 ⇒ P2 判不到（静默绿） | `refresh_gate_baseline.sh --stamp 20261204-003707` 回灌，覆盖 348/348 |
+| `m410_criteria_scan` | 宿主 `m460r1-postgate.sh`（一次机械段编排）被判 R1「判绿未证扫描面」 | allow.tsv 登记 + 理由（绿来自门日志末行 rc 与 make_tag 返回码，无内容扫描；同形先例 m454/m459） |
+| `emitc_freeze` | 改 `stdlib/url.px` ⇒ 下游 `examples/m300_stdlib_surface2/drv.px` 发射产物变（类别 A：源码闭包已变） | `--freeze` 重定基 538 件（**有意**：url 出口改一行转发，闭包变化必然带动下游发射） |
+
+复跑证据（本树同一 HEAD 00f45e41 + 本提交改动）：`emitc_freeze --check` 538/538 一致 ·
+`check_gate_registry.sh` 13/13 · `check_gate_timeouts.sh` 66/66 · `m400_baseline_feedback` 17/17 ·
+`m410_criteria_scan` OK（allow=18，无烂账）。**其余 343 门未重跑**（本轮改动只落在 ci.yml /
+allow.tsv / 基线 tsv / freeze golden 四个「判据输入」上，各自只被上述 5 门消费）。
+另修：本文件 M459 段头在 3bf21a5f 插入 M460 时被吃掉（M459 正文当时挂在 M460 段下），已补回段头。
+
+## M459（2026-12-03）：chain-tail 只认交付面 + CAMPAIGN-IDLE 豁免必须未过期 + S8 量具与取证盲区（缺陷 1020 / 1020b · 1017 R2 否证留档 · 1024）
 
 > **一句话**：本轮两笔都是「静音开关」类缺陷的收口 ——
 > ① `chain-tail` 把**本地未推提交**当成交付（13eae172 躺 9h / M458 三个提交静音 6h30m 的直接原因）；

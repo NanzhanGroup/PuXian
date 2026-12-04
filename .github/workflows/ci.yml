@@ -891,6 +891,18 @@ jobs:
           if [ $rc -eq 3 ]; then echo "⚠ m457_mime_smoke ENV（缺 tools/px rc=3）"; exit 0; fi
           if [ $rc -ne 0 ]; then echo "❌ m457_mime_smoke rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m457_mime_smoke PASS"
+      - name: m460_url_codec（URL 编解码四轨冒烟 · M460 · 缺陷 1035）
+        #   四个 native 原语 url_encode / url_decode / url_decode_ok / str_split_once 的同语义多轨对拍：
+        #   解释轨（bootstrap/pxi）/ VM 轨 / C 轨输出逐字一致 + 边界（非法 % 宽容、mode 0 的 +）+
+        #   str_split_once 空分隔符 R1002 + 测试侧负控。surface.px 同时是 check_native_coverage.py
+        #   的消费面语料 ⇒ 必须逐步登记（门注册一致性 M243）。本门无 rc=3 环境分支：缺 tools/px 即真红。
+        if: always()
+        run: |
+          set +e
+          bash examples/m460_url_codec/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m460_url_codec rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m460_url_codec PASS"
       - name: m458_px_help_pure（px 帮助零副作用 · M458 · 缺陷 1011）
         #   病根 M159：usage() 未引号 heredoc ⇒ 正文反引号被 bash 执行（cwd 有 x.px 时真编一遍）。
         #   判据：五入口无编译器噪音 · 前后目录快照相同（核心）· 不按内容分叉 ·
