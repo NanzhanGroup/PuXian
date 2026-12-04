@@ -829,3 +829,95 @@ Linux 侧 `tools/px` 在 M106-S4 就修过同一处并留了长注释（"旧版�
 1. `px.cmd` 那一行**没有改**（等一句批准）。改完要重出 0.3.16 并过 `audit_pkg.sh`。
 2. 真实模型（m311/m315）未跑 —— 要下模型（这台机到 HF 的链路未测）。量化面 m306 已跑（27/27，见 §2.5）。
 3. 性能面**按用户口径不做**；P3 里 ONNX 的「性能」一格仍是空的，不许写成已验。
+
+## W52 · 真实模型（m311）Windows 真机首验：生产 int8 bge 端到端 ⇄ 可信真值 · 2026-12-04 18:07–18:20
+
+**为什么做**：PORTING_WINDOWS.md 的 P3 行在 W51 后变成「🟡 功能面已过真机、真实模型未跑」，
+而「真实模型 m311/m315 未跑」是文档自己列的未验清单之一。用户口径：**不做压测、只在这台
+hongfuyuan 上核验**（另一台 Windows 已关机），所以本轮选的是「非性能」那一格。
+
+**做法上的一个关键决定**：判读**不搬**到 Windows 上。compare.py 要 numpy，这台 Windows 上没有
+Python（也没装）——这是设计：**判据只有一份，在服务器侧**；Windows 只负责「跑 + 吐 HEX」。
+
+**环境**：HONGFUYUAN · Windows 10 19045 · ACP=936 · 4 逻辑核 · PowerShell 7.6.10 ·
+SDK `PuXianWin-0.3.15-x86_64` · zig 0.16.0（`D:\GreenApp\zig-x86_64-windows-0.16.0`，系统 PATH）
+服务器侧：Rocky（AMD A8-7600 / 4 核）· Python 3 + numpy 2.0.2（`/opt/fw`）· onnxruntime 1.19.2
+
+### 1. 模型搬运（先把「怎么到机器上」这件事定死）
+
+| 方式 | 实测 |
+|---|---|
+| 服务器 → 机器：SMB | **不通**。服务器 ping 192.168.1.52 100% 丢包、445 超时；`mount.cifs` 报 `could not connect` |
+| 机器 → 服务器：TCP | 通（ping RTT 1 ms；8080 / 8443 / 9322 全可连） |
+| **机器主动拉（HTTP）** | **15.75 MB/s，102 MB 用 6.2 s** ← 本轮采用 |
+| 网关推送 `device_send_file` | 已转后台作业、约 0.1 MB/s 量级，102 MB 不划算（最终确认送达，作冗余） |
+
+SMB 反向不通的根因（本机查证）：网络配置文件是 **Private**，但「文件和打印机共享」
+的**入站规则一条都没启用** ⇒ 445 被入站挡。要用 SMB 就得开 SMB-In（安全面变更，留待授权）。
+另：本机 **没有** `D:\GreenApp\ws-win`，真实 ws-win 在 `D:\ws-win`（inbox/upload 在其下）——
+W45/W49 脚本里那个前缀是从另一台机器抄来的，已在本条更正。
+
+模型校验：`sha256 c11bdcfa…78064` · 102,407,793 B，**两端（服务器 / 真机）分别算、结果相同**。
+
+### 2. 真机结果
+
+探针：`examples/m311_real_model/run_px.px`（模型路径经 `M311_MODEL` 注入，未写死），
+`px.cmd build` → `build\probe.exe` 3,431,936 B；ctrl 臂 `alt.px`（token 102→103）同尺寸。
+
+| 面 | 判据 | 结果 |
+|---|---|---|
+| 结构 | 解析 + 执行 | rc=0；**2.81 s**（第 2 次 2.25 s） |
+| 结构 | DIMS / NBYTES | `[1, 4, 768]` / 12288 ✔ |
+| 结构 | 算子集合 | 21 个，全部已注册（含 MatMulInteger / DynamicQuantizeLinear / DequantizeLinear） |
+| 数值 | **[A] PuXian ⇄ truth_bge_fixed.npy** | **max_abs_err 5.01e-06**（阈值 1e-4）· mean 9e-08 · **corr 1.000000** |
+| 数值 | [B] PuXian ⇄ onnxruntime 原始 | 5.01e-06 ≤ 0.477361×1.25 ✔；mean ≤ 0.066037×1.25 ✔ |
+| 跨平台 | **Windows C 轨 ⇄ Linux C 轨** | **HEX 24,576 字节逐字节相同**（去 CRLF 后 `cmp` 完全一致） |
+| 确定性 | 同输入跑两次 | 输出逐字节相同 ✔ |
+| 负控 | token 102→103 | 输出必变 ✔ |
+| 判据强度 | 篡改真值 +0.5 ⇒ [A] 必红 | 红：0.49999992 > 1e-4 ✔ |
+| 判据强度 | 真值全 0 ⇒ 自洽必红 | 红：ORT 自身误差 4.68 ∉ [0.25,1.0] ✔ |
+
+**「逐字节相同」是本轮最硬的一条**：不是「在 1e-4 内相等」，而是同一串字节。
+它排除了整类「浮点路径/归约顺序/x87 vs SSE」的漂移可能，也说明单线程 C 轨在本负载上是
+**平台无关**的（整数量化主体 + float32 尾段都在 IEEE-754 下确定）。
+
+### 3. 顺带查出的两件事（都不是 Windows 的账，必须记清）
+
+**① 门里的「自洽」判据已过期，现在必然误红。**
+m311 的 `0.25 ≤ ORT自身误差 ≤ 1.0` 是为 ORT `MatMulInteger(u8s8)` kernel 缺陷（533，0.477）设的。
+本轮在与登记基线同一台机上实测：**ORT 原始 ⇄ 可信真值只剩 4.8e-07**；
+M315 登记「必须偏离」的两个最小装置 `mmi_k3_ortbad` / `mmi_k16_hi` **现在与规范一致**，
+`check_truth.py ort devices` 直接输出「登记可能已过期（ORT 或许已修好）」。
+⇒ 该行现在必然红，且**Linux 侧同一份输出同样红**（证据里两条并列）。已写成
+PORTING 陷阱 #29（「已知缺陷会自己过期，而把它写成区间的判据不会」）。
+**没有动门的分母，也没改 baseline.tsv** —— 这是需要用户拍的口径变更（见下「待决」）。
+
+**② `python3` 裸调用缺 numpy。**
+`verify.sh` 的负控 A/C 用裸 `python3`（不带 `PYTHONPATH=/opt/fw`）写临时 npy ⇒ 真机种子上直接
+`ModuleNotFoundError`，于是「负控没牙」表现为假红。本轮改用 `PYTHONPATH=/opt/fw` 逐条重跑，
+三条负控全部按设计判红。⇒ **门自身在 Linux 侧现在是 14 通过 / 4 失败**（1 条自洽 + 3 条连带），
+与本轮 Windows 结果无关，属于独立待修项。
+
+### 4. 产出
+
+- `tools/win32/w52/w52-real-model.cmd`（一键：铺源 → build ×2 → 跑两次 → 负控 → 断言 → 可选上传；
+  真机实跑 **PASS**，总耗时 9.26 s，含两次 build 与三次执行）
+- `tools/win32/w52/probe.px`（= `examples/m311_real_model/run_px.px`，sha256 `11e6b74d…`）
+- `tools/win32/w52/alt.px`（token 103 变体，sha256 `dd40eb1a…`）
+- `tools/win32/w52/README-W52.txt`
+- `examples/m311_real_model/` 与 `compare.py` / `baseline.tsv` / `truth_bge_fixed.npy` **一字未改**
+- 证据：`/data/puxian-win/evidence/W52/`
+
+### 5. 未覆盖
+
+· **性能**（2.81 s 是一次性加载+单批 seq=4，不是吞吐）· 多批/变长/padding/并发 · fp32 与其它架构 ·
+ 真实模型只走 C 轨（build 后直跑），VM 轨未在该模型上对拍。
+
+### 6. 待决（需用户拍）
+
+1. m311 的「自洽」判据怎么处理：**(a)** 重登基线区间 → 收窄为「ORT ⇄ 真值 ≤ 1e-4」并把 533 标成
+   「本机已不复现」；**(b)** 先查清 ORT 为何行为变了（换过包？CPU/MLAS 分派变化？）再改；
+   **(c)** 维持现状，接受这条永久红。**我倾向 (b)→(a)**：不改判据去迁就现象，
+   但也不能留一条没人看得懂的红。
+2. `px.cmd` 那一行 argv 顺序（W51 缺陷）仍未改 —— 等同一句批准，可顺手并进 0.3.16。
+3. SMB 反向不通要不要修（开 SMB-In 入站规则）。当前「机器拉」方案够用，但每次都要临时开端口。
