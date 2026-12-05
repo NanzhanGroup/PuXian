@@ -116,9 +116,11 @@ chkge "[1.5c] native_index.json 含 gc_diagnose" "$c" "1"
 c=$(awk '/^static LXValue bi_gc_diagnose/,/^}/' "$RT" | grep -A1 'LXValue d = px_dict();' | grep -c 'PX_KEEP(d);' || true)
 chk "[1.6] 诊断容器创建即 PX_KEEP（M206 缺陷 248 族）" "$c" "1"
 
-# 1.7 触发层字段齐全（14 个键 ⇒ 少一个就是契约变更）
+# 1.7 触发层字段齐全（15 个键 ⇒ 少一个/多一个都是契约变更）
+#   M465：合并带入 W13/W14 并发 GC 的 `skips`（放弃 sweep 的轮数）⇒ 14→15；
+#   该字段由 diag.px 的 `D skips_ok` 一起断言（三轨逐字节比对），不是只改计数。
 c=$(awk '/^static LXValue bi_gc_diagnose/,/^}/' "$RT" | grep -c 'px_dict_set(d, "' || true)
-chk "[1.7] 诊断输出 14 个字段" "$c" "14"
+chk "[1.7] 诊断输出 15 个字段（M465 增 skips）" "$c" "15"
 
 # ── [2] 构建 + 三轨一致 ─────────────────────────────────────
 echo "── [2] 构建（devbuild pxc + 语料）+ 三轨一致"
@@ -160,10 +162,10 @@ if [ "$BUILD_OK" = 1 ]; then
         else
             bad "[2.3] VM 轨 != C 轨（diff 首行：$(diff "$W/diag_vm.out" "$W/diag_c.out" | head -2 | tr '\n' ' ')）"
         fi
-        # 判据：15 行输出（14 个字段 + 1 行 payload 自证），全部以 "D " 开头，无空行
+        # 判据：16 行输出（15 个字段 + 1 行 payload 自证），全部以 "D " 开头，无空行
         dcnt=$(wc -l < "$W/diag_vm.out")
         dpref=$(grep -c '^D ' "$W/diag_vm.out" || true)
-        chk "[2.4] 诊断输出 15 行且全部是契约行" "$dcnt/$dpref" "15/15"
+        chk "[2.4] 诊断输出 16 行且全部是契约行" "$dcnt/$dpref" "16/16"
     else
         bad "[2.2] 三轨至少一轨无输出（interp=$(wc -l < "$W/diag_interp.out") vm=$(wc -l < "$W/diag_vm.out") c=$(wc -l < "$W/diag_c.out")）"
     fi
@@ -208,7 +210,21 @@ run_case() {
         return 1
     fi
     "$W/build/drive" "$pp" "$PXY_PID" "$n" > "$W/drive_$tag.out" 2>&1
-    sleep 1.3
+    # 等 slab **收敛**再采样（M465：修「固定 1.3s 采样」的时序伪红）
+    #   实测（2026-12-05，HEAD）：drive 结束后 +0.5s slab=12000KB 且 fully_empty=708
+    #   （708 个 slab 已全空，只是还没走到归还轮次）；+1.5s（第 3 轮 GC）⇒ 784KB。
+    #   原固定 sleep 1.3 恰好落在「已全空、未归还」的窗口里 ⇒ 开档读数被读成 12MB，
+    #   [4.1] 判据（关档 ≥2× 开档）随之伪红。判据本身不变，只把采样点改成
+    #   「同一读数连续 2.0s 不变（4 个样本）」；关档不跑 GC ⇒ 也会「收敛」在 ~14MB，
+    #   比值仍判红（牙不变）。上限 10s，超时按最后读数判（不静默放宽）。
+    local n=0 cur="" stable=0 slab_now="" settle_ms=0
+    while [ "$settle_ms" -lt 10000 ]; do
+        sleep 0.5; settle_ms=$((settle_ms + 500)); n=$((n + 1))
+        slab_now=$(statv "$W/pxy_$tag.out" slabkb); slab_now=${slab_now:-0}
+        if [ -n "$cur" ] && [ "$slab_now" = "$cur" ]; then stable=$((stable + 1)); else stable=0; fi
+        cur="$slab_now"
+        [ "$stable" -ge 3 ] && break
+    done
     local live slab anon_start anon_end
     live=$(statv "$W/pxy_$tag.out" live);        live=${live:-0}
     slab=$(v=$(statv "$W/pxy_$tag.out" slabkb); echo "${v:-0}")
@@ -220,6 +236,7 @@ run_case() {
         echo "SLAB_KB=$slab"
         echo "ANON_START_KB=$anon_start"
         echo "ANON_END_KB=$anon_end"
+        echo "SLAB_SETTLE_MS=$settle_ms"
         echo "PROXY_DIED=0"
     } > "$W/$tag.env"
     kill -TERM "$PXY_PID" 2>/dev/null; wait "$PXY_PID" 2>/dev/null
@@ -292,6 +309,8 @@ fi
 
 # ── [4] 负控 A：关闭档 ⇒ 第②层必须显著变大 ────────────────
 echo "── [4] 负控 A（关闭档 PX_GC_MAX_INTERVAL_MS=0 ⇒ 第②层读数必须显著变大）"
+#   M465：两档都用「等 slab 收敛」采样（run_case 内，≤8s）。关档不跑 GC ⇒ 收敛值仍是 ~14MB，
+#   比值判据不受影响；开档只有在「全空 slab 归还轮次（SLAB_FREE_STREAK）」走完后才读数。
 NEG_OK=0
 OPEN_SLAB=0
 if [ "$OPEN_OK" = 1 ]; then
@@ -354,6 +373,9 @@ cat <<'EOF'
   · `gc_obj_size` 对 dict/struct **不计键内容**（避免 sweep 从 O(对象数) 变成 O(总键数)）⇒
     live_bytes 对大键集场景是**下界**（实测偏差在 10% 内，本门不依赖该精度）。
   · 第 ③ 层「非 GC 内存」本门只**间接**度量（RSS 增量 − slab），不逐项拆解线程栈 / arena。
+  · 第②层采样点 = 「slab 连续 2.0s 不变（≤10s）」而非固定 1.3s：页归还要走
+    `SLAB_FREE_STREAK` 轮次，固定采样会读到「已全空但未归还」的中间态（M465 实测：
+    +0.5s 12000KB/fully_empty=708 → +1.5s 784KB）。两档同协议，比值判据不受影响。
   · 本门不覆盖 QUIC/H3 连接的内存（那族由 m293/m294/m296 守着）。
 EOF
 ok "[6.1] 覆盖边界已登记"

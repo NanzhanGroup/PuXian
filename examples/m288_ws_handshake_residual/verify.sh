@@ -24,7 +24,7 @@
 #   [2] 客户端面（三模式对照 × 三轨）：split / combined / partial（+ big 大帧）
 #   [3] 服务端面（两模式对照）：together（同段）/ after（分开）
 #   [4] 负载档：服务端「紧接 101 就 ws_send」× N 次，首帧丢失必须为 0
-#   [5] 负控 3 道（A 撤头部交还 / B 撤接管点交还 / C 判据自伤）；源逐字节还原
+#   [5] 负控 3 道（A 撤头部交还 / B 撤通用余留交还 / C 判据自伤）；源逐字节还原
 # ⚠ M319s1（分片档 shard-20261022-051954 红）：**端口与就绪前提修正**。原写法
 #   `$((18950 + RANDOM % 40))` 有三个前提缺陷：
 #     ① 18950–18989 与 m317（18982/18983）、m318（18984/18985）**撞号** —— 同分片
@@ -174,8 +174,23 @@ grep -q 'ws_client_handshake(' "$RS" && N3=1 || N3=0
 chk "静态 · 重复实现 ws_client_handshake（fd 版）已删除" "$N3" "0"
 grep -q 'ws_read_http_header_fd' "$RS" && N4=1 || N4=0
 chk "静态 · 重复实现 ws_read_http_header_fd 已删除" "$N4" "0"
-N5=$(grep -c 'px_conn_pushback(ws_c, buf + (header_end + 4),' "$RC")
-chk "静态 · 收口 C：px_serve WS 接管点交还残余" "$N5" "1"
+N5=$(grep -c 'if (lo < len) px_conn_pushback(conn, buf + lo, (size_t)(len - lo));' "$RC")
+chk "静态 · 收口 C：px_serve 读头之后交还余留（W24 通用点，接管/流水线共用）" "$N5" "1"
+N5b=$(grep -c 'px_conn_pushback(ws_c,' "$RC")
+chk "静态 · 收口 C2：WS 接管点不再二次交还（同段字节 pushback 两次 = 重复帧）" "$N5b" "0"
+# 静态负控（纯文本，不重编）：撤通用交还 ⇒ N5=0；注入接管点交还 ⇒ N5b=1
+cp -f "$RC" "$W/rc.neg1"
+python3 - "$W/rc.neg1" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p, encoding='utf-8').read()
+old = '            if (lo < len) px_conn_pushback(conn, buf + lo, (size_t)(len - lo));'
+assert s.count(old) == 1, 'anchor miss'
+open(p, 'w', encoding='utf-8').write(s.replace(old, '            /* NEG：撤通用余留交还 */', 1))
+PY
+chk "静态负控 C1：撤通用交还 ⇒ 必须数到 0（有牙）" "$(grep -c 'if (lo < len) px_conn_pushback(conn, buf + lo, (size_t)(len - lo));' "$W/rc.neg1")" "0"
+cp -f "$RC" "$W/rc.neg2"
+printf '\nstatic void m288_neg_dup(PxConn* w) { px_conn_pushback(ws_c, 0, 0); }\n' >> "$W/rc.neg2"
+chk "静态负控 C2：注入接管点二次交还 ⇒ 必须数到 1（有牙）" "$(grep -c 'px_conn_pushback(ws_c,' "$W/rc.neg2")" "1"
 grep -q 'if (c->pb && c->pb_off < c->pb_len) return 1;' "$RS"
 chk "静态 · has_buffered 把 pb 也算「已就绪」（否则被 poll 挡住）" "$?" "0"
 
@@ -347,18 +362,17 @@ PYEOF
     cli_run c combined "$(port_take nega)" "negC2-combined"
     R1_CHK "负控 C · 还原并复跑（真判据下必须回到绿）" "$W/negC2-combined/cli.out" "R1EQ = true"
 
-    # ── 负控 B：撤「收口 C」（px_serve 接管点不交还残余）
+    # ── 负控 B：撤「收口 C」（px_serve 读头之后的通用余留交还）
     #   期望：together 必红（首帧丢），after **仍绿** ⇒ 与 A 相互独立
+    #   M465：交还点已上移到 W24 通用余留（接管点不再二次交还），锚点随之改到这里
     python3 - "$RC" <<'PYEOF'
 import io, sys
 p = sys.argv[1]
 s = io.open(p, encoding='utf-8').read()
-old = ('                    if (len > header_end + 4)\n'
-       '                        px_conn_pushback(ws_c, buf + (header_end + 4),\n'
-       '                                         (size_t)(len - (header_end + 4)));')
+old = '            if (lo < len) px_conn_pushback(conn, buf + lo, (size_t)(len - lo));'
 if s.count(old) != 1:
     print('NEG-B anchor miss'); sys.exit(1)
-io.open(p, 'w', encoding='utf-8').write(s.replace(old, '                    /* NEG-B：不交还残余 */', 1))
+io.open(p, 'w', encoding='utf-8').write(s.replace(old, '            /* NEG-B：不交还余留 */', 1))
 print('NEG-B patch ok')
 PYEOF
     pair_raw c together "$(port_take negb)" "negB-srv"

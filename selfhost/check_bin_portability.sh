@@ -168,6 +168,15 @@ if [ "$SELFTEST" = 1 ]; then
     printf 'not an elf\n' > "$W/notelf"
     sm "边界：非 ELF 记 INFO 不判红" 0 "$0" "$W/notelf"
     sm "负控③：文件不存在判红" 1 "$0" "$W/nope.bin"
+    # M465：目录参数的判据（`bootstrap/*` 自 M465 起含 win32/ 目录）
+    #   正例：目录里只有非 ELF（≈ win32 的 .exe/.md/.tsv）⇒ 记 INFO、不判红
+    mkdir -p "$W/dir_nonelf"; cp "$W/notelf" "$W/dir_nonelf/pxc.exe"; cp "$W/notelf" "$W/dir_nonelf/README.md"
+    sm "正例：目录参数（仅非 ELF）判绿（不把目录当\"文件不存在\"）" 0 "$0" "$W/dir_nonelf"
+    #   负控④：同一个目录里放一个动态 ELF 且基线压到 2.17 ⇒ 必须判红（展开不是盲区）
+    if [ -f "$W/dyn" ]; then
+        mkdir -p "$W/dir_bad"; cp "$W/dyn" "$W/dir_bad/sub.bin"
+        sm "负控④：目录内的坏件仍判红（展开有牙）" 1 "$0" -b 2.17 "$W/dir_bad"
+    fi
     echo "  自证结果：通过 $ok · 失败 $bad"
     [ "$bad" = 0 ] || exit 1
     echo "CHECK-PORTABILITY-SELFTEST-OK"
@@ -177,8 +186,21 @@ fi
 # ============================================================
 # 主判据
 # ============================================================
-[ "${#FILES[@]}" -gt 0 ] || { echo "用法：$0 [-b 基线glibc] [--arch 架构] <文件...>；--self-test 自证" >&2; exit 2; }
+[ "${#FILES[@]}" -gt 0 ] || { echo "用法：$0 [-b 基线glibc] [--arch 架构] <文件|目录...>；--self-test 自证" >&2; exit 2; }
 have_vers_tool || true      # 提前选定依赖版本提取器（readelf 优先，objdump 兜底）
+# M465：参数允许是**目录**（`bootstrap/*` 自 M465 起含 `bootstrap/win32/` 目录）。
+#   目录 ⇒ 递归其下的常规文件（最多 2 层），逐个判；windows PE（MZ）与文本按「非 ELF」记 INFO 跳过。
+#   修前：目录被当成「文件不存在」直接判红 —— 门红的是事实（bootstrap 多了目录），不是产品。
+EXPANDED=()
+for f in "${FILES[@]}"; do
+    if [ -d "$f" ]; then
+        while IFS= read -r sub; do EXPANDED+=("$sub"); done < <(find "$f" -maxdepth 2 -type f | sort)
+    else
+        EXPANDED+=("$f")
+    fi
+done
+FILES=("${EXPANDED[@]}")
+[ "${#FILES[@]}" -gt 0 ] || { echo "❌ 参数展开后为 0 个文件（目录为空？）" >&2; exit 2; }
 echo "== 二进制可移植性门：${#FILES[@]} 个文件 · glibc 基线 $BASELINE ${WANT_ARCH:+· 期望架构 $WANT_ARCH} =="
 bad=0
 for f in "${FILES[@]}"; do

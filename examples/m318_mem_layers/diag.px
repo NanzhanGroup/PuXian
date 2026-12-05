@@ -26,6 +26,7 @@ def main():
     print("D free_le_total " + str(d["slab_free_slots"] >= 0))
     print("D pending_is_bool " + str(type(d["pending"])))
     print("D stress_is_bool " + str(type(d["stress"])))
+    print("D skips_ok " + str(d["skips"] >= 0))
     print("D runs_monotone " + str(d["runs"] >= 1))
     var s2 = "z" * 100000
     gc()

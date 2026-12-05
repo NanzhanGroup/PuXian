@@ -2146,7 +2146,7 @@ static int gc_stop_channel_ok(void) {
         struct timespec ts;
         ts.tv_sec = 0;
         ts.tv_nsec = 100 * 1000;
-        nanosleep(&ts, NULL);
+        nanosleep(&ts, NULL);   /* PX_IO_EINTR_OK: GC 停通道自检的探测睡眠 —— 被打断只是提前结束本次 100µs 等待，循环条件（!g_gc_probe_seen 且 ≤200 次）会复检；续睡会破坏 20ms 预算，故不重试 */
     }
     g_gc_probe_mode = 0;
     return (rc == 0 && g_gc_probe_seen) ? 1 : 0;
@@ -32127,17 +32127,17 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
                     PxConn* ws_c = px_pxpend_detach_conn(fd);
                     if (!ws_c) ws_c = conn;   // 兜底（理论不达：进到这里条目必为 active）
                     px_evc_detach(fd);        // 与 px_pxpend_close 同序（摘事件循环登记）
-                    // ═══ M288（缺陷 501）：**把请求头之后的字节交给连接** ═══
-                    //   客户端允许在升级请求之后**不等 101** 就发首帧（RFC 6455 §4.1）；
-                    //   与本函数的读头循环合读时，首帧就落在 `buf[header_end+4 .. len)`。
-                    //   修前：这段字节随 worker 栈一起消失 ⇒ 首帧静默丢失（实测夹具
-                    //   「同段发出」⇒ `ws_recv` 拿不到；「分两次发」⇒ 正常）。
-                    //   交还给连接对象（`px_conn_pushback` ⇒ `px_conn_read` 优先消费）后，
-                    //   与「首帧稍后单独到达」走**同一条**读取路径（三轨同码）。
-                    //   WS 握手是 GET 且无体 ⇒ 残余即「头之后到 len」的全部字节。
-                    if (len > header_end + 4)
-                        px_conn_pushback(ws_c, buf + (header_end + 4),
-                                         (size_t)(len - (header_end + 4)));
+                    // ═══ M288（缺陷 501）：首帧残余的**交还点已上移**（M465 复核） ═══
+                    //   M288 原在此处对 ws_c 再做一次 pushback（buf + header_end + 4, ...）。
+                    //   M465 合并带入 W24（HTTP/1.1 流水线余留）后，同一段字节在本函数
+                    //   读头之后、dispatch 之前已由通用余留交还过一次（见上方
+                    //   `if (lo < len) px_conn_pushback(conn, buf + lo, ...)`，lo = header_end+4+body_consumed，
+                    //   WS 升级是 GET 且无体 ⇒ 恰好等于 `header_end + 4`）。
+                    //   两处都交还 ⇒ 同一段首帧被 pushback **两次**（实测 pb_len=14 而实际只剩 7 字节），
+                    //   第二个副本是垃圾：客户端连发两帧 / 连接复用时会喂出重复帧。
+                    //   ⇒ 保留通用余留交还（唯一收口），此处不再重复交还。
+                    //   判据：m288 的「收口 C」静态项改为「通用余留交还存在 + 接管点无二次交还」，
+                    //   负控 B 锚点同步改到通用交还处（撤它 ⇒ together 红、after 绿）。
                     (void)px_ws_takeover_http_conn(ws_c, req, path, w_idx, w_manual);
                     px_reset_request_state();
                     px_root_pop();            // M92-S2c：请求迭代登记作用域结束

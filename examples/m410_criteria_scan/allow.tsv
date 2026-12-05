@@ -7,6 +7,7 @@ repo:packaging/chain/release_watch.sh	看护脚本：绿判定是链进程/标�
 repo:packaging/chain/release_postupgrade.sh	升级后状态核验：判据是镜像 version.json / 标记件 / 报告件的存在与取值，不是内容扫描 ⇒ 无扫描面概念（M410 复核）
 repo:packaging/chain/release_red_guard.sh	红守卫：判据方向相反（发现 FAIL 即红），有命中就是结论；不存「判绿却漏测」的面（M410 复核）
 repo:packaging/chain/chain_tail.sh	链尾接力：绿(OK)只可能出现在 open/pending/busy 至少一个 >0 时；零载体一律 STALE(rc=1) ⇒ 不存在「判绿却漏测」的面。负控实测：空 AD/空 pending/busy=0 ⇒ CHAIN-TAIL=STALE rc=1（M412 复核）
+host:m464-settle-watch.sh	M464 收口看门狗（2026-12-05 20:0x，一次性）：等 postgate 进程退出 → 把 postgate.log 尾段 / release-watch VERDICT / postupgrade / px --version 汇总进 M464-POSTGATE-DONE；脚本本身**不做判绿**（只有 kill -0 轮询与 tail/grep 摘录），绿判定在 postgate 的 rc 与下游链，扫描面由那些组件承担 ⇒ R1 属启发式误报（同形状先例：m454-after-preflight.sh / m459-post-rebake.sh / m462-r2-watch.sh）。本条目与脚本同存亡：删脚本须同时删本条，否则判 STALE
 host:tag_notify.sh	发版通知：绿判定是投递回执 USER-NOTIFY-OK，不是扫描；覆盖由探针 check_tag_notify.sh（ntags=）承担
 host:tag_notify_watch.sh	探针外壳：判据委托给 check_tag_notify.sh（那里有 ntags= 与明文缺失清单）
 host:m409_closeout2.sh	M409 收口归档脚本（11-16 15:30 定稿），已过时不再运行；追溯改写无收益

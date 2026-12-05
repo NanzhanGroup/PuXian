@@ -82,49 +82,98 @@ print(n)
 PY
 )
 chk "[1.1] px_io_set_nodelay 函数体里设 TCP_NODELAY" "$SETND" "1"
-chk "[1.2] px_io_accept 成功分支调用 px_io_set_nodelay" "$(grep -c 'if (r >= 0) { px_io_set_nodelay(r); return r; }' "$RT")" "1"
+# [1.2] M465 重写：判据从「逐字匹配一处 if (r>=0){...}」改为**逐 accept 来源覆盖**。
+#   理由：W17/W21 合并后 accept 机体拆成 px_io_accept_impl（poll 主路径 + 探测命中路径）
+#   与 px_io_accept_oneshot（非阻塞探测原语，供 impl 调用）。原逐字锚点必然失配
+#   （合并后 m313 静态红、动态 [3.3] 绿 —— 红的是判据形态，不是产品）。
+#   新判据：impl 里每个「accept 来源」（accept() 系统调用 + px_io_accept_oneshot 调用）
+#   都必须有一处 px_io_set_nodelay —— 覆盖数 != 来源数即红（少设一处必红）。
+#   负控 [1.2-N]：拿源码副本删掉一处 set_nodelay ⇒ 覆盖数必须变小（证明判据有牙）。
+ACCEPT_ND() {   # $1=runtime.c 路径  ⇒ 打印 "覆盖设NODELAY处数/accept来源数"
+python3 - "$1" <<'PY'
+import re, sys
+src = open(sys.argv[1], encoding='utf-8').read()
+# 去注释（保留字符串字面量足够：本判据只看标识符与括号）
+src = re.sub(r'/\*.*?\*/', ' ', src, flags=re.S)
+src = re.sub(r'//[^\n]*', ' ', src)
+def body(name):
+    m = re.search(r'static\s+int\s+' + name + r'\s*\([^)]*\)\s*\{', src)
+    if not m: return ''
+    i = m.end() - 1; depth = 0; j = i
+    while j < len(src):
+        if src[j] == '{': depth += 1
+        elif src[j] == '}':
+            depth -= 1
+            if depth == 0: return src[m.end():j]
+        j += 1
+    return ''
+impl = body('px_io_accept_impl')
+srcs = len(re.findall(r'(?<![\w.>])accept\s*\(', impl))
+srcs += len(re.findall(r'px_io_accept_oneshot\s*\(', impl))
+nd = len(re.findall(r'(?<![\w.>])px_io_set_nodelay\s*\(', impl))
+print("%d/%d" % (nd, srcs))
+PY
+}
+ACC_ND="$(ACCEPT_ND "$RT")"
+chk "[1.2] 每个 accept 来源都设 NODELAY（覆盖数/来源数）" "$ACC_ND" "3/3"
+# 负控 [1.2-N]：源码副本删掉一处 set_nodelay ⇒ 覆盖数必须下降（判红）
+cp -f "$RT" "$W/rt.negnd"
+python3 - "$W/rt.negnd" <<'PY'
+import re, sys
+p = sys.argv[1]; s = open(p, encoding='utf-8').read()
+i = s.find('px_io_set_nodelay(r);')
+assert i > 0, 'anchor miss'
+s = s[:i] + s[i + len('px_io_set_nodelay(r);'):]
+open(p, 'w', encoding='utf-8').write(s)
+PY
+chk "[1.2-N] 负控：删一处 set_nodelay ⇒ 覆盖数必须变小（有牙）" "$(ACCEPT_ND "$W/rt.negnd")" "2/3"
 SITES=$(grep -rn 'px_io_accept(' "$ROOT/runtime/"*.c | grep -v 'int px_io_accept' | wc -l)
 if [ "$SITES" -ge 5 ]; then ok "[1.3] 共用同一 accept 入口（调用点 $SITES 处 ≥5：tcp_accept / px_serve / ws / sse / …）"; else bad "[1.3] 调用点只有 $SITES 处（<5）"; fi
-BARE=$(python3 - "$ROOT" <<'PY'
-import re, sys, glob, os
-root = sys.argv[1]
-bad = 0
-for p in glob.glob(os.path.join(root, 'runtime', '*.c')):
-    src = open(p, encoding='utf-8', errors='replace').read()
-    # 去注释（保留字面量）
-    def strip(s):
-        out, i, n = [], 0, len(s)
-        while i < n:
-            if s.startswith('/*', i):
-                j = s.find('*/', i + 2); i = n if j < 0 else j + 2
-            elif s.startswith('//', i):
-                j = s.find('\n', i); i = n if j < 0 else j
-            elif s[i] == '"':
-                out.append(s[i]); i += 1
-                while i < n and s[i] != '"':
-                    if s[i] == '\\': out.append(s[i]); i += 1
-                    if i < n: out.append(s[i]); i += 1
-                i += 1; out.append('"')
-            else:
-                out.append(s[i]); i += 1
-        return ''.join(out)
-    code = strip(src)
-    m = re.search(r'int px_io_accept\s*\([^)]*\)\s*\{', code)
-    if m:
-        # 取函数体（按花括号配平）
-        i = m.end() - 1; depth = 0; j = i
-        while j < len(code):
-            if code[j] == '{': depth += 1
-            elif code[j] == '}':
-                depth -= 1
-                if depth == 0: j += 1; break
-            j += 1
-        code = code[:m.start()] + code[j:]
-    bad += len(re.findall(r'(?<![\w.>])accept\s*\(', code))
-print(bad)
+BARE_SCAN() {   # $1=runtime.c 路径 ⇒ 打印「接管机制之外」的裸 accept 处数
+python3 - "$1" <<'PY'
+import re, sys
+src = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+def strip(s):
+    # M465：字符串/字符字面量**先于**注释处理（原实现先判 /* ⇒ 字符串里的 "/*" 会把
+    #   后续 // 注释吞进"代码"，实测把一行 `// accepted：accept() ...` 数成裸 accept）。
+    out, i, n = [], 0, len(s)
+    while i < n:
+        if s[i] == '"' or s[i] == "'":
+            q = s[i]; out.append(q); i += 1
+            while i < n and s[i] != q:
+                if s[i] == '\\': out.append(s[i]); i += 1
+                if i < n: out.append(s[i]); i += 1
+            i += 1; out.append(q)
+        elif s.startswith('/*', i):
+            j = s.find('*/', i + 2); i = n if j < 0 else j + 2
+        elif s.startswith('//', i):
+            j = s.find('\n', i); i = n if j < 0 else j
+        else:
+            out.append(s[i]); i += 1
+    return ''.join(out)
+code = strip(src)
+# M465：接管机制本身允许裸 accept —— 三个函数体（impl / oneshot / 公共入口）
+#   全部从扫描面剔除；它们的「成功路径必须设 NODELAY」由 [1.2] 单独守。
+for fn in ('px_io_accept_impl', 'px_io_accept_oneshot', 'px_io_accept'):
+    m = re.search(r'\bint\s+' + fn + r'\s*\([^)]*\)\s*\{', code)
+    if not m: continue
+    i = m.end() - 1; depth = 0; j = i
+    while j < len(code):
+        if code[j] == '{': depth += 1
+        elif code[j] == '}':
+            depth -= 1
+            if depth == 0: j += 1; break
+        j += 1
+    code = code[:m.start()] + code[j:]
+print(len(re.findall(r'(?<![\w.>])accept\s*\(', code)))
 PY
-)
+}
+BARE="$(BARE_SCAN "$RT")"
 chk "[1.4] 无绕过 px_io_accept 的裸 accept（否则旁路漏设）" "$(num "$BARE")" "0"
+# 负控 [1.4-N]：源码副本注入一处裸 accept ⇒ 必须被数到（判据有牙，不是「扫不到就绿」）
+cp -f "$RT" "$W/rt.negbare"
+printf '\nstatic int m313_negbare_probe(int fd) { return accept(fd, 0, 0); }\n' >> "$W/rt.negbare"
+chk "[1.4-N] 负控：注入裸 accept ⇒ 必须数到 1（有牙）" "$(BARE_SCAN "$W/rt.negbare")" "1"
 
 # ── [2] 构建 ─────────────────────────────────────────────────
 echo "── [2] 构建（裸 TCP 服务端 + 客户端）"

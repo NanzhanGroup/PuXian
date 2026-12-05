@@ -305,7 +305,7 @@ examples/m316_http_dup_host/srv.px src=7759f505fbd2917f dep=b009c530c766b59a rc=
 examples/m317_gc_time_trigger/drive.px src=324debc87bb956a5 dep=4f06c561a0ec84bd rc=0 out=311d5d1a4aa12381918bfd20ef59bdb0 err=e3b0c44298fc1c14
 examples/m317_gc_time_trigger/proxy.px src=efc435d59b665542 dep=37e8d19e35b4f64d rc=0 out=b80f4a7eb80e3f72c4f26aaa54cbc0fe err=e3b0c44298fc1c14
 examples/m317_gc_time_trigger/srv.px src=4f283fabf2120edf dep=3eb37068f89e0088 rc=0 out=034ae9ba0d8f330508246e6c9bc940fe err=e3b0c44298fc1c14
-examples/m318_mem_layers/diag.px src=0840ca392eef8777 dep=d5eaf280e0efa08b rc=0 out=f79f7ebf1e7a511d1a5f81c021184f04 err=e3b0c44298fc1c14
+examples/m318_mem_layers/diag.px src=22c239835fb6fd09 dep=a77e799c09607238 rc=0 out=4b43400defc7bb8357f972f2e687e9e3 err=e3b0c44298fc1c14
 examples/m318_mem_layers/drive.px src=d389f4e3e6efce92 dep=01dad6ef89ca88c5 rc=0 out=74b9618bbd3708a3540c5f97a2e44d6e err=e3b0c44298fc1c14
 examples/m318_mem_layers/proxy.px src=77d3159123c00c61 dep=02dac1e1b4082d47 rc=0 out=d4d7ea93432012256b4c35e88f1123ca err=e3b0c44298fc1c14
 examples/m318_mem_layers/srv.px src=a05c52e232f91274 dep=1e8855f9180a4b30 rc=0 out=f4871cca2227921e604d586c2f9e048b err=e3b0c44298fc1c14
