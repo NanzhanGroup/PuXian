@@ -42,8 +42,9 @@
 #   - chain-20261205-003058 = /data/gatevm/shard-20261205-003058/shard6.times.tsv（350 行）
 #   - chain-20261205-003058 = /data/gatevm/shard-20261205-003058/shard7.times.tsv（350 行）
 #   - chain-20261205-003058 = /data/gatevm/shard-20261205-003058/shard8.times.tsv（350 行）
+#   - extra = /tmp/m116_gates.times.tsv（351 行）
 #   - retain（只补缺）= /data/code/puxian/selfhost/gate_time_baseline.tsv
-# 生成时间：2026-12-05 02:43:23 +0800
+# 生成时间：2026-12-05 12:16:52 +0800
 #
 # 门名	秒	状态	来源
 bootstrap_prove	13	OK	chain-20261204-182951
@@ -317,7 +318,7 @@ m437_worker	6	OK	chain-20261204-182951
 m438_pxslice_offs	21	OK	chain-20261204-182951
 m438_spawn_posix	6	OK	chain-20261204-182951
 m439_norm	2	OK	chain-20261204-182951
-m439_runtime	4	OK	chain-20261204-214333
+m439_runtime	36	OK	extra
 m440_fastmemo	17	OK	chain-20261205-003058
 m441_prune	108	OK	chain-20261204-182951
 m442_pxe	78	OK	chain-20261204-214333
@@ -351,6 +352,7 @@ m458_std_import_failclosed	3	OK	chain-20261204-214333
 m460_url_codec	5	OK	chain-20261205-003058
 m461_strings_loc	28	OK	chain-20261204-182951
 m462_strings_mem	14	OK	chain-20261204-214333
+m463_coro_fd	17	OK	extra
 m63_langfix	8	OK	chain-20261204-182951
 m64_fmt	1	OK	chain-20261204-214333
 m64_lint	0	OK	chain-20261204-182951
