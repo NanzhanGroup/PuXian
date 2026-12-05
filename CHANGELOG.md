@@ -1,3 +1,56 @@
+## M465（2026-12-05）：Windows 分支并入主线 + 三条第一步就踩的缺口（W55-B / W55-C）
+
+> **一句话**：把 `banshanhanfu/PuXianForWin`（84 提交 · W00–W61 · 21 个 shim 头 + 真实现垫片）
+> 以 `--no-ff` 并入主线；合并时只解 3 处内容冲突；顺手补掉分支台账里「Windows 第一次用就踩」
+> 的两条（import 反斜杠 / TLS CA 来源），第三条（协程隔离）单独一轮。
+
+**合并面（实测，不是估计）**
+
+| 项 | 实测 |
+|---|---|
+| 来源 | `PuXianForWin @ 7f0d544d`，分叉点 `92101eb3`，落后主线 59、领先 84 |
+| 内容冲突 | **3 处**：`runtime/runtime.c` · `tools/px` · `CHANGELOG.md` |
+| 生成物冲突 | `selfhost/golden/compiler.c` + `bootstrap/` 14 件 ⇒ 取主线侧后统一重烘/重定基 |
+| 自动合并 | `runtime/coro.c`（M463 fd 回收 × W14 协作安全点，区域不重叠）· `runtime.h` · `vm.c` · 两条 lexer |
+
+`runtime.c` 的冲突不是「二选一」，是正交叠加：
+```
+判据  主库 M455 gc_has_other_threads（含 PX_GC_STW_LEGACY 负控）
+通道  分支 W14 use_signal = (g_gc_stw_ok && !g_gc_coop_force)
+```
+合并后实测：单线程例程、`concurrent.px`、`PX_GC_COOP=1` 协作通道三条路径均正常退出。
+
+**W55-B：`import` 模块解析只认正斜杠**
+```
+病  `px build src\main.px` ⇒ E3005 找不到模块 'globals.px'（base_dir 只从 "/" 切 ⇒ 算成 "."）
+修  cg_dirname 同时认 "/" 与 "\"；stdlib 自身路径定位不再过 POSIX-only 的 cg_norm_path
+    （盘符路径被折成 "/C:/…" ⇒ exists 落空 ⇒ 退回 cwd 候选，用户机 cwd 一变就丢 stdlib）
+门  m465_path_sep：① POSIX 控制 ② 含反斜杠文件名必须编过并运行
+    ③ 负控：mod2.px 只在 cwd、不放 d2 ⇒ 必须 E3005（证明 base_dir 取自路径）+ 前提自证
+```
+
+**W55-C：TLS 的 CA 只认三个 Linux 路径**
+```
+病  Windows 上所有 https 报 R1010；PX_TLS_INSECURE=1 时正常 ⇒ 缺的只是「CA 从哪儿来」
+修  顺序：SSL_CERT_FILE → SSL_CERT_DIR → 系统 bundle（Linux 三路径 + Windows 候选
+    %ProgramFiles%/Git/... 与 %ProgramData%/ssl/certs/...）；R1010 提示点名 env 变量
+门  m465_ca_env：P1 旧通道 PX_TLS_CA_FILE 不回归 · P2 无 CA 必拒绝 ·
+    C1 mount ns 全遮蔽 + R1010 前提自证 · C2 SSL_CERT_FILE 成功 · C3 SSL_CERT_DIR 成功 ·
+    C4 无关 CA 必拒绝 · N1 打桩 env 读取 ⇒ C2 必红 + 还原 sha256 对拍
+```
+
+**边界（不夸大）**
+```
+· 本机无 zig / wine ⇒ bootstrap/win32 7 个 exe **未重烘**（PROVENANCE 仍指向分支源码）。
+  Windows 侧真机复测与出包由分支方（观音）执行；主线只保证 Linux 352+2 门绿。
+· Windows 候选 CA 路径（Git / ProgramData）本机无法构造 ⇒ 门只覆盖 env 两条 + Linux 回退。
+· dist/PuXianWin-0.3.4-x86_64.zip（13.6MB）**刻意不入主线**（发行包走 Release）。
+· 未做：W55-A 协程错误隔离（Windows SEH，要设计，单列一轮）· W55-35 import 顶层语句不执行
+  （主库现存缺陷，已实测复现，登记后单独修）。
+```
+
+---
+
 ## M464（2026-12-05）：UDP 超时与分类接收（缺陷 1059 · 观音 W56）
 
 > **一句话**：TCP 侧早在 M149 就有 `tcp_opt({read_timeout_ms})` / `tcp_recv_ex`，UDP 侧却

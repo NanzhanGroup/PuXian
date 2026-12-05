@@ -951,6 +951,34 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m464_udp_ex rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m464_udp_ex PASS"
+      - name: m465_path_sep（import 解析认反斜杠 · M465 · W55-B）
+        #   病史：`px build src\main.px` ⇒ E3005（base_dir 只从 "/" 切 ⇒ 算成 "."）。
+        #   判据：① POSIX 控制 · ② 含反斜杠文件名必须编过并运行 ·
+        #   ③ 负控：mod2.px 只在 cwd、不放 d2 ⇒ 必须 E3005（证明 base_dir 取自路径）+ 前提自证。
+        if: always()
+        run: |
+          set +e
+          bash examples/m465_path_sep/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m465_path_sep rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m465_path_sep PASS"
+      - name: m465_ca_env（TLS 的 CA 来源 · M465 · W55-C）
+        #   病史：CA 候选只写死三个 Linux 路径、不读 SSL_CERT_FILE ⇒ Windows https 全 R1010。
+        #   判据：P1 旧通道不回归 · P2 无 CA 必拒绝 · C1 mount ns 全遮蔽（+ R1010 前提自证）·
+        #   C2 SSL_CERT_FILE 成功 · C3 SSL_CERT_DIR 成功 · C4 无关 CA 必拒绝 ·
+        #   N1 打桩 env 读取 ⇒ C2 必红 + 还原 sha256 对拍。
+        #   C1–C4 需要 unshare -m（CAP_SYS_ADMIN）⇒ 非 root 时用 sudo -E（与 m324 同口径）。
+        if: always()
+        run: |
+          set +e
+          if [ "$(id -u)" = 0 ]; then
+            bash examples/m465_ca_env/verify.sh
+          else
+            sudo -E bash examples/m465_ca_env/verify.sh
+          fi
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m465_ca_env rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m465_ca_env PASS"
       - name: m458_px_help_pure（px 帮助零副作用 · M458 · 缺陷 1011）
         #   病根 M159：usage() 未引号 heredoc ⇒ 正文反引号被 bash 执行（cwd 有 x.px 时真编一遍）。
         #   判据：五入口无编译器噪音 · 前后目录快照相同（核心）· 不按内容分叉 ·

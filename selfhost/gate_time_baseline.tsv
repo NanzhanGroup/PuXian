@@ -354,6 +354,8 @@ m461_strings_loc	25	OK	chain-20261204-214333
 m462_strings_mem	14	OK	chain-20261204-214333
 m463_coro_fd	17	OK	chain-20261205-122732
 m464_udp_ex	9	OK	extra
+m465_ca_env	80	OK	extra
+m465_path_sep	3	OK	extra
 m63_langfix	7	OK	chain-20261204-214333
 m64_fmt	1	OK	chain-20261204-214333
 m64_lint	1	OK	chain-20261205-122732

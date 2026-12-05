@@ -2903,3 +2903,23 @@ run m463_coro_fd bash examples/m463_coro_fd/verify.sh
 #     C4 零长数据报 eof=false · C5 旧 udp_recv 语义不变 · C6 清零超时 · 负控翻 C2 期望必红。
 gate_timeout m464_udp_ex 300
 run m464_udp_ex bash examples/m464_udp_ex/verify.sh
+
+# ── m465_path_sep：import 模块解析认反斜杠（W55-B · M465）─────────────────────
+#   病史（pxfd 真机）：`px build src\main.px` ⇒ E3005；根因是模块搜索目录只从 "/" 切，
+#     base_dir 算成 "."。Windows 原生写法就是反斜杠，Linux 上反斜杠是合法文件名字符 ⇒ 永不暴露。
+#   修法：cg_dirname 同时认 "/" 与 "\"；stdlib 自身路径定位不再过 POSIX-only 的 norm
+#     （盘符路径会被折成 "/C:/..." ⇒ exists 落空，退回 cwd 候选）。
+#   判据：① POSIX 控制 · ② 含反斜杠文件名必须编过并运行 · ③ 负控（mod2.px 只在 cwd
+#     不放 d2 ⇒ 必须 E3005，证明 base_dir 取自路径而不是 cwd）+ 前提自证。
+gate_timeout m465_path_sep 180
+run m465_path_sep bash examples/m465_path_sep/verify.sh
+
+# ── m465_ca_env：TLS 的 CA 来源（W55-C · M465）───────────────────────────────
+#   病史：CA 候选表只写死三个 Linux 路径、不读 SSL_CERT_FILE ⇒ Windows 上所有 https R1010
+#     （PX_TLS_INSECURE=1 时正常 ⇒ 缺的只是「CA 从哪儿来」）。
+#   修法：SSL_CERT_FILE → SSL_CERT_DIR → 系统 bundle（Linux 三路径 + Windows 候选）。
+#   判据：P1 旧通道 PX_TLS_CA_FILE 不回归 · P2 无 CA 必拒绝 · C1 mount ns 全遮蔽
+#     （+ 前提自证 R1010）· C2 SSL_CERT_FILE 成功 · C3 SSL_CERT_DIR 成功 ·
+#     C4 无关 CA 必拒绝 · N1 打桩 env 读取 ⇒ C2 必红 + 还原 sha256 对拍。
+gate_timeout m465_ca_env 420
+run m465_ca_env bash examples/m465_ca_env/verify.sh

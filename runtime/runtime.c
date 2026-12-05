@@ -22427,19 +22427,60 @@ static void px_ensure_cacert(void) {
     pthread_mutex_lock(&g_cacert_mu);
     if (!g_cacert_loaded) {
         mbedtls_x509_crt_init(&g_cacert);
-        // RHEL 系与 Debian 系常见 CA bundle 路径
-        const char* paths[] = {
-            "/etc/pki/tls/certs/ca-bundle.crt",
-            "/etc/ssl/certs/ca-certificates.crt",
-            "/etc/ssl/cert.pem",
-            NULL
-        };
-        for (int i = 0; paths[i]; i++) {
-            if (mbedtls_x509_crt_parse_file(&g_cacert, paths[i]) == 0) {
-                g_cacert_loaded = 1;
-                break;
+        // M465（W55-C）：CA 来源顺序 = 显式环境变量 → 系统 bundle。
+        //   病史（WIN32_LEDGER W55-C）：候选表只写死三个 Linux 路径 ⇒ Windows 上所有 https
+        //   报 R1010，而 PX_TLS_INSECURE=1 时同一请求正常 ⇒ 缺的只是「CA 从哪儿来」。
+        //   ① SSL_CERT_FILE：显式文件（所有平台可用，运维/企业内网首选）
+        //   ② SSL_CERT_DIR ：目录（mbedtls 按文件逐个解析）
+        //   ③ 系统 bundle：Linux 三路径 + Windows 候选（Git for Windows / 预置发行包的 PEM）
+        //   注意：Windows 的系统证书在注册表里、不落 PEM ⇒ 没装 Git/预置包时只认 ①②，
+        //   届时 R1010 的提示会点名 SSL_CERT_FILE（不静默、不降级）。
+        {
+            const char* sf = getenv("SSL_CERT_FILE");
+            if (sf && *sf) {
+                if (mbedtls_x509_crt_parse_file(&g_cacert, sf) == 0) g_cacert_loaded = 1;
+            }
+            if (!g_cacert_loaded) {
+                const char* sd = getenv("SSL_CERT_DIR");
+                if (sd && *sd) {
+                    if (mbedtls_x509_crt_parse_path(&g_cacert, sd) == 0) g_cacert_loaded = 1;
+                }
             }
         }
+        if (!g_cacert_loaded) {
+            // RHEL 系与 Debian 系常见 CA bundle 路径
+            const char* paths[] = {
+                "/etc/pki/tls/certs/ca-bundle.crt",
+                "/etc/ssl/certs/ca-certificates.crt",
+                "/etc/ssl/cert.pem",
+                NULL
+            };
+            for (int i = 0; paths[i]; i++) {
+                if (mbedtls_x509_crt_parse_file(&g_cacert, paths[i]) == 0) {
+                    g_cacert_loaded = 1;
+                    break;
+                }
+            }
+        }
+#ifdef _WIN32
+        if (!g_cacert_loaded) {
+            char wp[1024];
+            const char* pf = getenv("ProgramFiles");
+            const char* pd = getenv("ProgramData");
+            if (pf && *pf) {
+                snprintf(wp, sizeof(wp), "%s/Git/mingw64/etc/ssl/certs/ca-bundle.crt", pf);
+                if (mbedtls_x509_crt_parse_file(&g_cacert, wp) == 0) g_cacert_loaded = 1;
+            }
+            if (!g_cacert_loaded && pf && *pf) {
+                snprintf(wp, sizeof(wp), "%s/Git/usr/ssl/certs/ca-bundle.crt", pf);
+                if (mbedtls_x509_crt_parse_file(&g_cacert, wp) == 0) g_cacert_loaded = 1;
+            }
+            if (!g_cacert_loaded && pd && *pd) {
+                snprintf(wp, sizeof(wp), "%s/ssl/certs/ca-bundle.crt", pd);
+                if (mbedtls_x509_crt_parse_file(&g_cacert, wp) == 0) g_cacert_loaded = 1;
+            }
+        }
+#endif
     }
     // M26：PX_TLS_CA_FILE 环境变量追加信任的 CA（企业内网自签证书场景；PEM 或 DER）
     {
@@ -22459,8 +22500,12 @@ static void px_ensure_cacert(void) {
     // M324（缺陷 561）：系统 bundle 三个路径全失败时必须响亮（旧行为完全无声，运维无从发现已降级）
     if (!g_cacert_loaded && !g_cacert_warned) {
         g_cacert_warned = 1;
-        fprintf(stderr, "[px] R1010: 系统 CA bundle 全部加载失败（/etc/pki/tls/certs/ca-bundle.crt · "
-                        "/etc/ssl/certs/ca-certificates.crt · /etc/ssl/cert.pem）\n");
+        fprintf(stderr, "[px] R1010: 系统 CA bundle 全部加载失败（SSL_CERT_FILE / SSL_CERT_DIR 未设 · "
+                        "/etc/pki/tls/certs/ca-bundle.crt · /etc/ssl/certs/ca-certificates.crt · /etc/ssl/cert.pem"
+#ifdef _WIN32
+                        " · %ProgramFiles%/Git/.../ca-bundle.crt · %ProgramData%/ssl/certs/ca-bundle.crt"
+#endif
+                        "）\n");
         fprintf(stderr, "[px]       ⇒ 之后所有要求验证的 TLS 连接都会失败（不再静默降级为不验证）。\n");
     }
     pthread_mutex_unlock(&g_cacert_mu);

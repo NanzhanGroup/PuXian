@@ -1,0 +1,14 @@
+# m465_ca_env 探针（W55-C）：对本地 TLS 服务端发一次 https 请求
+#   判据只看输出行：TLS_OK len=<n> = 验链通过；TLS_FAIL = 拒绝（R1010/TLS 错误）。
+#   为什么不用公网：门的判据不该被外网波动带走（出网门单列在 shard1）。
+#   口径（M465 实测）：http_get 成功返回 body **字符串**，网络失败返回 Err(result)
+#   ⇒ 用 len() 分类（对 result 不支持，正好当判别器），不假设统一返回类型。
+def main():
+    let av = args()
+    let port = str(av[1])   # args()[0] = 程序路径，参数从 1 起
+    let r = http_get("https://127.0.0.1:" + port + "/")
+    try:
+        let n = len(r)
+        print("TLS_OK len=" + str(n))
+    catch e:
+        print("TLS_FAIL " + str(r))
