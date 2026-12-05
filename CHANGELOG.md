@@ -1,3 +1,60 @@
+## M466（2026-12-06）：import 不再静默丢弃模块顶层语句（缺陷 1061）
+
+> **一句话**：`import` 只合并定义类语句（AST 合并模型的设计，不改），但**丢弃时零提示** ——
+> 用户看到的是「变量在、内容是空」「编译成功、运行才炸」这类最难排查的状态。
+> 本轮只杀静默：丢弃时记账 {语句种类, 行号}，模块加载完一次性告警；`PX_STRICT_MODULE=1`
+> 升 E4004 / E4005。同时把 `type X const` 纳入导出白名单（它此前被整条丢掉）。
+
+**三个面（同一函数 `selfhost/cg_module.px`，一处静默三种后果）**
+
+| 面 | 修前实测（px 0.2.465） | 根因 |
+|---|---|---|
+| A 非声明顶层语句 | 模块顶层 `M.set("k","v")` / `print(...)` 不执行：`M={}`、print 无输出，rc=0 | `cg_load_module` 对非定义语句静默 `continue` |
+| B `type X const` | `Color.Red` 运行期 R1001；**编译轨无警告、产物照出**（3.3MB、rc=0） | `cg_is_definition` 白名单缺 `TypeConst`（与 struct/enum 属同类定义） |
+| C 模块 `def main()` | 不导出（M-B6 防 fn_main 冲突，设计正确）但零提示 ⇒ 主文件调 `main()` R1001 | `cg_is_definition` 里 `main -> false` 且无告警 |
+
+**修法（3 处，全在 cg_module.px）**
+```
+B  cg_is_definition 白名单 + TypeConst；cg_def_name 补 TypeConst（名字在 st[1]）
+   —— TypeConst 走 cg_collect_consts / g_const_enums，**不进 exp**（值级命名空间），
+      与 struct/enum/trait/impl 同口径
+C  调用点先分流 FuncDef→main：单独记账、单独措辞（落进 A 会变成「非声明语句」，误导）
+A  其余非定义语句记账 [种类, 行号]；加载完一次性告警；PX_STRICT_MODULE=1 ⇒ E4004（C 面 E4005）
+   解释轨与编译轨共用本函数 ⇒ 两轨自动同口径（C4 逐字节验证）
+```
+
+**实测（修复后 · 两轨）**
+```
+A  interp: rc=0 · stderr「模块 'mod.px' 顶层有 2 条非声明语句被跳过…ExprStmt@2 ExprStmt@3」
+   build : 同一行告警逐字节一致；stdout 仍 42 / {}（行为不变 ⇒ 只杀静默）
+B  Color.Red ⇒ 1 · name_of(2) ⇒ c2（两轨），修前两轨都 R1001
+C  「模块 'mmod.px' 的 main 函数不会导出（避免与主程序 fn_main 冲突）@1」—— 措辞分流、行号>0
+严格 PX_STRICT_MODULE=1 ⇒ rc=1 + E4004 / E4005
+```
+附带修：`cg_stmt_line` 的**语句末位不总是 pos** —— `FuncDef` 形状是
+`[FuncDef, name, params, ret, body, pos, tps]`（pos 在 5），按末位取会得 `@0`（首版实测）。
+
+**量面（决定诊断可默认开启）**：`registry/`（350）+ 全仓被 import 的 .px（去重后合计 390 个模块文件）
+⇒ 顶层非声明语句命中 **0**、模块 `def main` 命中 **0** ⇒ 自家库零噪音。
+
+**判据 · 新门 m466_import_toplevel（11/11）**
+```
+P1 前提（入库件是修复后的）· C1 告警内容 + 行为不变 · C2 严格 E4004 · C3 纯声明零告警 ·
+C3b 函数体内语句零告警（位置判据，防"扫全文件"式假实现）· C4 两轨逐字节 ·
+C6 TypeConst 两轨导出 · C7 from tmod import Color 成功 / 未导入名使用时 R1001 ·
+C8 main 措辞分流 + 行号>0 · C5 负控（打桩告警 ⇒ C1 必红，重建解释器 ~50s）· C5b 还原 sha256 对拍
+```
+
+**边界（不夸大）**
+```
+· 未做：选择性导入的**未匹配名**（`from m import Nope`）仍静默 —— 核实过：使用时 R1001，
+  不产生错值；但「名字根本不存于该模块」本身没有告警。若要加，需先解决
+  「选择性名可能来自该模块的嵌套 import」的判定面，单列一项，不在本轮扩面。
+· 第三方包若依赖顶层副作用，默认告警不致命（兼容）；严格模式需显式开（CI 建议开）。
+· 不改语义：顶层语句仍然**不执行**（AST 合并模型是自举与 Rust 对拍基础）。
+```
+
+---
 ## M465（2026-12-05）：Windows 分支并入主线 + 三条第一步就踩的缺口（W55-B / W55-C）
 
 > **一句话**：把 `banshanhanfu/PuXianForWin`（84 提交 · W00–W61 · 21 个 shim 头 + 真实现垫片）

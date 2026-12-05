@@ -979,6 +979,21 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m465_ca_env rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m465_ca_env PASS"
+      - name: m466_import_toplevel（import 静默丢弃顶层语句 · M466 · 缺陷 1061）
+        #   病史（W55-35 → 主线复现）：import 只合并定义类语句（设计），但丢弃时零提示：
+        #     A 顶层 M.set/print 不执行（变量在、内容空）· B type X const 整条丢弃 ⇒ Color.Red R1001
+        #     （编译轨无警告、产物照出）· C 模块 def main 不导出但零提示。
+        #   修法：记账告警 + PX_STRICT_MODULE=1 升 E4004/E4005；TypeConst 入白名单。
+        #   判据：P1 前提 · C1 内容+行为不变 · C2 严格 · C3 不误报 · C3b 位置判据 ·
+        #   C4 两轨逐字节 · C6 TypeConst 两轨导出 · C7 选择性导入 · C8 措辞分流+行号>0。
+        #   C5 负控要重建解释器（约 50s，CI 冷缓存更久）⇒ CI 传 --neg-skip，本地/全量门跑全量。
+        if: always()
+        run: |
+          set +e
+          bash examples/m466_import_toplevel/verify.sh --neg-skip
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m466_import_toplevel rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m466_import_toplevel PASS"
       - name: m458_px_help_pure（px 帮助零副作用 · M458 · 缺陷 1011）
         #   病根 M159：usage() 未引号 heredoc ⇒ 正文反引号被 bash 执行（cwd 有 x.px 时真编一遍）。
         #   判据：五入口无编译器噪音 · 前后目录快照相同（核心）· 不按内容分叉 ·

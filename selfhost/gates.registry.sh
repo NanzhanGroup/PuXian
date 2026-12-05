@@ -2923,3 +2923,16 @@ run m465_path_sep bash examples/m465_path_sep/verify.sh
 #     C4 无关 CA 必拒绝 · N1 打桩 env 读取 ⇒ C2 必红 + 还原 sha256 对拍。
 gate_timeout m465_ca_env 420
 run m465_ca_env bash examples/m465_ca_env/verify.sh
+
+# ── m466_import_toplevel：import 静默丢弃模块顶层语句（缺陷 1061 · M466）──────────
+#   病史（W55-35 → 主线实测复现）：import 只合并定义类语句（设计），但丢弃时**零提示**：
+#     A 顶层 `M.set(...)` / `print(...)` 不执行 ⇒ 变量在、内容空（最难排查）；
+#     B `type X const` 不在白名单 ⇒ 整条丢弃 ⇒ `Color.Red` 运行期 R1001，**编译轨无警告、产物照出**；
+#     C 模块 `def main()` 设计性不导出（M-B6），同样零提示。
+#   修法=只杀静默（不改语义）：记账 {种类, 行号} 一次性告警；PX_STRICT_MODULE=1 升 E4004/E4005。
+#   判据：P1 前提（入库件是修复后的）· C1 内容+行为不变 · C2 严格 E4004 · C3 不误报 ·
+#     C3b 函数体内不告警（位置判据）· C4 两轨逐字节 · C6 TypeConst 两轨导出 ·
+#     C7 选择性导入 · C8 main 措辞分流+行号>0 · C5 负控（打桩告警 ⇒ C1 必红 + sha256 还原）。
+#   C5 要重建解释器（约 50s，CI 冷缓存更久）⇒ 门预算 600s；CI 传 --neg-skip。
+gate_timeout m466_import_toplevel 600
+run m466_import_toplevel bash examples/m466_import_toplevel/verify.sh

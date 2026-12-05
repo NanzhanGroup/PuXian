@@ -162,6 +162,19 @@ def cg_find_module_path(module, base_dir):
                 return single
         bi += 1
     return null
+# M466（缺陷 1061）：语句行号 —— 本文件自足（不依赖 i_err.px；同缺陷 138 的教训：
+#   诊断路径缺函数会把「警告」变成「未定义变量」崩进程）。parser 约定：语句末位是 pos [line, col]。
+def cg_stmt_line(st):
+    # 语句末位不总是 pos：FuncDef = [FuncDef, name, params, ret, body, pos, tps]（pos 在 5）
+    var p = null
+    if st[0] == "FuncDef":
+        if len(st) > 5:
+            p = st[5]
+    elif len(st) > 0:
+        p = st[len(st) - 1]
+    if p != null and type(p) == "list" and len(p) >= 2 and type(p[0]) == "int":
+        return p[0]
+    return 0
 # 顶层语句是否为定义类（可被模块导出）
 def cg_is_definition(st):
     let ty = st[0]
@@ -172,7 +185,12 @@ def cg_is_definition(st):
         return true
     if ty == "ExternDef":
         return true
-    if ty == "StructDef" or ty == "EnumDef" or ty == "TraitDef" or ty == "ImplDef":
+    if ty == "StructDef" or ty == "EnumDef" or ty == "TraitDef" or ty == "ImplDef" or ty == "TypeConst":
+        # M466（缺陷 1061-B）：模块顶层 `type X const (...)` 也是定义，必须导出。
+        #   修前不在白名单 ⇒ 整条被丢弃 ⇒ 主文件 `Color.Red` 运行期 R1001，而编译轨
+        #   连警告都没有、产物照出（「能编译成功、跑到才炸」）。
+        #   TypeConst 属**类型级**（走 cg_collect_consts / g_const_enums），不进 exp
+        #   （值级命名空间），与 struct/enum/trait/impl 同口径。
         return true
     if ty == "VarDecl":
         # M70-S3：模块顶层 let/var（非 Const）也导出 —— 模块级状态槽。
@@ -198,7 +216,8 @@ def cg_def_name(st):
             return rust_unescape(tgt[1])
         return null
     let ty = st[0]
-    if ty == "FuncDef" or ty == "StructDef" or ty == "EnumDef" or ty == "TraitDef" or ty == "ExternDef":
+    if ty == "FuncDef" or ty == "StructDef" or ty == "EnumDef" or ty == "TraitDef" or ty == "ExternDef" or ty == "TypeConst":
+        # M466（缺陷 1061-B）：TypeConst 名字在 st[1]（AST: ["TypeConst", name, items, pos]）。
         return rust_unescape(st[1])
     if ty == "VarDecl":
         return rust_unescape(st[2])
@@ -296,13 +315,27 @@ def cg_load_module(module, names, base_dir, out, std_defined):
     let selective = len(names) > 0
     # M391 · PX-029：本模块**值级**导出名表（供 `别名.名字` 限定访问）
     let exp = []
+    # M466（缺陷 1061-A/C）：被丢弃的顶层语句**记账**，加载完一次性告警。
+    #   修前是静默 continue ⇒ 用户看到「变量在、内容是空」「编译成功、运行才炸」，
+    #   最难排查的一类状态。import 不执行模块顶层语句是**设计**（AST 合并模型），
+    #   所以只杀静默，不改语义。
+    let dropped = []
+    let dropped_main = []
+    let strict_mod = env("PX_STRICT_MODULE") != null
     var ki = 0
     while ki < len(sprog[1]):
         let st = sprog[1][ki]
         if st[0] == "Import":
             ki += 1
             continue
+        if st[0] == "FuncDef" and not cg_is_definition(st):
+            # M-B6 设计：模块不导出 main（避免编译模式 fn_main 重定义冲突）。
+            #   单独记账 —— 落进 dropped 措辞会变成「非声明语句」，误导用户。
+            dropped_main.append(cg_stmt_line(st))
+            ki += 1
+            continue
         if not cg_is_definition(st):
+            dropped.append([st[0], cg_stmt_line(st)])
             ki += 1
             continue
         let name = cg_def_name(st)
@@ -328,6 +361,31 @@ def cg_load_module(module, names, base_dir, out, std_defined):
             if st[0] == "FuncDef" or st[0] == "ExternDef" or st[0] == "VarDecl" or st[0] == "Assign":
                 exp.append(name)
         ki += 1
+    # M466（缺陷 1061）：丢弃告警 / 严格模式。共用本函数 ⇒ 解释轨与编译轨同口径。
+    if len(dropped) > 0:
+        var ds = ""
+        var di2 = 0
+        while di2 < len(dropped):
+            if di2 > 0:
+                ds += " "
+            ds += dropped[di2][0] + "@" + str(dropped[di2][1])
+            di2 += 1
+        let dmsg = "模块 '" + key + "' 顶层有 " + str(len(dropped)) + " 条非声明语句被跳过（import 不执行模块顶层语句）：" + ds
+        if strict_mod:
+            cgm_perr("E4004", dmsg + "；改用 def + 显式调用（如 def init(): ... 主文件调 init()）")
+        cgm_pwarn(dmsg + "；改用 def + 显式调用")
+    if len(dropped_main) > 0:
+        var ms = ""
+        var mi2 = 0
+        while mi2 < len(dropped_main):
+            if mi2 > 0:
+                ms += " "
+            ms += "@" + str(dropped_main[mi2])
+            mi2 += 1
+        let mmsg = "模块 '" + key + "' 的 main 函数不会导出（避免与主程序 fn_main 冲突）" + ms + "；请改名（如 run()）或由主程序显式调用其他函数"
+        if strict_mod:
+            cgm_perr("E4005", mmsg)
+        cgm_pwarn(mmsg)
     # M391 · PX-029：登记「模块别名 → 值级导出名集合」。
     #   修前 import 只有一种语义：所有名字**扁平**合并进全局 ⇒ 两个模块同名函数无法区分，
     #   也无法写 `helper.addk(1)` 这种限定写法（报 px_field 取不到）。
