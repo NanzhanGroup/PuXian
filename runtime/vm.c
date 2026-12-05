@@ -37,6 +37,14 @@
 //   → weak 空转不抢占；VM 轨 vm.o 与 coro.o 同链 → 生效。
 extern int px_coro_preempt_check(void) __attribute__((weak));
 
+// W14（2026-12-01）：GC 协作式安全点（runtime.c 提供）。
+//   为什么必须由 VM 解释循环自己投：Windows 没有暂停信号通道，纯计算的热循环
+//   （10 万次累加也不分配一个对象）永远不会经过 I/O / 分配 / 临界区出口 ⇒ 采集器
+//   等不到它，只能超时跳过（= 不回收）。安全点取在**指令边界**：此刻帧栈完整、
+//   pc 已指向下一条，停在哪儿都能原样续跑。
+//   weak：非 GC 构建（无 runtime.o 的特殊产物）不链接也能编过，空转即可。
+extern void px_gc_safepoint(void) __attribute__((weak));
+
 // ============================================================
 // M104-S2：热路径内联助手（O3 类型特化 + O1 真值判定）
 // ------------------------------------------------------------
@@ -544,7 +552,11 @@ static int vm_run_loop(PxVmState* st, int base, int yield_ok, LXValue* out_ret) 
         //   解释循环指令边界（绝不在 native C 内部 / 让出登记临界区内）→ 帧栈完整
         //   保留、pc 已指向下一条 → resume 直接续跑；协程未登记等待 → worker 直接
         //   放回就绪队尾（无 lost-wakeup / 双执行竞态，见 coro.c worker yield_rc==2）。
-        if (yield_ok && ((++vm_tick & 4095UL) == 0) &&
+        // W14：同一个 tick 兼任 GC 安全点节拍（每 1024 条一次）—— 未开启并发 GC 时
+        //   只是一次 volatile 读，热路径代价可忽略；开启时它保证纯计算循环也能被停下。
+        unsigned long vm_now_tick = ++vm_tick;
+        if ((vm_now_tick & 1023UL) == 0 && px_gc_safepoint) px_gc_safepoint();
+        if (yield_ok && (vm_now_tick & 4095UL) == 0 &&
             px_coro_preempt_check && px_coro_preempt_check()) {
             st->suspended = 1;
             return 2;

@@ -1,0 +1,18 @@
+# W55 最小复现：spawn 协程内的运行时错误
+#   期望（Linux）：打印 [px-coro] 已隔离 → HOST-ALIVE-1/2 → MAIN-END，进程正常收尾（退出码修正为 1）
+#   实测（Windows 0.3.16）：进程在 "写文件失败" 那一刻消失（0xC0000028 STATUS_BAD_STACK），
+#                          HOST-ALIVE-1 一次都不打印，[px-coro] 那行也没有
+# 用法：px build repro-coro-spawn.px && repro-coro-spawn
+def boom():
+    # 目标目录故意不存在 ⇒ 触发运行时错误（io: 写入文件失败）
+    write_file("D:/tmp/pxfd/out/nodir_y/y.bin", "data")
+    print("BOOM-END")
+
+def main():
+    print("MAIN-START")
+    spawn boom()
+    sleep(400)
+    print("HOST-ALIVE-1")
+    sleep(400)
+    print("HOST-ALIVE-2")
+    print("MAIN-END")

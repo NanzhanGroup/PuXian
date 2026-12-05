@@ -1,0 +1,32 @@
+# W15 判据件：并发线程容量探针
+#   目的：把「HTTP 层并发上限」与「线程创建上限」分开。
+#   做法：spawn N 个 worker，每个只做「睡 1.5s + 计数」，全部结束后打印成功数。
+#   判据：ok == N。若在某个 N 上 ok < N ⇒ 上限在线程层（而非 epoll/HTTP）。
+
+def worker(id: int, ch):
+    let t0 = now_ms()
+    while now_ms() - t0 < 1500:
+        let x = 1
+    ch.send(1)
+
+def main():
+    let a = args()
+    var n = 200
+    if len(a) > 1:
+        n = int(a[1])
+    let ch = chan[int](n + 8)
+    var i = 0
+    while i < n:
+        spawn worker(i, ch)
+        i = i + 1
+    var ok = 0
+    while ok < n:
+        let v = ch.recv()
+        if v == 1:
+            ok = ok + 1
+        else:
+            ok = ok + 1
+    print("threads_ok", str(ok), "of", str(n))
+    print("W15 THREAD PROBE DONE")
+
+main()

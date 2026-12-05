@@ -1,0 +1,4 @@
+# crlf.px -- saved with CRLF line endings (every Windows editor default)
+# W37: a bare CR at end of line used to be "illegal character" E1001, so every
+# file written by Notepad failed to compile on a Windows box.
+print("CRLF OK")

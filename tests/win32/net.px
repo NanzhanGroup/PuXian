@@ -1,0 +1,38 @@
+# ============================================================
+# verify/net.px —— Windows 侧网络能力最小自检（TCP 回环双向）
+# ------------------------------------------------------------
+# 为什么用「同进程 listen→connect→accept」：.px 没有线程 API 时，这是唯一的单进程回环；
+#   内核在 connect 返回前就完成了三次握手，所以 accept 立刻可返回（实测可行）。
+# 判据：两个方向的数据都逐字节正确 + 退出码 0。end 的 "NET OK" 是 verify.cmd 的锚点。
+# 覆盖：WSAStartup / socket / bind / listen / connect / accept / send / recv 全链路，
+#   即 PuXian 在 Windows 上跑任何 HTTP/WS 服务的前置条件。
+# ============================================================
+var PORT = 18199
+
+var lfd = tcp_listen(PORT)
+assert(lfd > 0, "tcp_listen(" + str(PORT) + ") 失败 lfd=" + str(lfd))
+
+var cfd = tcp_connect("127.0.0.1", PORT)
+assert(cfd > 0, "tcp_connect 失败 cfd=" + str(cfd))
+
+var sfd = tcp_accept(lfd)
+assert(sfd > 0, "tcp_accept 失败 sfd=" + str(sfd))
+# 注意：**不要打印 fd 具体值** —— Linux 与 Windows 的 fd 号天然不同（8/9/10 vs 64/72/80），
+# 而本文件要进 run_win32_tests.sh 的「Linux ↔ Windows 逐字节对拍」，打印实现细节会假红。
+print("net: 回环已建立")
+
+var wn1 = write(cfd, "ping")
+assert(wn1 == 4, "write(cfd,\"ping\") 应=4 got=" + str(wn1))
+var r1 = bytes_to_str(read(sfd, 64))
+assert(r1 == "ping", "服务端应收 ping，实收 [" + r1 + "]")
+
+var wn2 = write(sfd, "pong")
+assert(wn2 == 4, "write(sfd,\"pong\") 应=4 got=" + str(wn2))
+var r2 = bytes_to_str(read(cfd, 64))
+assert(r2 == "pong", "客户端应收 pong，实收 [" + r2 + "]")
+
+close(cfd)
+close(sfd)
+close(lfd)
+print("net: 双向各 4 字节一致")
+print("NET OK")

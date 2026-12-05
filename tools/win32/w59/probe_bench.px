@@ -1,0 +1,69 @@
+def asm2(pm, tp2):
+    var cur = []
+    var b = 0
+    while b < tp2:
+        var k = str(b)
+        if not pm.has(k):
+            return bytes("")
+        var c = bytes(pm[k])
+        var cl = bytes_len(c)
+        if cl <= 0:
+            return bytes("")
+        cur.append(c)
+        b += cl
+    if len(cur) == 0:
+        return bytes("")
+    while len(cur) > 1:
+        var nx = []
+        var i = 0
+        while i < len(cur):
+            if i + 1 < len(cur):
+                nx.append(bytes_concat(cur[i], cur[i + 1]))
+            else:
+                nx.append(cur[i])
+            i += 2
+        cur = nx
+    return bytes(cur[0])
+def zeros(n):
+    var chunk = int_to_bytes(0, 8)
+    while bytes_len(chunk) < n:
+        chunk = bytes_concat(chunk, chunk)
+    return bytes_slice(chunk, 0, n)
+def splice(buf, off, data):
+    var ln = bytes_len(data)
+    return bytes_concat(bytes_concat(bytes_slice(buf, 0, off), data), bytes_slice(buf, off + ln, bytes_len(buf)))
+var tp = 2097152
+var nb = tp // 16384
+var block = zeros(16384)
+var blist = []
+var i = 0
+while i < nb:
+    blist.append(block)
+    i += 1
+var T = 5
+var t0 = now_ms()
+var r = 0
+while r < T:
+    var pbuf = zeros(tp)
+    var k = 0
+    while k < nb:
+        pbuf = splice(pbuf, k * 16384, blist[k])
+        k += 1
+    r += 1
+var t_old = now_ms() - t0
+t0 = now_ms()
+r = 0
+while r < T:
+    var pm = {}
+    var k2 = 0
+    while k2 < nb:
+        pm.set(str(k2 * 16384), blist[k2])
+        k2 += 1
+    var out = asm2(pm, tp)
+    r += 1
+var t_new = now_ms() - t0
+print("?? " + str(tp / 1024) + " KB?? " + str(nb) + " ???? " + str(T) + " ?")
+print("? splice ?????? = " + str(t_old * 1000 / T / nb) + " us/??? " + str(t_old) + " ms?")
+print("? ??? ?????? = " + str(t_new * 1000 / T / nb) + " us/??? " + str(t_new) + " ms?")
+if t_new > 0:
+    print("?? = " + str(t_old * 100 / t_new / 100.0) + " ?")

@@ -1,0 +1,66 @@
+# ============================================================
+# W14 · 协作式安全点（STW）：没有信号通道时，多线程也能被停下并回收
+# ------------------------------------------------------------
+# 背景：W13 判明 Windows 上 SIG_GC_STOP 没有投递通道，旧行为是「有活跃线程就整轮跳过」
+#   —— 正确，但多线程长跑内存只涨不落。W14 加第二条通道：协作式安全点。
+#   线程停在 ① VM 解释循环指令边界（每 1024 条）② 阻塞 I/O 返回处 ③ 软屏蔽临界区出口；
+#   采集器把「正阻塞在系统调用里」当作「已停」。
+#
+# 本用例刻意分成两段，分别打两条通道的七寸：
+#   · 纯计算段（30 万次累加，**一个对象都不分配**）→ 只有 VM 安全点能停下它
+#   · 分配段（3 万次三元组分配）→ 逼出垃圾，供回收
+# 判据：
+#   ① Linux 与 Windows 输出逐字节一致（run_win32_tests.sh）
+#   ② gc_runs_positive 必须为 True（GC 真的跑过 —— 否则「跳过」也能让输出一致，是假绿）
+#   ③ live_objs_bounded 必须为 True（回收有效，对象数有界）
+# 负控（w14_coop_check.sh）：PX_GC_COOP=0 关掉协作式 → 协作式判据必须变红。
+# ============================================================
+
+def burner(id: int, ch):
+    # ① 纯计算：不分配 ⇒ 只能靠 VM 安全点被停住
+    var s = 0
+    var i = 0
+    while i < 300000:
+        s = s + i
+        i = i + 1
+    # ② 分配：制造垃圾，供回收
+    var j = 0
+    var acc = 0
+    while j < 30000:
+        let t = [j, str(j), {"k": j}]
+        acc = acc + len(t)
+        j = j + 1
+    ch.send(id * 100000000 + s + acc)
+
+def main():
+    let ch = chan[int](4)
+    spawn burner(1, ch)
+    spawn burner(2, ch)
+
+    # 主线程：6 轮强制回收（每轮都要等两个 worker 停到安全点）
+    var rounds = 0
+    var keep = []
+    while rounds < 6:
+        var k = 0
+        while k < 20000:
+            keep.append("x" + str(k))
+            k = k + 1
+        if len(keep) > 1000:
+            keep = []
+        gc()
+        rounds = rounds + 1
+
+    let d = gc_diagnose()
+    # 只打印**判定结果**，不打印原始计数：live_objs / skips 与 GC 时机相关，
+    # 两个平台不可能逐字节相同（差异 8 个对象就会让 run_all 的严格 diff 变红）。
+    # 原始数字由 w14_coop_check.sh 在本机单独断言（那里的判据是阈值，不是相等）。
+    print("gc_runs_positive", str(d["runs"] > 0))
+    print("live_objs_bounded", str(d["live_objs"] < 200000))
+    print("gc_skips_bounded", str(d["skips"] < 8))
+
+    let r1 = ch.recv()
+    let r2 = ch.recv()
+    print("sum", str(r1 + r2))
+    print("W14 DONE")
+
+main()

@@ -1,0 +1,6 @@
+# W40 台架探针：px_serve 静态服务（池=32 默认），供 run_w40_accept.sh 压「队列满」
+def main():
+    print("W40-KA-READY")
+    px_serve(18107, "tests/win32/probe/w40_site", 10000)
+
+main()

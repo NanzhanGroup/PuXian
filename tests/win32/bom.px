@@ -1,0 +1,5 @@
+﻿# bom.px -- saved as "UTF-8 with BOM" (Notepad default on Windows 11)
+# W37: without stripping, the first token becomes "BOM+print" and every
+# error message points at print, not at the encoding. ASCII only on purpose:
+# this file is a byte-exact sample, and its own marker must survive codepage 936.
+print("BOM OK")

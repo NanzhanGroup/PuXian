@@ -1,0 +1,144 @@
+# ============================================================
+# W50 · Windows-only 语义陷阱（"不报错、结果不同"那一类）
+# ------------------------------------------------------------
+# 与 W49 的分工：W49 铺面（15 条广度），W50 深挖「静默改写 / 静默丢数据」。
+# 本文件**只打印观测**，真正的判决在磁盘侧 w50-disk.ps1（.NET 直读原始名、
+# 列数据流、看属性）。理由同 W49：.px 自己 list_dir 自己看永远自洽。
+#
+# 判据：每行 PASS/FAIL；末行 W50 ok=N fail=M
+# ⚠ 这是「POSIX 语义一致性」套件 —— 在 Windows 上**预期全红**（6/6）。
+#   红不是回归，红是**基线**：任何一条变绿，都说明 shim 语义被改动过，
+#   必须解释清楚再合并。
+#
+# ⚠ W53 之后本套件的读法变了（历史基线，别再当回归跑）：
+#   契约已改在 shim 层（名字守门 + 只读删除）。新 shim 下的预期是
+#     T2/T4/T6 → 绿       （不再产生 d_pt / d_sp、只读文件删得掉）
+#     T1/T3    → 报 "threw" —— 那个 throw **就是**本轮要的行为，本套件表达不了
+#                             「必须拒绝」，故新契约的断言另写在 ../w53/w53-winonly.px
+#     T5       → 仍红：M184 把 mkdir 定义成 MkdirAll（已存在 ⇒ true），
+#                        与这里的断言相反，属另一件事，不在 W53 范围。
+#   保留本文件的目的是**留一份改前基线可复算**（配 arm OLD 对象）。
+#
+# 覆盖：
+#   T1 尾随空格：write_file("a.txt ") 会不会静默改写 a.txt   ← 数据丢失面
+#   T2 尾随点目录：mkdir("d_pt.") 与 mkdir("d_pt") 是不是同一个
+#   T3 冒号：名字里的 ':' 在 Windows 变成 **ADS**（本体 0 字节 + 隐藏数据流）
+#   T4 只读文件 remove：POSIX 许可，Windows 抛错（W49 静态发现的真机确认）
+#   T5 mkdir 已存在：POSIX 报 EEXIST，这里返回 true（静默幂等）
+#   T6 尾随空格目录：mkdir("d_sp ") 落盘变成 d_sp
+#   T7 深层路径 + 尾随点（只观测，不判定 —— 判决看磁盘侧有没有幽灵名）
+# ============================================================
+
+var ok = 0
+var fail = 0
+var BS = chr(92)
+
+def report(name, cond, detail):
+    if cond:
+        print("PASS", name, detail)
+        ok = ok + 1
+    else:
+        print("FAIL", name, detail)
+        fail = fail + 1
+
+def rmf(p):
+    if exists(p):
+        try:
+            remove(p)
+        catch e:
+            print("cleanup-skip " + p)
+
+rmf("a.txt")
+rmf("d_pt")
+rmf("adsbase")
+rmf("ro.txt")
+rmf("d_dup")
+rmf("d_sp")
+
+# ---- T1 尾随空格：写 "a.txt " 会不会静默改写 a.txt ----
+try:
+    write_file("a.txt", "ORIG")
+    write_file("a.txt ", "HIJACK")
+    var c1 = read_file("a.txt")
+    print("T1 content=[" + c1 + "] exists-space=" + str(exists("a.txt ")))
+    report("T1_trailing_space_is_distinct_file", c1 == "ORIG", "content=" + c1)
+catch e:
+    print("T1 threw: " + str(e))
+    report("T1_trailing_space_is_distinct_file", false, "threw")
+
+# ---- T2 尾随点目录 ----
+try:
+    var r2 = mkdir("d_pt.")
+    var e2a = exists("d_pt")
+    print("T2 mkdir('d_pt.')=" + str(r2) + " exists(d_pt)=" + str(e2a) + " exists('d_pt.')=" + str(exists("d_pt.")))
+    report("T2_trailing_dot_is_distinct_dir", e2a == false, "exists_bare=" + str(e2a))
+catch e:
+    print("T2 threw: " + str(e))
+    report("T2_trailing_dot_is_distinct_dir", false, "threw")
+
+# ---- T3 冒号 = ADS ----
+try:
+    write_file("adsbase:colon.txt", "PAYLOAD")
+    var s3 = file_size("adsbase")
+    var v3 = read_file("adsbase:colon.txt")
+    print("T3 exists(adsbase)=" + str(exists("adsbase")) + " base_size=" + str(s3) + " via_ads=[" + v3 + "]")
+    report("T3_colon_is_plain_name_char", false, "base_size=" + str(s3))
+catch e:
+    print("T3 threw: " + str(e))
+    report("T3_colon_is_plain_name_char", false, "threw")
+
+# ---- T4 只读文件 remove ----
+try:
+    write_file("ro.txt", "X")
+    chmod("ro.txt", 292)
+    var rmok = false
+    try:
+        remove("ro.txt")
+        rmok = true
+    catch e4:
+        print("T4 remove threw: " + str(e4))
+    print("T4 removed=" + str(rmok) + " exists=" + str(exists("ro.txt")))
+    report("T4_remove_readonly_allowed", rmok, "removed=" + str(rmok))
+catch e:
+    print("T4 outer threw: " + str(e))
+    report("T4_remove_readonly_allowed", false, "outer threw")
+
+# ---- T5 mkdir 已存在 ----
+try:
+    mkdir("d_dup")
+    var r5 = mkdir("d_dup")
+    print("T5 second_rc=" + str(r5))
+    report("T5_mkdir_existing_errors", r5 == false, "second_rc=" + str(r5))
+catch e:
+    print("T5 threw: " + str(e))
+    report("T5_mkdir_existing_errors", true, "threw (POSIX-like)")
+
+# ---- T6 尾随空格目录 ----
+try:
+    var r6 = mkdir("d_sp ")
+    print("T6 mkdir('d_sp ')=[" + str(r6) + "] exists(d_sp)=" + str(exists("d_sp")))
+    report("T6_trailing_space_dir_distinct", exists("d_sp") == false, "exists_bare=" + str(exists("d_sp")))
+catch e:
+    print("T6 threw: " + str(e))
+    report("T6_trailing_space_dir_distinct", false, "threw")
+
+# ---- T7 深层路径下的尾随点（观测，不判定）----
+# 修（W53 顺手）：env() 对未设置变量返回 **null**（不是 ""），此前 `len(deep)` 直接
+#   R1002 打死进程 ⇒ T7 之后连汇总行都没有。先归一化成字符串再判长度。
+var deep0 = env("W50_DEEP")
+var deep = ""
+if type(deep0) == "string":
+    deep = deep0
+if len(deep) > 0:
+    var target = deep + BS + "dotdir."
+    try:
+        var r7 = mkdir(target)
+        print("OBS T7 mkdir(deep+dot) rc=" + str(r7) + " exists(deep+dotdir)=" + str(exists(deep + BS + "dotdir")))
+    catch e7:
+        print("OBS T7 threw: " + str(e7))
+else:
+    print("OBS T7 skipped (W50_DEEP unset)")
+
+print("W50 ok=" + str(ok) + " fail=" + str(fail))
+if fail == 0:
+    print("W50 ALL-PASS")

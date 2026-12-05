@@ -1,0 +1,77 @@
+def asm2(pm, tp2):
+    var cur = []
+    var b = 0
+    while b < tp2:
+        var k = str(b)
+        if not pm.has(k):
+            return bytes("")
+        var c = bytes(pm[k])
+        var cl = bytes_len(c)
+        if cl <= 0:
+            return bytes("")
+        cur.append(c)
+        b += cl
+    if len(cur) == 0:
+        return bytes("")
+    while len(cur) > 1:
+        var nx = []
+        var i = 0
+        while i < len(cur):
+            if i + 1 < len(cur):
+                nx.append(bytes_concat(cur[i], cur[i + 1]))
+            else:
+                nx.append(cur[i])
+            i += 2
+        cur = nx
+    return bytes(cur[0])
+def mkchunk(seed, n):
+    var base = int_to_bytes((seed * 2654435761) % 2147483647, 8)
+    var out = base
+    while bytes_len(out) < n:
+        out = bytes_concat(out, out)
+    return bytes_slice(out, 0, n)
+var pass = 0
+var fail = 0
+var t = 0
+while t < 12:
+    var total = 2097152
+    if t % 4 == 0:
+        total = 1500000 + (t * 7919) % 500000
+    var src = mkchunk(t + 1, total)
+    var pm = {}
+    var off = 0
+    var idx = []
+    while off < total:
+        var ln = 16384
+        if off + ln > total:
+            ln = total - off
+        idx.append(off)
+        off += ln
+    var j = len(idx) - 1
+    while j >= 0:
+        var o0 = int(idx[j])
+        var ln2 = 16384
+        if o0 + ln2 > total:
+            ln2 = total - o0
+        pm.set(str(o0), bytes_slice(src, o0, o0 + ln2))
+        j -= 1
+    var out = asm2(pm, total)
+    if bytes_len(out) == total and sha1(out) == sha1(src):
+        pass += 1
+    else:
+        fail += 1
+        print("  FAIL t=" + str(t) + " len=" + str(bytes_len(out)) + "/" + str(total))
+    t += 1
+var pm2 = {}
+pm2.set("0", mkchunk(9, 16384))
+pm2.set("32768", mkchunk(10, 16384))
+var bad = asm2(pm2, 49152)
+if bytes_len(bad) == 0:
+    pass += 1
+    print("  ???? OK")
+else:
+    fail += 1
+    print("  ?????? " + str(bytes_len(bad)) + " B")
+var pm3 = {}
+pm3.set("0", mkchunk(11, 1))
+print("ASSEMBLE pass=" + str(pass) + " fail=" + str(fail))

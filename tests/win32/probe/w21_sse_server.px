@@ -1,0 +1,11 @@
+# W21 探针：sse_serve 长连接 —— W19 后 SSE 空闲连接由事件循环照看（不占 worker）
+#   端点：18094；handler 首帧立即发一条 hello，然后连接进入空闲（事件循环只做断开检测）
+def handler(req):
+    conn = req["conn"]
+    sse_send(conn, {"event": "hello", "data": "x"})
+
+def main():
+    print("W21-SSE-READY")
+    sse_serve(18094, handler)
+
+main()

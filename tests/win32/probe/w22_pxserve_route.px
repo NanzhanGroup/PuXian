@@ -1,0 +1,13 @@
+# W22 探针：px_serve 的 route 分支（stage=1/2 拆段：handler 协程化）—— keep-alive 并发回归
+#   端点：18096 ｜ 静态 fallback docroot=/work/site ｜ 路由 /api/fast → VM handler 协程
+#   与 w21_pxserve_server.px（只测静态文件）互补：本探针覆盖「路由命中 → handler 协程 →
+#   完成回调 sse/http 投回续处理」路径。
+def api_fast(req, params):
+    return {"status": 200, "body": "{\"ok\":1}"}
+
+def main():
+    print("W22-ROUTE-READY")
+    route("GET", "/api/fast", api_fast)
+    px_serve(18096, "/work/site", 10000)
+
+main()

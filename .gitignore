@@ -15,6 +15,9 @@ selfhost/cases_bad/build/
 selfhost/cases_ok/build/
 tools/build/
 stdlib/build/
+# Windows / 跨平台回归用例产物（W01 起）
+tests/*/build/
+tests/*/*/build/
 
 # M45 演示应用动态生成物（verify.sh 每次重建）
 examples/m45_pkgdemo/app/
@@ -78,3 +81,14 @@ examples/m267_perf/_s5_incoming/
 # 本机跑门时的临时产物（不是源码）
 /srv.pid
 /cli.out
+# Windows 回归跑批器的中间产物（日志/输出/diff）
+tests/win32/.out/
+
+# Windows 工具包打出来的产物（tools/win32/make_wintool_pkg.sh）
+dist/
+
+# W11 路径用例的工作目录（测试运行时在仓库根创建）
+w11_root/
+w12_lock.lock
+# W40 台架产物（run_w40_accept.sh 现造，不入库）
+tests/win32/probe/w40_site/

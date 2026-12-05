@@ -1,0 +1,46 @@
+# ============================================================
+# W14 · 协作式安全点的「停顿时延」判据（正控 + 负控）
+# ------------------------------------------------------------
+# 场景：spawn 出去的 worker 正在跑**纯计算**循环（一个对象都不分配）。
+#   没有安全点 ⇒ 采集器只能等 5s 超时跳过（旧行为 / 负控）。
+#   有安全点   ⇒ 毫秒级停下（正控）。
+# 判据（w14_coop_check.sh）：
+#   ① PX_GC_COOP=1                gc_ms < 1500   （正控）
+#   ② PX_GC_COOP=1 + PX_GC_NO_SP=1 gc_ms >= 4000  （负控：关掉安全点必须退化成 5s 超时）
+#   ③ 两边结果 sum_ok 必须为 true（回收没把活对象扫掉）
+#   ④ 前提自证（W24 补）：worker_ready=true —— worker 线程确已启动并进入纯计算循环。
+#      否则「没有线程可停」时 gc 会瞬间返回（gc_ms≈1），负控会假红（W23 踩到过一次）。
+#   ⑤ 前提自证（W24 补，脚本侧）：PX_GC_M409STAT=1 的 stderr 里 gc_runs ≥ 1（本轮 GC 真跑了）。
+# ============================================================
+
+def spin(id: int, ready, ch):
+    ready.send(id)
+    var s = 0
+    var i = 0
+    while i < 5000000:
+        s = s + i
+        i = i + 1
+    ch.send(s)
+
+def main():
+    let ready = chan[int](1)
+    let ch = chan[int](2)
+    spawn spin(1, ready, ch)
+    # 自证：worker 已启动（send 先于纯计算循环），之后才 gc()
+    let r0 = ready.recv()
+    print("worker_ready", str(r0 == 1))
+    # 让 worker 先进入纯计算循环
+    var z = 0
+    var t = 0
+    while t < 200000:
+        z = z + t
+        t = t + 1
+    let t0 = now_ms()
+    gc()
+    let t1 = now_ms()
+    print("gc_ms", str(t1 - t0))
+    let r = ch.recv()
+    print("sum_ok", str(r == 12499997500000))
+    print("W14 LATENCY DONE")
+
+main()

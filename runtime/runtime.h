@@ -18,12 +18,65 @@
                          //        否则参数表里的 struct sockaddr 会成为「原型作用域」的新类型 ⇒ 与
                          //        runtime.c 的定义冲突：conflicting types for 'px_io_recvfrom'）
 
+// ---- Windows 平台垫片（2026-11-30，P0）----------------------------------
+// 设计：**全仓唯一**的平台条件编译入口。核心逻辑（runtime.c / vm.c / coro.c）
+//   里不出现 #ifdef _WIN32，Windows 与 Linux 走同一份源码、同一套判据。
+//   -I<repo>/runtime/win32/shim 让 <poll.h>/<sys/epoll.h>/<ucontext.h> 等在
+//   mingw（无这些 POSIX 头）下解析到垫片；具体能力真/桩见 pxcompat.h。
+#ifdef _WIN32
+#include "pxcompat.h"
+#endif
+
+// 文件修改时间（纳秒）：Linux 用 struct stat 的 st_mtim；Windows 无该字段，
+// 只能退到秒级 st_mtime（精度损失已在 PORTING_WINDOWS.md §5 第 1 条登记）。
+#ifndef PX_STAT_MTIME_NS
+#ifdef _WIN32
+#define PX_STAT_MTIME_NS(st) ((int64_t)(st).st_mtime * 1000000000LL)
+#else
+#define PX_STAT_MTIME_NS(st) ((int64_t)(st).st_mtim.tv_sec * 1000000000LL + (int64_t)(st).st_mtim.tv_nsec)
+#endif
+#endif
+
+// 本机时区偏移（秒）：Linux 直接读 tm_gmtoff；Windows 用 GetTimeZoneInformation
+// 计算，注意 Bias 的符号与「UTC = local + bias」相反（§5 第 2 条）。
+#ifndef PX_TM_GMTOFF
+#ifdef _WIN32
+// 注意：函数签名里**不能出现 struct tm** —— runtime.h 早于 <time.h> 被包含，
+//   原型作用域里的 struct tm 会成为与真 struct tm 不同的类型（同下方 sockaddr 的坑）。
+//   故这里走「无参」入口，由实现自己 localtime + GetTimeZoneInformation。
+#define PX_TM_GMTOFF(tm) ((void)(tm), px_win_local_gmtoff())
+#ifdef __cplusplus
+extern "C" {
+#endif
+int64_t px_win_local_gmtoff(void);
+#ifdef __cplusplus
+}
+#endif
+#else
+#define PX_TM_GMTOFF(tm) ((int64_t)(tm)->tm_gmtoff)
+#endif
+#endif
+
+// read/write 的 fd 语义：POSIX 上**同一组调用**同时支持套接字与文件
+// （`unix_connect()` 返回的 fd 就是靠 read/write 收发的）。Windows 的 CRT
+// `_read/_write` 不认套接字句柄（对 socket fd 直接 EBADF）⇒ Windows 下改走
+// 「按 fd 类型分派」的实现（套接字 → recv/send，文件 → _read/_write）。
+// 实测症状（未修时）：AF_UNIX 上 write(fd,…) 恒 -1、http_unix 报「连接关闭」。
+#ifndef PX_IO_READ
+#ifdef _WIN32
+#define PX_IO_READ(fd, buf, n)  px_win_read((fd), (buf), (n))
+#define PX_IO_WRITE(fd, buf, n) px_win_write((fd), (buf), (n))
+#else
+#define PX_IO_READ(fd, buf, n)  read((fd), (buf), (n))
+#define PX_IO_WRITE(fd, buf, n) write((fd), (buf), (n))
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 // ==================== 值类型 ====================
-
 typedef enum {
     PX_NULL = 0,
     PX_BOOL,
@@ -621,6 +674,13 @@ void px_coro_err_consume(void);
 //   不被 STW 打断 → GC executor 标记协程表拿锁不与其死锁）。
 void px_gc_block_stop_sig(sigset_t* old);
 void px_gc_unblock_stop_sig(const sigset_t* old);
+/* W14（2026-12-01）：协作式 STW 的「阻塞等待」登记。
+ *   用途：线程要进入一个不会分配/不会碰堆的阻塞等待（条件变量、等锁）时，把它们
+ *   登记出来 —— 采集器据此把该线程当作「已停」并扫它的栈，而不是 5s 超时放弃本轮回收。
+ *   纪律：必须在**真正阻塞前** enter、**返回后立刻** leave；leave 不做就地停车
+ *   （返回时可能仍持有互斥量），只自增序号 —— 序号变了 ⇒ 采集器本轮放弃 sweep。 */
+void px_gc_block_enter(void);
+void px_gc_block_leave(void);
 
 // ==================== M93-S3：阻塞原语让出桥（协程登记 + 唤醒） ====================
 // 设计（docs/M93_PLAN.md D3/D4，路线 B）：阻塞 native（chan/mutex/rwlock/sleep）在

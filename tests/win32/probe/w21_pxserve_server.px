@@ -1,0 +1,7 @@
+# W21 探针：px_serve 静态服务（keep-alive）—— W19 后 px_serve 连接首次由事件循环接管
+#   端点：18093 ｜ docroot=/work/site（包目录挂载点）｜ 池 = px_serve 自己的 g_pool（默认 32）
+def main():
+    print("W21-PXSERVE-READY")
+    px_serve(18093, "/work/site", 10000)
+
+main()

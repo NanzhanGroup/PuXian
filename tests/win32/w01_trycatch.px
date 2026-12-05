@@ -1,0 +1,92 @@
+# ============================================================
+# W01 · try/catch 跨帧实测（Windows / SEH 交互）
+# 目的：PORTING_WINDOWS §3.2 第 3 条「TRYENTER 用 setjmp/longjmp，
+#       mingw 与 SEH 交互须实测，否则 try/catch 会静默失效」。
+# 判据：每条用例都必须「真的捕获到」，且捕获后程序继续正确运行。
+# ============================================================
+
+# ---- 1. 深帧抛出：异常从 40 层调用栈深处抛回顶层 ----
+def deep(n):
+    if n <= 0:
+        bytes_to_int(bytes(""))      # 故意触发 R1003
+    return deep(n - 1)
+
+var c1 = false
+var t1 = ""
+try:
+    deep(40)
+catch e:
+    c1 = true
+    t1 = e
+assert(c1 == true)
+assert(len(t1) > 0)
+print("1. 深帧(40)捕获 OK:", t1)
+
+# ---- 2. 嵌套 try：在 catch 块中再抛，必须被外层接住 ----
+var c2 = 0
+try:
+    try:
+        deep(5)
+    catch e:
+        c2 = 1
+        deep(3)                  # catch 处理中再抛
+        c2 = 99                  # 不应到达
+catch e2:
+    c2 = 2
+assert(c2 == 2)
+print("2. 嵌套 try（catch 内再抛）OK: c2=", c2)
+
+# ---- 3. 跨 native 帧：native 调用之后、native 调用之内抛 ----
+var c3 = false
+try:
+    let s = json_stringify({"a": [1,2,3]})
+    assert(len(s) > 0)
+    bytes_to_int(hex_to_bytes("010203040506070809"))   # 9 字节 → R1003
+catch e:
+    c3 = true
+assert(c3 == true)
+print("3. 跨 native 帧 OK")
+
+# ---- 4. 捕获后 GC 完整性：大量分配 + 引用校验 ----
+var c4 = false
+try:
+    deep(3)
+catch e:
+    c4 = true
+assert(c4 == true)
+var acc = 0
+var keep = []
+for i in range(20000):
+    let pair = [i, i * 2]
+    keep = pair
+    acc = acc + pair[0]
+assert(keep[0] == 19999)
+assert(keep[1] == 39998)
+assert(acc == 199990000)
+print("4. 捕获后 GC/分配 OK:", acc, keep[0], keep[1])
+
+# ---- 5. 多轮捕获：同一点反复抛 50 次，状态不得漂移 ----
+var ok5 = true
+for k in range(50):
+    try:
+        deep(k % 7)
+    catch e:
+        ok5 = ok5 and (len(e) > 0)
+assert(ok5 == true)
+print("5. 反复捕获 50 次 OK")
+
+# ---- 6. 捕获后仍能正确走完正常路径（控制流未被破坏） ----
+def safe(n):
+    try:
+        if n > 3:
+            bytes_to_int(bytes(""))
+        return n * 10
+    catch e:
+        return -1
+
+assert(safe(1) == 10)
+assert(safe(9) == -1)
+assert(safe(2) == 20)
+print("6. 控制流 OK")
+
+print("W01 TRY/CATCH ALL PASSED")

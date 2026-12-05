@@ -1,0 +1,12 @@
+# W22 探针：px_serve over TLS（keep-alive）——验证 TLS 连接的 keep-alive 空闲同样交 IDLE
+#   端点：18095 ｜ docroot=/work/site ｜ 证书：/work/tls/cert.pem, /work/tls/key.pem
+#   tls_server 必须先于 px_serve 调用（进程级注册，px_conn_init 见 g_srv_tls_ready 才握手）
+def main():
+    let r = tls_server("/work/tls/cert.pem", "/work/tls/key.pem")
+    if r != true:
+        print("W22-TLS-TLSFAIL " + str(r))
+        exit(1)
+    print("W22-TLS-READY")
+    px_serve(18095, "/work/site", 10000)
+
+main()

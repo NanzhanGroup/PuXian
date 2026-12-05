@@ -1,0 +1,103 @@
+# ============================================================
+# W11 · 路径层：UTF-8 ↔ UTF-16 + 长路径（\\?\）
+# 目的：PORTING_WINDOWS §4 P1 判据「中文 / 空格 / >260 长路径各一例」
+#       —— 此前垫片全走 ANSI（CreateFileA / fopen / _mkdir / opendir），
+#       路径按**当前代码页**解释字节，非 936 代码页下中文变 '?'，
+#       ≥MAX_PATH(260) 直接 ERROR_PATH_NOT_FOUND。
+# 判据：Linux 与 Windows 输出**逐字节一致**（tests/win32/run_win32_tests.sh）。
+# 前提自证：PX_WIN_PATH_DEBUG=1 打印路径层计数，正常跑 longpath_prefix ≥ 1；
+#       PX_WIN_NO_LONGPATH=1 时 = 0 ⇒ 证明 \\?\ 分支确实被走到。
+#       （wine 不强制 MAX_PATH，所以「关掉前缀 ⇒ 变红」在 wine 上不成立，
+#         那一格必须真机验；见 docs/WIN32_SHIM.md §3。）
+# 覆盖：中文+空格路径的写/读/追加/stat/list_dir、25 层深目录（>260 字符）、
+#       相对路径 + chdir/getcwd、不存在路径的容错、删除后 exists=false。
+# ============================================================
+
+var ok = 0
+var fail = 0
+
+def report(name, cond, detail):
+    if cond:
+        print("PASS", name, detail)
+        ok = ok + 1
+    else:
+        print("FAIL", name, detail)
+        fail = fail + 1
+
+const ROOT = "w11_root"
+const CN_DIR = ROOT + "/测试 目录"
+const CN_FILE = CN_DIR + "/文件 名.txt"
+const DEPTH = 25
+
+def deep_path(n):
+    var d = ROOT
+    var j = 0
+    while j < n:
+        d = d + "/loremipsum" + str(j)
+        j = j + 1
+    return d
+
+# 由深到浅删（每层只剩下一层目录），最后删中文目录与根。
+# 为什么不用 os_remove_all：它在超长路径上会漏删（实测残留 loremipsum0），
+# 残留会让 list_dir 的结果不确定 ⇒ 判据不稳。
+def cleanup():
+    var i = DEPTH - 1
+    while i >= 0:
+        let d = deep_path(i + 1)
+        if exists(d + "/f.txt"):
+            remove(d + "/f.txt")
+        if exists(d):
+            remove(d)
+        i = i - 1
+    if exists(CN_FILE):
+        remove(CN_FILE)
+    if exists(CN_DIR):
+        remove(CN_DIR)
+    if exists(ROOT):
+        remove(ROOT)
+
+cleanup()
+
+# ---- 1. 中文 + 空格：目录 / 文件 / 写 / 读 / 追加 / stat ----
+report("mkdir_cn", mkdir(CN_DIR) == true, CN_DIR)
+write_file(CN_FILE, "abc\n")
+print("size_cn", str(file_stat(CN_FILE)["size"]))
+print("read_cn", read_file(CN_FILE))
+append_file(CN_FILE, "中文内容\n")
+print("size_cn2", str(file_stat(CN_FILE)["size"]))
+print("read_cn2", read_file(CN_FILE))
+print("is_dir_cn", str(is_dir(CN_DIR)))
+
+# ---- 2. list_dir（含中文名；两侧同一比较器 ⇒ 顺序必须一致）----
+let items = list_dir(ROOT)
+print("list_n", str(len(items)))
+for it in items:
+    print("list_item", it)
+
+# ---- 3. 长路径：25 层、每层 11 字符 ⇒ 绝对路径 > 260 ----
+var deep = deep_path(DEPTH)
+print("deep_len", str(len(deep)))
+report("mkdir_deep", mkdir(deep) == true, "deep")
+write_file(deep + "/f.txt", "deep-ok")
+print("stat_deep_size", str(file_stat(deep + "/f.txt")["size"]))
+print("read_deep", read_file(deep + "/f.txt"))
+print("deep_is_dir", str(is_dir(deep)))
+
+# ---- 4. 相对路径 + chdir / getcwd ----
+print("chdir_ok", str(chdir(ROOT)))
+print("cwd_cn_dir", str(is_dir("测试 目录")))
+print("read_rel", read_file("测试 目录/文件 名.txt"))
+print("chdir_back", str(chdir("..")))
+
+# ---- 5. 不存在路径：不能崩，返回 null / false ----
+print("stat_none", str(file_stat(ROOT + "/没有这个.txt")))
+print("exists_none", str(exists(ROOT + "/没有这个.txt")))
+
+# ---- 6. 删除：文件删掉后 exists=false，超长目录仍可 stat ----
+remove(deep + "/f.txt")
+print("after_rm_deep_file", str(exists(deep + "/f.txt")))
+print("dir_deep_still", str(is_dir(deep)))
+
+print("W11 ok=", str(ok), "fail=", str(fail))
+assert(fail == 0)
+print("W11 PATHS PASSED")

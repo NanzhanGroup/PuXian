@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# pxwin — 在容器化 wine 中运行 Windows PE 程序（PuXian 交叉产物回归用）
+# 镜像：localhost/wine-px:8.0  (Debian 12 + wine 8.0 + mingw-w64 + wine prefix)
+# 版本 0.1.0  2026-12-01
+#   版本规则：0.<minor>.<patch>，每段 0..999（不出现 1.0/2.0 这类大版本号）
+#   0.1.0 首版 0.x：run / --gui（Xvfb 无头 GUI）/ --xvfb / --winfo / --build / --shell / --info
+set -uo pipefail
+
+PXWIN_VERSION="0.2.0"
+IMG="${PXWIN_IMAGE:-localhost/wine-px:8.0}"
+XDISP="${PXWIN_DISPLAY:-:99}"
+XSCREEN="${PXWIN_SCREEN:-1280x800x24}"
+XLOG="${PXWIN_XVFB_LOG:-/var/log/pxwin-xvfb.log}"
+
+usage() {
+  cat <<'EOF'
+pxwin — 容器化 wine 运行器
+
+用法:
+  pxwin <程序.exe> [参数...]          在 wine 中运行该 exe（自动挂载所在目录到 /work）
+  pxwin --gui <程序.exe> [参数...]    GUI 程序：自动确保 Xvfb 在跑，挂 X11 socket 后运行
+  pxwin --xvfb {start|stop|status}    管理无头 X 服务器（Xvfb :99，1280x800x24）
+  pxwin --winfo                       列出当前 X 窗口树（确认 GUI 窗口是否真的出现）
+  pxwin --build <源文件.c> [输出.exe]  用 x86_64-w64-mingw32-gcc 交叉编译（默认 a.exe）
+  pxwin --cmd <脚本.cmd> [参数...]     在 wine 的 cmd.exe 里跑 .cmd 脚本（Windows 侧驱动回归；有 /opt/zigwin 时自动挂载）
+  pxwin --shell                       进入容器交互 bash
+  pxwin --info                        查看镜像/工具链版本、Xvfb 状态
+  pxwin --version                     查看 pxwin 自身版本
+  pxwin --list                        列出容器内 /work 及挂载情况（调试用）
+
+环境变量:
+  PXWIN_IMAGE    覆盖镜像名（默认 localhost/wine-px:8.0）
+  PXWIN_DEBUG    =1 时打开 WINEDEBUG 全量输出（默认 -all）
+  PXWIN_DISPLAY  X 显示号（默认 :99）
+  PXWIN_SCREEN   Xvfb 分辨率（默认 1280x800x24）
+EOF
+}
+
+die() { echo "pxwin: $*" >&2; exit 1; }
+
+# ---------- Xvfb 管理 ----------
+xvfb_pid() { pgrep -f "Xvfb ${XDISP} " 2>/dev/null | head -1; }
+
+xvfb_start() {
+  command -v Xvfb >/dev/null || die "未安装 Xvfb（dnf install -y xorg-x11-server-Xvfb）"
+  local p; p="$(xvfb_pid)"
+  if [ -n "$p" ]; then echo "Xvfb ${XDISP} 已在运行 (pid $p)"; return 0; fi
+  setsid nohup Xvfb "$XDISP" -screen 0 "$XSCREEN" -nolisten tcp >"$XLOG" 2>&1 &
+  local i=0
+  while [ $i -lt 50 ]; do
+    [ -S "/tmp/.X11-unix/X${XDISP#:}" ] && { echo "Xvfb ${XDISP} 已启动 (${XSCREEN})"; return 0; }
+    sleep 0.1; i=$((i+1))
+  done
+  die "Xvfb 启动超时，见 $XLOG"
+}
+
+xvfb_stop() {
+  local p; p="$(xvfb_pid)"
+  [ -z "$p" ] && { echo "Xvfb ${XDISP} 未在运行"; return 0; }
+  kill "$p" 2>/dev/null; sleep 0.5
+  [ -n "$(xvfb_pid)" ] && kill -9 "$p" 2>/dev/null
+  echo "Xvfb ${XDISP} 已停止"
+}
+
+xvfb_status() {
+  local p; p="$(xvfb_pid)"
+  if [ -n "$p" ]; then
+    echo "Xvfb ${XDISP} 运行中 (pid $p, $XSCREEN)"
+    command -v xdpyinfo >/dev/null && DISPLAY="$XDISP" xdpyinfo 2>/dev/null | head -1
+  else
+    echo "Xvfb ${XDISP} 未运行"
+  fi
+}
+
+# ---------- 前置检查 ----------
+command -v podman >/dev/null || die "未安装 podman"
+podman image exists "$IMG" || die "镜像 $IMG 不存在，请先 podman images 确认"
+
+WINEDEBUG_VAL="-all"
+[ "${PXWIN_DEBUG:-0}" = "1" ] && WINEDEBUG_VAL="err+all,fixme-all"
+
+RUN=(podman run --rm -i
+     --security-opt label=disable
+     --entrypoint ""
+     --env "WINEDEBUG=${WINEDEBUG_VAL}"
+     --env WINEPREFIX=/root/.wine
+     # LANG/LC_ALL 必须给 UTF-8 区域：wine 的「Unix 代码页」是跟着 locale 走的。
+     # 默认 C/POSIX 时 wine 把宽字符文件名按 CP1252 落到宿主文件系统 ⇒
+     #   中文名直接 ERROR_PATH_NOT_FOUND(2)，而 GetACP() 仍是 1252（看不出端倪）。
+     # 实测（W11）：LANG 缺失 mkdir("w11_probe/中文 目录") 失败；C.UTF-8 下成功。
+     --env LANG=C.UTF-8
+     --env LC_ALL=C.UTF-8
+     --env DISPLAY=)
+
+# 透传 PX_* 环境变量（垫片的运行时开关，如 PX_WIN_PATH_ANSI=1、PX_WIN_UNIX=native）。
+# 为什么需要：负控（negative control）要能一条命令打开「错误路径」，
+#   例如 PX_WIN_PATH_ANSI=1 时 w11 路径用例**必须变红** —— 否则判据等于没测。
+while IFS='=' read -r _k _v; do
+  case "$_k" in
+    PX_*) RUN+=(--env "$_k=$_v") ;;
+  esac
+done < <(env)
+
+case "${1:-}" in
+  ""|-h|--help)
+    usage; exit 0 ;;
+  --info)
+    "${RUN[@]}" --entrypoint bash "$IMG" -c \
+      'wine --version 2>/dev/null | head -1; x86_64-w64-mingw32-gcc --version | head -1; echo "prefix: $(du -sh /root/.wine 2>/dev/null | cut -f1)"'
+    echo "--- 宿主侧:"
+    command -v zig >/dev/null && echo "zig: $(zig version)" || echo "zig: 未安装"
+    xvfb_status
+    exit 0 ;;
+  --version|-V)
+    echo "pxwin ${PXWIN_VERSION}"
+    exit 0 ;;
+  --xvfb)
+    case "${2:-status}" in
+      start)  xvfb_start ;;
+      stop)   xvfb_stop ;;
+      status) xvfb_status ;;
+      *)      die "用法: pxwin --xvfb {start|stop|status}" ;;
+    esac
+    exit 0 ;;
+  --winfo)
+    [ -S "/tmp/.X11-unix/X${XDISP#:}" ] || die "Xvfb ${XDISP} 没在运行（先 pxwin --xvfb start）"
+    DISPLAY="$XDISP" xwininfo -root -tree
+    exit 0 ;;
+  --shell)
+    shift
+    exec "${RUN[@]}" -v "$PWD":/work --workdir /work --entrypoint bash "$IMG" -c 'cd /work; bash'
+    ;;
+  --build)
+    shift
+    src="${1:-}"; [ -n "$src" ] || die "用法: pxwin --build <源文件.c> [输出.exe]"
+    [ -f "$src" ] || die "找不到源文件: $src"
+    out="${2:-a.exe}"
+    dir="$(cd "$(dirname "$src")" && pwd)"; base="$(basename "$src")"
+    outbase="$(basename "$out")"
+    "${RUN[@]}" -v "$dir":/work --workdir /work --entrypoint bash "$IMG" -c \
+      "cd /work && x86_64-w64-mingw32-gcc -O2 -o '$outbase' '$base' && ls -l '$outbase'"
+    ;;
+  --gui)
+    shift
+    exe="${1:-}"; [ -n "$exe" ] || die "用法: pxwin --gui <程序.exe> [参数...]"
+    shift
+    [ -f "$exe" ] || die "找不到文件: $exe"
+    xvfb_start >/dev/null
+    dir="$(cd "$(dirname "$exe")" && pwd)"; base="$(basename "$exe")"
+    echo "GUI 模式 · DISPLAY=${XDISP} · 窗口树用 'pxwin --winfo' 查看"
+    exec "${RUN[@]}" --env "DISPLAY=${XDISP}" -v /tmp/.X11-unix:/tmp/.X11-unix:rw \
+      -v "$dir":/work --workdir /work "$IMG" wine "$base" "$@"
+    ;;
+  --cmd)
+    # 在 wine 的 cmd.exe 里跑 .cmd 脚本（Windows 侧驱动脚本的回归入口）。
+    # 若宿主有 /opt/zigwin（zig 的 Windows 版），自动挂进去并加进 WINEPATH，
+    # 这样 `px build` 在容器里也能找到 C 编译器 —— 整条 Windows 开发链可验证。
+    shift
+    script="${1:-}"; [ -n "$script" ] || die "用法: pxwin --cmd <脚本.cmd> [参数...]"
+    shift
+    [ -f "$script" ] || die "找不到脚本: $script"
+    dir="$(cd "$(dirname "$script")" && pwd)"; base="$(basename "$script")"
+    EXTRA=(); ZIGMNT=()
+    if [ -d /opt/zigwin ]; then
+      EXTRA=(--env "WINEPATH=Z:\\opt\\zigwin\\zig-x86_64-windows-0.16.0")
+      ZIGMNT=(-v /opt/zigwin:/opt/zigwin)
+    fi
+    # 真 Windows 版 mingw（winlibs）：wine 里 zig cc 编不了（缓存目录删除语义不兼容），
+    # 要在容器内验证 px.cmd build 全链路就得用它。
+    if [ -d /opt/mingwwin/mingw64/bin ]; then
+      if [ ${#EXTRA[@]} -gt 0 ]; then
+        EXTRA+=(--env "WINEPATH=Z:\\opt\\mingwwin\\mingw64\\bin;Z:\\opt\\zigwin\\zig-x86_64-windows-0.16.0")
+      else
+        EXTRA+=(--env "WINEPATH=Z:\\opt\\mingwwin\\mingw64\\bin")
+      fi
+      ZIGMNT+=(-v /opt/mingwwin:/opt/mingwwin)
+    fi
+    # 宿主侧 PX_* 环境变量透传（PX_CC 等）—— 让「指定编译器」这条路径也能在容器里验证
+    for _v in $(compgen -v PX_ 2>/dev/null || env | sed -n 's/^\(PX_[A-Za-z0-9_]*\)=.*/\1/p'); do
+      case "$_v" in PXWIN_*) continue ;; esac
+      EXTRA+=(--env "$_v=${!_v}")
+    done
+    exec "${RUN[@]}" "${EXTRA[@]}" "${ZIGMNT[@]}" -v "$dir":/work --workdir /work \
+      "$IMG" wine cmd /c "$base" "$@"
+    ;;
+  -*)
+    die "未知选项 $1（--help 查看用法）" ;;
+  *)
+    exe="$1"; shift
+    [ -f "$exe" ] || die "找不到文件: $exe"
+    dir="$(cd "$(dirname "$exe")" && pwd)"; base="$(basename "$exe")"
+    exec "${RUN[@]}" -v "$dir":/work --workdir /work "$IMG" wine "$base" "$@"
+    ;;
+esac

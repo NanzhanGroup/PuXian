@@ -1,0 +1,40 @@
+# ============================================================
+# W13 · spawn（并发线程）+ GC：Windows 上没有 SIG_GC_STOP 会怎样？
+# ------------------------------------------------------------
+# 背景：Linux 的并发 GC 用 SIG_GC_STOP 实时信号停世界（docs/GC_STOP_PROTOCOL.md）。
+#   Windows 上 sigaction 只把 SIGINT/SIGBREAK/SIGTERM 映到 SetConsoleCtrlHandler，
+#   **SIGRTMIN+2 根本没有投递通道**。若 pthread_kill 返回 EINVAL 而我们把它当成
+#   「线程已退出」忽略，GC 就会在**别的线程还在跑**的情况下扫描/回收 ⇒ use-after-free。
+# 本用例要回答：有活跃线程时触发 GC，程序**能不能正确跑完**（值不错、不崩、不卡）。
+# 判据：Linux 与 Windows 输出逐字节一致（run_win32_tests.sh），且耗时在秒级。
+# ============================================================
+
+def worker(id, ch):
+    var i = 0
+    var n = 0
+    while i < 30000:
+        let t = [i, str(i), {"k": i}]      # 每次分配 3 个对象，逼 GC
+        n = n + len(t)
+        i = i + 1
+    ch.send(id * 1000000 + n)
+
+def main():
+    let ch = chan[int](4)
+    spawn worker(1, ch)
+    spawn worker(2, ch)
+
+    # 主线程也疯狂分配：确保在 worker 还活着时触发 GC
+    var j = 0
+    var keep = []
+    while j < 60000:
+        keep.append([j, str(j)])
+        if len(keep) > 500:
+            keep = []
+        j = j + 1
+
+    let r1 = ch.recv()
+    let r2 = ch.recv()
+    print("workers_sum", str((r1 + r2) / 2))
+    print("W13 DONE")
+
+main()
