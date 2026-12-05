@@ -323,6 +323,10 @@ jobs:
           mkdir -p "$STAGE"
           cp -a bootstrap tools runtime stdlib "$STAGE"/ 2>/dev/null || true
           rm -f "$STAGE"/bootstrap/pxc_vm "$STAGE"/bootstrap/pxi_vm   # 双保险（见上）
+          # M465（缺陷 1062）：bootstrap/win32/*.exe 只随**主包**发布（Windows 预构件）；
+          #   aarch64 自举包是给 arm64 机器用的，夹带 PE/COFF 会被架构卫生门判红
+          #   （v0.2.465 首跑：pkg-arch 判红 7 件 ⇒ 自举件 job 失败、aarch64 包没发布）。
+          rm -rf "$STAGE"/bootstrap/win32
           # ============================================================
           # M199（缺陷 239）：**架构卫生** —— 包内不得夹带**异架构/跨平台构建输入**
           #   实测（v0.2.0-m191 及更早的 aarch64 包）：包内带着 x86-64 的
