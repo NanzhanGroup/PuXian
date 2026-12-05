@@ -51,6 +51,11 @@ B_NEW_2 = ('// M253（缺陷 445）：与 bi_go_errno_string 同一规则的第�
            '    if (n >= 0 && n < (int64_t)GO_ERRNO_STR_N && GO_ERRNO_STR[n][0] != \'\\0\') snprintf(buf, (size_t)cap, "%s", GO_ERRNO_STR[n]);\n'
            '    else snprintf(buf, (size_t)cap, "errno %lld", (long long)n);\n'
            '}\n')
+# M464：M464 给 udp 段加前置声明时把 px_go_errno_into 也一并前置声明了 ⇒ 签名出现在**三处**
+#   （声明 + 定义 + 调用点的类型推导）。只撤回定义 = 声明仍 int64_t ⇒ gcc 报 conflicting types
+#   ⇒ 负控 B 的重建失败（门红但产品无罪）。声明处同样是「修复的一部分」，必须一起撤回。
+B_NEW_3 = 'static void px_go_errno_into(char* buf, int cap, int64_t n);\n'
+B_OLD_3 = 'static void px_go_errno_into(char* buf, int cap, int n);\n'
 B_OLD_2 = ('static void px_go_errno_into(char* buf, int cap, int n) {\n'
            '    if (!buf || cap <= 0) return;\n'
            '    if (n >= 0 && n < GO_ERRNO_STR_N && GO_ERRNO_STR[n][0] != \'\\0\') snprintf(buf, (size_t)cap, "%s", GO_ERRNO_STR[n]);\n'
@@ -59,7 +64,8 @@ B_OLD_2 = ('static void px_go_errno_into(char* buf, int cap, int n) {\n'
 
 EDITS = {
     'A': [('runtime/runtime_aes.c', A_NEW_1, A_OLD_1), ('runtime/runtime_aes.c', A_NEW_2, A_OLD_2)],
-    'B': [('runtime/runtime.c', B_NEW_1, B_OLD_1), ('runtime/runtime.c', B_NEW_2, B_OLD_2)],
+    'B': [('runtime/runtime.c', B_NEW_1, B_OLD_1), ('runtime/runtime.c', B_NEW_2, B_OLD_2),
+          ('runtime/runtime.c', B_NEW_3, B_OLD_3)],
 }
 
 

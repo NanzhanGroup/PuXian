@@ -43,6 +43,24 @@
 - 解释轨（`px run`）仍无 UDP 族 —— 本里程碑不扩 Mini 子集。
 - `udp_send` 的超时只通过 `SO_SNDTIMEO` 生效（UDP 发送基本不阻塞，影响面小）。
 
+### ④ 全量门红两处收口（2026-12-05 17:5x · 产品无罪，判据侧两处）
+
+全量门 350 绿 / 2 红（m253_bcorpus、m283_gate_premise，复跑仍红 ⇒ 非 LOAD-SENSITIVE）。
+
+1. **m283_gate_premise**：`P1 端口 24000 被 2 个门共用，未登记` —— 新门 `m464_udp_ex`
+   （`24000 + now_ms()%12000`）与 `m295_quic_slot`（`24000 + RANDOM % (PHI-24000)`）都是
+   **随机端口区间的下界**（非固定监听），与 M294 登记 20000 同型 ⇒ 登记 `premise_allow.tsv`
+   （理由：门串行执行 + 随机下界 + 跑完即退）。P1 条数 10 → 11，段头注同步。
+2. **m253_bcorpus**：负控 B「驱动重建」失败，gcc 报
+   `conflicting types for 'px_go_errno_into'（int vs int64_t）`。根因：M464 给 udp 段加前置声明时
+   把 `px_go_errno_into` 也一并前置声明（runtime.c:516）⇒ 该签名变成**三处**（声明 / 定义 / 调用点），
+   而 `negctl.py` 的负控 B 只撤回定义与调用点 ⇒ 声明仍是 int64_t。
+   ⇒ `negctl.py` 补 `NC-B#3`（声明处）替换；`--selftest` 5/5，负控 B 重建 + 期望值层判红恢复。
+
+> **教训**：M464 顺手多加的一条前置声明，就把「一个签名分三处」变成负控打桩的盲区
+> —— 与 M230「一条语义分落两处 ⇒ 只收口一处就是结构性漂移」同族。
+> 复跑证据：`m253` 27/0 rc=0 · `m283` 29/0 rc=0 · `check_gate_premise.sh` 违例 0 / 过期 0。
+
 ## M463（2026-12-05）：协程错误终止时回收 fd（缺陷 1037）+ 门跑期间冻结工作树（缺陷 1060）
 
 > **一句话**：`.px` 里最常见的服务写法 `tcp_accept → spawn handler(fd)`，handler 内任何一次
