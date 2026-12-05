@@ -1,0 +1,104 @@
+def zeros(n):
+    var chunk = int_to_bytes(0, 8)
+    while bytes_len(chunk) < n:
+        chunk = bytes_concat(chunk, chunk)
+    return bytes_slice(chunk, 0, n)
+def rd(fd, n, budget):
+    var buf = bytes("")
+    var t0 = now_ms()
+    while bytes_len(buf) < n:
+        var left = budget - (now_ms() - t0)
+        if left <= 0:
+            return buf
+        if len(fd_wait(fd, left)) == 0:
+            return buf
+        var r = tcp_recv_ex(fd, n - bytes_len(buf))
+        if not r["ok"]:
+            if r["timeout"]:
+                continue
+            return buf
+        if int(r["n"]) == 0:
+            return buf
+        buf = bytes_concat(buf, bytes(r["data"]))
+    return buf
+def be32(b, o):
+    return bytes_to_int(bytes_slice(b, o, o + 1)) * 16777216 + bytes_to_int(bytes_slice(b, o + 1, o + 2)) * 65536 + bytes_to_int(bytes_slice(b, o + 2, o + 3)) * 256 + bytes_to_int(bytes_slice(b, o + 3, o + 4))
+def msgsend(fd, id, payload):
+    var body = bytes_concat(int_to_bytes(id, 1), payload)
+    tcp_send_ex(fd, bytes_concat(int_to_bytes(bytes_len(body), 4), body))
+var host = args()[1]
+var port = int(args()[2])
+var waitms = int(args()[3])
+var reqwait = int(args()[4])
+var ih = hex_to_bytes("b73d139893f28f3b77b49b18c9218405030cba6f")
+var o = {}
+o.set("timeout_ms", 5000)
+var cd = tcp_connect_ex(host, port, o)
+print("connect ok=" + str(cd["ok"]))
+if not cd["ok"]:
+    exit(1)
+var fd = int(cd["fd"])
+var hs = bytes_concat(int_to_bytes(19, 1), bytes("BitTorrent protocol"))
+hs = bytes_concat(hs, int_to_bytes(0, 5))
+hs = bytes_concat(hs, int_to_bytes(16, 1))
+hs = bytes_concat(hs, int_to_bytes(0, 2))
+hs = bytes_concat(hs, ih)
+hs = bytes_concat(hs, bytes("-PF0100-PROBEPROBE12"))
+tcp_send_ex(fd, hs)
+print("hs resp=" + str(bytes_len(rd(fd, 68, 5000))))
+var ext = bytes_concat(int_to_bytes(0, 1), bytes("d1:md11:ut_metadatai1e6:ut_pexi2eee"))
+msgsend(fd, 20, ext)
+msgsend(fd, 5, zeros(553))
+msgsend(fd, 2, bytes(""))
+var t0 = now_ms()
+var unchoked = false
+while now_ms() - t0 < waitms and not unchoked:
+    var lb = rd(fd, 4, 3000)
+    if bytes_len(lb) < 4:
+        continue
+    var ln = be32(lb, 0)
+    if ln == 0:
+        continue
+    var body = rd(fd, ln, 5000)
+    if bytes_len(body) < ln:
+        continue
+    var id = bytes_get(body, 0)
+    print("  id=" + str(id) + " len=" + str(ln) + "  t=" + str(now_ms() - t0) + "ms")
+    if id == 0:
+        print("  CHOKED")
+        exit(2)
+    if id == 1:
+        unchoked = true
+print("UNCHOKED=" + str(unchoked) + " t=" + str(now_ms() - t0) + "ms")
+if not unchoked:
+    exit(3)
+print("--- request 4 blocks of piece 0 ---")
+msgsend(fd, 6, bytes_concat(bytes_concat(int_to_bytes(0, 4), int_to_bytes(0, 4)), int_to_bytes(16384, 4)))
+msgsend(fd, 6, bytes_concat(bytes_concat(int_to_bytes(0, 4), int_to_bytes(16384, 4)), int_to_bytes(16384, 4)))
+msgsend(fd, 6, bytes_concat(bytes_concat(int_to_bytes(0, 4), int_to_bytes(32768, 4)), int_to_bytes(16384, 4)))
+msgsend(fd, 6, bytes_concat(bytes_concat(int_to_bytes(0, 4), int_to_bytes(49152, 4)), int_to_bytes(16384, 4)))
+var t1 = now_ms()
+var got = 0
+var nm = 0
+while now_ms() - t1 < reqwait:
+    var lb2 = rd(fd, 4, 2000)
+    if bytes_len(lb2) < 4:
+        continue
+    var ln2 = be32(lb2, 0)
+    if ln2 == 0:
+        continue
+    var body2 = rd(fd, ln2, 8000)
+    if bytes_len(body2) < ln2:
+        print("  SHORT body " + str(bytes_len(body2)) + "/" + str(ln2))
+        continue
+    var id2 = bytes_get(body2, 0)
+    nm += 1
+    if id2 == 7:
+        got += ln2
+        print("  PIECE len=" + str(ln2) + " t=" + str(now_ms() - t1) + "ms")
+    else:
+        if id2 == 0:
+            print("  CHOKED again t=" + str(now_ms() - t1) + "ms")
+        else:
+            print("  id=" + str(id2) + " len=" + str(ln2) + " t=" + str(now_ms() - t1) + "ms")
+print("RESULT got_bytes=" + str(got) + " msgs=" + str(nm))
