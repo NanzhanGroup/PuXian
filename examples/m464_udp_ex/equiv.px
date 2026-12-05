@@ -1,0 +1,132 @@
+# m464_udp_ex · udp_opt / udp_recv_ex 的语义对拍（缺陷 1059 · 观音 W56）
+#   用法：./equiv           正控，应打印 cases=N fail=0 且 rc=0
+#         ./equiv --neg     负控：把「超时」期望反过来，必须 FAIL C2 且 rc=1
+#   断言：
+#     C1 udp_opt 设 read_timeout_ms=300 ⇒ getsockopt 回读 300
+#     C2 无包时 udp_recv_ex ⇒ ok=false/timeout=true/n=0/eof=false，
+#        且真的等待了 ≥250ms（前提自证 —— 否则「超时」是空转出来的）
+#     C3 正常包 ⇒ data/n/ip/port 四件都对（源地址必须保留，这是与 tcp_recv_ex 的关键差别）
+#     C4 零长数据报 ⇒ ok=true/n=0/**eof=false**（DGRAM 的 n==0 不是 EOF）
+#     C5 旧 udp_recv 语义不变（设了 SO_RCVTIMEO 后超时仍返回 null）
+#     C6 read_timeout_ms=0 是「零清超时」的合法取值，回读 0
+
+def main():
+    var neg = false
+    var a = args()
+    for x in a:
+        if x == "--neg":
+            neg = true
+    var ncase = 0
+    var nfail = 0
+    let port = 24000 + (now_ms() % 12000)
+    let s = udp_open(port)
+
+    # ── C1 udp_opt 设置 + 回读 ──
+    ncase += 1
+    let o = udp_opt(s, {"read_timeout_ms": 300})
+    if o["ok"] != true:
+        nfail += 1
+        print("FAIL C1 ok=" + str(o["ok"]) + " err=" + str(o["err"]))
+    ncase += 1
+    if int(o["read_timeout_ms"]) != 300:
+        nfail += 1
+        print("FAIL C1 read_timeout_ms=" + str(o["read_timeout_ms"]))
+
+    # ── C2 超时分类（负控在此翻转期望）──
+    let t0 = now_ms()
+    let r0 = udp_recv_ex(s, 64)
+    let dt = now_ms() - t0
+    ncase += 1
+    var want_timeout = true
+    if neg:
+        want_timeout = false
+    if r0["timeout"] != want_timeout:
+        nfail += 1
+        print("FAIL C2 timeout=" + str(r0["timeout"]) + "（期望 " + str(want_timeout) + "）")
+    ncase += 1
+    if r0["ok"] != false:
+        nfail += 1
+        print("FAIL C2 ok=" + str(r0["ok"]))
+    ncase += 1
+    if r0["eof"] != false:
+        nfail += 1
+        print("FAIL C2 eof=" + str(r0["eof"]))
+    ncase += 1
+    if dt < 250:
+        nfail += 1
+        print("FAIL C2 前提不成立：dt=" + str(dt) + "ms（没真等超时 ⇒ 这条判据在空转）")
+
+    # ── C3 正常包（发给自己）：源地址必须保留 ──
+    udp_send(s, "127.0.0.1", port, "hello")
+    let r1 = udp_recv_ex(s, 64)
+    ncase += 1
+    if r1["ok"] != true or int(r1["n"]) != 5:
+        nfail += 1
+        print("FAIL C3 ok=" + str(r1["ok"]) + " n=" + str(r1["n"]))
+    ncase += 1
+    if r1["data"] != "hello":
+        nfail += 1
+        print("FAIL C3 data=[" + r1["data"] + "]")
+    ncase += 1
+    if r1["ip"] != "127.0.0.1" or int(r1["port"]) != port:
+        nfail += 1
+        print("FAIL C3 ip=" + str(r1["ip"]) + " port=" + str(r1["port"]) + "（期望 127.0.0.1:" + str(port) + "）")
+    ncase += 1
+    if r1["eof"] != false or r1["timeout"] != false:
+        nfail += 1
+        print("FAIL C3 eof/timeout 混入正常包")
+
+    # ── C4 零长数据报：n==0 是合法包，不是 EOF ──
+    udp_send(s, "127.0.0.1", port, "")
+    let r2 = udp_recv_ex(s, 64)
+    ncase += 1
+    if r2["ok"] != true or int(r2["n"]) != 0:
+        nfail += 1
+        print("FAIL C4 ok=" + str(r2["ok"]) + " n=" + str(r2["n"]))
+    ncase += 1
+    if r2["eof"] != false:
+        nfail += 1
+        print("FAIL C4 eof=" + str(r2["eof"]) + "（DGRAM 的零长数据报被当成了 EOF）")
+    ncase += 1
+    if len(r2["data"]) != 0:
+        nfail += 1
+        print("FAIL C4 data len=" + str(len(r2["data"])))
+
+    # ── C5 旧 udp_recv 语义不变 ──
+    udp_send(s, "127.0.0.1", port, "x")
+    let r3 = udp_recv(s, 64)
+    ncase += 1
+    if r3 == null:
+        nfail += 1
+        print("FAIL C5 旧 udp_recv 收到包却返回 null")
+    else:
+        ncase += 1
+        if bytes_to_str(r3["data"]) != "x" or int(r3["port"]) != port:
+            nfail += 1
+            print("FAIL C5 data/port 变了 data=[" + bytes_to_str(r3["data"]) + "] port=" + str(r3["port"]))
+    ncase += 1
+    let t1 = now_ms()
+    let r4 = udp_recv(s, 64)
+    let dt4 = now_ms() - t1
+    if r4 != null:
+        nfail += 1
+        print("FAIL C5 旧 udp_recv 超时仍不返回 null")
+    ncase += 1
+    if dt4 < 250:
+        nfail += 1
+        print("FAIL C5 旧 udp_recv 没继承 SO_RCVTIMEO：dt=" + str(dt4) + "ms")
+
+    # ── C6 清零超时（0 = 无限）──
+    let o2 = udp_opt(s, {"read_timeout_ms": 0})
+    ncase += 1
+    if int(o2["read_timeout_ms"]) != 0:
+        nfail += 1
+        print("FAIL C6 清零后回读=" + str(o2["read_timeout_ms"]))
+
+    udp_close(s)
+    print("cases=" + str(ncase) + " fail=" + str(nfail) + (neg ? " [NEG]" : " [POS]"))
+    if nfail > 0:
+        exit(1)
+    exit(0)
+
+main()

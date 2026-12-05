@@ -2892,3 +2892,14 @@ run m462_strings_mem bash examples/m462_strings_mem/verify.sh
 #     C3 每个 fd 只关一次 · C4 主线程语义不变（含采样前提自证，防判据空转）。
 gate_timeout m463_coro_fd 300
 run m463_coro_fd bash examples/m463_coro_fd/verify.sh
+
+# ── m464_udp_ex：UDP 超时与分类接收（缺陷 1059 · 观音 W56 · M464）──────────────
+#   病史：udp_recv 是裸 recvfrom（无超时）；没有 udp_opt / udp_recv_ex，而 TCP 侧
+#     M149 早有 tcp_opt / tcp_recv_ex ⇒ UDP 代码只能用 fd_wait 兜，且超时/EOF/出错不可分。
+#   修法：udp_opt({read_timeout_ms,write_timeout_ms})（回读生效值）+ udp_recv_ex
+#     {ok,data,n,ip,port,timeout,eof,errno,err} + udp_serve 可选 opts。
+#     两处刻意与 tcp 族不同：保留源地址（DHT 要回包）；DGRAM 的 n==0 **不是** EOF。
+#   判据：C1 opts 回读 · C2 超时分类（+ 前提自证 dt≥250ms）· C3 源地址保留 ·
+#     C4 零长数据报 eof=false · C5 旧 udp_recv 语义不变 · C6 清零超时 · 负控翻 C2 期望必红。
+gate_timeout m464_udp_ex 300
+run m464_udp_ex bash examples/m464_udp_ex/verify.sh

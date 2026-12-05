@@ -1,7 +1,7 @@
 {
  "generator": "tools/gen_native_table.sh",
  "source": "runtime/*.c px_set_global(px_native)",
- "count": 436,
+ "count": 438,
  "names": [
   "Err",
   "Ok",
@@ -404,7 +404,9 @@
   "tz_offset",
   "udp_close",
   "udp_open",
+  "udp_opt",
   "udp_recv",
+  "udp_recv_ex",
   "udp_send",
   "udp_serve",
   "unique",

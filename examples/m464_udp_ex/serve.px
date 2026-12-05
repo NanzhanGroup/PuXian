@@ -1,0 +1,35 @@
+# m464_udp_ex · udp_serve 的 opts{read_timeout_ms}（缺陷 1059 · 观音 W56）
+#   原实现 recvfrom 永久阻塞。设了 read_timeout_ms 之后：
+#     · 无包时超时返回 ⇒ 与「没包」同路（continue），服务不退出、不崩
+#     · 有包时 echo 语义不变
+#   判据在 verify.sh 里：连续经历多次超时后仍能 echo（且进程不退出）。
+PORT = 25000 + (now_ms() % 8000)
+
+def uhandler(ip, port, data):
+    return "echo:" + data
+
+def serve():
+    udp_serve(PORT, uhandler, {"read_timeout_ms": 200})
+
+def main():
+    spawn serve()
+    sleep(300)
+    let c = udp_open(0)
+    udp_opt(c, {"read_timeout_ms": 1500})
+
+    # ① 正常 echo
+    udp_send(c, "127.0.0.1", PORT, "a")
+    let r1 = udp_recv_ex(c, 64)
+    print("R1 ok=" + str(r1["ok"]) + " data=" + r1["data"])
+
+    # ② 静默 1 秒（服务至少经历 4 次 read_timeout 超时）后仍可 echo
+    sleep(1000)
+    udp_send(c, "127.0.0.1", PORT, "b")
+    let r2 = udp_recv_ex(c, 64)
+    print("R2 ok=" + str(r2["ok"]) + " data=" + r2["data"])
+
+    udp_close(c)
+    print("SERVE-DONE")
+    exit(0)
+
+main()

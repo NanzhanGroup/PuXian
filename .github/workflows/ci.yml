@@ -938,6 +938,19 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m463_coro_fd rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m463_coro_fd PASS"
+      - name: m464_udp_ex（UDP 超时与分类接收 · M464 · 缺陷 1059 · 观音 W56）
+        #   病史：udp_recv 是裸 recvfrom（无超时）；没有 udp_opt / udp_recv_ex，
+        #   而 TCP 侧 M149 早有 tcp_opt / tcp_recv_ex ⇒ UDP 代码只能用 fd_wait 兜，
+        #   且「超时/EOF/出错」三者不可分，fd_wait 与 recv 之间还有竞态。
+        #   判据：C1 opts 回读 · C2 超时分类 + 前提自证 · C3 源地址保留 ·
+        #   C4 DGRAM n==0 不是 EOF · C5 旧 udp_recv 语义不变 · C6 清零超时 · 负控翻 C2 必红。
+        if: always()
+        run: |
+          set +e
+          bash examples/m464_udp_ex/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m464_udp_ex rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m464_udp_ex PASS"
       - name: m458_px_help_pure（px 帮助零副作用 · M458 · 缺陷 1011）
         #   病根 M159：usage() 未引号 heredoc ⇒ 正文反引号被 bash 执行（cwd 有 x.px 时真编一遍）。
         #   判据：五入口无编译器噪音 · 前后目录快照相同（核心）· 不按内容分叉 ·

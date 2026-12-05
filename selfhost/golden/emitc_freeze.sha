@@ -366,6 +366,8 @@ examples/m462_strings_mem/surface.px src=893949fd59b1cf05 dep=13513fd514c44832 r
 examples/m463_coro_fd/leak.px src=02eb895a62d9cc3e dep=924163e65300e445 rc=0 out=808434b2d83e5aa4b0732270fd18b1b8 err=e3b0c44298fc1c14
 examples/m463_coro_fd/mainfd.px src=e1472db9687abdee dep=7242390b2854d8b1 rc=0 out=fec2ad2987386a958636c92d265d546e err=e3b0c44298fc1c14
 examples/m463_coro_fd/ok.px src=69156879f0ac5422 dep=9d751f8b3d227bc6 rc=0 out=806f369b2d7cc736735d52bcc50dc984 err=e3b0c44298fc1c14
+examples/m464_udp_ex/equiv.px src=a7d033d53ce96208 dep=24217821c3d7df1a rc=0 out=7e02746441b71c03559035ef76ccd048 err=e3b0c44298fc1c14
+examples/m464_udp_ex/serve.px src=24c689d1890fd71f dep=56e4c51b86255406 rc=0 out=17abd5372031301136e68a9dddca0c41 err=e3b0c44298fc1c14
 examples/m58_hwmond/collect.px src=eaeca76c00659539 dep=5f87dd16bf786d58 rc=0 out=f119135f8dfdfdc71063dfd809f12a7d err=e3b0c44298fc1c14
 examples/m58_hwmond/main.px src=60474f36b57eca28 dep=938ba3d1b0a04d0e rc=0 out=9a99af45f9f1da83e316f0614c95397f err=e3b0c44298fc1c14
 examples/m58_hwmond/notify.px src=55c6fe1813951024 dep=3ba790f5ad60447e rc=0 out=6b0e7b43c3d18d6faf92251f42a06b84 err=e3b0c44298fc1c14

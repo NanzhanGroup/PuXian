@@ -507,6 +507,13 @@ static LXValue bi_udp_open(LXValue* args, int nargs, void* ctx);
 static LXValue bi_udp_send(LXValue* args, int nargs, void* ctx);
 static LXValue bi_udp_recv(LXValue* args, int nargs, void* ctx);
 static LXValue bi_udp_close(LXValue* args, int nargs, void* ctx);
+// M464（缺陷 1059 · 观音 W56）：UDP 超时与分类接收（与 tcp_opt / tcp_recv_ex 同形）
+static LXValue bi_udp_opt(LXValue* args, int nargs, void* ctx);
+static LXValue bi_udp_recv_ex(LXValue* args, int nargs, void* ctx);
+// 定义在文件后段（tcp_opt 一带）；udp_opt / udp_recv_ex 在 udp 段也要用 ⇒ 前置声明
+static void px_ms_to_timeval(int64_t ms, struct timeval* tv);
+static int64_t px_timeval_to_ms(const struct timeval* tv);
+static void px_go_errno_into(char* buf, int cap, int64_t n);
 // M34：事件总线（pub/sub）
 static LXValue bi_event_bus(LXValue* args, int nargs, void* ctx);
 static LXValue bi_bus_subscribe(LXValue* args, int nargs, void* ctx);
@@ -14926,6 +14933,8 @@ void px_register_builtins(void) {
     px_set_global("udp_open", px_native("udp_open", bi_udp_open));
     px_set_global("udp_send", px_native("udp_send", bi_udp_send));
     px_set_global("udp_recv", px_native("udp_recv", bi_udp_recv));
+    px_set_global("udp_recv_ex", px_native("udp_recv_ex", bi_udp_recv_ex));   // M464（缺陷 1059）
+    px_set_global("udp_opt", px_native("udp_opt", bi_udp_opt));             // M464（缺陷 1059）
     px_set_global("udp_close", px_native("udp_close", bi_udp_close));
     // M34：事件总线（pub/sub，跨线程）
     px_set_global("event_bus", px_native("event_bus", bi_event_bus));
@@ -18649,6 +18658,100 @@ static LXValue bi_udp_recv(LXValue* args, int nargs, void* ctx) {
     return r;
 }
 
+// M464（缺陷 1059 · 观音 W56）：带超时**分类**的 UDP 接收 —— 与 tcp_recv_ex 同形，两处刻意不同：
+//   ① **保留源地址**（ip/port）—— DHT/探活断言的用途就是「回包给谁」，丢了等于废掉一半用途；
+//   ② **DGRAM 的 n==0 不是 EOF** —— Linux recvfrom 返回 0 = 收到一个合法的零长数据报；
+//      tcp 族「n==0 ⇒ eof=true」照搬会让调用方把合法包当对端关闭 ⇒ 这里 eof 恒 false。
+//   udp_recv(sock,maxlen) → dict{data,ip,port} | null（旧：超时/出错/没包 三者不可分，缺陷现场）
+//   udp_recv_ex(sock,maxlen) → dict{ok,data,n,ip,port,timeout,eof:false,errno,err}
+static LXValue bi_udp_recv_ex(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 2 || args[0].type != PX_INT || args[1].type != PX_INT) {
+        px_error("R1002: udp_recv_ex 需要 (sock, maxlen) 参数");
+    }
+    int fd = (int)args[0].as.i;
+    int64_t maxlen = args[1].as.i;
+    if (maxlen < 1) px_error("R1002: udp_recv_ex 的 maxlen 需要正整数");
+    if (maxlen > 64 * 1024 * 1024) maxlen = 64 * 1024 * 1024;
+    char* buf = (char*)xmalloc((size_t)maxlen + 1);
+    struct sockaddr_in src;
+    memset(&src, 0, sizeof(src));
+    socklen_t slen = sizeof(src);
+    int n, er = 0, tmo = 0;
+    // px_io_recvfrom 内部重试 EINTR（M256/缺陷 456）⇒ 这里只剩「真错」与「超时」两类
+    n = (int)px_io_recvfrom(fd, buf, (size_t)maxlen, 0, (struct sockaddr*)&src, &slen);
+    if (n < 0) {
+        er = errno;
+        if (er == EAGAIN || er == EWOULDBLOCK) tmo = 1;
+    }
+    int ok = (n >= 0);
+    if (ok) buf[n] = 0;
+    char ebuf[128];
+    if (!ok) px_go_errno_into(ebuf, (int)sizeof(ebuf), er);
+    else ebuf[0] = 0;
+    char ip[64] = {0};
+    if (ok) inet_ntop(AF_INET, &src.sin_addr, ip, sizeof(ip));
+    LXValue d = px_dict();
+    // M206（缺陷 258/248）同一教训：d 是裸 C 局部，随后的 px_str_len/px_str 都是分配 ⇒ 先 keep
+    px_root_push_keep(d);
+    px_dict_set(d, "ok", px_bool(ok != 0));
+    px_dict_set(d, "data", (ok && n > 0) ? px_str_len(buf, n) : px_str(""));
+    px_dict_set(d, "n", px_int(ok ? n : 0));
+    px_dict_set(d, "ip", px_str(ip));
+    px_dict_set(d, "port", px_int(ok ? (int)ntohs(src.sin_port) : 0));
+    px_dict_set(d, "timeout", px_bool(tmo != 0));
+    px_dict_set(d, "eof", px_bool(false));   // DGRAM 无 EOF 概念（零长数据报合法）
+    px_dict_set(d, "errno", px_int(er));
+    px_dict_set(d, "err", px_str(tmo ? "i/o timeout" : (ok ? "" : ebuf)));
+    px_root_pop();
+    xfree(buf);
+    return d;
+}
+
+// M464（缺陷 1059）：udp_opt(sock, opts) → dict{ok, read_timeout_ms, write_timeout_ms, errno, err}
+//   read_timeout_ms <= 0 ⇒ 无限等待（SO_RCVTIMEO 清零），与 tcp_opt 同口径；改完 getsockopt 回读生效值。
+static LXValue bi_udp_opt(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 2) px_error("R1002: udp_opt 需要 (sock, opts) 参数");
+    if (args[0].type != PX_INT) px_error("R1002: udp_opt 的 sock 需要 int");
+    if (args[1].type != PX_DICT)
+        px_error("R1002: udp_opt 的 opts 需要 dict{read_timeout_ms,write_timeout_ms}");
+    int fd = (int)args[0].as.i;
+    int ok = 1, er = 0, has = 0;
+    int64_t rt = px_opt_dur_ms(args[1], "read_timeout_ms", "udp_opt", &has);
+    // 注意：**不能**用 `> 0` 判断 —— 0 是「清零超时」的合法取值（M198 / tcp_opt 同款教训）
+    if (has) {
+        struct timeval tv;
+        px_ms_to_timeval(rt, &tv);
+        if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0) { ok = 0; er = errno; }
+    }
+    int64_t wt = px_opt_dur_ms(args[1], "write_timeout_ms", "udp_opt", &has);
+    if (has) {
+        struct timeval tv;
+        px_ms_to_timeval(wt, &tv);
+        if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0) { ok = 0; er = errno; }
+    }
+    struct timeval rt_v, wt_v;
+    memset(&rt_v, 0, sizeof(rt_v));
+    memset(&wt_v, 0, sizeof(wt_v));
+    socklen_t sl = sizeof(struct timeval);
+    if (getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rt_v, &sl) != 0) { if (ok) { ok = 0; er = errno; } }
+    sl = sizeof(struct timeval);
+    if (getsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wt_v, &sl) != 0) { if (ok) { ok = 0; er = errno; } }
+    char ebuf[128];
+    if (!ok) px_go_errno_into(ebuf, (int)sizeof(ebuf), er);
+    else ebuf[0] = 0;
+    LXValue d = px_dict();
+    px_root_push_keep(d);
+    px_dict_set(d, "ok", px_bool(ok != 0));
+    px_dict_set(d, "read_timeout_ms", px_int(px_timeval_to_ms(&rt_v)));
+    px_dict_set(d, "write_timeout_ms", px_int(px_timeval_to_ms(&wt_v)));
+    px_dict_set(d, "errno", px_int(er));
+    px_dict_set(d, "err", px_str(ok ? "" : ebuf));
+    px_root_pop();
+    return d;
+}
+
 static LXValue bi_udp_close(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_INT) px_error("R1002: udp_close 需要 (sock) 参数");
@@ -18661,9 +18764,18 @@ static LXValue bi_udp_close(LXValue* args, int nargs, void* ctx) {
 // M38：udp_serve(port, handler)——UDP echo 服务端（handler(ip, port, data) → 响应发送回对端）
 static LXValue bi_udp_serve(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
-    if (nargs != 2 || args[0].type != PX_INT) px_error("R1002: udp_serve 需要 (port, handler) 参数");
+    if (nargs != 2 && nargs != 3) px_error("R1002: udp_serve 需要 (port, handler[, opts]) 参数");
+    if (args[0].type != PX_INT) px_error("R1002: udp_serve 的 port 需要 int");
     LXValue handler = args[1];
     if (handler.type != PX_FUNC && handler.type != PX_NATIVE) px_error("R1002: udp_serve 的 handler 必须是函数");
+    // M464（缺陷 1059）：可选 opts{read_timeout_ms} —— 原实现 recvfrom 永久阻塞，
+    //   无包时服务连一次自检/收尾都做不了；设超时后超时返回与「没包」同路（continue）。
+    int has_rt = 0;
+    int64_t rt_ms = 0;
+    if (nargs == 3) {
+        if (args[2].type != PX_DICT) px_error("R1002: udp_serve 的 opts 需要 dict{read_timeout_ms}");
+        rt_ms = px_opt_dur_ms(args[2], "read_timeout_ms", "udp_serve", &has_rt);
+    }
     int port = (int)args[0].as.i;
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) px_error("udp_serve: socket 创建失败");
@@ -18675,6 +18787,15 @@ static LXValue bi_udp_serve(LXValue* args, int nargs, void* ctx) {
     if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
         close(fd);
         px_error("udp_serve: 绑定端口 %d 失败", port);
+    }
+    if (has_rt) {
+        struct timeval tv;
+        px_ms_to_timeval(rt_ms, &tv);
+        if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0) {
+            int e = errno;
+            close(fd);
+            px_error("udp_serve: 设置 read_timeout_ms 失败 (errno=%d)", e);
+        }
     }
     char buf[65536];
     for (;;) {

@@ -1,3 +1,48 @@
+## M464（2026-12-05）：UDP 超时与分类接收（缺陷 1059 · 观音 W56）
+
+> **一句话**：TCP 侧早在 M149 就有 `tcp_opt({read_timeout_ms})` / `tcp_recv_ex`，UDP 侧却
+> 只有裸 `recvfrom` —— `udp_recv` 打黑洞地址**永久阻塞**（Windows 20s 看门狗才杀掉，Linux 同款），
+> 用 `fd_wait` 兜又分不开「超时 / EOF / 出错」，两调用之间还有竞态。本轮补上
+> `udp_opt` / `udp_recv_ex` / `udp_serve` 的可选 opts，与 tcp 族逐条同形。
+>
+> **用户令**：2026-12-04 18:41「按你的建议顺序来自主推进」· 21:14「继续向产品缺陷方向：
+> 自主立项、自主决策、自主迭代，立项和完成立项给我报告」· 12-05 14:51「继续向产品缺陷方向」。
+>
+> **为什么是 1059**：M462 完成 1041 + 1034，M463 完成 1037；队列里下一条就是观音在 pxfd
+> 真机测出的 W56（`udp_recv` 无超时）。她是真机实测，不是推测，且已有 fd_wait 绕法 ⇒ 优先级低但确认成立。
+
+### ① 新增 API
+
+| 原语 | 形状 | 说明 |
+|---|---|---|
+| `udp_opt(sock, opts)` | `dict{ok, read_timeout_ms, write_timeout_ms, errno, err}` | 设 `SO_RCVTIMEO` / `SO_SNDTIMEO`；`read_timeout_ms<=0` = 无限（清零），改完 `getsockopt` **回读生效值** |
+| `udp_recv_ex(sock, maxlen)` | `dict{ok, data, n, ip, port, timeout, eof, errno, err}` | 超时 ⇒ `ok=false, timeout=true, errno=EAGAIN, err="i/o timeout"` |
+| `udp_serve(port, handler[, opts])` | 原签名 + 可选 `{read_timeout_ms}` | 原实现 `recvfrom` 永久阻塞，无包时连自检/收尾都做不了；超时返回与「没包」同路（`continue`） |
+
+### ② 两处**刻意**不与 tcp 族同形（观音提议里会掉功能的点，已回信修正）
+
+1. **保留源地址**：她提的 `{ok,data,n,eof,timeout,errno,err}` 丢了 `ip/port` —— DHT / 探活断言的
+   用途就是「回包给谁」，丢了等于废掉一半用途。⇒ 结果里保留 `ip` / `port`。
+2. **DGRAM 的 `n==0` 不是 EOF**：Linux `recvfrom` 返回 0 = 收到一个**合法的零长数据报**；
+   tcp 族「`n==0 ⇒ eof=true`」照搬会让调用方把合法包当成对端关闭。⇒ UDP 结果里 `eof` 恒 false（仅形状对齐）。
+
+### ③ 判据 · 新门 `m464_udp_ex`（registry + ci.yml + 300s）
+
+- **C1** `udp_opt` 设 300 ⇒ 回读 300；`0` ⇒ 回读 0（清零是合法取值，M198 同款教训）
+- **C2** 无包 `udp_recv_ex` ⇒ `ok=false / timeout=true / n=0 / eof=false`，且 **dt≥250ms**（前提自证，防空转）
+- **C3** 正常包 ⇒ `data/n/ip/port` 四件都对（源地址保留是与 tcp 的关键差别）
+- **C4** 零长数据报 ⇒ `ok=true / n=0 / eof=false / data len=0`
+- **C5** 旧 `udp_recv` 语义不变（超时仍返回 `null`，且继承 `SO_RCVTIMEO`）
+- **C6** `udp_serve` 带 `read_timeout_ms=200`：静默 1s（≥4 次超时）后仍 echo
+- **负控**：`--neg` 把 C2 的超时期望翻成 false ⇒ 必须 `FAIL C2` 且 rc=1
+- 覆盖 VM 轨 + C 轨；解释轨不覆盖（UDP 族不在 Mini 子集 —— `ibuiltin.px` 从来就没有 `udp_open`/`udp_recv`，这是既有边界）
+
+### 边界
+
+- 只在 x86_64 实测，aarch64 未跑。
+- 解释轨（`px run`）仍无 UDP 族 —— 本里程碑不扩 Mini 子集。
+- `udp_send` 的超时只通过 `SO_SNDTIMEO` 生效（UDP 发送基本不阻塞，影响面小）。
+
 ## M463（2026-12-05）：协程错误终止时回收 fd（缺陷 1037）+ 门跑期间冻结工作树（缺陷 1060）
 
 > **一句话**：`.px` 里最常见的服务写法 `tcp_accept → spawn handler(fd)`，handler 内任何一次
