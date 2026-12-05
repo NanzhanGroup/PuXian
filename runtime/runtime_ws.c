@@ -29,6 +29,11 @@
 #include "mbedtls/sha1.h"
 #include "locktrack.h"   // M127（qg-issue 84）：回卷锁审计 —— 必须放在**最后一个 include**
 
+// M463（缺陷 1037）：per-coro fd 归属表（coro.c 强定义；无协程链接时空转）。
+//   ws_serve 在 C 侧 accept 后 px_spawn(ws_conn_worker)：父协程从未持有 fd，
+//   只能由 worker 入口自己 own；handler 出错时收尾被跳过，靠回收兜底。
+extern void px_fd_own_current(int fd) __attribute__((weak));
+
 // M32：wss 客户端复用 runtime.c 的 HTTPS 会话（HttpsSession 为内部类型，void* 包装）
 extern void* px_https_connect_ex(const char* host, int port);
 extern int px_https_fd_ex(void* hs);
@@ -544,6 +549,7 @@ LXValue ws_conn_worker(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1) return px_null();
     int fd = (int)args[0].as.i;
+    if (px_fd_own_current) px_fd_own_current(fd);   // M463（缺陷 1037）
     // M27：TLS 握手（若 tls_server 注册）→ PxConn 统一读写（堆分配共享给 ws_send 等）
     PxConn* c = (PxConn*)xmalloc(sizeof(PxConn));
     if (px_conn_init(c, fd) != 0) { xfree(c); return px_null(); }   // M240(d)：分配器配对

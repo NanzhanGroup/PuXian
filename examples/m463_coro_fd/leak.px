@@ -1,0 +1,16 @@
+# M463 / 缺陷 1037 装置 1：裸 tcp_accept + spawn，handler 内触发运行时错误
+#   修复前：每次未处理请求 /proc/<pid>/fd +1（语言层永远执行不到 close）
+#   修复后：+0（协程错误终止时按 {fd, st_ino} 回收）
+def handler(fd):
+    var d = {}
+    var x = d["missing"]  # 缺键 → R1008 → 协程被隔离终止，不执行下面的 close
+    tcp_close(fd)
+def main():
+    var lfd = tcp_listen(__PORT__)
+    print("LISTEN=" + str(lfd))
+    var n = 0
+    while true:
+        var fd = tcp_accept(lfd)
+        spawn handler(fd)
+        n = n + 1
+        print("ACCEPT #" + str(n))

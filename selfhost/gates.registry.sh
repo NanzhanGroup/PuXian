@@ -2882,3 +2882,13 @@ run m461_strings_loc bash examples/m461_strings_loc/verify.sh
 #   surface.px 是 check_native_coverage.py 的消费面语料（string native 必须被 .px 直接触碰）。
 gate_timeout m462_strings_mem 300
 run m462_strings_mem bash examples/m462_strings_mem/verify.sh
+
+# ── m463_coro_fd：协程错误终止的 fd 回收（缺陷 1037 · M463）────────────────
+#   病史：裸 tcp_accept + spawn，handler 首行缺键抛 R1008 → 协程被隔离终止，
+#     语言层后面的 close 永不执行 ⇒ 30 次未处理请求 /proc/<pid>/fd 从 9 涨到 39。
+#   修法：per-coro fd 归属表（builtin 成功返回点 + C worker 入口 own；
+#     spawn 实参转移；仅 errored==1 按 {fd, st_ino} 双比对回收）。
+#   判据：C1 泄漏归零（+ 负控 PX_FD_TRACK=0 必须仍 +30）· C2 正常路径不误关 ·
+#     C3 每个 fd 只关一次 · C4 主线程语义不变（含采样前提自证，防判据空转）。
+gate_timeout m463_coro_fd 300
+run m463_coro_fd bash examples/m463_coro_fd/verify.sh

@@ -926,6 +926,18 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m462_strings_mem rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m462_strings_mem PASS"
+      - name: m463_coro_fd（协程错误终止的 fd 回收 · M463 · 缺陷 1037）
+        #   病史：裸 tcp_accept + spawn，handler 首行缺键抛 R1008 → 协程被隔离终止，
+        #   语言层后面的 close 永不执行 ⇒ 30 次未处理请求 /proc/<pid>/fd +30。
+        #   判据：C1 泄漏归零 + 负控（PX_FD_TRACK=0 必须仍 +30）· C2 正常路径不误关 ·
+        #   C3 每个 fd 只关一次 · C4 主线程语义不变（含采样前提自证）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m463_coro_fd/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m463_coro_fd rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m463_coro_fd PASS"
       - name: m458_px_help_pure（px 帮助零副作用 · M458 · 缺陷 1011）
         #   病根 M159：usage() 未引号 heredoc ⇒ 正文反引号被 bash 执行（cwd 有 x.px 时真编一遍）。
         #   判据：五入口无编译器噪音 · 前后目录快照相同（核心）· 不按内容分叉 ·

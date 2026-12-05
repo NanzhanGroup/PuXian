@@ -1,0 +1,18 @@
+# M463 / 缺陷 1037 装置 3：主线程（非协程上下文）open/close 1000 次
+#   判据 C4（主线程语义不变）：归属表配对清空、fd 数不增长、不产生 reclaim
+#   （主线程永远不 reclaim —— 它出错就是致命错误，进程退出由 OS 收 fd）
+#   每 200 次停 200ms：让门能采到运行中的 fd 数（否则程序 30ms 跑完，采样为空 = 判据空转）
+def main():
+    var path = "/tmp/m463_mainfd_probe.txt"
+    var n = 0
+    while n < 1000:
+        var fd = open(path, "a")
+        if fd < 0:
+            print("OPEN-FAIL")
+            return
+        close(fd)
+        n = n + 1
+        if n % 200 == 0:
+            print("PROGRESS=" + str(n))
+            sleep_us(200000)
+    print("DONE=" + str(n))

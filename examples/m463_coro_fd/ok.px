@@ -1,0 +1,16 @@
+# M463 / 缺陷 1037 装置 2：正常 handler —— 读一行、回 OK、close
+#   判据 C2（不误关）：200 次全成功，服务仍可 accept，fd 数不增长；
+#   每次 handler 都显式 close ⇒ disown 摘表 ⇒ 回收端应看不到任何表项（无 reclaim 日志）
+def handler(fd):
+    tcp_recv(fd, 64)
+    tcp_send(fd, "OK\n")
+    tcp_close(fd)
+def main():
+    var lfd = tcp_listen(__PORT__)
+    print("LISTEN=" + str(lfd))
+    var n = 0
+    while true:
+        var fd = tcp_accept(lfd)
+        spawn handler(fd)
+        n = n + 1
+        print("ACCEPT #" + str(n))

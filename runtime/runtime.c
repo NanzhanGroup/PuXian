@@ -2015,6 +2015,11 @@ extern void px_coro_gc_mark_roots(void) __attribute__((weak));
 //   （coro.c：PxCoro::srv_fd 继承 + run 时装载到 TLS）；无协程链接时空转（返回 -1 = 无上下文）
 extern int  px_coro_srv_fd_get(void) __attribute__((weak));
 extern void px_coro_srv_fd_set(int fd) __attribute__((weak));
+// M463（缺陷 1037）：per-coro fd 归属表 —— coro.c 提供强定义；无协程链接时空转。
+//   own：builtin 成功返回裸 fd / C 侧 accept worker 入口；disown：语言层显式 close 之后。
+extern void px_fd_own(int fd) __attribute__((weak));
+extern void px_fd_disown(int fd) __attribute__((weak));
+extern void px_fd_own_current(int fd) __attribute__((weak));
 // M95-S2：http handler 协程化 pending 表 gc 标记（实现在 ConnCtx 区后；前向声明供
 //   gc 标记期调用 —— 挂起连接的 req/resp 须入精确根面，漏标 = GC 误回收 UAF）
 static void http_pend_gc_mark(void);
@@ -9898,13 +9903,17 @@ static LXValue bi_open(LXValue* args, int nargs, void* ctx) {
     else px_error("R1002: open 的 mode 不支持: %s（支持 r/w/a/rw/w+）", mode);
     int fd = open(path, flags, 0644);
     if (fd < 0) return px_int(-1);
+    if (px_fd_own) px_fd_own(fd);   // M463（缺陷 1037）：裸 fd 交语言层 ⇒ 入归属表
     return px_int((int64_t)fd);
 }
 
 static LXValue bi_close(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_INT) px_error("R1002: close 需要 (fd) 参数");
-    return px_bool(close((int)args[0].as.i) == 0);
+    int fdv = (int)args[0].as.i;
+    int rc0 = close(fdv);
+    if (px_fd_disown) px_fd_disown(fdv);   // M463：显式关闭 ⇒ 摘表项（防回收时重复关）
+    return px_bool(rc0 == 0);
 }
 
 static LXValue bi_ioctl(LXValue* args, int nargs, void* ctx) {
@@ -16594,6 +16603,7 @@ static LXValue bi_unix_connect(LXValue* args, int nargs, void* ctx) {
         errno = e;
         return px_int(-1);
     }
+    if (px_fd_own) px_fd_own(fd);   // M463（缺陷 1037）
     return px_int((int64_t)fd);
 }
 
@@ -18412,6 +18422,7 @@ static LXValue bi_tcp_listen(LXValue* args, int nargs, void* ctx) {
         close(fd);
         px_error("net: listen 失败");
     }
+    if (px_fd_own) px_fd_own(fd);   // M463（缺陷 1037）
     return px_int(fd);
 }
 
@@ -18424,6 +18435,7 @@ static LXValue bi_tcp_accept(LXValue* args, int nargs, void* ctx) {
     // M256（缺陷 456）：裸 accept 被 GC 暂停信号打断 ⇒ px_error("accept 失败")（响亮但错误）。
     int cfd = px_io_accept(lfd, (struct sockaddr*)&cli, &cli_len);
     if (cfd < 0) px_error("net: accept 失败");
+    if (px_fd_own) px_fd_own(cfd);   // M463（缺陷 1037）
     return px_int(cfd);
 }
 
@@ -18449,6 +18461,7 @@ static LXValue bi_tcp_connect(LXValue* args, int nargs, void* ctx) {
         px_error("net: 连接 %s:%d 失败 (%d)", host, port, e);
     }
     freeaddrinfo(res);
+    if (px_fd_own) px_fd_own(fd);   // M463（缺陷 1037）
     return px_int(fd);
 }
 
@@ -18491,7 +18504,9 @@ static LXValue bi_tcp_recv(LXValue* args, int nargs, void* ctx) {
 static LXValue bi_tcp_close(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_INT) px_error("R1002: tcp_close 需要 (id) 参数");
-    close((int)args[0].as.i);
+    int fdv = (int)args[0].as.i;
+    close(fdv);
+    if (px_fd_disown) px_fd_disown(fdv);   // M463（缺陷 1037）
     return px_null();
 }
 
@@ -18560,6 +18575,7 @@ static LXValue bi_udp_open(LXValue* args, int nargs, void* ctx) {
         close(fd);
         px_error("udp_open: 绑定端口 %d 失败 (%d)", port, e);
     }
+    if (px_fd_own) px_fd_own(fd);   // M463（缺陷 1037）
     return px_int(fd);
 }
 
@@ -18636,7 +18652,9 @@ static LXValue bi_udp_recv(LXValue* args, int nargs, void* ctx) {
 static LXValue bi_udp_close(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_INT) px_error("R1002: udp_close 需要 (sock) 参数");
-    close((int)args[0].as.i);
+    int fdv = (int)args[0].as.i;
+    close(fdv);
+    if (px_fd_disown) px_fd_disown(fdv);   // M463（缺陷 1037）
     return px_bool(true);
 }
 
@@ -23246,6 +23264,9 @@ static LXValue http_conn_worker(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1) return px_null();
     int fd = (int)args[0].as.i;
+    // M463（缺陷 1037）：C 侧 accept 的交错孪生 —— 父协程从未持有这个 fd，
+    //   只能由 worker 入口自己 own；handler 出错时收尾代码被跳过，靠回收兜底。
+    if (px_fd_own_current) px_fd_own_current(fd);
     // M88-B-S2：serve 连接一律非阻塞 + 登记连接上下文（FREE→ACTIVE）。fd 超 PX_MAX_CONNS
     // 或非 Linux 时 acquire 返回非 0（不登记）→ 后续 px_evc_idle_put 失败走阻塞续读路径，功能不降。
     px_fd_nonblock(fd);
@@ -25128,6 +25149,8 @@ static LXValue sse_conn_worker(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1) return px_null();
     int fd = (int)args[0].as.i;
+    // M463（缺陷 1037）：同 http_conn_worker —— C 侧 accept ⇒ worker 入口自 own
+    if (px_fd_own_current) px_fd_own_current(fd);
     // M95-S4：handler 协程完成续处理（重入入口）——注册表项 active && stage==2
     //   → take（stage 归 0，active 保留至收尾决定）→ 段2 收尾后返回。
     {

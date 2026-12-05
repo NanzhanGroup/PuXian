@@ -1,3 +1,63 @@
+## M463（2026-12-05）：协程错误终止时回收 fd（缺陷 1037）+ 门跑期间冻结工作树（缺陷 1060）
+
+> **一句话**：`.px` 里最常见的服务写法 `tcp_accept → spawn handler(fd)`，handler 内任何一次
+> 运行时错误都会让语言层后面的 `tcp_close(fd)` 永不执行 —— 30 次未处理请求，`/proc/<pid>/fd`
+> 从 9 涨到 39（+30，全是 socket）。本轮落 per-coro **fd 归属表**：own（8 个 builtin 返回点 +
+> 3 个 C worker 入口）→ spawn 实参转移 → **仅 errored==1** 时按 `{fd, st_ino}` 双比对回收。
+> 30 次错误请求 **+0**，负控 `PX_FD_TRACK=0` 仍 +30。同轮把 12-04 两次踩中的
+> 「门跑期间提交 ⇒ 整轮判据作废」做成机械拦截（复用 848 的 chain-freeze 闸）。
+>
+> **用户令**：2026-12-04 18:41「按你的建议顺序来自主推进」· 21:14「继续向产品缺陷方向：
+> 自主立项、自主决策、自主迭代」· 12-05 11:47「继续」。
+>
+> **为什么是 1037**：上一轮已完成 1041 + 1034（M462）。1037 是语言层最后一条根因级缺陷：
+> 1036 只在 app 层绕开（晨曦 recv.px），任何程序一处未防的异常就是一个泄漏点。
+
+### ① 缺陷 1037 · per-coro fd 归属表
+
+| 环节 | 位置 | 动作 |
+|---|---|---|
+| own | `bi_open` / `bi_unix_connect` / `bi_tcp_listen` / `bi_tcp_accept` / `bi_tcp_connect` / `bi_udp_open`（6 个返回裸 fd 的 builtin） | 成功返回前登记 `{fd, st_ino}` |
+| own | `ws_conn_worker` / `http_conn_worker` / `sse_conn_worker`（C 侧 accept） | 入口 `px_fd_own_current(fd)`（父协程从未持有，只能 worker 自 own） |
+| 转移 | `px_coro_spawn_ex` 的 int 实参 | 父表项复制给子 + 从父表摘除 |
+| disown | `close` / `tcp_close` / `udp_close` 之后 | 摘表项（防回收时重复关） |
+| 回收 | `coro_worker` 完成块，**仅 errored==1** | `fstat` 比 inode：一致才 close；fd 号被复用 ⇒ 跳过 |
+
+**口径（R3）**：正常完成路径**不替**语言层关 fd —— 协程可能故意把 fd 号经 channel 交给父协程；
+只兜「错误隔离终止 = 语言层已无法收尾」这一档。
+
+**主线程覆盖（实测发现的盲点）**：蓝图原稿只在「父是协程」时做转移。第一版实测
+`reclaim-fd n=0`、DELTA 仍 +30 —— 因为纯 .px 服务的 `main` 跑在主线程（`g_cur_coro == NULL`），
+`tcp_accept` 的 own 是空操作。补 TLS 伪上下文（`coro_own_ctx()`：协程内 = 本协程，
+主线程/非协程线程 = 一份 lazy 分配的 TLS 容器）后实测 DELTA=0。
+
+### ② 缺陷 1060 · 门跑期间冻结工作树（同轮附带，提交 093f18a1）
+
+848 的冻树闸只有 `run_release_chain.sh` 会落 `<git-dir>/chain-freeze`；`local_full_gate.sh`
+（本机全量门唯一入口）从来不落 ⇒ 门跑期间的提交照过。12-04 两次实测代价 4h28m：
+17:58 提交 ⇒ 第三轮 4 红全被 M411 拒跑；22:31/23:30 提交 ⇒ 第四轮 2h13m 判据作废。
+
+修法：脏树检查通过后、`shard_run` 之前 `freeze_acquire`；`trap EXIT/INT/TERM` 只摘自己落的
+（`PX_FREEZE_OWNED`）；已有标记（发布链在跑）沿用不覆盖。自测 S5–S8 真跑临时 git 仓库
+（含「不抢发布链标记」负控），合计 9/9。
+
+### ③ 判据 · 新门 `m463_coro_fd`（registry + ci.yml + 300s）
+
+- **C1 泄漏归零**：30 次错误请求 fd 数不变（9→9），reclaim 恰好 30 次
+- **C1 负控**：`PX_FD_TRACK=0` ⇒ 必须仍 +30（证明 Δ=0 指向修复本身）；且零回收
+- **C2 不误关**：正常 handler 200 次全成功、服务仍 accept、fd 不增长、零回收
+- **C3 只关一次**：每个 fd 的 reclaim 计数 == 1（无 `n>=2` 行）
+- **C4 主线程不变**：主线程 open/close 1000 次，fd 峰值 ≤12、零回收；采样带**前提自证**
+  （首版 sleep 1.5s 后采样，程序已退出 ⇒ fd=0 空转通过，补 PROGRESS+sleep 后采样到 7）
+- 装置三个（leak.px / ok.px / mainfd.px），端口参数化避免撞车；实测 15/15 · 19s
+
+### 边界
+
+- 只在 x86_64 / px 0.2.463 实测，aarch64 未跑。
+- 主线程 own 的表项不回收（进程退出 OS 收），靠 disown 摘除，量级可控。
+- `bi_dup2` 不 own（副本与原件同 inode，无法区分；R2 裁定）。
+- 1059/W56（`udp_recv_ex`，观音报的缺口）已登记，排在 1037 之后单独一轮。
+
 ## M462（2026-12-04）：strings 反转/裁剪/补齐下沉 C 层 + M411 复跑被测物改按 PIN（缺陷 1034 · 1041）
 
 > **一句话**：`stdlib/strings.px` 还剩六个「逐字符建临时串」的实现（`str_reverse` / `trim_chars` /

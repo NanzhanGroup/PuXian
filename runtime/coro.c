@@ -46,6 +46,7 @@
 #include <unistd.h>
 #include <time.h>
 #include <errno.h>       // M96-S2：ETIMEDOUT（offload executor 空闲回收 timedwait）
+#include <sys/stat.h>    // M463（缺陷 1037）：fd 归属表的 fstat(st_ino) 快照
 #include "locktrack.h"   // M127（qg-issue 84）：回卷锁审计 —— 必须放在**最后一个 include**
 
 // ---- M96-S2：offload 外包任务（阻塞网络 native 外包执行线程池；前向声明见下）----
@@ -64,6 +65,9 @@ int px_coro_errored(void) { return t_coro_errored; }
 #define CORO_BLOCKED 2   // 已登记等待（chan/mutex/rwlock/sleep/offload），唤醒后重入就绪
 #define CORO_DONE    3
 
+// M463（缺陷 1037）：fd 归属表项 —— fd 号 + 打开时的 inode 快照
+typedef struct { int fd; unsigned long long ino; } PxFdOwn;
+
 typedef struct PxCoro {
     struct PxCoro* next;      // 就绪队列链（FIFO）
     struct PxCoro* all_next;  // 全局存活表链（GC 根面 + 完成回收）
@@ -74,6 +78,14 @@ typedef struct PxCoro {
     const PxVMFunc* f;        // 目标 VM 函数（ctx 直传 px_vm_run_coro）
     LXValue*       args;      // 实参副本（spawn 时复制，首次运行拷贝入帧后仍保活）
     int            nargs;
+    // M463（缺陷 1037）：per-coro fd 归属表。语言层拿到裸 fd 的协程在 own 点登记
+    //   {fd, st_ino}；协程因运行时错误被隔离终止时（语言层已无法执行 close），由
+    //   coro_fd_reclaim 按「fd 号 + inode」双比对回收 —— 只 close 仍是同一个文件的 fd，
+    //   fd 号已被复用（inode 不同）则跳过，绝不误关别人的 fd。
+    //   访问都在本协程上下文（g_cur_coro / 完成路径独占），无跨线程共享 ⇒ 不加锁。
+    PxFdOwn*       fd_own;
+    int            n_fd_own;
+    int            cap_fd_own;
     int            state;
     int            id;
     int            first;     // M93-S3：1 = 尚未首次运行（worker 用 px_vm_run_coro）
@@ -113,6 +125,13 @@ static __thread PxCoro* g_cur_coro = NULL;  // M93-S3：当前 worker 正在执�
 static __thread int g_cur_srv_fd = -1;
 int  px_coro_srv_fd_get(void) { return g_cur_srv_fd; }
 void px_coro_srv_fd_set(int fd) { g_cur_srv_fd = fd; }
+
+// M463（缺陷 1037）：fd 归属表 —— 前向声明（定义在文件后部「紧跟 px_coro_active」，
+//   但 coro_worker 的完成块要用，故在此声明）。
+static int  coro_fd_track_on(void);
+static void coro_fd_add(PxCoro* c, int fd, unsigned long long ino);
+static void coro_fd_reclaim(PxCoro* c, int cid);
+static PxCoro* coro_own_ctx(void);
 
 // ---- M96-S2：offload 外包任务（D1/D2，β 路线）----
 // 任务生命周期：px_coro_offload_submit 创建（vm.c CALL 预检，args 数组所有权转移）
@@ -362,6 +381,18 @@ static void* coro_worker(void* arg) {
             c->done_cb(c->done_ud, rv);
         }
         t_coro_errored = 0;
+        // M463（缺陷 1037）：错误隔离终止 ⇒ 语言层已无法执行 close，回收本协程 own 的 fd。
+        //   正常完成只留诊断（协程可能故意把 fd 号传给别的协程，不替语言层关）。
+        //   必须晚于 done_cb（它可能还要往 srv_fd 写 500 ⇒ 不能提前关）。
+        if (errored && coro_fd_track_on()) {
+            coro_fd_reclaim(c, cid);
+        } else if (c->fd_own) {
+            if (g_coro_diag == 1 && c->n_fd_own > 0)
+                fprintf(stderr, "[px-coro] #%d done-left-fd n=%d (not closed)\n",
+                        cid, c->n_fd_own);
+            free(c->fd_own);
+            c->fd_own = NULL; c->n_fd_own = 0; c->cap_fd_own = 0;
+        }
         free(c->args);
         coro_vm_free(&c->vm);
         free(c);
@@ -419,6 +450,26 @@ void px_coro_spawn_ex(void* ctx, LXValue* args, int nargs,
     c->args = (LXValue*)malloc(sizeof(LXValue) * (nargs > 0 ? nargs : 1));
     if (c->args && nargs > 0 && args)
         memcpy(c->args, args, sizeof(LXValue) * nargs);
+    // M463（缺陷 1037）：归属转移 —— 父协程 own 的 fd 作为 int 实参交给子协程时，
+    //   表项跟着走（复制 {fd,ino} 并从父表摘除）。这正是 accept→spawn(handler)
+    //   模型漏 fd 的根因：父不再持有，子出错终止时才有据可回收。
+    //   C 级 spawn（父不 own）天然 no-op；那三条路径由 worker 入口自 own（见 runtime.c）。
+    if (coro_fd_track_on() && args && c->args) {
+        PxCoro* pc = coro_own_ctx();     // 协程内 = 父协程；主线程 = TLS 伪上下文
+        if (pc && pc->fd_own) {
+            for (int i = 0; i < nargs; i++) {
+                if (args[i].type != PX_INT) continue;
+                int fd = (int)args[i].as.i;
+                for (int k = 0; k < pc->n_fd_own; k++)
+                    if (pc->fd_own[k].fd == fd) {
+                        unsigned long long ino = pc->fd_own[k].ino;
+                        coro_fd_add(c, fd, ino);
+                        pc->fd_own[k] = pc->fd_own[--pc->n_fd_own];
+                        break;
+                    }
+            }
+        }
+    }
     c->state = CORO_READY;
     c->first = 1;                 // M93-S3：首次需压顶层帧
     c->done_cb = done_cb;         // M95-S2
@@ -460,6 +511,104 @@ void px_coro_spawn(void* ctx, LXValue* args, int nargs) {
 //   生效；逃生舱 pthread spawn / 主线程 / 嵌套 native 回调返回 0 → 走阻塞版。
 
 int px_coro_active(void) { return g_cur_coro != NULL; }
+
+// ==================== M463（缺陷 1037）：per-coro fd 归属 ====================
+// 问题：语言层拿到裸 fd 后，若协程被运行时错误隔离终止（缺键、除零……），
+//   它后面那行 close 永远不会执行 ⇒ fd 泄漏。leak.px 实测：30 次未处理请求后
+//   /proc/<pid>/fd 从 9 涨到 39，全是 peer 已关闭却未 close 的 socket。
+// 做法：own 时登记 {fd, st_ino}；错误终止时按「fd 号 + inode」双比对回收 ——
+//   fd 号已被复用（inode 不同）就跳过，绝不误关别人的 fd。
+// 口径（M463-R3）：正常完成路径**不替**语言层关 fd（协程可能故意把 fd 号传给别的
+//   协程），只回收「错误隔离终止 = 语言层已无法收尾」这一档。
+// 开关：PX_FD_TRACK=0 关闭（门的负控用）；默认开。
+static int g_fd_track = -1;                  // -1 未初始化；惰性读 env（同 g_coro_diag 范式）
+static long long g_coro_fd_reclaimed = 0;    // 累计回收数（诊断/门判据用）
+static long long g_coro_fd_skip_reused = 0;  // inode 不符（fd 号被复用）跳过数
+
+static int coro_fd_track_on(void) {
+    if (g_fd_track < 0) {
+        const char* v = getenv("PX_FD_TRACK");
+        g_fd_track = (v && v[0] == '0') ? 0 : 1;
+    }
+    return g_fd_track;
+}
+long long px_coro_fd_reclaimed(void)   { return g_coro_fd_reclaimed; }
+long long px_coro_fd_skip_reused(void) { return g_coro_fd_skip_reused; }
+
+// 归属表的「当前上下文」：协程内 = 本协程；主线程/非协程线程 = 一份 TLS 伪上下文。
+//   为什么（实测）：纯 .px 服务的 main 在主线程里 loop accept + spawn handler
+//   （leak.px 就是这个形状），主线程不 own ⇒ spawn 无源可转 ⇒ 子协程出错时
+//   无据可回收（2026-12-05 实测 DELTA 仍 +30，reclaim-fd n=0）。
+//   主线程从不 reclaim（进程退出 OS 收全部 fd）；表项靠 disown 摘除，量级可控。
+static __thread PxCoro* t_main_ctx = NULL;
+static PxCoro* coro_own_ctx(void) {
+    if (g_cur_coro) return g_cur_coro;
+    if (!t_main_ctx) t_main_ctx = (PxCoro*)calloc(1, sizeof(PxCoro));
+    return t_main_ctx;
+}
+
+static void coro_fd_add(PxCoro* c, int fd, unsigned long long ino) {
+    if (!c || fd < 0) return;
+    for (int i = 0; i < c->n_fd_own; i++)
+        if (c->fd_own[i].fd == fd) {          // 同 fd 重复 own ⇒ 刷新 ino（幂等）
+            c->fd_own[i].ino = ino;
+            return;
+        }
+    if (c->n_fd_own >= c->cap_fd_own) {
+        int nc = c->cap_fd_own ? c->cap_fd_own * 2 : 8;
+        PxFdOwn* p = (PxFdOwn*)realloc(c->fd_own, sizeof(PxFdOwn) * (size_t)nc);
+        if (!p) return;                        // OOM ⇒ 放弃登记（宁可漏兜，不崩）
+        c->fd_own = p;
+        c->cap_fd_own = nc;
+    }
+    c->fd_own[c->n_fd_own].fd  = fd;
+    c->fd_own[c->n_fd_own].ino = ino;
+    c->n_fd_own++;
+}
+
+// builtin 成功返回（即将把裸 fd 交给语言层）时调用
+void px_fd_own(int fd) {
+    if (fd < 0 || !coro_fd_track_on()) return;
+    PxCoro* c = coro_own_ctx();
+    if (!c) return;
+    struct stat st;
+    if (fstat(fd, &st) != 0) return;           // 已失效 ⇒ 不入表
+    coro_fd_add(c, fd, (unsigned long long)st.st_ino);
+}
+
+// 语言层显式 close 之后调用（摘表项；找不到 = 本来不是裸 fd，静默）
+void px_fd_disown(int fd) {
+    if (fd < 0) return;
+    PxCoro* c = coro_own_ctx();
+    if (!c || !c->fd_own) return;
+    for (int i = 0; i < c->n_fd_own; i++)
+        if (c->fd_own[i].fd == fd) {
+            c->fd_own[i] = c->fd_own[--c->n_fd_own];
+            return;
+        }
+}
+
+// 「当前协程」别名：native worker（C 侧 accept + spawn）在入口 own 用。
+//   g_cur_coro 为 NULL（主线程 / 非协程上下文）⇒ no-op，无副作用。
+void px_fd_own_current(int fd) { px_fd_own(fd); }
+
+// 协程因运行时错误终止时回收（只在 errored==1 调用；正常完成不替语言层关 fd）
+static void coro_fd_reclaim(PxCoro* c, int cid) {
+    int n_done = 0, n_skip = 0;
+    for (int i = 0; i < c->n_fd_own; i++) {
+        struct stat st;
+        if (fstat(c->fd_own[i].fd, &st) != 0) { n_skip++; continue; }   // 已关 ⇒ EBADF
+        if ((unsigned long long)st.st_ino != c->fd_own[i].ino) {          // fd 号被复用
+            n_skip++; g_coro_fd_skip_reused++; continue;
+        }
+        close(c->fd_own[i].fd);
+        n_done++; g_coro_fd_reclaimed++;
+    }
+    if (g_coro_diag == 1)
+        fprintf(stderr, "[px-coro] #%d reclaim-fd n=%d skip=%d\n", cid, n_done, n_skip);
+    free(c->fd_own);
+    c->fd_own = NULL; c->n_fd_own = 0; c->cap_fd_own = 0;
+}
 
 static void coro_list_append(struct PxCoro** head, PxCoro* c) {
     c->w_next = NULL;
