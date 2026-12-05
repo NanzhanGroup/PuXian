@@ -114,7 +114,9 @@ fi
 say "→ 垫片自检（bin/*.exe 不得导入 CRT _mkdir）"
 bad_shim=0
 for f in "$STAGE"/*.exe; do
-    if strings -a "$f" | grep -qx "_mkdir"; then
+    # M465（P3 禁形 · 缺陷 487 同形）：`strings | grep -q` 在 pipefail 下可恒假 —— 先落变量再判。
+    _imp=$(strings -a "$f" 2>/dev/null || true)
+    if grep -qx "_mkdir" <<< "$_imp"; then
         say "   ✗ $(basename "$f")：导入 CRT _mkdir（未链垫片）"
         bad_shim=$((bad_shim + 1))
     else

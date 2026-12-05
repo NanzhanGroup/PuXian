@@ -123,7 +123,9 @@ fi
 say() { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
 
 # ① 垫片指纹：PE 导入表里出现 CRT `_mkdir` ⇒ 未链 runtime/win32/shim
-if strings -a "$BIN" | grep -qx "_mkdir"; then
+#   M465（P3 禁形 · 缺陷 487 同形）：先落变量再判，`strings | grep -q` 在 pipefail 下可恒假。
+_imp=$(strings -a "$BIN" 2>/dev/null || true)
+if grep -qx "_mkdir" <<< "$_imp"; then
     echo "check_bin_src FAIL: $BIN 导入 CRT _mkdir（未链垫片，ACP=936 下中文路径会乱码）" >&2
     exit 1
 fi
