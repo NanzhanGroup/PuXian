@@ -890,7 +890,6 @@ def normalize_source(src):
     if contains(s, "\r\n"):
         s = replace(s, "\r\n", "\n")
     return s
-
 def lex_tokens(src_in):
     # W37：剥 UTF-8 BOM（U+FEFF，仅首字符）。
     #   动机：Windows 记事本 / VS Code 默认「UTF-8 with BOM」存盘，若不剥，
