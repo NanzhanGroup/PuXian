@@ -61,6 +61,29 @@ else
 fi
 KEY="m${MS}-pipeline-fullgate"
 
+# ── 缺陷 1060：门跑期间冻结工作树（复用 848 的 chain-freeze 闸）──────────────
+#   病史：848 的闸只有 run_release_chain.sh 会落标记，本入口（本机全量门唯一入口）
+#   不落 ⇒ 钩子看不见门在跑 ⇒ 提交照过。12-04 两次实测代价 4h28m 白跑：
+#     17:58 提交 bc355f03 ⇒ 第三轮 4 红全被 M411 拒跑（分类全丢）
+#     22:31 9250c515 / 23:30 67fb29b9 ⇒ 第四轮 2h13m 被测树仍是 PIN
+#   判据：脏树检查通过之后、shard_run 之前落标记；任何退出路径摘掉**自己落的**那个；
+#        ★ 已有标记（发布链在跑 / 上次不洁退出残留）⇒ 沿用，退出也不摘（谁落谁摘）。
+PX_FREEZE_OWNED=0
+freeze_acquire() {
+  local gd fz
+  gd=$(git rev-parse --git-dir 2>/dev/null) || return 0
+  [ -n "$gd" ] && [ -d "$gd" ] || return 0
+  fz="$gd/chain-freeze"
+  if [ -f "$fz" ]; then
+    echo "ℹ 已有 chain-freeze（发布链在跑 / 或残留）：$(head -1 "$fz" 2>/dev/null) —— 沿用，不覆盖"
+    return 0
+  fi
+  printf 'local_full_gate --ms %s pid=%s head=%s ts=%s\n' \
+    "${MS:-?}" "$$" "$(git rev-parse --short HEAD 2>/dev/null)" "$(date -Is)" > "$fz" || return 0
+  PX_FREEZE_OWNED=1
+  trap 'if [ "${PX_FREEZE_OWNED:-0}" = 1 ]; then rm -f "$(git rev-parse --git-dir 2>/dev/null)/chain-freeze"; fi' EXIT INT TERM
+}
+
 # ── 通知 + 回执校验 ────────────────────────────────────────────
 # notify_gate <p0|p1> <标题> <正文>
 #   0 = 回执成立（真的落账/真的投出去） · 1 = 不成立（调用出错 / 台账没动）
@@ -173,6 +196,24 @@ STUB
   stub_rc=$?
   if [ "$stub_rc" -eq 2 ]; then ok "S4 前提自证：stub 的 arity 闸真的拒了 2 参调用（rc=2）"; else bad "S4 前提不成立（stub 没拒）"; fi
   if ! grep -q 'p1 "\$KEY"' "$0"; then bad "S4 本脚本仍存在 2 参 p1 调用（缺陷 1040 回流）"; else ok "S4 正控：本脚本 p1 调用带 key（4 参）"; fi
+  # ── S5–S8 · 缺陷 1060：冻树闸有牙（真跑 git 仓库，不看代码猜）────────────
+  T6="$T/repo1060"; mkdir -p "$T6"
+  ( cd "$T6" && git init -q . && git -c user.email=a@b -c user.name=a commit -q --allow-empty -m x ) >/dev/null 2>&1
+  # S5 正控：起门 ⇒ chain-freeze 落盘（非空）
+  ( cd "$T6" && MS=1060; freeze_acquire; [ -s .git/chain-freeze ] ) \
+    && ok "S5 正控：freeze_acquire 落了 chain-freeze" || bad "S5 正控：冻树标记没落（闸是哑的）"
+  # S6 负控：子 shell 退出（EXIT trap）⇒ 自己落的标记必须被摘
+  [ ! -f "$T6/.git/chain-freeze" ] \
+    && ok "S6 负控：退出即摘（trap 生效，不留残留）" || bad "S6 退出后标记残留（下一轮会被误拦）"
+  # S7 负控：已有标记（发布链在跑）⇒ 不覆盖、退出也不摘
+  printf 'milestone=M999 守护=run_release_chain.sh\n' > "$T6/.git/chain-freeze"
+  ( cd "$T6" && MS=1060; freeze_acquire ) >/dev/null
+  grep -q 'milestone=M999' "$T6/.git/chain-freeze" 2>/dev/null \
+    && ok "S7 负控：已有标记不被覆盖也不被摘（不抢发布链）" || bad "S7 覆盖/摘除了别人的 chain-freeze（会解开正在跑的发布链）"
+  rm -f "$T6/.git/chain-freeze"
+  # S8 前提自证：钩子确实读这个路径（判据路径没漂）
+  grep -q 'chain-freeze' "$ROOT/.githooks/pre-commit" 2>/dev/null \
+    && ok "S8 前提自证：pre-commit 读 chain-freeze" || bad "S8 前提不成立：钩子判据路径变了"
   echo "SELFTEST pass=$ok_n fail=$bad_n"
   rm -rf "$T"
   [ "$bad_n" -eq 0 ] && exit 0 || exit 1
@@ -186,6 +227,12 @@ if [ -n "$(git status --porcelain)" ]; then
   [ "$NOTIFY" = 1 ] && notify_or_fallback p1 \
     "M${MS} 全量门未起：工作树脏" "判据会读到未提交改动，已拒绝起门。先提交再起。"
   exit 3
+fi
+
+# 缺陷 1060：门跑起来就把树冻上（否则门跑期间的提交会让整轮判据作废）
+freeze_acquire
+if [ "$PX_FREEZE_OWNED" = 1 ]; then
+  echo "🔒 已冻结工作树（缺陷 1060）：$(git rev-parse --git-dir)/chain-freeze（本脚本退出即摘）" | tee -a "$LOG"
 fi
 
 packaging/chain/shard_run.sh ${EXTRA[@]+"${EXTRA[@]}"} >> "$LOG" 2>&1
