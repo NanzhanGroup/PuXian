@@ -46,6 +46,19 @@ done
 command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 || {
     echo "缺 x86_64-w64-mingw32-gcc（zig 包装器）。装法见 docs/WIN_CROSS_ENV.md" >&2; exit 2; }
 
+# ── 缺陷 1061（M465 发布段 rc=2 的真因）：运行环境自给缓存目录，不吃调用者的 HOME ──
+#   复现：`env -u HOME -u XDG_CACHE_HOME ./tools/px build --full --target x86_64-windows examples/hello.px`
+#         ⇒ `error: unable to resolve zig cache directory: AppDataDirUnavailable`
+#   场景：systemd 瞬态单元（m465-r2-release 重烘段）不带 HOME ⇒ zig 取不到全局缓存目录。
+#   同族：M320（缺陷 555）已在 selfhost/run_gates.sh 为 go/zig 兜底；win32 构建入口漏了。
+if [ -z "${HOME:-}" ]; then
+    HOME="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)"
+    [ -n "$HOME" ] || HOME=/root
+    export HOME
+fi
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+mkdir -p "$XDG_CACHE_HOME" 2>/dev/null || true
+
 mkdir -p "$STAGE"
 
 say() { printf '%s\n' "$*"; }
