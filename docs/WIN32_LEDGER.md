@@ -1510,3 +1510,63 @@ Windows：进程在出错那一刻消失，退出码 `-1073741784`（`0xC0000028
 1. 换一条**做种活跃**的种子复测（这条磁力的 swarm 在本网基本不可用）——目标：跑到整片 sha1 通过
 2. PEX 扩 peer（本磁力没带 tr、DHT 只回 4 个，peer 来源太窄）
 3. 若 PuXian 补上 `append_bytes`，把 `bytes_to_str` 这层绕行去掉
+
+---
+
+# W61 · pxfd 的代理支持现状与「用代理换更多 peer」实测（2026-12-05）
+
+**结论一句话**：pxfd 的 `--proxy` 只覆盖 HTTP 文件分段下载，**BT / DHT / tracker / peer 连接一律不走代理**；
+用观音的代理（SOCKS5 7448 / HTTP 7449）实测，**拿不到更多 peer，反而更差**——不建议给 BT 侧加代理。
+
+## 1. 代码事实（静态，无需运行即可确认）
+
+`PFD_PROXY` 全仓仅 4 个引用点：
+
+| 位置 | 作用 |
+|---|---|
+| `src/globals.px:46` | `var PFD_PROXY = ""` 声明 |
+| `src/main.px:156` | `--proxy` 参数解析 |
+| `src/core.px:378-379` | **唯一消费点**：`pfd_http_stream_range()` 里拼 `http://host:port/path` 绝对 URI |
+
+`bt_core.px` / `bt_sched.px` / `bt_transport.px` / `dht.px` / `seed.px` 中 **`PFD_PROXY` 命中数 = 0**，
+它们全部走裸 `tcp_connect(_ex)` / `udp_send` / `udp_recv`。⇒ **`pxfd magnet ... --proxy ...` 对 peer 获取零影响**。
+
+## 2. 观音代理能力（服务器侧实测）
+
+| 端口 | 类型 | 探测结果 |
+|---|---|---|
+| 7449 | HTTP 代理 | 正常；`CONNECT` 到任意 peer 端口无响应/失败 |
+| 7448 | SOCKS5 | 握手 OK；TCP CONNECT 任意端口 OK；**UDP ASSOCIATE 返回 REP=7（不支持）** |
+
+三路出口 IP **完全相同**：
+
+```
+直连          → 1.203.111.186 (Beijing, AS4847 China Networks)
+HTTP 代理 7449 → 1.203.111.186
+SOCKS5  7448 → 1.203.111.186
+```
+
+⇒ 代理出口与直连同 IP，P2P 可达性不可能因此改变。
+
+## 3. 实测对比（info_hash `8e3c7f89…f56b` / waaa-412ch / 5,418,446,700 B）
+
+| 维度 | 直连 | 经代理 | 结论 |
+|---|---|---|---|
+| HTTP tracker（16 条） | 5 peers（4 条可用） | **5 peers** | 零增益；tasvideos/anidex/firebit/open.demonii 代理侧返回 502，openbittorrent 403 |
+| DHT `get_peers`（两轮，4 引导点） | **0 peers** / 18 nodes | 无法测试 | SOCKS5 无 UDP ASSOCIATE，UDP 走不了 HTTP/SOCKS5 代理 |
+| BT 握手（8 个历史 seed） | **1/8**（仅 121.188.174.9:51207） | **1/8**（同一个） | 完全相同；且代理路径对不回包的 peer 多耗 8s 超时 |
+| 客户机直连已知 seed | **3/3 TCP 可达**（121.188.174.9 / 119.162.199.123 / 114.226.78.248） | — | 客户机到 peer 的通路**优于服务器**（服务器仅 1/8） |
+| 客户机 → 观音代理 | — | **7448/7449 均不可达** | 服务器防火墙只放 25/443/8080/8081/8443/9322 |
+| 客户机 tracker announce | 5 peers（4 条可用） | — | 与服务器一致 |
+
+## 4. 判断
+
+1. **不新增 BT 代理代码**：三条硬理由——出口 IP 相同、SOCKS5 无 UDP、握手成功率无差异。加了只会多一层失败点与 8s 超时。
+2. **pxfd 应跑在客户机**：客户机直连 peer 3/3，服务器 1/8。这是 W60「只有 1 个 seed」之后最值得固定的一条架构结论。
+3. **真正的瓶颈不是代理，是 peer 来源**：本磁力 16 条 tracker 里 4 条可用且只回 1–2 个 peer（其余未注册/已死），DHT 回 0。**PEX 扩 peer** 仍是下一步的正解（W60 遗留第 2 条）。
+4. `--proxy` 当前仅支持 `http://` 且仅支持明文 HTTP 目标（`scheme != "http"` 直接返回 unsupported）——若将来要支持，应先补 SOCKS5 与 `https` CONNECT，但这属功能补强，不属缺陷修复。
+
+## 5. 现场
+
+- 本轮**未修改任何代码**，只做探测；服务器与客户机均无残留进程
+- 客户机未产生下载数据；`D:\Temp\mg.txt` 原样保留
