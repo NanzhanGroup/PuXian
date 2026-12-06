@@ -75,7 +75,8 @@ trap cleanup EXIT INT TERM HUP
 
 build() {  # build <src> <outbase>  ⇒ 产物路径 <dir>/build/<outbase>
   local out
-  out="$(timeout 300 "$PX" build "$1" -o "$2" 2>&1)"
+  # M468（缺陷 1072）：`-o` 本就没有实现（写在文件名之后的参数修前被静默丢弃、修后 rc=2）⇒ 不再传
+  out="$(timeout 300 "$PX" build "$1" 2>&1)"
   rc=$?
   [ $rc -eq 0 ] || { echo "$out" | tail -3 >&2; return 1; }
   echo "$out" | grep -o '/[^ ]*build/[^ ]*' | tail -1

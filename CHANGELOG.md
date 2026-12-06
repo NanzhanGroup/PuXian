@@ -1,3 +1,55 @@
+## M468（2026-12-06）：命令行参数面 —— 静默丢弃 / 静默错值 / 内部痕迹外泄（缺陷 1072 / 1076）
+
+> **一句话**：`px build app.px --target x86_64-windows` **rc=0、零提示，产出的却是 Linux ELF** ——
+> 参数解析循环遇到第一个非选项就 `break`，之后的参数再没人读；用户以为拿到了 Windows 可执行文件。
+> 同族另有四处：尾随 `-o` 静默、`px run --bogus` 把选项当脚本名（拖到运行期泄漏内部行号）、
+> 取值选项缺值抛 bash `$2: unbound variable`、文件不存在 build/run 措辞不一致。
+> `px bench` 参数面同批收口：`--version` 不可达、`--count 0` 静默出 `inf`、`--repeat 0` 泄漏 `R1003`。
+
+**修前实测（px 0.2.466）**
+
+| 面 | 实测 |
+|---|---|
+| A `px build hi.px --target x86_64-windows` | **rc=0、零提示**，`file` 判定 = ELF 64-bit GNU/Linux（选项在前则产出 PE32+ 2,023,936B） |
+| A 直接证据 | 同命令把 `--print-plan` 放末位**一行 plan 都不打**；放前面打 8 行 ⇒ 参数根本没进解析器 |
+| B `px build hi.px -o out` | 静默忽略（产物落源码目录 `build/`），零提示 |
+| C `px run --bogus hi.px` | 把 `--bogus` 当脚本名 ⇒「运行时错误 [main 行328]: io: 读取文件失败 --bogus」 |
+| D 文件不存在 | build「错误: 无法读取文件」 vs run「运行时错误 [main 行328]…」措辞不一致 |
+| E `px build --cc`（缺值） | `./tools/px: line 1038: $2: unbound variable`（泄漏脚本行号） |
+| 1076-A `px bench --version` | rc=1 打用法（用法行自己写着 `[--version]`）；`px bench f.px g --version` 却能工作 |
+| 1076-B `--count 0` / `-3` | rc=0，`平均 inf ms/次` ×3 轮；`平均 -5.65 ms/次 (-176.87 次/s)`（**静默错值**） |
+| 1076-C `--repeat 0` | rc=1「运行时错误 [pb_run 行117]: R1003: 索引越界: 0 (len=0)」 |
+| 1076-D `--count abc` | rc=1「运行时错误 [main 行154]: R1002: 无法将 'abc' 转为 int」 |
+| 1076-E 带参函数 | rc=1「运行时错误 [add 行8]: R1005: 调用 add 缺少参数 'a'」—— 指到**用户代码行** |
+
+**修法（tools/px 4 处 + tools/pxbench.px 4 处，零语义变更）**
+```
+tools/px cmd_build：文件名之后再出现参数 ⇒ rc=2 指名全部 + 正确写法 +「本次未编译」
+tools/px cmd_build：取值选项（--cc/--target/-t/--mbedtls-lib/--sqlite-obj/--zlib-lib）缺值 ⇒ rc=2
+tools/px cmd_run  ：未知选项 rc=2（不再当脚本名）· `--` 放行 · 文件存在性前置检查（与 build 同措辞）
+tools/px 入口     ：bench 守卫放行 -v/--version/-h/--help（1 参也能到 pxbench.main）
+pxbench.px        ：pb_int_arg 逐字符校验（不依赖 try/catch —— 实测编译轨 `try { return int(s) }`
+                    的异常会逃到外层）；count/repeat ≥1 值域在打印表头之前校验；带参函数明确拒绝
+示例 m242_table_ptr：删掉 `-o`（它**从未生效**，修前靠「静默忽略」才绿）
+```
+
+**判据（两个新门，含负控）**
+```
+m468_cli_args   15 断言：P1 前提 · C1 尾随目标拒绝且无产物 · C2 指名全部 · C3 选项在前仍被消费
+                · C4 run 未知选项 · C5 程序参数透传 · C6 build/run 措辞逐字节 · C7 -- / --fast 边界
+                · C9 五个取值选项缺值 · C8 负控（守卫打桩 ⇒ C1 必红）
+                桩环境判参数解析（bootstrap 全换 echo 桩）⇒ 不把判据拖到 gcc/库布局上，1.1s
+m468_bench_cli  13 断言：P1 前提 · C1/C2 · C3/C4 值域 · C5 repeat · C6 非数字 · C7 带参 · C8 正控
+                · N1 文本级负控（守卫打桩 ⇒ C1 必红）
+                · N2 编译级负控（现场重编「修前 pxbench」⇒ C3 必须 rc=0+inf、C7 必须 R1005）
+                前提自证：修前件重编成功才判定负控有效；CI 传 --neg-skip（本地 2.5s）
+```
+
+**量面**：全仓 `.sh/.yml/.md` 中「选项写在文件名之后」的 `px build` 调用**只有 1 处**（m242，已同步改掉）；
+`px run` 同类调用 0 处。⇒ 严格化零误伤。
+
+**发布面**：`SELFHOST_VER` 0.2.467 → 0.2.468（bump 9 处含两份自举基准）· 重烘 14 件 · golden C/BC 未改语义。
+
 ## M467（2026-12-06）：块内 import 不再静默/误导失败（缺陷 1065）
 
 > **一句话**：`import` 是**编译期模块合并**，只支持文件/模块顶层。写在函数体或控制流块内时，

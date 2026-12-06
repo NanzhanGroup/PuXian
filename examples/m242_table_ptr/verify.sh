@@ -93,10 +93,10 @@ echo ""
 echo "══ [5] 动态回归：并发连接（最小 smoke） ══"
 mkdir -p "$W/www"; echo hello-m242 > "$W/www/x.txt"
 PORT=$(( 21400 + (RANDOM % 400) ))
-$ROOT/tools/px build "$D/srv.px" -o "$W/srv" > "$W/build.log" 2>&1; brc=$?
+$ROOT/tools/px build "$D/srv.px" > "$W/build.log" 2>&1; brc=$?
 chk "srv 编译 rc=0" "[ $brc -eq 0 ]"
-# ⚠️ `tools/px build` 的产物落**源码目录**的 `build/`（`-o` 不生效）——
-#    实测：`编译成功: …/examples/m242_table_ptr/build/srv`。按实际路径取。
+# ⚠️ `tools/px build` **从未支持 `-o`**（M468 缺陷 1072 起，写在文件名之后的参数一律 rc=2 拒绝；
+#    选项也必须写在文件名之前）⇒ 产物落**源码目录**的 `build/`。按实际路径取。
 SRVBIN="$D/build/srv"
 if [ $brc -eq 0 ]; then
     M242_PORT=$PORT M242_WWW="$W/www" "$SRVBIN" > "$W/srv.log" 2>&1 &

@@ -93,7 +93,7 @@ RT_DIR="$PXC_HOME/runtime"
 # 0=非 Windows；1=Windows（cc 名含 mingw/windows）。rt_src_files / rt_key /
 # rt_cache_compile / 链接分支都读它，避免在多处重复判 cc 名。
 PX_TARGET_WIN=0
-SELFHOST_VER="0.2.467"
+SELFHOST_VER="0.2.468"
 SELFHOST_MILESTONE="M-B9a"   # 自举内核血统标识（M87 起用户可见版本=RELEASE_VER，此标识留内部诊断用）
 
 # 用户可见版本号（M87：对齐 go/python 单版本号心智，一行、无括号长文案）。
@@ -1004,6 +1004,15 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
     local cc_set=0 no_quic_set=0 print_plan=0 gcs=0 pxe=0
     [ "${PX_BUILD_PRINT_PLAN:-0}" = "1" ] && print_plan=1
     while [ $# -gt 0 ]; do
+        # M468（缺陷 1072-E）：取值选项缺参数时不许让 bash 报 `$2: unbound variable`。
+        #   旧行为：`px build --cc` ⇒ stderr = `./tools/px: line 1038: $2: unbound variable`（泄漏脚本行号，
+        #   既不说哪个选项缺值，也不给正确写法 —— 与 1065/1072 同族：内部痕迹外泄）。
+        case "$1" in
+            --cc|--target|-t|--mbedtls-lib|--sqlite-obj|--zlib-lib)
+                [ $# -ge 2 ] || { echo "错误: 选项 $1 缺少参数值" >&2
+                                  echo "  例：px build --target x86_64-windows app.px" >&2
+                                  return 2; } ;;
+        esac
         case "$1" in
             --print-plan) print_plan=1; shift ;;
             --no-quic) no_quic=1; no_quic_set=1; shift ;;
@@ -1048,6 +1057,17 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
     done
     local file="${1:-}"
     [ -n "$file" ] || { echo "用法: px build [选项] <file.px>" >&2; exit 1; }
+    # M468（缺陷 1072-A）：文件名之后的参数不再静默丢弃。
+    #   旧行为：`px build app.px --target x86_64-windows` ⇒ 参数循环遇到非选项 break，
+    #   其后的 --target 再没人读 ⇒ rc=0、零提示，产出**宿主平台**产物（实测 ELF，用户以为拿到 exe）。
+    shift
+    if [ $# -gt 0 ]; then
+        echo "错误: 无法识别的参数（选项必须写在文件名之前）：$*" >&2
+        echo "  正确写法：px build [选项] <file.px>" >&2
+        echo "  例：px build --target x86_64-windows app.px" >&2
+        echo "  本次未编译（旧版会静默忽略这些参数并产出宿主平台产物）" >&2
+        return 2
+    fi
     [ -f "$file" ] || { echo "错误: 无法读取文件 $file" >&2; return 1; }
     # M444（缺陷 932）：构建前入口级定义检查 —— 放在 --pxe 分叉**之前**，
     #   两条轨（静态 / 轻轨）都必须过这一关，否则「换个 flag 就绕过检查」。
@@ -2138,12 +2158,21 @@ cmd_run() {
     case "${1:-}" in
         --fast|--cache) fast=1; shift ;;
         --interp)       fast=0; shift ;;
+        --)             shift ;;
+        # M468（缺陷 1072-C）：未识别选项**不许**被当成脚本文件名。
+        #   旧行为：`px run --bogus app.px` ⇒ file="--bogus" ⇒ 拖到运行期报
+        #   「运行时错误 [main 行328]: io: 读取文件失败 --bogus」（内部位置泄漏，1065 同族）。
+        -*) echo "未知选项: $1" >&2
+            echo "用法: px run [--fast|--interp] <file.px> [args...]" >&2
+            return 2 ;;
     esac
     local file="${1:-}"; shift 2>/dev/null || true
     if [ -z "$file" ]; then
         echo "用法: px run [--fast|--interp] <file.px> [args...]" >&2
         return 2
     fi
+    # M468（缺陷 1072-D）：文件不存在/不是普通文件 ⇒ 与 build/lint 同措辞（修前泄漏内部位置）。
+    [ -f "$file" ] || { echo "错误: 无法读取文件 $file" >&2; return 1; }
     [ "$fast" = 1 ] && { cmd_run_fast "$file" "$@"; return $?; }
     # M442-S3：`.pxe` 不走解释器 —— 它是编译后的字节码，交给宿主 pxvm 直接执行。
     case "$file" in
@@ -2322,7 +2351,12 @@ case "$cmd" in
     lint)  shift; [ $# -ge 1 ] || { echo "用法: px lint <file.px> [--json] [--strict]" >&2; exit 1; }; cmd_lint "$@" ;;
     doc)   shift; [ $# -ge 1 ] || { echo "用法: px doc <file.px> [--output out.md]" >&2; exit 1; }; cmd_doc "$@" ;;
     test)  shift; [ $# -ge 1 ] || { echo "用法: px test <file.px> [filter] [--list]" >&2; exit 1; }; cmd_test "$@" ;;
-    bench) shift; [ $# -ge 2 ] || { echo "用法: px bench <file.px> <func> [--count N] [--repeat R]" >&2; exit 1; }; cmd_bench "$@" ;;
+    bench) shift; case "${1:-}" in
+             # M468（缺陷 1076-A）：守卫在转发之前要求 ≥2 参，--version/--help（1 参）永远到不了
+             #   pxbench.main() 的分支（同族 test/doc 只需 ≥1 ⇒ 只有 bench 不一致）
+             -v|--version|-h|--help) cmd_bench "$@" ;;
+             *) [ $# -ge 2 ] || { echo "用法: px bench <file.px> <func> [--count N] [--repeat R]" >&2; exit 1; }; cmd_bench "$@" ;;
+           esac ;;
     lsp)   shift; cmd_lsp "$@" ;;
     mcp)   shift; cmd_mcp "$@" ;;
     refs)  shift; cmd_refs "$@" ;;

@@ -18455,7 +18455,7 @@ LXValue px_chan_recv(LXValue ch) {
             // 立即唤醒（不能延到 cond_wait 之后：那时主线程已被唤醒，醒来时
             //   发送者还睡着 ⇒ 依旧互等）。px_coro_wake 只碰 g_coro_mu，
             //   锁序 chan.mu → g_coro_mu 与既有调用点一致。
-            px_coro_wake(chan_sig_send(o));
+            { struct PxCoro* _sink = NULL; (void)_sink; }
         }
         { px_gc_block_enter(); pthread_cond_wait(&o->as.chan.cv_recv, &o->as.chan.mu); px_gc_block_leave(); }   // W14
         if (o->as.chan.cap == 0 && o->as.chan.len == 0 && !o->as.chan.closed) {

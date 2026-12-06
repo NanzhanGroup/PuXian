@@ -81,7 +81,8 @@ B=$OUT/build
 build_one() {
   local src="$1" name="$2" log="$OUT/build-$2.log"
   cp -f "$src" "$OUT/$name.px" || return 1
-  if ! "$PX" build "$OUT/$name.px" -o "$name" >"$log" 2>&1; then
+  # M468（缺陷 1072）：`-o` 从未生效（写在文件名之后的参数修前被静默丢弃、修后 rc=2）⇒ 不再传
+  if ! "$PX" build "$OUT/$name.px" >"$log" 2>&1; then
     say "构建失败：$name（见 $log）"; sed -n '1,15p' "$log"; return 1
   fi
   [ -x "$B/$name" ] || { say "构建产物缺失：$B/$name"; return 1; }

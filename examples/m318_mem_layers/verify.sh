@@ -146,7 +146,7 @@ if [ "$BUILD_OK" = 1 ]; then
     "$ROOT/bootstrap/pxi" "$W/diag.px" > "$W/diag_interp.out" 2>&1 || true
     if [ -x /tmp/pxidev ]; then /tmp/pxidev "$W/diag.px" > "$W/diag_interp.out" 2>&1 || true; fi
     "$W/build/diag" > "$W/diag_vm.out" 2>&1 || true
-    if PX_PXC_BIN="$PXC" "$ROOT/tools/px" build "$W/diag.px" --c > "$W/build_diag_c.log" 2>&1; then
+    if PX_PXC_BIN="$PXC" "$ROOT/tools/px" build --c "$W/diag.px" > "$W/build_diag_c.log" 2>&1; then
         "$W/build/diag" > "$W/diag_c.out" 2>&1 || true
     else
         : > "$W/diag_c.out"

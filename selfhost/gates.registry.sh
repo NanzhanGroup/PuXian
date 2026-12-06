@@ -2954,3 +2954,31 @@ run m466_import_toplevel bash examples/m466_import_toplevel/verify.sh
 #   C8 要重建解释器（约 50s）⇒ 预算 600s；CI 传 --neg-skip。
 gate_timeout m467_import_toplevel_pos 600
 run m467_import_toplevel_pos bash examples/m467_import_toplevel_pos/verify.sh
+
+# ── m468_cli_args：选项写在文件名之后被静默丢弃（缺陷 1072 · M468）──────────
+#   病史（px 0.2.466 实测）：`px build app.px --target x86_64-windows` ⇒ 参数循环遇到非选项
+#     break，其后的选项再没人读 ⇒ rc=0、零提示，产出**宿主平台**产物（ELF，用户以为拿到 exe）。
+#     直接证据：把 --print-plan 放末位一行 plan 都不打，放前面则打 8 行。
+#   同族：B 尾随 -o out 静默 · C `px run --bogus` 把选项当脚本名（拖到运行期泄漏内部行号）·
+#     D 文件不存在 build/run 措辞不一致 · E `px build --cc` 缺值报 `$2: unbound variable`。
+#   修法（tools/px 单文件 3 处）：build 遇到尾随参数 rc=2 拒绝 · run 拒绝未知选项 +
+#     文件存在性前置检查 · 取值选项缺值友好报错。
+#   判据：P1 前提 · C1 尾随目标拒绝且无产物 · C2 指名全部 · C3 选项在前仍被消费 ·
+#     C4/C5/C6/C7 run 面 · C9 五个取值选项缺值 · C8 负控（文本级打桩 ⇒ C1 必红）。
+#   全仓「选项写在文件名之后」的调用实测 0 处（唯一的 m242 已同步改掉）。
+gate_timeout m468_cli_args 300
+run m468_cli_args bash examples/m468_cli_args/verify.sh
+
+# ── m468_bench_cli：px bench 参数面（缺陷 1076 · M468）──────────────────────
+#   病史（px 0.2.466 实测）：`px bench --version` 被 `[ $# -ge 2 ]` 守卫挡在转发之前 ⇒ rc=1 打用法
+#     （用法行自己写着 [--version]）；`--count 0/-3` rc=0 静默出 inf/负值；
+#     `--repeat 0` 泄漏 `R1003 索引越界` 内部行号；`--count abc` 走运行时错误；
+#     带参函数必然 R1005 且指到**用户代码行**。
+#   修法：tools/px 守卫放行 -v/--version/-h/--help；pxbench 加 pb_int_arg（逐字符校验，
+#     不依赖 try/catch —— 实测编译轨里 `try { return int(s) }` 的异常会逃到外层）+
+#     count/repeat ≥1 值域校验（打印表头之前）+ 带参函数明确拒绝。
+#   判据：P1 前提 · C1/C2 · C3–C6 值域与非数字 · C7 带参 · C8 正控 ·
+#     N1 文本级负控（守卫打桩）· N2 编译级负控（现场重编修前 pxbench ⇒ C3/C7 必红，约 5s）。
+#   N2 要现编 C 轨 ⇒ 预算 600s；CI 传 --neg-skip。
+gate_timeout m468_bench_cli 600
+run m468_bench_cli bash examples/m468_bench_cli/verify.sh

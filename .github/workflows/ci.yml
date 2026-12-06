@@ -1012,6 +1012,35 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m467_import_toplevel_pos rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m467_import_toplevel_pos PASS"
+      - name: m468_cli_args（命令行选项写在文件名之后被静默丢弃 · M468 · 缺陷 1072）
+        #   病史（px 0.2.466 实测）：`px build app.px --target x86_64-windows` ⇒ 参数循环遇到
+        #     非选项 break，其后的选项再没人读 ⇒ rc=0、零提示、产出**宿主平台**产物（ELF，用户以为 exe）。
+        #     同族：`px run --bogus` 把选项当脚本名（泄漏内部行号）· `px build --cc` 缺值
+        #     报 `$2: unbound variable`（泄漏脚本行号）· 文件不存在 build/run 措辞不一致。
+        #   判据：P1 前提 · C1 尾随目标拒绝且无产物 · C2 指名全部尾随参数 · C3 选项在前仍被消费 ·
+        #     C4 run 未知选项 · C5 程序参数透传 · C6 措辞逐字节一致 · C7 -- / --fast 边界 · C9 五个取值选项缺值。
+        #   桩环境判参数解析（不编译，秒级）；C8 负控为文本级打桩，默认跑。
+        if: always()
+        run: |
+          set +e
+          bash examples/m468_cli_args/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m468_cli_args rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m468_cli_args PASS"
+      - name: m468_bench_cli（px bench 参数面 · M468 · 缺陷 1076）
+        #   病史（px 0.2.466 实测）：--version 被 tools/px 的 `[ $# -ge 2 ]` 守卫挡在转发之前（打用法）；
+        #     --count 0/-3 静默出 inf/负值；--repeat 0 泄漏 R1003 内部行号；--count abc 走运行时错误；
+        #     带参函数必然 R1005 且指到用户代码行。
+        #   判据：P1 前提 · C1 --version · C2 --help · C3/C4 count 值域 · C5 repeat 值域 ·
+        #     C6 非数字 · C7 带参函数 · C8 正控（0 参正常/未知函数仍 rc=1）。
+        #   N1 文本级负控默认跑；N2 编译级负控（现场重编修前 pxbench，约 5s）CI 传 --neg-skip。
+        if: always()
+        run: |
+          set +e
+          bash examples/m468_bench_cli/verify.sh --neg-skip
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m468_bench_cli rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m468_bench_cli PASS"
       - name: m458_px_help_pure（px 帮助零副作用 · M458 · 缺陷 1011）
         #   病根 M159：usage() 未引号 heredoc ⇒ 正文反引号被 bash 执行（cwd 有 x.px 时真编一遍）。
         #   判据：五入口无编译器噪音 · 前后目录快照相同（核心）· 不按内容分叉 ·

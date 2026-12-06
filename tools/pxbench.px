@@ -33,6 +33,26 @@ def pb_usage(to_err):
     cli_out("pxbench —— PuXian 基准测试工具（自举，M64-S5）", to_err)
     cli_out("用法: pxbench <file.px> <func> [--count N] [--repeat R] [--version]", to_err)
     cli_out("  对顶层 def func 构造 N 次循环调用（子进程 pxi），重复 R 轮报告耗时", to_err)
+    cli_out("  ⚠ 目标函数必须 0 参（带参函数请包一层 def run() -> int 再测）", to_err)
+# 缺陷 1076：非数字取值不再落成「运行时错误 [main 行 N]: R1002」
+#   注：不用 try/catch 包 int()——实测编译轨（C 轨）里 `try { return int(s) }` 的异常
+#   逃到外层（报 `运行时错误 [pb_int_arg 行 N]: R1002`，rc=1），与解释轨不一致；
+#   这里改成显式逐字符校验（确定性，不依赖异常语义）。
+def pb_int_arg(s, name):
+    let t = trim(s)
+    var i = 0
+    if len(t) > 0 and (t[0] == "-" or t[0] == "+"):
+        i = 1
+    var ok = len(t) > i
+    while i < len(t):
+        let c = t[i]
+        if c < "0" or c > "9":
+            ok = false
+        i += 1
+    if not ok:
+        print_err("pxbench: " + name + " 需要数值（实际 '" + s + "'）")
+        exit(2)
+    return int(t)
 # 构造基准程序文本（定义块 + count 次调用 func）
 def pb_build_src(blocks, func, count):
     var out = pp_blocks_text(blocks)
@@ -81,14 +101,21 @@ def pb_run(file, func, count, repeat):
     var defs = got[1]
     # 校验目标函数存在
     var found = false
+    var fparams = ""
     var di = 0
     while di < len(defs):
         if defs[di][0] == func:
             found = true
+            fparams = defs[di][1]
         di += 1
     if not found:
         print_err("错误: 未找到函数 '" + func + "'")
         return 1
+    # 缺陷 1076：pb_build_src 生成的是 func() 无参调用 ⇒ 带参函数必然 R1005（且报在用户函数行）
+    if trim(fparams) != "":
+        print_err("pxbench: 目标函数 " + func + " 需要参数；bench 只支持 0 参函数" +
+            "（把逻辑包一层 def run() -> int 再测）")
+        return 2
     blocks = pb_strip_main(blocks)
     var pxi_path = env("PX_PXI")
     if pxi_path == "":
@@ -151,14 +178,14 @@ def main():
             exit(0)
         elif a == "--count":
             if i + 1 < len(as_):
-                count = int(as_[i + 1])
+                count = pb_int_arg(as_[i + 1], "--count")
                 i += 1
             else:
                 print_err("pxbench: --count 需要数值")
                 exit(2)
         elif a == "--repeat":
             if i + 1 < len(as_):
-                repeat = int(as_[i + 1])
+                repeat = pb_int_arg(as_[i + 1], "--repeat")
                 i += 1
             else:
                 print_err("pxbench: --repeat 需要数值")
@@ -174,5 +201,13 @@ def main():
         i += 1
     if file == "" or func == "":
         pb_usage(true)
+        exit(2)
+    # 缺陷 1076：范围校验提前到打印表头之前（修前 --count 0 ⇒ 平均 inf ms/次，rc=0 静默错值；
+    #   --repeat 0 ⇒ 汇总 rounds[0] 越界 ⇒ 运行时错误 [pb_run 行117]: R1003）
+    if count < 1:
+        print_err("pxbench: --count 必须 ≥ 1（实际 " + str(count) + "）")
+        exit(2)
+    if repeat < 1:
+        print_err("pxbench: --repeat 必须 ≥ 1（实际 " + str(repeat) + "）")
         exit(2)
     exit(pb_run(file, func, count, repeat))
