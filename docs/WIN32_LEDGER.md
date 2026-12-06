@@ -1499,6 +1499,10 @@ Windows：进程在出错那一刻消失，退出码 `-1073741784`（`0xC0000028
 做过 0–255 全字节往返校验（1024 字节原样、sha256 `785b0751…` 一致）。
 **修法建议**：`append_file` 接受 bytes（或新增 `append_bytes`），与 `write_bytes` 对称。
 
+**2026-12-07 已修（东月 · M469 / 缺陷 1027）**：`write_file` / `write_file_opt` / `append_file` /
+`append_file_opt` / `write_at` 五个入口现在都接受 bytes 并原样写出（含内嵌 NUL）；
+修后实测 `bytes("XY")` → 2 字节 `5859`。本节原始实测保留作为历史证据。
+
 ## 5. 现场
 
 - 进程残留 0；`D:\Temp\mgtest6*`、`mg6*.cmd`、各日志、`ht.px`/`apptest*.px` 全清；只留师兄的 `mg.txt`

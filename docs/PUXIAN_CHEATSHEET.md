@@ -365,7 +365,10 @@ print("upper=" + to_upper("px"))
 22. **`env(name)` 变量不存在返回 `null`**（Go `os.Getenv` 返回 `""`）：`str(null) == "null"`，
     直接拼进配置就是**静默污染**；请先判 `null` 再取值。
 23. **`str(bytes)` 返回占位符 `"<bytes N>"`**（不是内容、也不报错）—— bytes→str 用 `bytes_to_str`；
-    `len(bytes)` 不支持（用 `bytes_len`）；二进制写盘用 `write_bytes`（无 mode 参数，权限位需 `write_file` 或系统 `chmod`）。
+    `len(bytes)` 不支持（用 `bytes_len`）。
+    **写盘面（M469 起）**：`write_file` / `write_file_opt` / `append_file` / `append_file_opt` / `write_at`
+    接受 bytes 并**原样写出**（二进制安全、内嵌 NUL 原样）；`write_bytes` 仍是无 mode 场景的入口（返回 bool）。
+    M469 之前同五个入口把 bytes 串化成 9 字节 `<bytes N>`（静默数据损坏，缺陷 1027），已修。
 24. **`read_file` 支持伪文件（M117 修）**：`st_size==0` 的 `/proc`、`/sys` 文件此前读出**空串**
     （`/proc/sys/kernel/hostname` 读不到主机名）；现按块读到 EOF。补充：`read_file` 读不存在路径是**报错**，不是返回空串。
 25. **HTTP 客户端返回类型不是统一的**（M117 起连接阶段也受超时约束）：

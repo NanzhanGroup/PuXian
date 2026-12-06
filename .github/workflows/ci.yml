@@ -1041,6 +1041,20 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m468_bench_cli rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m468_bench_cli PASS"
+      - name: m469_io_bytes（写盘面对 bytes 的语义 · M469 · 缺陷 1027）
+        #   病史（px 0.2.468 实测）：5 个写盘入口（write_file/write_file_opt/append_file/
+        #     append_file_opt/write_at）遇 PX_BYTES 全部落到 px_to_string ⇒ 写进占位符
+        #     "<bytes N>"：bytes("XY") 写出 9 字节；write_at 谎报 ret=9；含 NUL 三字节被串化。
+        #     解释轨与编译轨逐字节一致（同一实现）。
+        #   判据：C1–C6 五入口+含 NUL 原样 · C7–C10 控制组 · C11 编译轨两轨一致 · C12 零误伤。
+        #   N1 负控需要修前件二进制（不在仓内）⇒ CI 传 --neg-skip。
+        if: always()
+        run: |
+          set +e
+          bash examples/m469_io_bytes/verify.sh --neg-skip
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m469_io_bytes rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m469_io_bytes PASS"
       - name: m458_px_help_pure（px 帮助零副作用 · M458 · 缺陷 1011）
         #   病根 M159：usage() 未引号 heredoc ⇒ 正文反引号被 bash 执行（cwd 有 x.px 时真编一遍）。
         #   判据：五入口无编译器噪音 · 前后目录快照相同（核心）· 不按内容分叉 ·

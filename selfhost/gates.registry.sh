@@ -2982,3 +2982,15 @@ run m468_cli_args bash examples/m468_cli_args/verify.sh
 #   N2 要现编 C 轨 ⇒ 预算 600s；CI 传 --neg-skip。
 gate_timeout m468_bench_cli 600
 run m468_bench_cli bash examples/m468_bench_cli/verify.sh
+
+# ── m469_io_bytes：写盘面对 bytes 的语义（缺陷 1027 · M469）────────────────
+#   病史（px 0.2.467/0.2.468 实测）：同一段 `if (args[N].type == PX_STR) … else px_to_string` 在
+#     runtime.c 逐字出现 5 次（write_file / write_file_opt / append_file / append_file_opt / write_at），
+#     PX_BYTES 全部落进 else ⇒ 写进占位符 "<bytes N>"：bytes("XY") 写出 9 字节
+#     3c627974657320323e（期望 2 字节 5859）；write_at 谎报 ret=9；含 NUL 的 3 字节 ⇒ 9 字节 ASCII。
+#   修法（runtime.c 5 处）：条件放行 PX_BYTES（与 PX_STR 共享 data/len，二进制安全、内嵌 NUL 原样）。
+#   判据：P1/P2/P3 前提 · C1–C6 五入口 + 含 NUL · C7–C10 控制组（str/int/write_bytes/append(str) 不变）·
+#     C11 编译轨同口径 + 两轨逐字节一致 · C12 零误伤（仓内 write_*(…, bytes(…)) = 0）·
+#     N1 负控（修前件 pxc_vm 上 C1=9/C5ret=9/C6 串化 ⇒ 有牙；CI 传 --neg-skip）。
+gate_timeout m469_io_bytes 600
+run m469_io_bytes bash examples/m469_io_bytes/verify.sh

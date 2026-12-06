@@ -1,3 +1,49 @@
+## M469（2026-12-07）：写盘面对 bytes 的语义 —— 静默串化（缺陷 1027）
+
+> **一句话**：`write_file(p, bytes("XY"))` **rc=0、零提示，文件里写的是 9 字节占位符 `<bytes 2>`** ——
+> `PX_BYTES` 落进 `else { content = px_to_string(...) }` 分支；`write_at(p, 4, bytes("XY"))` 还**谎报
+> ret=9**（用户拿返回值算偏移必然错位）。这段代码在 runtime.c 里**逐字复制了 5 份**：
+> `write_file` / `write_file_opt` / `append_file` / `append_file_opt` / `write_at`。
+> 含 NUL 的三字节 `00 ff 10` 被串化成 9 字节 ASCII，原始字节全丢。解释轨与编译轨逐字节一致（同一实现）。
+
+**修前实测（px 0.2.468）**
+
+| 面 | 实测 |
+|---|---|
+| `write_file("c1.bin", bytes("XY"))` | 文件 **9 字节** `3c627974657320323e`（期望 2 字节 `5859`） |
+| `write_file_opt(...)` | 同，且返回 `Ok(null)`（假装成功） |
+| `append_file(...)` ×2 | **18 字节**（期望 4） |
+| `append_file_opt(...)` | 同 |
+| `write_at("c5.bin", 4, bytes("XY"))` | **ret=9**、文件 13 字节（期望 ret=2、6 字节 `000000005859`） |
+| 含 NUL `00 ff 10` | 9 字节 ASCII `3c627974657320333e`（原始字节全丢） |
+| C 轨（build 产物） | 与解释轨**逐行一致** ⇒ 同一实现，不存在「另一轨是对的」 |
+
+**根因**：五个入口都是 `if (args[N].type == PX_STR) { 原样 } else { px_to_string(args[N]) }`；
+`px_to_string(bytes)` 返回的是**显示用**的占位符（速查表：`str(bytes)` 不是内容）。
+同族先例已修过两处：M151（缺陷 137）的 `http_request` / `s3_put`，注释原文「必须认 PX_BYTES」。
+
+**修法**（runtime.c 5 处，零语义变更）
+
+```c
+-    if (args[N].type == PX_STR) { content = …data; clen = …len; }
++    if (args[N].type == PX_STR || args[N].type == PX_BYTES) { content = …data; clen = …len; }
+     else { content = px_to_string(args[N]); clen = (int)strlen(content); }
+```
+
+`PX_STR` 与 `PX_BYTES` 共享 `data/len`，二进制安全、内嵌 NUL 原样；非 STR/BYTES 类型（int/bool/list…）
+保持既有文本化语义（`write_file(p, 123)` ⇒ `"123"`）。
+
+**判据**：新门 `m469_io_bytes`（30 断言）
+- C1–C6 五入口 + 含 NUL 二进制（长度与十六进制逐字节）
+- C7–C10 控制组：str 原样 · int 文本化 · `write_bytes` 不变 · `append_file(str)` 不变
+- C11 编译轨同口径 + 两轨输出**逐字节一致**
+- C12 零误伤前提：仓内 `write_*(…, bytes(…))` 调用点 = **0**
+- N1 负控：修前件 `pxc_vm`（0.2.468）上 C1=9 / C5 ret=9 / C6 串化 —— 判据有牙的前提自证
+- 修前件实测：**12 绿 / 14 红**（负控基线，日志 `/data/autodrive/20261206-D1027/pre-fix-baseline.txt`）
+
+**落地清单**：runtime.c 5 处 · 新门入册（registry + ci.yml 双向）· 基线同批回灌 · 重烘 14 件 ·
+`bootstrap_prove` / `bootstrap_prove_bc` · 文档同步（速查表「二进制写盘」条 · WIN32_LEDGER §4）。
+
 ## M468（2026-12-06）：命令行参数面 —— 静默丢弃 / 静默错值 / 内部痕迹外泄（缺陷 1072 / 1076）
 
 > **一句话**：`px build app.px --target x86_64-windows` **rc=0、零提示，产出的却是 Linux ELF** ——

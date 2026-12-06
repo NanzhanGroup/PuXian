@@ -10175,7 +10175,10 @@ static LXValue bi_write_file(LXValue* args, int nargs, void* ctx) {
     const char* path = args[0].as.obj->as.str.data;
     const char* content;
     int clen;
-    if (args[1].type == PX_STR) { content = args[1].as.obj->as.str.data; clen = args[1].as.obj->as.str.len; }
+    // M469（缺陷 1027）：写盘面必须认 PX_BYTES —— PX_STR/PX_BYTES 共享 data/len，二进制安全、内嵌 NUL 原样；
+    //   修前落到 px_to_string ⇒ 写进占位符 "<bytes N>"（静默数据损坏）。同族先例 M151（缺陷 137：http/s3）。
+    //   同一形状共 5 处（write_file / write_file_opt / append_file / append_file_opt / write_at）。
+    if (args[1].type == PX_STR || args[1].type == PX_BYTES) { content = args[1].as.obj->as.str.data; clen = args[1].as.obj->as.str.len; }
     else { content = px_to_string(args[1]); clen = (int)strlen(content); }
     mode_t mode = 0666;
     int has_mode = 0;
@@ -10210,7 +10213,7 @@ static LXValue bi_write_file_opt(LXValue* args, int nargs, void* ctx) {
     const char* path = args[0].as.obj->as.str.data;
     const char* content;
     int clen;
-    if (args[1].type == PX_STR) { content = args[1].as.obj->as.str.data; clen = args[1].as.obj->as.str.len; }
+    if (args[1].type == PX_STR || args[1].type == PX_BYTES) { content = args[1].as.obj->as.str.data; clen = args[1].as.obj->as.str.len; }
     else { content = px_to_string(args[1]); clen = (int)strlen(content); }
     mode_t mode = 0666;
     int has_mode = 0;
@@ -10254,7 +10257,7 @@ static LXValue bi_append_file(LXValue* args, int nargs, void* ctx) {
     const char* path = args[0].as.obj->as.str.data;
     const char* content;
     int clen;
-    if (args[1].type == PX_STR) { content = args[1].as.obj->as.str.data; clen = args[1].as.obj->as.str.len; }
+    if (args[1].type == PX_STR || args[1].type == PX_BYTES) { content = args[1].as.obj->as.str.data; clen = args[1].as.obj->as.str.len; }
     else { content = px_to_string(args[1]); clen = (int)strlen(content); }
     mode_t mode = 0666;
     int has_mode = 0;
@@ -10291,7 +10294,7 @@ static LXValue bi_append_file_opt(LXValue* args, int nargs, void* ctx) {
     const char* path = args[0].as.obj->as.str.data;
     const char* content;
     int clen;
-    if (args[1].type == PX_STR) { content = args[1].as.obj->as.str.data; clen = args[1].as.obj->as.str.len; }
+    if (args[1].type == PX_STR || args[1].type == PX_BYTES) { content = args[1].as.obj->as.str.data; clen = args[1].as.obj->as.str.len; }
     else { content = px_to_string(args[1]); clen = (int)strlen(content); }
     mode_t mode = 0666;
     if (nargs == 3) {
@@ -10350,7 +10353,7 @@ static LXValue bi_write_at(LXValue* args, int nargs, void* ctx) {
     int64_t offset = px_arg_int(args[1], "write_at", "偏移");
     const char* content;
     int clen;
-    if (args[2].type == PX_STR) { content = args[2].as.obj->as.str.data; clen = args[2].as.obj->as.str.len; }
+    if (args[2].type == PX_STR || args[2].type == PX_BYTES) { content = args[2].as.obj->as.str.data; clen = args[2].as.obj->as.str.len; }
     else { content = px_to_string(args[2]); clen = (int)strlen(content); }
     int fd = open(path, O_WRONLY | O_CREAT, 0644);
     if (fd < 0) px_error("io: 打开文件失败 %s: %s", path, strerror(errno));

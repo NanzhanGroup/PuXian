@@ -359,6 +359,7 @@ m466_import_toplevel	53	OK	chain-20261206-191256
 m467_import_toplevel_pos	138	OK	chain-20261206-191256
 m468_bench_cli	5	OK	chain-20261206-222136
 m468_cli_args	1	OK	chain-20261207-004600
+m469_io_bytes	6	OK	bootstrap-20261207-0420(实测3.2s)
 m63_langfix	7	OK	chain-20261206-222136
 m64_fmt	1	OK	chain-20261206-222136
 m64_lint	1	OK	chain-20261206-191256

@@ -1,0 +1,61 @@
+# M469 fixture：写盘面 bytes 语义（缺陷 1027）
+# 输出 KEY= VALUE 行，由 verify.sh 解析。工作目录由门注入（替换 $GATE_DIR）。
+def main() -> int:
+    let d = "$GATE_DIR/"
+    let b2 = bytes("XY")  # 2 字节 58 59
+
+  # C1 write_file(bytes)
+    write_file(d + "c1.bin", b2)
+    print("C1_SIZE=", file_size(d + "c1.bin"))
+    print("C1_RAW=", bytes_to_hex(read_bytes(d + "c1.bin")))
+
+  # C2 write_file_opt(bytes)
+    let r2 = write_file_opt(d + "c2.bin", b2)
+    print("C2_SIZE=", file_size(d + "c2.bin"))
+    print("C2_RAW=", bytes_to_hex(read_bytes(d + "c2.bin")))
+
+  # C3 append_file(bytes) ×2
+    append_file(d + "c3.bin", b2)
+    append_file(d + "c3.bin", b2)
+    print("C3_SIZE=", file_size(d + "c3.bin"))
+    print("C3_RAW=", bytes_to_hex(read_bytes(d + "c3.bin")))
+
+  # C4 append_file_opt(bytes)
+    let r4 = append_file_opt(d + "c4.bin", b2)
+    print("C4_SIZE=", file_size(d + "c4.bin"))
+    print("C4_RAW=", bytes_to_hex(read_bytes(d + "c4.bin")))
+
+  # C5 write_at(bytes, offset=4)：返回值=实际字节数 2，文件 6 字节（前 4 字节空洞 0）
+    let r5 = write_at(d + "c5.bin", 4, b2)
+    print("C5_RET=", r5)
+    print("C5_SIZE=", file_size(d + "c5.bin"))
+    print("C5_RAW=", bytes_to_hex(read_bytes(d + "c5.bin")))
+
+  # C6 含 NUL 的二进制 bytes（3 字节 00 ff 10）
+    let nul = int_to_bytes(0x00FF10, 3, "big")
+    write_file(d + "c6.bin", nul)
+    print("C6_SIZE=", file_size(d + "c6.bin"))
+    print("C6_RAW=", bytes_to_hex(read_bytes(d + "c6.bin")))
+
+  # C7 控制组：str 原样
+    write_file(d + "c7.bin", "HELLO")
+    print("C7_SIZE=", file_size(d + "c7.bin"))
+    print("C7_RAW=", bytes_to_hex(read_bytes(d + "c7.bin")))
+
+  # C8 控制组：int 仍走文本化（既有语义 "123"）
+    write_file(d + "c8.bin", 123)
+    print("C8_SIZE=", file_size(d + "c8.bin"))
+    print("C8_RAW=", bytes_to_hex(read_bytes(d + "c8.bin")))
+
+  # C9 控制组：write_bytes 行为不变
+    let ok9 = write_bytes(d + "c9.bin", nul)
+    print("C9_OK=", ok9)
+    print("C9_SIZE=", file_size(d + "c9.bin"))
+    print("C9_RAW=", bytes_to_hex(read_bytes(d + "c9.bin")))
+
+  # C10 控制组：append_file 对 str 不变
+    append_file(d + "c10.bin", "AB")
+    append_file(d + "c10.bin", "CD")
+    print("C10_SIZE=", file_size(d + "c10.bin"))
+    print("C10_RAW=", bytes_to_hex(read_bytes(d + "c10.bin")))
+    return 0
