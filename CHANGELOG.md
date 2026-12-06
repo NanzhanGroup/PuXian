@@ -1,4 +1,4 @@
-## M466（2026-12-06）：import 不再静默丢弃模块顶层语句（缺陷 1061 · 同批发版后修复 1062 / 1063）
+## M466（2026-12-06）：import 不再静默丢弃模块顶层语句（缺陷 1061 · 同批发版后修复 1062 / 1063 / 1064）
 
 > **一句话**：`import` 只合并定义类语句（AST 合并模型的设计，不改），但**丢弃时零提示** ——
 > 用户看到的是「变量在、内容是空」「编译成功、运行才炸」这类最难排查的状态。
@@ -60,6 +60,7 @@ C8 main 措辞分流 + 行号>0 · C5 负控（打桩告警 ⇒ C1 必红，重�
 |---|---|---|
 | **1062** | aarch64 自举包把 `bootstrap/win32` 七件 Windows exe 当 PE/COFF 夹带 ⇒ 架构卫生门判红 7 条、Release 资产卡在 2 | 打包步骤按架构剔除非目标平台二进制（主包不动） |
 | **1063** | **发布成功但 CI 一直红**：`m465_ca_env` 在 CI 走 `sudo`（C1–C4 要 unshare -m），trap 未释放门锁 ⇒ root 属主的 `/tmp/.px_gate_lock` 落在 sticky /tmp，runner 用户删不掉 ⇒ 其后 **92 门 rc=2 假红**（CI run 47572182731 实测） | 三处互为兜底：① ci.yml 的 sudo 步给 `PX_GATE_LOCK="$RUNNER_TEMP/.px_gate_lock"`；② 门内 cleanup trap 显式 `px_gate_lock_release`（`\|\| true` 保退出码）；③ `selfhost/gate_lock.sh` 陈旧锁 rm 失败时 `sudo -n rm -f` 兜底（只删已证持有者已死的锁）。不改任何产品语义/判据阈值 |
+| **1064** | **基线回灌后本机升级空等 6h**：postgate 判绿 ⇒ 先 `refresh_gate_baseline --commit`（chore 提交，HEAD 前移）再打 tag ⇒ `M<MS>-PIPELINE-EXIT` 里的 `head=` 永远 ≠ 当前 HEAD，`release_postupgrade.sh` 的 E2 判据不成立（M466 12:41 实测：marker head=6d5551c5 vs HEAD=d2195d2e，diff 只有 `selfhost/gate_time_baseline.tsv`） | E2 放宽为**祖先口径**：标记 head 是 HEAD 的祖先、且两者之间只动基线数据文件 ⇒ 认绿并打出可审计来源；碰过代码仍不认（自测新增 P3 正控 / N6 负控，17/17） |
 
 > 教训（1063 的成因不是代码）：**「发布判据」当时只看 tag/镜像/postupgrade，不看 CI 结论** ⇒ 红 CI 能一直挂着不被发现。
 > 本轮的机械段已补这一步（postgate 收尾必报 CI conclusion），不再有盲区。

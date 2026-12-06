@@ -87,7 +87,28 @@ run_pu() {
         elif [ -f "$EXITMARK" ] && grep -qE "^M${MS}-PIPELINE-EXIT=OK( |\$)" "$EXITMARK" 2>/dev/null; then
             eh="$(grep -oE 'head=[0-9a-f]+' "$EXITMARK" 2>/dev/null | head -1 | cut -d= -f2)"
             if [ -n "$head_short" ] && [ -n "$eh" ]; then
-                [ "$eh" = "$head_short" ] && src="pipeline-exit(head=$eh)"
+                if [ "$eh" = "$head_short" ]; then
+                    src="pipeline-exit(head=$eh)"
+                else
+                    # M466（缺陷 1064）：postgate 判绿后先做基线回灌（chore 提交）再打 tag ⇒ HEAD 前移，
+                    #   标记里的 head 永远 ≠ HEAD，本单元空等满 6h（M466 12:41 实测：marker head=6d5551c5
+                    #   vs HEAD=d2195d2e，diff 只有 selfhost/gate_time_baseline.tsv）。
+                    #   放宽（不是取消）：标记 head 必须是 HEAD 的**祖先**，且之间只动了基线数据文件；
+                    #   碰过任何代码 ⇒ 仍不认（负控 N6）。
+                    local gr="${PU_REPO:-$repo_root}" anames="" badname="" anc=0
+                    if [ -n "$gr" ] && git -C "$gr" merge-base --is-ancestor "$eh" HEAD 2>/dev/null; then
+                        anc=1
+                        anames="$(git -C "$gr" diff --name-only "$eh"..HEAD 2>/dev/null | tr '\n' ' ')"
+                        for badname in $anames; do
+                            case "$badname" in
+                                selfhost/gate_time_baseline.tsv) ;;
+                                *) anc=0; break ;;
+                            esac
+                        done
+                        [ "$anc" = 1 ] && src="pipeline-exit(ancestor head=$eh diff=${anames:-无})"
+                    fi
+                    [ -z "$src" ] && say "① E2 不采信：head=$eh ≠ HEAD=$head_short（祖先=$anc · diff=${anames:-?}）"
+                fi
             elif [ "$mtime_ok" = 1 ]; then
                 src="pipeline-exit(mtime)"
             fi
@@ -284,6 +305,32 @@ STUB
 
     # N3 负控：缺 --ms ⇒ rc=2
     bash "$0" >/dev/null 2>&1; [ "$?" = 2 ] && ok "N3 负控：缺 --ms ⇒ rc=2" || bad "N3 没报错"
+
+    # ── M466（缺陷 1064）：postgate 基线回灌后 HEAD 前移 ⇒ 祖先口径的正/负控 ──
+    # P3 正控：标记 head=父提交，本提交只改基线数据文件 ⇒ 认绿（rc=0）
+    git init -q "$T/repo2" 2>/dev/null || true
+    ( cd "$T/repo2" && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m base ) >/dev/null 2>&1 || true
+    FH2="$( cd "$T/repo2" && git rev-parse --short HEAD 2>/dev/null || echo nosha )"
+    ( cd "$T/repo2" && mkdir -p selfhost && printf '# base\n' > selfhost/gate_time_baseline.tsv \
+      && git add -A && git -c user.email=t@t -c user.name=t commit -q -m 'chore(基线)' ) >/dev/null 2>&1 || true
+    printf 'M990-PIPELINE-EXIT=OK ts=x green=355 head=%s log=/dev/null\n' "$FH2" > "$DY_OPS_DIR/M990-PIPELINE-EXIT"
+    : > "$PU_LOG"
+    PU_REPO="$T/repo2" STAMP="$T/nostamp990" PU_MIRROR_CMD="echo 0.2.990" \
+        bash "$0" --ms 990 --stamp "$T/nostamp990" --dry-run >/dev/null 2>&1
+    rc=$?; [ "$rc" = 0 ] && ok "P3 正控：祖先 head + 仅基线数据 diff ⇒ rc=0" || bad "P3 rc=$rc（应 0）"
+    grep -q '来源=pipeline-exit(ancestor head=' "$PU_LOG" 2>/dev/null && ok "P3 日志写明祖先口径来源（可审计）" || bad "P3 没写来源"
+    # N6 负控：同样的祖先关系，但中间提交改了代码 ⇒ 仍不认绿 ⇒ 超时 rc=3
+    git init -q "$T/repo3" 2>/dev/null || true
+    ( cd "$T/repo3" && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m base ) >/dev/null 2>&1 || true
+    FH3="$( cd "$T/repo3" && git rev-parse --short HEAD 2>/dev/null || echo nosha )"
+    ( cd "$T/repo3" && mkdir -p runtime && printf 'int x;\n' > runtime/x.c \
+      && git add -A && git -c user.email=t@t -c user.name=t commit -q -m 'fix(runtime)' ) >/dev/null 2>&1 || true
+    printf 'M989-PIPELINE-EXIT=OK ts=x green=355 head=%s log=/dev/null\n' "$FH3" > "$DY_OPS_DIR/M989-PIPELINE-EXIT"
+    : > "$STUB_ALERTS"
+    PU_REPO="$T/repo3" STAMP="$T/nostamp989" PU_MIRROR_CMD="echo 0.2.989" \
+        bash "$0" --ms 989 --stamp "$T/nostamp989" --max-hours 0 >/dev/null 2>&1
+    rc=$?; [ "$rc" = 3 ] && ok "N6 负控：祖先 head 但中间改了代码 ⇒ rc=3" || bad "N6 rc=$rc（应 3）"
+    grep -q 'postupgrade-timeout' "$STUB_ALERTS" 2>/dev/null && ok "N6 报出 postupgrade-timeout" || bad "N6 没报警"
 
     # 前提自证：假 notify 真被调用
     [ -s "$STUB_ALERTS" ] && ok "前提自证：notify 真被调用（$(( $(wc -l < "$STUB_ALERTS") )) 次）" \
