@@ -974,7 +974,10 @@ jobs:
           if [ "$(id -u)" = 0 ]; then
             bash examples/m465_ca_env/verify.sh
           else
-            sudo -E bash examples/m465_ca_env/verify.sh
+            # 缺陷 1063（CI run 47572182731 实测）：sudo 门的锁**不落 /tmp**（同 m324 补 8 口径）。
+            #   root 属主的 /tmp/.px_gate_lock 在 sticky /tmp 里普通用户删不掉 ⇒
+            #   本步之后 92 扇门全部 rc=2 假红（真因不在那些门）。门内也已显式 release（第二道）。
+            sudo HOME=/root PX_GATE_LOCK="$RUNNER_TEMP/.px_gate_lock" bash examples/m465_ca_env/verify.sh
           fi
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m465_ca_env rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi

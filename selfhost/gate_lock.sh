@@ -114,7 +114,13 @@ while :; do
     #   sudo 跑的门会留下 root 属主的 /tmp/.px_gate_lock，/tmp 带 sticky 位
     #   ⇒ 普通用户 rm 失败 ⇒ 8 次重试后报「抢占锁失败（疑似并发）」，
     #   把「锁残留」误诊成「并发启动」（m128 就是这么假红的）。
-    if ! rm -f "$_PX_GLF" 2>/dev/null; then
+    if [ -e "$_PX_GLF" ] && ! rm -f "$_PX_GLF" 2>/dev/null; then
+        # 缺陷 1063（CI run 47572182731）：sudo 门忘了 release ⇒ root 属主锁落在 sticky /tmp。
+        #   第二道兜底：免密 sudo 可用就以 root 删 —— 删的只是**已证持有者已死**的锁，
+        #   并发语义不变（真有人在跑门时上面已 bail，走不到这里）。
+        sudo -n rm -f "$_PX_GLF" 2>/dev/null || true
+    fi
+    if [ -e "$_PX_GLF" ] && ! rm -f "$_PX_GLF" 2>/dev/null; then
         _px_gl_ent="$(ls -l "$_PX_GLF" 2>/dev/null || echo 读不到)"
         _px_gl_bail "陈旧锁文件删不掉（$_px_gl_ent）—— 多半是 sudo/root 跑过的门留下的 root 属主锁（/tmp 带 sticky 位，普通用户无权删）。
    ⇒ 用 sudo rm -f $_PX_GLF 清掉再跑；

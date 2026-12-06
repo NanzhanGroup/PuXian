@@ -29,6 +29,11 @@ cleanup() {
     [ -n "$SRV_PID" ] && wait "$SRV_PID" 2>/dev/null
     cp "$W/runtime.c.snap" "$RT" 2>/dev/null || true
     rm -rf "$W"
+    # 缺陷 1063（CI run 47572182731 实测）：本门在 CI 里以 sudo 跑（C1–C4 要 unshare -m），
+    #   不主动带走锁 ⇒ root 属主的 /tmp/.px_gate_lock 留在 sticky /tmp 里，
+    #   普通用户删不掉 ⇒ 其后每一扇门 rc=2（该轮 92 门假红）。同 m324 口径：显式释放。
+    #   `|| true`：EXIT trap 的最后一条命令状态会成为脚本退出码 —— 函数缺位时不许把门判红。
+    { type px_gate_lock_release >/dev/null 2>&1 && px_gate_lock_release; } || true
 }
 trap cleanup EXIT INT TERM
 PASS=0; FAIL=0
