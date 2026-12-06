@@ -94,8 +94,8 @@ PY
     tally
     # 桩环境里任何 build 都会在库检查处失败（rc=1），所以「旧行为」的判据不是 rc=0，
     # 而是**诊断消失**：尾随参数被静默丢弃 ⇒ 既不报「无法识别的参数」，也不进入目标折叠。
-    if ! printf '%s' "$ERR" | grep -q "无法识别的参数" \
-       && ! printf '%s' "$ERR" | grep -q "缺目标架构静态库"; then
+    if ! grep -q "无法识别的参数" <<<"$ERR" \
+       && ! grep -q "缺目标架构静态库" <<<"$ERR"; then
         ok "C8 负控：桩掉守卫后尾随 --target 又被静默丢弃（诊断消失）⇒ C1 有牙"
     else
         bad "C8 负控失败：桩掉守卫后仍见到参数生效痕迹 ⇒ C1 测的不是这个守卫（err=$(printf '%s' "$ERR" | head -1)）"
@@ -107,7 +107,7 @@ fi
 
 say "[1] C1 尾随 --target（缺陷主体）"
 run_case "$T/good" build app.px --target x86_64-windows; tally
-if [ "$RC" != 0 ] && printf '%s' "$ERR" | grep -q "无法识别的参数" && printf '%s' "$ERR" | grep -q -- "--target x86_64-windows" \
+if [ "$RC" != 0 ] && grep -q "无法识别的参数" <<<"$ERR" && grep -q -- "--target x86_64-windows" <<<"$ERR" \
    && [ ! -e "$T/good/build/app" ]; then
     ok "C1 rc=$RC · 指名 --target x86_64-windows · 无产物"
 else
@@ -116,7 +116,7 @@ fi
 
 say "[2] C2 尾随多参数"
 run_case "$T/good" build app.px -o out --lto; tally
-if [ "$RC" != 0 ] && printf '%s' "$ERR" | grep -q -- "-o out --lto"; then
+if [ "$RC" != 0 ] && grep -q -- "-o out --lto" <<<"$ERR"; then
     ok "C2 消息含全部尾随参数"
 else
     bad "C2 rc=$RC · err=$(printf '%s' "$ERR" | head -1)"
@@ -124,7 +124,7 @@ fi
 
 say "[3] C3 选项在前不误伤"
 run_case "$T/good" build --target x86_64-windows app.px; tally
-if ! printf '%s' "$ERR" | grep -q "无法识别的参数" && printf '%s' "$ERR" | grep -qE "缺目标架构静态库|--target x86_64-windows"; then
+if ! grep -q "无法识别的参数" <<<"$ERR" && grep -qE "缺目标架构静态库|--target x86_64-windows" <<<"$ERR"; then
     ok "C3 选项被消费（命中目标面诊断，未被当成尾随参数）"
 else
     bad "C3 选项在前却被当尾随参数 / 未进入目标折叠：$(printf '%s' "$ERR" | head -1)"
@@ -132,7 +132,7 @@ fi
 
 say "[4] C4 run 未知选项"
 run_case "$T/good" run --bogus app.px; tally
-if [ "$RC" = 2 ] && printf '%s' "$ERR" | grep -q "未知选项" && ! printf '%s' "$ERR" | grep -q "运行时错误"; then
+if [ "$RC" = 2 ] && grep -q "未知选项" <<<"$ERR" && ! grep -q "运行时错误" <<<"$ERR"; then
     ok "C4 rc=2 · 未知选项 · 不泄漏内部位置"
 else
     bad "C4 rc=$RC（应 2）· err=$(printf '%s' "$ERR" | head -1)"
@@ -140,7 +140,7 @@ fi
 
 say "[5] C5 run 程序参数透传"
 run_case "$T/good" run app.px a b; tally
-if printf '%s' "$OUT" | grep -q "a b app.px"; then
+if grep -q "a b app.px" <<<"$OUT"; then
     ok "C5 程序参数 a b 透传、file 仍在末位"
 else
     bad "C5 透传形状变了：out=$(printf '%s' "$OUT" | head -1)"
@@ -149,7 +149,7 @@ fi
 say "[6] C6 文件不存在措辞一致"
 run_case "$T/good" run nope.px; R1=$RC; E1="$ERR"; tally
 run_case "$T/good" build nope.px; R2=$RC; E2="$ERR"; tally
-if [ "$R1" = 1 ] && [ "$R2" = 1 ] && [ "$E1" = "$E2" ] && printf '%s' "$E1" | grep -q "^错误: 无法读取文件 nope.px$"; then
+if [ "$R1" = 1 ] && [ "$R2" = 1 ] && [ "$E1" = "$E2" ] && grep -q "^错误: 无法读取文件 nope.px$" <<<"$E1"; then
     ok "C6 build / run 逐字节一致：$E1"
 else
     bad "C6 不一致：run(rc=$R1)='$E1' vs build(rc=$R2)='$E2'"
@@ -157,14 +157,14 @@ fi
 
 say "[7] C7 边界：-- 与 --fast"
 run_case "$T/good" run -- app.px; tally
-if [ "$RC" = 0 ] && printf '%s' "$OUT" | grep -q "app.px"; then ok "C7a run -- f.px 正常"; else bad "C7a run -- f.px rc=$RC"; fi
+if [ "$RC" = 0 ] && grep -q "app.px" <<<"$OUT"; then ok "C7a run -- f.px 正常"; else bad "C7a run -- f.px rc=$RC"; fi
 run_case "$T/good" run --fast app.px; tally
-if printf '%s%s' "$OUT" "$ERR" | grep -q "px run --fast"; then ok "C7b run --fast 仍走 fast 轨"; else bad "C7b --fast 未被识别（out+err 均无 fast 轨迹）"; fi
+if grep -q "px run --fast" <<<"$OUT$ERR"; then ok "C7b run --fast 仍走 fast 轨"; else bad "C7b --fast 未被识别（out+err 均无 fast 轨迹）"; fi
 
 say "[8] C9 取值选项缺值"
 for opt in --cc --target --mbedtls-lib --sqlite-obj --zlib-lib; do
     run_case "$T/good" build "$opt"; tally
-    if [ "$RC" = 2 ] && printf '%s' "$ERR" | grep -q "缺少参数值" && ! printf '%s' "$ERR" | grep -q "unbound variable"; then
+    if [ "$RC" = 2 ] && grep -q "缺少参数值" <<<"$ERR" && ! grep -q "unbound variable" <<<"$ERR"; then
         ok "C9 $opt ⇒ rc=2「缺少参数值」"
     else
         bad "C9 $opt ⇒ rc=$RC err=$(printf '%s' "$ERR" | head -1)"

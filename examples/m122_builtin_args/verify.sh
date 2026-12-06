@@ -18,7 +18,7 @@ PASS=0; FAIL=0
 chk(){ if [ "$2" = "$3" ]; then echo "  ✅ $1"; PASS=$((PASS+1)); else echo "  ❌ $1 — 期望[$3] 实得[$2]"; FAIL=$((FAIL+1)); fi; }
 chk_has(){ if grep -q -- "$3" "$2"; then echo "  ✅ $1（含 '$3'）"; PASS=$((PASS+1)); else echo "  ❌ $1 — 输出未见 '$3'"; head -2 "$2"; FAIL=$((FAIL+1)); fi; }
 
-comp(){ "$PX" build "$2" "$1" >"$WORK/build.log" 2>&1 || { echo "  ❌ 编译失败 $1"; tail -8 "$WORK/build.log"; FAIL=$((FAIL+1)); return 1; }; }
+comp(){ "$PX" build "$1" "$2" >"$WORK/build.log" 2>&1 || { echo "  ❌ 编译失败 $1"; tail -8 "$WORK/build.log"; FAIL=$((FAIL+1)); return 1; }; }
 # 用法: gate <name> <stmt> <期望rc前置标记>
 #     断言：解释/VM 轨 rc 相等且非 0，且两轨输出都含 R1002 与文案关键词
 gate_err(){  # $1=name $2=stmt $3=文案片段
