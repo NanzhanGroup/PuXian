@@ -22,6 +22,7 @@ examples/m311_real_model/verify.sh	P1	/data/app/ws/models/embed/model.onnx	host	
 examples/m311_real_model/verify.sh	P1	/opt/fw	host	同上
 examples/m315_onnx_ort_kernel/verify.sh	P1	/opt/fw	host	真机档参考实现目录（与 m311 同源）
 examples/m388_publish_chain/selftest.sh	P1	/data/autodrive	host	发布链自测要读宿主自驱目录
+examples/m469_io_bytes/verify.sh	P1	/data/autodrive/20261207-D1088/pxi_prefix_m469.bin	host	修前件 pxi（旧 runtime 解释器）· N1 负控前提自证；CI 传 --neg-skip
 # ── P2 第三方 python 包 ─────────────────────────────────────────────────────
 examples/m311_real_model/compare.py	P2	numpy	host	数值对拍要 numpy；CI 不装 ⇒ 该面只在真机档跑
 examples/m311_real_model/ref_onnxruntime.py	P2	numpy	host	同上
