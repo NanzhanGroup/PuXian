@@ -2936,3 +2936,21 @@ run m465_ca_env bash examples/m465_ca_env/verify.sh
 #   C5 要重建解释器（约 50s，CI 冷缓存更久）⇒ 门预算 600s；CI 传 --neg-skip。
 gate_timeout m466_import_toplevel 600
 run m466_import_toplevel bash examples/m466_import_toplevel/verify.sh
+
+# ── m467_import_toplevel_pos：块内 import（缺陷 1065 · M467）─────────────────
+#   病史（0.2.466 实测，两轮复现）：import 是**编译期模块合并**，只支持文件/模块顶层。
+#     写在函数体或控制流块内时三条轨给出三种失败方式，没有一个说出真因：
+#     · 解释轨 `px run`    → 静默 no-op：rc=0、零告警（模块顶层副作用永不执行）
+#     · 编译轨 `pxc build` → rc=0，C 里生成 `/* import 忽略（MVP） */`（产物照出）
+#     · lint               → 0 错误 0 警告；用到导入名才拖到运行期 R1001
+#     与 1061 / 1067 / 1068 同族：同一不受支持的写法，以静默或误导方式失败。
+#   修法（0 行语义变更）：parser 加 `p_block_depth`（parse_block / 括号内列模式块 /
+#     匿名函数花括号体 / 括号内多行体 各 +1，**单点出口** −1），parse_import* 入口
+#     `> 0 ⇒ E2016`。三轨共用同一 parser ⇒ 天然同口径。
+#   判据：P1 前提（入库件已修）· C1 指明真因（不含 R2001）· C1b 不再拖到 R1001 ·
+#     C2 编译轨拒绝且不产出 · C3 七种块位置逐一 · C4 两轨 stderr 逐字节 ·
+#     C5 lint 同口径 · C6 顶层 import/from 不误伤 · C7 全仓零误报 ·
+#     C8 负控（打桩 ⇒ 回到静默）+ sha256 还原对拍。
+#   C8 要重建解释器（约 50s）⇒ 预算 600s；CI 传 --neg-skip。
+gate_timeout m467_import_toplevel_pos 600
+run m467_import_toplevel_pos bash examples/m467_import_toplevel_pos/verify.sh

@@ -997,6 +997,21 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m466_import_toplevel rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m466_import_toplevel PASS"
+      - name: m467_import_toplevel_pos（块内 import · M467 · 缺陷 1065）
+        #   病史：import 只支持顶层（编译期模块合并）。写进函数体/控制流块时三轨三种失败：
+        #     解释轨静默 rc=0 · 编译轨 rc=0 且写「/* import 忽略（MVP） */」· lint 全盲；
+        #     用到导入名才拖到运行期 R1001。
+        #   修法：parser 加 p_block_depth（4 处块入口 +1、单点出口 −1），parse_import* 入口 E2016。
+        #   判据：P1 前提 · C1 指明根因（不含 R2001）· C1b 不再拖到 R1001 · C2 编译轨拒绝且不产出 ·
+        #     C3 七种块位置 · C4 两轨诊断行逐字节 · C5 lint · C6 顶层不误伤 · C7 全仓零误报。
+        #   C8 负控要重建解释器 ⇒ CI 传 --neg-skip，本地/全量门跑全量。
+        if: always()
+        run: |
+          set +e
+          bash examples/m467_import_toplevel_pos/verify.sh --neg-skip
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m467_import_toplevel_pos rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m467_import_toplevel_pos PASS"
       - name: m458_px_help_pure（px 帮助零副作用 · M458 · 缺陷 1011）
         #   病根 M159：usage() 未引号 heredoc ⇒ 正文反引号被 bash 执行（cwd 有 x.px 时真编一遍）。
         #   判据：五入口无编译器噪音 · 前后目录快照相同（核心）· 不按内容分叉 ·

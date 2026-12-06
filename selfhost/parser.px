@@ -107,6 +107,11 @@ var p_brack = 0
 #   一旦体里出现**块语句**（if/for/while），`expect("缩进")` 必然失败。
 #   >0 时块边界退化为**按列**判定（见 parse_block_ctxt）。
 var p_paren_ctxt = 0
+# M467（缺陷 1065）：**块深度**计数 —— parse_block / 括号内列模式块各 +1。
+#   用途：import 只允许写在**文件或模块顶层**。块内 import 此前三轨三种失败方式：
+#     解释轨静默 no-op（rc=0）· 编译轨生成 `/* import 忽略（MVP） */` 也 rc=0 · lint 全盲
+#     ⇒ 没有一个告诉用户「import 只能写顶层」。>0 时 parse_import* 直接 E2016。
+var p_block_depth = 0
 # ---------- 工具 ----------
 def pk():
     return p_toks[p_pos][0]
@@ -544,6 +549,8 @@ def parse_block_ctxt(header_col):
         expect("缩进", "缩进块")
         return []
     let stmts = []
+    # M467（缺陷 1065）：括号内匿名函数体同样是「块」—— 单点出口（循环内只有 break）
+    p_block_depth = p_block_depth + 1
     while true:
         skip_newlines_in_block()
         let k = pk()
@@ -552,15 +559,19 @@ def parse_block_ctxt(header_col):
         if pcol() <= header_col:
             break
         stmts.append(parse_stmt())
+    p_block_depth = p_block_depth - 1
     return stmts
 def parse_block():
     expect("缩进", "缩进块")
     let stmts = []
+    # M467（缺陷 1065）：进出块各有一次 depth 变更，单点出口（循环内只有 break）
+    p_block_depth = p_block_depth + 1
     while true:
         skip_newlines_in_block()
         if chk("去缩进") or chk("EOF"):
             break
         stmts.append(parse_stmt())
+    p_block_depth = p_block_depth - 1
     if chk("EOF"):
         perr("E2001", "代码块未正确结束（缺少去缩进）")
     expect("去缩进", "去缩进")
@@ -789,6 +800,9 @@ def parse_impl_def():
     expect("去缩进", "去缩进")
     return ["ImplDef", qstr(type_name), trait_name, methods, pos]
 def parse_import():
+    # M467（缺陷 1065）：块内 import 三轨三种失败方式，都不指向真因 ⇒ 解析期拒绝。
+    if p_block_depth > 0:
+        perr("E2016", "import 只能写在文件或模块顶层，不能出现在函数体/控制流块内（import 是编译期模块合并，不是运行时加载）")
     let pos = ppos()
     adv()
     if pk() == "字符串":
@@ -804,6 +818,9 @@ def parse_import():
         break
     return ["Import", module, [], pos]
 def parse_import_from():
+    # M467（缺陷 1065）：同 parse_import —— 选择性导入也只能在顶层。
+    if p_block_depth > 0:
+        perr("E2016", "from ... import ... 只能写在文件或模块顶层，不能出现在函数体/控制流块内（导入是编译期模块合并，不是运行时加载）")
     let pos = ppos()
     adv()
     let module = []
@@ -1474,10 +1491,13 @@ def parse_closure():
         let stmts = []
         skip_newlines()
         skip_brace_indents()
+        # M467（缺陷 1065）：`fn () { ... }` 花括号体也是块（不走 parse_block）
+        p_block_depth = p_block_depth + 1
         while not chk("}") and not chk("EOF"):
             stmts.append(parse_stmt())
             skip_newlines()
             skip_brace_indents()
+        p_block_depth = p_block_depth - 1
         expect("}", "'}'")
         body = ["Block", stmts, bpos]
     elif chk(":"):
@@ -1499,11 +1519,14 @@ def parse_closure():
                 #   走 parse_block_ctxt 的**按列定块**路径（此前一律 E2001）。
                 let stmts = []
                 p_paren_ctxt += 1
+                # M467（缺陷 1065）：括号内多行匿名函数体也是块
+                p_block_depth = p_block_depth + 1
                 while true:
                     skip_newlines()
                     if chk(")") or chk("]") or chk(",") or chk("}") or chk("去缩进") or chk("EOF"):
                         break
                     stmts.append(parse_stmt())
+                p_block_depth = p_block_depth - 1
                 p_paren_ctxt -= 1
                 body = ["Block", stmts, bpos]
         else:
