@@ -34,6 +34,7 @@ while [ $# -gt 0 ]; do
         --root) shift; ROOT=$1 ;;
         *) echo "未知参数：$1" >&2; exit 2 ;;
     esac
+    shift          # M470 补：缺这一行 ⇒ 传任何开关时 $# 不减 ⇒ 死循环（100% CPU，实测卡死修链 4 分钟）
 done
 W=$(mktemp -d /tmp/m469io.XXXXXX) || exit 2
 trap 'rm -rf "$W"' EXIT
