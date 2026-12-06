@@ -54,6 +54,11 @@ P1 = re.compile(r"(?<![\w$])(/(?:data|opt|srv|root|var/log|home)/[A-Za-z0-9_.@+=
 P1_SKIP_PREFIX = ("/data" "/code/",)
 P2_PY = re.compile(r"^\s*(?:import|from)\s+([A-Za-z_]\w*)")
 P2_SH = re.compile(r"^\s*from\s+([A-Za-z_]\w*)\s+import\b")
+# 例外（M466 实锤）：门用 `cat > "$W/x.px" <<'EOF'` 写 PuXian 源码时，里面同样是
+#   `from mod import Name` —— 那是 .px 的导入语法，不是 python 依赖。按 heredoc 目标扩展名
+#   跟踪：目标以 .px 结尾 ⇒ heredoc 正文不参与 P2；其它目标（含 python - <<EOF）照旧。
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+REDIR = re.compile(r">\s*(\"[^\"]*\"|'[^']*'|\S+)")
 P3 = re.compile(r"https?://(?:[A-Za-z0-9_.+%-]+(?::[^/@\s]*)?@)?([A-Za-z0-9_.-]+)")
 P3_OK = {"127.0.0.1", "localhost", "0.0.0.0", "::1", "unix", "%s"}
 P3_FAKE_SUFFIX = (".example", ".invalid", ".test", ".localhost", ".local")
@@ -181,7 +186,22 @@ def scan_file(root, path, stdlib, tracked, repo_mods):
     go_seen = False
     env_seen = False
     p5_cache = []
+    px_hd = None          # 当前所在的「写 .px 源」heredoc 终止符（非空 ⇒ 正文不参与 P2）
     for no, line in enumerate(lines, 1):
+        in_px_hd = px_hd is not None
+        if in_px_hd:
+            if line.strip() == px_hd:
+                px_hd = None
+                continue
+        else:
+            hm = HEREDOC.search(line)
+            if hm:
+                head = line[:hm.start()]
+                tgt = None
+                for tm in REDIR.finditer(head):
+                    tgt = tm.group(1).strip("'\"")
+                if tgt and tgt.endswith(".px"):
+                    px_hd = hm.group(2)
         if is_comment(line):
             continue
         if P4_ENV.search(line):
@@ -194,11 +214,11 @@ def scan_file(root, path, stdlib, tracked, repo_mods):
                 continue
             found.append(("P1", tok, no, line.strip()[:110]))
         mod = None
-        if is_py:
-            m = P2_PY.match(line)
-            mod = m.group(1) if m else None
-        else:
-            m = P2_SH.match(line)
+        if not in_px_hd:
+            if is_py:
+                m = P2_PY.match(line)
+            else:
+                m = P2_SH.match(line)
             mod = m.group(1) if m else None
         if mod and mod not in stdlib and mod not in repo_mods \
                 and not os.path.isfile(os.path.join(os.path.dirname(path), mod + ".py")) \
@@ -373,7 +393,7 @@ def do_list(root, scope="registry"):
     return 0
 
 
-# ── 自证：9 条（正/负控成对，每条负控都能红）────────────────────────────
+# ── 自证：12 条（正/负控成对，每条负控都能红）────────────────────────────
 FIX = {
     "examples/fx_host/verify.sh": "#!/usr/bin/env bash\nMODEL=/data/app/ws/models/m.onnx\n",
     "examples/fx_host_ok/verify.sh": "#!/usr/bin/env bash\nexport HOME=/tmp/x\nMODEL=${FX_MODEL:-/tmp/m.onnx}\n",
@@ -389,6 +409,8 @@ FIX = {
     "examples/fx_go/verify.sh": "#!/usr/bin/env bash\ngo build ./...\n",
     "examples/fx_go_ok/verify.sh": "#!/usr/bin/env bash\nexport GOCACHE=/tmp/gc HOME=/tmp/h\ngo build ./...\n",
     "examples/fx_res/verify.sh": "#!/usr/bin/env bash\ncp ../fx_other/build/out.bin /tmp/x\n",
+    "examples/fx_pxhd/verify.sh": "#!/usr/bin/env bash\ncat > /tmp/c7a.px <<'EOF'\nfrom tmod import Color\nprint(Color.Red)\nEOF\n",
+    "examples/fx_pyhd/verify.sh": "#!/usr/bin/env bash\npython3 - <<'EOF'\nfrom yaml import safe_load\nEOF\n",
     "examples/fx_clean/verify.sh": "#!/usr/bin/env bash\necho ok\n",
 }
 
@@ -441,7 +463,8 @@ def do_selftest():
     nomark = ("examples/fx_net_nomark/verify.sh", "P3", "api.gateway.io", "skiploud", "外网档")
     go = ("examples/fx_go/verify.sh", "P4", "go", "self", "自备 GOCACHE")
     res = ("examples/fx_res/verify.sh", "P5", "examples/fx_other/build/out.bin", "self", "跨目录产物（真缺失就是缺）")
-    allrows = [host, py, net, nomark, go, res]
+    pyhd = ("examples/fx_pyhd/verify.sh", "P2", "yaml", "self", "python heredoc 里的真第三方依赖")
+    allrows = [host, py, net, nomark, go, res, pyhd]
 
     def chk(name, cond, detail=""):
         nonlocal sp, sf
@@ -479,6 +502,12 @@ def do_selftest():
         f.write("#!/usr/bin/env bash\nSKIP [585-SKIP-LOUD] 外网档跳过\ncurl -sS https://api.gateway.io/x\n")
     rc, txt = run(allrows)
     chk("P2 正控：补上响亮跳过后恢复绿（证明 N5 的红来自缺标记本身）", rc == 0, txt[-200:])
+    rc, txt = run(allrows)
+    chk("P3 正控：写 .px 的 heredoc 里的 from-import 不算 python 依赖（不点名 tmod）",
+        rc == 0 and "tmod" not in txt, txt[-200:])
+    rc, txt = run([r for r in allrows if r[0] != "examples/fx_pyhd/verify.sh"])
+    chk("N7 负控：python heredoc 里的 from yaml import ⇒ 仍判红（放过 .px 不等于放过 python）",
+        rc == 1 and "yaml" in txt, txt[-200:])
     print("── check_gate_inputs --self-test：通过 %d · 失败 %d" % (sp, sf))
     return 0 if sf == 0 else 2
 
