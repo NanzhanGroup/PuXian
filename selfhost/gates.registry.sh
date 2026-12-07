@@ -3050,3 +3050,25 @@ run m471_lint_leadzero bash examples/m471_lint_leadzero/verify.sh
 #     C6/C7 正控（写通读回 / 追加 = ab）· C8/C9 静态守卫（helper 在位 / 七处调用已替换）。
 gate_timeout m471_io_errno 300
 run m471_io_errno bash examples/m471_io_errno/verify.sh
+
+# ── m472_errno_parity：解释轨 read_file 伪造 ENOENT（缺陷 1109 · M472）──────────
+#   病史（px 0.2.470 实测）：解释轨 `read_file` 在调 native 前先 `if not exists(path)`，
+#     命中就硬编码返回 "io: 读取文件失败 <path>: No such file or directory (os error 2)"。
+#     exists() 是 bool ⇒ ENOTDIR / ENAMETOOLONG / EACCES / ELOOP 全被改写成「不存在」；
+#     同轨 read_file_opt 与编译轨（M471 起带 io_raise_errno）都报真因 ⇒ 同一份源码自相矛盾。
+#   修法：删掉两行前置，一律交给 native（真因 + errno 由 io_raise_errno 给）。
+#     附带闭环缺陷 811（解释轨 Err(R2001: io: …) ⇄ 编译轨 px_error("io: …") 的码制差异）。
+#   判据：C1 夹具自证 · C2 真 ENOENT 正控 · C3/C4 ENOTDIR/ENAMETOOLONG 不得出现 ENOENT 特征 ·
+#     C5 两轨同文（归一已登记的 R 码前缀）· C6/C7 回归护栏（read_file_opt 与正常文件）。
+#   负控 = 修前件（0.2.470）：PASS=6 FAIL=6。
+gate_timeout m472_errno_parity 300
+run m472_errno_parity bash examples/m472_errno_parity/verify.sh
+
+# ── m472_doc_owed_table：MINI_SUBSET 欠账表声明已修的限制（缺陷 1110 · M472）────
+#   病史：§十三 欠账表 4 行 + §十三.8 1 行仍把「http 失败即 panic / spawn 不隔离 /
+#     int(str) 前缀截断 / {} 空 dict 不可靠 / 协程内其他错误仍不隔离」写成当前限制，
+#     而实测全部已修（M58 / M72-S3 / M184 / M129，见 evidence）。
+#   判据：每条欠账陈述行必须带修复标记（已修/M 号/已根除/~~），行已删除视为已处置；
+#     负控抹标记 ⇒ 带标记行数必须下降（无标记可抹时 SKIP，不假红）。
+gate_timeout m472_doc_owed_table 120
+run m472_doc_owed_table bash examples/m472_doc_owed_table/verify.sh

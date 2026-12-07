@@ -41,7 +41,18 @@ EXTRA=()     # "文件<TAB>标签" —— 额外计时表（新门首次入册�
 
 say() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
 
+# 参数守卫（缺陷 1112 · M472）：每个分支消费几个参数必须显式校验，且循环必须真推进。
+# 为什么：--extra-tsv 需要 <文件> <标签> 两个参数；缺参时 shift 3 失败（set 无 -e、不退出）
+#   ⇒ $# 恒为 1 ⇒ while 变黑洞，EXTRA 无限追加。2026-12-07 18:19 实测 RSS 涨到 6.9 GB、
+#   D 态卡在 mem_cgroup_handle_over_high，把 ws-supervisor cgroup 里全部服务拖死（对外「离线」）。
 while [ $# -gt 0 ]; do
+    _dp_n=$#
+    case "$1" in
+        --measured-dir|--repo|--baseline|--stamps|--stamp)
+            [ $# -ge 2 ] || { echo "❌ $1 需要 1 个参数（--help 看用法）" >&2; exit 2; } ;;
+        --extra-tsv)
+            [ $# -ge 3 ] || { echo "❌ --extra-tsv 需要 2 个参数：<计时表.tsv> <标签>" >&2; exit 2; } ;;
+    esac
     case "$1" in
         --measured-dir) MDIR="${2:-}"; shift 2 ;;
         --extra-tsv)    EXTRA+=("${2:-}"$'\t'"${3:-}"); shift 3 ;;
@@ -56,6 +67,7 @@ while [ $# -gt 0 ]; do
         -h|--help)      sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "未知参数: $1（--help 看用法）" >&2; exit 2 ;;
     esac
+    [ "$#" -lt "$_dp_n" ] || { echo "❌ 参数解析未推进（卡在「$1」）—— 分支漏了 shift" >&2; exit 2; }
 done
 case "$NWIN" in ''|*[!0-9]*) echo "❌ --stamps 必须是正整数" >&2; exit 2 ;; esac
 [ "$NWIN" -ge 1 ] || { echo "❌ --stamps 必须 ≥1" >&2; exit 2; }

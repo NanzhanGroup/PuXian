@@ -22,9 +22,10 @@
 #   N1 期望扰动    改 B 的一行期望 ⇒ B 必红
 #   N2 合法侧     无错误程序三轨逐字节、stderr 全空、rc=0 ⇒ 判据不是恒红
 #
-# 已知三轨差异（**不在本门覆盖内**，另立缺陷）：
-#   `read_file(不存在)` —— 解释轨返回 Err(R2001: io: … (os error N))，编译两轨 px_error
-#   （io: …）。同族不同码不同文 ⇒ 登记缺陷 811，本门不拿它当用例（否则等于用门掩盖差异）。
+# 已知三轨差异（**D1109 · M472 已修**，本门仍不拿它当用例）：
+#   `read_file(不存在)` —— 修前解释轨返回 Err(R2001: io: … (os error N))，编译两轨 px_error
+#   （io: …）；根因是解释轨 `if not exists(path)` 前置硬编码 `(os error 2)`（ENOTDIR 也报 ENOENT）。
+#   现前置已删，两轨同形；门：examples/m472_errno_parity/（缺陷 811 随之闭环）。
 #
 # 用法：verify.sh [--neg-skip]      # --neg-skip 跳过 D/P/N1（CI 慢机用）
 # 退出码：0=全绿 · 1=有红 · 2=门自身前置失败

@@ -1,3 +1,72 @@
+## M472（2026-12-07）：解释轨 `read_file` 伪造 ENOENT（缺陷 1109）· MINI_SUBSET 欠账表已修项无标记（缺陷 1110）
+
+> **一句话**：`read_file("普通文件/child")` 的解释轨报「`No such file or directory (os error 2)`」——
+> 而内核说的是 **ENOTDIR(20)**、`read_file_opt` 同一路径报的就是 20，编译轨也报 20。
+> 根因是 `ibuiltin.px` 在调 native 前 `if not exists(path)` 并把 errno **硬编码成 2**：
+> 一切 stat 失败（ENOTDIR / ENAMETOOLONG / EACCES / ELOOP）都被写成「文件不存在」。
+> 顺手把同源的缺陷 811（解释轨 `Err(R2001: io: …)` ⇄ 编译轨 `px_error("io: …")`）闭环。
+> 另修文档面：`MINI_SUBSET` 欠账表 5 条已被 M58 / M72-S3 / M184 / M129 修好的限制仍以「限制」
+> 呈现且无标记 ⇒ 读者照「规避」列写代码（webhook 只 dry-run、不敢用 spawn、给 int() 加白名单）。
+
+### 缺陷 1109（产品面 · 诊断质量 · 静默错因）
+
+**修前实测（px 0.2.470 · 同一夹具）**
+
+| 用例 | 真因（Go `os.Open` 对拍） | 解释轨 `read_file` | 编译轨 `read_file` | 解释轨 `read_file_opt` |
+|---|---|---|---|---|
+| `afile/child`（父是普通文件） | `not a directory`（ENOTDIR=20） | ❌ `No such file or directory (os error 2)` | ✅ `Not a directory (os error 20)` | ✅ `Not a directory (os error 20)` |
+| 路径 >4096 字节 | `file name too long`（ENAMETOOLONG=36） | ❌ 同上（伪造 ENOENT） | ✅ `File name too long (os error 36)` | — |
+| 不存在 | `no such file or directory`（ENOENT=2） | ✅ 正确 | ✅ 正确 | ✅ 正确 |
+
+**根因**：`selfhost/ibuiltin.px:367-372` 的 `if not exists(args[0])`：`exists()` 是 bool，
+把一切 stat 失败折成 false，再来一句硬编码 `(os error 2)`。
+
+**修法（2 行删除）**：去掉前置，一律交给 native —— 真因由 `io_raise_errno`（M471）给出。
+解释轨 try/catch 帧（m408）本来就能捕获 `px_error`，不需要「先探后读」。
+
+**验证（逐条实测）**
+```
+门 examples/m472_errno_parity（12 断言）
+  修前件 px 0.2.470      PASS=6  FAIL=6（C3/C3b/C4/C4b/C5/C5b 全红）
+  修后件（重烘 pxi）      PASS=12 FAIL=0
+两轨输出（修后）：
+  missing => io: 读取文件失败 …/nope: No such file or directory (os error 2)
+  notdir  => io: 读取文件失败 …/afile/child: Not a directory (os error 20)     ← 解释轨 = 编译轨
+  long    => 两轨逐字相同（报文在 ~500B 处被截断，截断位置也一致）
+附带：缺陷 811 闭环（解释轨不再带 R2001 前缀，两轨同形）；docs/ERROR_CODES.md 与
+      examples/m408_builtin_err_trap/verify.sh 的「已知差异」段同步改为「已修（D1109 · M472）」。
+```
+
+### 缺陷 1110（文档面 · MINI_SUBSET 欠账表）
+
+**实测（今天 · 0.2.470）**：表里 5 条陈述**全部不成立** ——
+`http_post` 连接拒绝返回 `Err(net: … 失败 (111))` 且进程继续（M58）；
+`spawn` worker 内 `panic` ⇒ `[px-coro] 协程运行时错误已隔离 … 宿主继续`（M72-S3）；
+`int("123abc")` ⇒ `R1002`（M184）；`let d = {}` ⇒ `type=dict`、`d["k"]=1` 成功（M129）。
+
+**修法**：逐行加 `M<num> 已修` + 一句现状（保留原病史，不删行）；
+表内「协程内其他运行时错误（除零等）仍不隔离」改为「已由 M72-S3 修复（实测宿主继续）」。
+
+**门 `examples/m472_doc_owed_table`**：5 个锚点行必须带修复标记（已修/M 号/已根除/~~），
+行已删除视为已处置；负控抹标记 ⇒ 带标记行数必须下降（无标记可抹时 SKIP）。
+两态实测：当前文档 `PASS=2 FAIL=7`（5 条无标记）· 修后 `PASS=9 FAIL=0`（负控 4→0）。
+
+### 同一里程碑的配套修正（缺陷 1111 · 门间隔离）
+
+M471 的 `m471_lint_leadzero` 把 lint 语料写成 `let p = "/tmp/x"` ⇒ 撞上 `m264_gate_shared_tmp`
+的静态扫描（它把引号里的 `/tmp/<name>` 也计入「门间共用固定路径」），与 `m66_yaml` 的
+`/tmp/x` 同名 ⇒ **M471 preflight 判红**（`未登记：x ⇐ m471_lint_leadzero,m66_yaml`）。
+修法：语料改成 `/tmp/m471_lint_payload`（m264 头注的既有处置口径就是「门里不复述旧路径字面量」）。
+复核：`selfhost/check_gate_shared_tmp.sh` ⇒ 扫描 327 门 · 共用名 6 个全部已登记。
+
+### 配套
+
+```
+版本链 7 处 bump 0.2.472（tools/px · compiler.px · interp.px · pxlsp.px · pxmcp.px ×2 · pxfmt.px）
+重烘 --rebake-all（pxi 与 pxi_vm 都内嵌 ibuiltin.px ⇒ 必须两件一起换）
+门清单 365 门 · registry + ci.yml 双向登记 · 基线同批回灌
+```
+
 ## M471（2026-12-07）：前导零字面量静默按十进制（缺陷 1106）· `fs:` 族吞 errno（缺陷 1107）
 
 > **一句话**：`chmod(p, 0644)` 在 px 里是 **十进制 644** ⇒ 实际设成 `0o1204`（`-rwsrwsrwt`，setuid +

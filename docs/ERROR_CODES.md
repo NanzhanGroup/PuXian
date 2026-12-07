@@ -59,8 +59,11 @@ body 逐条受保护执行（`selfhost/istmt.px: i_exec_stmt_guarded`），顶�
    判据：`examples/m408_builtin_err_trap/` 的 C 层（报文**不许**出现
    `i_call_builtin` / `i_builtin_ffi_call` / `rebake_pxi`）。
 
-**已知差异（登记缺陷 811，本门不覆盖）**：`read_file(不存在)` —— 解释轨返回
-`Err(R2001: io: … (os error N))`，编译两轨 `px_error("io: …")`：同族不同码不同文。
+**已知差异（登记缺陷 811，**D1109 · M472 已修**，本门仍不覆盖）**：`read_file(不存在)` —— 修前解释轨返回
+`Err(R2001: io: … (os error N))`、编译两轨 `px_error("io: …")`：同族不同码不同文。
+根因是解释轨 `ibuiltin.px` 在调 native 前先做 `if not exists(path)` 并硬编码 `(os error 2)`：
+它把 ENOTDIR / ENAMETOOLONG / EACCES 全改写成「文件不存在」。现删除该前置（真因由 native
+`io_raise_errno` 给），两轨同形；门：`examples/m472_errno_parity/`。
 
 **实现（三条轨道各自的出口，收敛到同一形态）**：
 `selfhost/i_err.px`（解释轨 `i_err_rt` + `g_i_fn_stack`）·

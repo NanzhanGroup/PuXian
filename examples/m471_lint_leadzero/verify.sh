@@ -36,9 +36,9 @@ has_l009() { local o; o="$(lintf "$1" "$2")"; case "$o" in *L009*) return 0 ;; *
 echo "── 缺陷面（修前件必须红）──"
 has_l009 a 'let m = 0644' && ok "C1 let m = 0644 报 L009" || bad "C1 未报 L009"
 has_l009 b 'print(010)' && ok "C2 print(010) 报 L009" || bad "C2 未报 L009"
-has_l009 c 'let p = "/tmp/x"
+has_l009 c 'let p = "/tmp/m471_lint_payload"
 chmod(p, 0644)' && ok "C3 chmod(p, 0644) 报 L009" || bad "C3 未报 L009"
-o_c="$(lintf c 'let p = "/tmp/x"
+o_c="$(lintf c 'let p = "/tmp/m471_lint_payload"
 chmod(p, 0644)')"
 case "$o_c" in *"E L009"*) ok "C4 L009 是 E 级（错误，不是警告）" ;; *) bad "C4 L009 非 E 级" ;; esac
 

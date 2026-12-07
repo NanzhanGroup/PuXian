@@ -238,10 +238,10 @@
 
 | # | 限制 | 现象（实测） | 规避（pxhwmond 采用） |
 |---|---|---|---|
-| 1 | **`http_post`/`http_request` 网络失败即 panic，无错误返回** | 连接不可达目标 → `运行时错误: net: 连接失败`，进程直接退出 | **webhook 通知只能 dry-run 落盘报文**，不真发网络（真实发送待语言补错误返回/Result）；长期服务内任何网络调用须确认失败语义 |
-| 2 | **spawn 协程不隔离 panic** | 协程内 http_post 失败 → 整个进程被杀（主程序无存活机会） | 不可用 spawn 隔离风险调用；网络等可失败操作须在语言层给错误返回 |
-| 3 | **`int(str)` 前缀截断，非全串校验** | `int("0.45")=0`、`int("123abc")=123`、`int("na")=0` | 数值转换前用字段白名单确认纯整数串；浮点值保持字符串或走 `float()` |
-| 4 | **`{}` 空 dict 字面量不可靠** | import 合并场景 `var d = {}` 后 `d["k"]=v` 报「无法索引赋值: null」（`{}` 求值为 null） | 动态 dict 用 `json_parse("{}")` 创建；静态 dict 用完整字面量 `{"k": v}` |
+| 1 | **`http_post`/`http_request` 网络失败即 panic，无错误返回** | 连接不可达目标 → `运行时错误: net: 连接失败`，进程直接退出。**M58 已修**：五个 HTTP 客户端网络失败统一返回 `Err("net: …")`，进程不终止（`is_err()`/`?` 处理；参数个数/类型错误仍终止） | ~~webhook 只 dry-run~~ 现可直接发送；失败拿 `Err` 判 |
+| 2 | **spawn 协程不隔离 panic** | 协程内 http_post 失败 → 整个进程被杀（主程序无存活机会）。**M72-S3 已修**：协程内运行时错误打印现场后**隔离**、宿主继续（进程退出码 1；`PX_SPAWN_ISOLATE=0` 回退旧语义） | 已修复；风险调用可以放协程里跑 |
+| 3 | **`int(str)` 前缀截断，非全串校验** | `int("0.45")=0`、`int("123abc")=123`、`int("na")=0`。**M184 已修**：trim 后必须整体合法，否则 `R1002 无法将 '…' 转为 int`（CHEATSHEET 事实 51） | 已修复；不再需要字段白名单预检 |
+| 4 | **`{}` 空 dict 字面量不可靠** | import 合并场景 `var d = {}` 后 `d["k"]=v` 报「无法索引赋值: null」（`{}` 求值为 null）。**M129 已修**：`{}` 是空 dict（实测 `type=dict`、索引赋值成功） | 已修复；直接用 `{}` |
 | 5 | **import 合并定义 + 初始化模块顶层 var** | ~~模块级 `var` 不可见~~ **M70-S3 已修**：import 导出模块顶层 VarDecl（状态槽，初始化随主程序启动执行）；仍不执行模块其它顶层语句（函数调用/赋值等） | 模块顶层除 var/let/const/def 外不写语句；状态初始化用纯值或显式 init 函数 |
 | 6 | **`mmap` 固定 PROT_READ\|PROT_WRITE** | 只读打开的 fd 上 mmap 失败（返回 -1） | mmap 一律用 O_RDWR（mode "r+"）fd |
 | 7 | **`str(float)` 显示精度 `%g`** | 浮点转字符串 6 位有效数字（§十二.3 同源）。**M62-L1 已修一半**：整值浮点补 `.0` 后缀（编译/解释对齐）；**M63-L9 已全修**：float→str 最短 roundtrip 全精度（定点舒适区 1e-4≤|f|<1e15 内定点、区外科学，逐位 + strtod 回读取最短 roundtrip），见 §十三.8 | 已修复；无规避项 |
@@ -276,7 +276,7 @@
 | http_request / http_unix | 网络失败返回 `Err(result)`；成功仍返回 dict{status,headers,body}；HTTP 应用层状态码（404 等）仍由 dict.status 返回（非网络失败） |
 | http_get_stream | 网络失败返回 `Err(result)`；成功仍返回 bool |
 | 参数个数/类型错误 | 仍 px_error 终止（编程契约，与全部 builtin 一致） |
-| spawn 协程内网络调用 | 失败返回 Err 不再 panic → **不再杀整个进程**（#2 在该场景根除）；协程内其他运行时错误（除零等）仍不隔离，写代码仍须规避 |
+| spawn 协程内网络调用 | 失败返回 Err 不再 panic → **不再杀整个进程**（#2 在该场景根除）；协程内其他运行时错误（除零、panic 等）**已由 M72-S3 修复**（实测打印现场后隔离、宿主继续） |
 
 实现要点：底层 `px_http_once`/`px_http_request` 增加错误缓冲输出（`px_net_fail`，返回
 NULL 信号）；`hparse_url` 改为返回错误码（不再终止）；各 builtin 用 `px_net_err` 就地

@@ -367,8 +367,11 @@ def i_call_builtin(name, args, pos):
     if name == "read_file":
         if len(args) != 1:
             return Err(i_r1002("read_file 需要一个路径参数", pos))
-        if not exists(args[0]):
-            return Err(i_err("R2001", "io: 读取文件失败 " + args[0] + ": No such file or directory (os error 2)", pos))
+        # D1109：删掉 `if not exists(args[0])` 前置。
+        #   它把**一切** stat 失败（ENOTDIR / ENAMETOOLONG / EACCES / ELOOP）都改写成
+        #   硬编码的 "No such file or directory (os error 2)" ⇒ 与同轨 read_file_opt
+        #   （报真因）自相矛盾，也与 M471 起补齐 errno 的 native 分裂。
+        #   现在一律交给 native：真因（含 errno）由 io_raise_errno 给出。
         return Ok(read_file(args[0]))
     if name == "write_file":
         # M114 尾修（qg-issue 69）：第 3 参 mode **必须透传**。

@@ -3471,3 +3471,26 @@ jobs:
           if [ $rc -eq 3 ]; then echo "⚠ m421_examples_coverage ENV（环境不成立，rc=3）"; tail -20 /tmp/v_m421c.log | sed 's/^/  | /'; exit 1; fi
           if [ $rc -ne 0 ]; then echo "❌ m421_examples_coverage 门失败（有新黑盒未入账 / 豁免过期 / STALE）"; tail -60 /tmp/v_m421c.log | sed 's/^/  | /'; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m421_examples_coverage（自测 + 真仓 + 镜像扰动）PASS"
+      - name: m472_errno_parity（解释轨 read_file 伪造 ENOENT · M472 · 缺陷 1109）
+        #   病史（px 0.2.470 实测）：解释轨 read_file 的 `if not exists(path)` 前置把
+        #     ENOTDIR / ENAMETOOLONG / EACCES 全改写成 "(os error 2)"；同轨 read_file_opt
+        #     与编译轨都报真因 ⇒ 同一份源码自相矛盾。修法：删前置，交给 native。
+        #   判据：C1 夹具自证 · C2 真 ENOENT 正控 · C3/C4 不得出现 ENOENT 特征 ·
+        #     C5 两轨同文 · C6/C7 回归护栏。
+        if: always()
+        run: |
+          set +e
+          bash examples/m472_errno_parity/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m472_errno_parity rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m472_errno_parity PASS"
+      - name: m472_doc_owed_table（MINI_SUBSET 欠账表已修项必须带标记 · M472 · 缺陷 1110）
+        #   病史：欠账表 5 条陈述已被 M58/M72-S3/M184/M129 修复却仍以「限制」呈现且无标记。
+        #   判据：每条欠账陈述行必须带修复标记；负控抹标记 ⇒ 带标记行数必须下降。
+        if: always()
+        run: |
+          set +e
+          bash examples/m472_doc_owed_table/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m472_doc_owed_table rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m472_doc_owed_table PASS"
