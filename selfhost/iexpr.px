@@ -172,6 +172,18 @@ def i_eval_expr(node, env):
         if r.is_err():
             return Err(r.err())
         var v = r.unwrap()
+        # 缺陷 1096：顶层（g_fn_depth == 0）的 `?` 在**本处**就是运行时错误 R1004
+        #   —— 与 C/VM 轨（cg_expr.px:783 在 `?` 位置 px_error / vm.c:1156）同一落点。
+        #   修前解释轨只在 i_run_program 的**语句边界**翻译 __prop__ ⇒ ①被外层 try 截获时
+        #   载荷是内部 dict {__prop__: …}（内部表示外泄）②与编译轨不同文。
+        if g_fn_depth == 0:
+            if v == null:
+                return Err(i_r1004("顶层不能使用错误传播 ?（仅函数内可用）", node[2]))
+            if i_type_name(v) == "result":
+                if v.is_err():
+                    return Err(i_r1004("顶层不能使用错误传播 ?（仅函数内可用）", node[2]))
+                return Ok(v.unwrap())
+            return Ok(v)
         if v == null:
             return Err(i_prop(null))
         if i_type_name(v) == "result":

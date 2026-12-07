@@ -32,7 +32,7 @@ examples/m124_stw/stw_stress.px src=580e9b806bacbbee dep=bfa22aac63f78a66 rc=0 o
 examples/m125_alloc_fail/alloc_fail.px src=c4315e3e23a4ed99 dep=fcdcaa591a8f170b rc=0 out=17ce82eedc4b1ea2f04b144b956c535f err=e3b0c44298fc1c14
 examples/m126_signal_isolate/sig_isolate.px src=8dc13e53a5af41a7 dep=21ef5e7392d0e95d rc=0 out=b44f127a377aeee712c3564ccb600ae0 err=e3b0c44298fc1c14
 examples/m127_unwind_lock/unwind_lock.px src=164b114a731a2d0f dep=723e7bb2d8b333d1 rc=0 out=ad81fde8a63c122fbbedaa1327d34141 err=e3b0c44298fc1c14
-examples/m128_unlock_grow/unlock_grow.px src=7c2c1483719946a7 dep=f3a52c0c8a5a799c rc=0 out=f0c37d291059c1f4c7cbb38f6ae393cc err=e3b0c44298fc1c14
+examples/m128_unlock_grow/unlock_grow.px src=74670bb690986c3c dep=89e6632b715f5fc2 rc=0 out=3265393a67f76db78cb8cbd87da48aa2 err=e3b0c44298fc1c14
 examples/m130_flock_chmod/flock_chmod.px src=60af0f3c24eed94f dep=dfdef286281eb14f rc=0 out=5c61d9d919be9cb353d203814ebe8243 err=e3b0c44298fc1c14
 examples/m131_http_stream_post/stream_post.px src=d9e8ba5ff1cbb78d dep=036de678d5a8ea39 rc=0 out=e8bbc38085330919584476f0d3c53de0 err=e3b0c44298fc1c14
 examples/m132_sse_chunked/proxy.px src=e8ba77f5028de7d7 dep=c0a89be83b7a74e6 rc=0 out=ce135e4dc878cdc1dc7409188a4e278c err=e3b0c44298fc1c14

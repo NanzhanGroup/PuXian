@@ -66,7 +66,9 @@ def i_call_value(cv, args, pos):
 #   故用 wrapper 而非在每个 return 前手插 i_fn_pop（漏一处 = 错误归因漂到上一个函数）。
 def i_call_function(fd, args, selfv, pos):
     i_fn_push(fd["name"])
+    g_fn_depth += 1
     let r = i_call_function_inner(fd, args, selfv, pos)
+    g_fn_depth -= 1
     i_fn_pop()
     return r
 def i_call_function_inner(fd, args, selfv, pos):

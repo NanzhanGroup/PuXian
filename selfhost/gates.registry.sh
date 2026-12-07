@@ -2994,3 +2994,20 @@ run m468_bench_cli bash examples/m468_bench_cli/verify.sh
 #     N1 负控（修前件 pxc_vm 上 C1=9/C5ret=9/C6 串化 ⇒ 有牙；CI 传 --neg-skip）。
 gate_timeout m469_io_bytes 600
 run m469_io_bytes bash examples/m469_io_bytes/verify.sh
+
+# ── m470_errprop：顶层 ? 与 try/catch（缺陷 1096 · M470）────────────────────
+#   病史（px 0.2.469 实测）：`try { let v = f()? }` 在顶层 · 值为 Err/null 时
+#     解释轨（默认轨与 --interp 是同一实现）把 catch 载荷给成内部标记 {__prop__: Err(boom)}，
+#     而 C 轨给 R1004「顶层不能使用错误传播 ?（仅函数内可用）」⇒ ①内部表示外泄 ②轨间不一致。
+#     同族：函数内 `try { return f()? }` ⇒ 解释轨 catch 捕到了 `?`（应为传播出函数，C 轨 v=Err(x)）。
+#   根因：C 轨在 **`?` 处**抛 R1004（cg_expr.px:783 / vm.c:1156），解释轨只在**语句边界**
+#     （i_run_program）翻译 __prop__ ⇒ 中间隔一个 try 就被 catch 截走；且 TryCatch 不区分
+#     「可捕获错误」与「? 传播标记」。
+#   修法 4 处：interp.px 加 g_fn_depth · icall.px 在 i_call_function wrapper 增/减 ·
+#     iexpr.px 的 Try 节点在 `?` 处做顶层判据 · istmt.px 的 TryCatch 不捕获 __prop__（原样上抛）。
+#   判据：C1/C2 顶层 ? 在 try 内（Err / null）两轨同文且不含 __prop__ · C3 函数内 try + ? 传播出函数 ·
+#     C4..C7 正控（无 try / 取 Ok / 函数内传播 / panic 仍可捕获）· C8 静态守卫（修法在位，修前件必红）。
+#   ⚠️ 边界：`px run` 只有 --interp（= 默认）与 --fast 两种入口，VM 轨要 `px build` 出产物才跑得到，
+#     本门不覆盖 VM 轨（成本考虑，已在台账注明）。
+gate_timeout m470_errprop 300
+run m470_errprop bash examples/m470_errprop/verify.sh

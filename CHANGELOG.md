@@ -1,3 +1,60 @@
+## M470（2026-12-07）：顶层 `?` 与 try/catch —— 内部标记外泄 + 轨间不一致（缺陷 1096 · 判据面 1097）
+
+> **一句话**：`try { let v = f()? }` 在顶层、`f()` 返回 Err 时，**解释轨把解释器内部标记
+> `{__prop__: Err(boom)}` 直接交给用户的 catch**（内部表示外泄），而 C 轨给 `R1004: 顶层不能使用
+> 错误传播 ?（仅函数内可用）`；同族 `try { return f()? }` 在函数内时，解释轨的 catch **捕到了 `?`**
+> （本应传播出函数）。修法 4 处后三种形态解释轨 ⇄ C 轨**逐字节一致**，新门 `m470_errprop` 15 断言全绿。
+
+### 缺陷 1096（产品面 · 语言/运行时）
+
+**修前实测（px 0.2.469，逐例单独取 rc）**
+
+| 用例 | 解释轨（= 默认轨） | C 轨（`--fast` / build 产物） |
+|---|---|---|
+| A `try { let v = f()? }` · Err | `e={__prop__: Err(boom)}` | `e=R1004: 顶层不能使用错误传播 ?（仅函数内可用）` |
+| C 同上 · 值为 null | `e={__prop__: null}` | 同上 |
+| G 函数内 `try { return f()? }` | `caught:{__prop__: Err(x)}`（catch 捕到了 `?`） | `v=Err(x)`（`?` 传播出函数） |
+
+**根因**：C 轨在 **`?` 处**抛 R1004（`cg_expr.px:783` / `vm.c:1156`）；解释轨只在**语句边界**
+（`interp.px` 的 `i_run_program`）翻译 `__prop__` ⇒ 中间隔一个 `try` 就被 catch 截走；
+且 `istmt.px` 的 TryCatch 不区分「可捕获错误」与「`?` 传播标记」。
+
+**修法（4 处）**：`interp.px` 加 `g_fn_depth` · `icall.px` 在 `i_call_function` wrapper 里增/减 ·
+`iexpr.px` 的 Try 节点在 **`?` 处**做顶层判据 · `istmt.px` 的 TryCatch **不捕获 `__prop__`**（原样上抛）。
+
+**验证**
+```
+新门 examples/m470_errprop（15 断言）：pass=15 fail=0
+  C1/C2 顶层 ? 在 try 内（Err / null）两轨同文且不含 __prop__
+  C3 函数内 try + ? 传播出函数 · C4..C7 正控（无 try / 取 Ok / 函数内传播 / panic 仍可捕获）
+  C8 静态守卫（修法在位）
+负控（PX=/usr/bin/px 0.2.468 修前件）：pass=8 fail=7  ⇒ 判据有牙
+```
+
+### 缺陷 1097（判据面 · m128_unlock_grow）
+
+**病灶**：C6/C7 的「期望 200」依赖**未声明的调度假设** —— 「子协程必须先撞上扩容边界消耗一次性注入」。
+`/inv` 里**父协程**在轮询到 `len==4096` 后自己做最后一次插入，这次插入同样要 131072 字节扩容；
+子协程被抢占超过 1 个 200µs 轮询周期时，父协程先撞上一次性注入 ⇒ 请求本身 500（正是 C1 测的契约行为）。
+⇒ 门无法区分「产品损坏」与「父协程吸收注入」。
+
+**证据**：原样复跑 24 次（空闲 12 + 6 个 spinner 压 2 核 12）全绿；构造「父协程抢边界」变体 ⇒ 一次拿到
+与现场**逐字相同**的签名（status=500 · body 同文 · hits=1 · iso=1）。
+
+**修法**：`/inv` 拆两阶段 —— 阶段一只建对象 + spawn + 轮询到 4096 + 只核对（不插入）；
+门在两次请求之间用日志证明「注入已被子协程消耗」；`/inv-insert` 阶段二插入并要求命中行数仍为 1。
+改后整门 **pass=105 fail=0**（连跑 3 次）；负控 N2（锁内路径 PX_GROW_RETRY_MAX=0）/ N3（站点不匹配）都红。
+
+### 配套（本次提交）
+
+```
+版本链    tools/px · tools/pxc · compiler.px · interp.px · pxfmt.px · pxlsp.px · pxmcp.px（2 处）= 0.2.470
+golden    compiler.c / compiler.bc.dump 各 1 行 PXC_VER
+重烘      --rebake-all 15 件 · PXSRC-abc7921dcd9b7eb6 · --check-all 14/14 绿
+自举证明  bootstrap_prove rc=0（23807 行 C 逐字节一致）· bootstrap_prove_bc rc=0（50888 行 VM 重放逐字节一致）
+入册      gates.registry.sh + .github/workflows/ci.yml 双向（门清单 360）
+```
+
 ## M469（2026-12-07）：写盘面对 bytes 的语义 —— 静默串化（缺陷 1027 · 配套 1093 · 1094 · 1095）
 
 > **一句话**：`write_file(p, bytes("XY"))` **rc=0、零提示，文件里写的是 9 字节占位符 `<bytes 2>`** ——

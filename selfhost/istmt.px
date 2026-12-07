@@ -145,8 +145,15 @@ def i_exec_stmt(stmt, env):
         while ti < len(stmt[1]):
             let tr = i_exec_stmt_guarded(stmt[1][ti], env)
             if tr.is_err():
+                # 缺陷 1096：`?` 的传播值（{"__prop__": v}）不是可捕获异常 —— try 必须
+                #   原样上抛（C/VM 轨的 px_try_msg 不截 __prop__）。修前 VM/解释轨把标记
+                #   当异常交给 catch ⇒ ①try 错误地捕获了 `?` ②catch 载荷是内部 dict
+                #   ③与 C 轨轨间不一致（同一份源码三轨两种结果）。
+                let epr = tr.err()
+                if type(epr) == "dict" and epr.has("__prop__"):
+                    return Err(epr)
                 caught = true
-                errv = tr.err()
+                errv = epr
                 break
             let tv = tr.unwrap()
             if type(tv) == "dict" and tv.has("__flow__"):

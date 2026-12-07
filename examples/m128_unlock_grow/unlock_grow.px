@@ -20,7 +20,8 @@
 #   PX_ALLOC_FAIL_SITE_MIN  站点注入下限（字节，默认 0）
 #   PX_GC_THRESHOLD      拉高 = 不做 GC，保证存活对象数能涨过对象表初始容量 8192
 PORT = 18199
-INV_CAP = 4096     # 注入下限 131072 = (4096×2)×16 = 从 4096 槽扩到 8192 槽时数组的字节数
+INV_CAP = 4096
+STATE = {}        # 两阶段验收：阶段一建对象（/inv），阶段二做插入（/inv-insert）     # 注入下限 131072 = (4096×2)×16 = 从 4096 槽扩到 8192 槽时数组的字节数
 
 def qint(query, key, dflt):
     if query == "":
@@ -107,36 +108,50 @@ def handler(req):
             i = i + 1
         return {"status": 200, "body": "objs=" + str(len(d))}
     if p == "/inv":
+        # 阶段一：子协程向父协程持有的对象追加，在扩容边界被注入隔离；
+        #   本阶段**只核对对象完好**，不做插入 —— 插入放到 /inv-insert，由门在
+        #   「日志已证明子协程被隔离」之后单独发起 ⇒ 去掉「父协程抢到扩容边界」的调度竞态。
         let kind = qstr(q, "kind", "list")
         if kind == "list":
-            let l = json_parse("[]")
+            STATE["l"] = []
+            let l = STATE["l"]
             spawn grower(l, 20000)
             var guard = 0
             while len(l) < INV_CAP and guard < 30000:
                 sleep_us(200)
                 guard = guard + 1
-            let l_before = len(l)
-            let l_first = str(l[0])
-            let l_last = str(l[l_before - 1])
-            l.push(999999)
-            let l_after = len(l)
-            let l_tail = str(l[l_after - 1])
-            return {"status": 200, "body": "before=" + str(l_before) + " first=" + l_first +
-                    " last=" + l_last + " tail=" + l_tail + " len=" + str(l_after)}
-        let d = json_parse("{}")
+            let ln = len(l)
+            var lf = ""
+            var ll = ""
+            if ln > 0:
+                lf = str(l[0])
+                ll = str(l[ln - 1])
+            return {"status": 200, "body": "phase1 before=" + str(ln) + " first=" + lf + " last=" + ll}
+        STATE["d"] = {}
+        let d = STATE["d"]
         spawn dgrower(d, 20000)
         var g2 = 0
         while len(d) < INV_CAP and g2 < 30000:
             sleep_us(200)
             g2 = g2 + 1
-        let d_before = len(d)
-        let d_first = d["k0"]
-        let d_last = d["k" + str(d_before - 1)]
-        d["after"] = "ok"
-        let d_after = len(d)
-        let d_tail = d["after"]
-        return {"status": 200, "body": "before=" + str(d_before) + " v0=" + d_first +
-                " vlast=" + d_last + " tail=" + d_tail + " len=" + str(d_after)}
+        let dn = len(d)
+        var v0 = ""
+        var vl = ""
+        if dn > 0:
+            v0 = d["k0"]
+            vl = d["k" + str(dn - 1)]
+        return {"status": 200, "body": "phase1 before=" + str(dn) + " v0=" + v0 + " vlast=" + vl}
+    if p == "/inv-insert":
+        # 阶段二：注入（一次性闸）已被阶段一的子协程消耗 ⇒ 本次插入触发的扩容必须成功。
+        let kind2 = qstr(q, "kind", "list")
+        if kind2 == "list":
+            let l2 = STATE["l"]
+            l2.push(999999)
+            let n2 = len(l2)
+            return {"status": 200, "body": "tail=" + str(l2[n2 - 1]) + " len=" + str(n2)}
+        let d2 = STATE["d"]
+        d2["after"] = "ok"
+        return {"status": 200, "body": "tail=" + d2["after"] + " len=" + str(len(d2))}
     if p == "/rates":
         let ok = rate_limit("rl-" + str(now_us()), 100, 60)
         return {"status": 200, "body": "rl=" + str(ok)}

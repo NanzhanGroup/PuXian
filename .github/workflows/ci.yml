@@ -1055,6 +1055,18 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m469_io_bytes rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m469_io_bytes PASS"
+      - name: m470_errprop（顶层 ? 与 try/catch · M470 · 缺陷 1096）
+        #   病史（px 0.2.469 实测）：`try { let v = f()? }` 在顶层 · Err/null ⇒ 解释轨把 catch 载荷
+        #     给成内部标记 {__prop__: …}，C 轨给 R1004 ⇒ 内部表示外泄 + 轨间不一致；
+        #     函数内 `try { return f()? }` ⇒ 解释轨 catch 捕获了 `?`（应传播出函数）。
+        #   判据：C1/C2 两轨同文且不含 __prop__ · C3 传播出函数 · C4..C7 正控 · C8 静态守卫。
+        if: always()
+        run: |
+          set +e
+          bash examples/m470_errprop/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m470_errprop rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m470_errprop PASS"
       - name: m458_px_help_pure（px 帮助零副作用 · M458 · 缺陷 1011）
         #   病根 M159：usage() 未引号 heredoc ⇒ 正文反引号被 bash 执行（cwd 有 x.px 时真编一遍）。
         #   判据：五入口无编译器噪音 · 前后目录快照相同（核心）· 不按内容分叉 ·

@@ -7210,7 +7210,7 @@ LXValue px_slice(LXValue obj, LXValue start, LXValue end, LXValue step) {
     int k_missing = step.type == PX_NULL;
     // M216（缺陷 308）：切片界与索引位同口径 —— float 响亮（px_req_slice_idx）
     int64_t k_in = k_missing ? 1 : px_req_slice_idx(step);
-    if (k_in == 0) px_error("R1006: 切片步长不能为 0");
+    if (k_in == 0) px_error("切片步长不能为 0");
 
     int len, kind = 0; // 0=list 1=tuple 2=str 3=bytes
     if (obj.type == PX_LIST) { kind = 0; len = obj.as.obj->as.list.len; }

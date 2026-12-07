@@ -60,6 +60,7 @@ var g_enum_fields = it_new_dict()
 var g_traits = it_new_dict()
 var g_impls = it_new_dict()
 var g_loop_depth = 0
+var g_fn_depth = 0  # 缺陷 1096：用户函数调用深度（顶层 = 0）⇒ `?` 的顶层判据在 `?` 处落地
 var g_exit_code = 0
 var i_ffi = it_new_dict()
 var g_const_enums = it_new_dict()  # M44：type X const 简化枚举（name → {variant: 值}）
@@ -296,7 +297,7 @@ def i_run_program(prog):
 # ---------- 入口 ----------
 # 版本：与 tools/pxc（SELFHOST_VER/SELFHOST_MILESTONE）保持一致。
 # 发布包版本号由 tools/make_release.sh 按 tag 派生（见其"版本来源"段）。
-let PXI_VER = "0.2.469"
+let PXI_VER = "0.2.470"
 let PXI_MS = "M-B9a"
 def main():
     let a = args()
