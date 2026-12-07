@@ -24,3 +24,8 @@
 442 M442 .pxe 序列化与 loader（阶段 1–3 + 补 2–5）未单独发版，同上用户令并入 v0.2.443。
     证据 CHANGELOG「M442」各节 + commit 716377a / 5f2529b / a2ebbb5 / 6fb05d5 … 6eb3e33。
 445 M445 只动门面（外部定标补充），按用户令 2026-11-25 12:56「不单独 tag」，并入 v0.2.446
+471 M471 未单独发版：其 preflight 被本机新门的一条漏登记挡下（m471_lint_leadzero 的语料
+    写了 /tmp/x，撞 m264 门共用临时名静态扫描）⇒ 当晚改由 M472 一次收口（M471 + M472 两批
+    缺陷一起发）。证据 /data/autodrive/m471-preflight.log（m264_gate_shared_tmp 红）+
+    提交 6a68c28e（M471）→ 9b5093d2（M472）。
+

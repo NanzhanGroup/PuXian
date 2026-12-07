@@ -21,6 +21,7 @@
 # 用法：bash verify.sh
 # 退出码：0=绿 1=红 2=门自身前置失败
 # ============================================================
+. "$(dirname "$0")/../../selfhost/gate_lock.sh" || { echo "❌ 门级互斥锁 source 失败" >&2; exit 2; }
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="${PX_ROOT:-$(cd "$HERE/../.." && pwd)}"
