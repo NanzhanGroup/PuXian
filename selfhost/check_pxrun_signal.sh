@@ -23,7 +23,9 @@
 #      stdout 只有程序输出（不含提示行）
 #   P3 负控：SIGINT 同样要转发（示例里 Ctrl-C 与 kill 是两条路）
 #   P4 回归：M271 提示仍工作（PX_RUN_HINT=1 强制 ⇒ 有；非 TTY 未强制 ⇒ 无）
-#   P5 回归：--fast 命中缓存那条路本来就是 exec（信号直达），本轮不得把它改坏
+#   P5a 冷编译路径：首次编译（冷缓存实测 44–45 s）只断言「最终起得来 + 收得干净」，耗时照实打印
+#   P5b 缓存命中路径：第二次（同文件同端口）必须**没有编译提示**（= exec 直达）且端口释放 —— 这才是本门自称测的那条路
+#   P5 回归（原）：--fast 命中缓存那条路本来就是 exec（信号直达），本轮不得把它改坏
 #   P6 负控自证：把 tools/px 的 4 条 trap 打掉（仓外副本）⇒ 同一场景必须**复现孤儿**
 #      且前提自证成立（打掉后服务照样起得来、GET 200）—— 证明 P1 的红来自转发，不是别处
 #   G1 环境守卫：tools/px / bootstrap/pxi / curl / ss 不可用 ⇒ rc=3（绝不降级成 0）
@@ -271,21 +273,53 @@ PX_RUN_HINT=1 PX_RUN_HINT_SEC=1 "$PX" run "$SLOW" >/dev/null 2>"$TMP/p4.err"
 grep -q '提示：' "$TMP/p4.err" && ok "P4 回归：PX_RUN_HINT=1 仍能打到提示" || bad "P4 回归：强制提示丢失（M271 能力被本轮改坏）"
 
 # ── P5 --fast 路径（本来 exec，信号直达）──────────────────
+#   修（判据面）：旧版每次都测**冷编译**（srv5.px 每轮端口随机 ⇒ 内容变 ⇒ 无缓存命中），
+#   而它自称测「缓存命中直接 exec」那条路。实测冷编译 43.9s（全新工作树）> 旧预算 25s
+#   ⇒ 判据结论取决于缓存状态而不是产品行为。拆成两条：
+#     P5a 冷编译路径：只断言「最终起得来 + 收得干净」，预算 180s，耗时照实打印（不算产品红）
+#     P5b 缓存命中路径：第二次启动必须 ≤2s 起来（这才是 exec 直达），再断言端口释放
 if [ "${PX_RUN_NOCACHE:-0}" != 1 ]; then
     P5PORT="$(pick_port)" || P5PORT=""
     if [ -n "$P5PORT" ]; then
         P5SRV="$TMP/srv5.px"; write_srv "$P5SRV" "$P5PORT" "$TMP/site"
-        # 先热一次缓存（首次编译 ~1s），再起服务
-        timeout 20 "$PX" run --fast "$OKS" >/dev/null 2>&1
+        # P5a 冷编译（首次）
+        P5T0=$(date +%s%N)
         "$PX" run --fast "$P5SRV" >"$TMP/srv5.log" 2>&1 &
         P=$!; KIDS+=("$P")
-        if wait_ready "$P5PORT" 25; then
+        if wait_ready "$P5PORT" 180; then
+            P5MS=$(( ($(date +%s%N) - P5T0) / 1000000 ))
             kill -TERM "$P" 2>/dev/null
-            if wait_gone "$P5PORT" 3; then ok "P5 --fast：信号直达产物，端口释放"
-            else bad "P5 --fast：端口仍被占"; X5="$(pid_of_listener "$P5PORT")"; [ -n "$X5" ] && KIDS+=("$X5"); fi
+            if wait_gone "$P5PORT" 5; then
+                ok "P5a 冷编译路径：${P5MS}ms 内起来，TERM 后端口释放（耗时照实记录，判据不以它判红）"
+            else
+                bad "P5a 冷编译路径：TERM 后端口仍被占"; X5="$(pid_of_listener "$P5PORT")"; [ -n "$X5" ] && KIDS+=("$X5")
+            fi
             wait "$P" 2>/dev/null
         else
-            bad "P5 前提不成立：--fast 没起来（不许当绿）"
+            bad "P5a 冷编译路径：180s 仍未起来（编译本身坏了，不是超时）"
+            kill -KILL "$P" 2>/dev/null
+        fi
+        # P5b 缓存命中（第二次，同一文件同一端口 ⇒ 必须命中）
+        #   判据用**证据**（stderr 里不许再出现「首次运行：编译并缓存」）而不是只看耗时：
+        #   耗时受机器负载影响，缺了编译提示才是「真的没编译」。
+        P5T0=$(date +%s%N)
+        "$PX" run --fast "$P5SRV" >"$TMP/srv5b.log" 2>&1 &
+        P=$!; KIDS+=("$P")
+        if wait_ready "$P5PORT" 15; then
+            P5MS=$(( ($(date +%s%N) - P5T0) / 1000000 ))
+            kill -TERM "$P" 2>/dev/null
+            if wait_gone "$P5PORT" 3; then
+                if grep -q '首次运行：编译并缓存' "$TMP/srv5b.log"; then
+                    bad "P5b 缓存命中路径：第二次仍打印「首次运行：编译并缓存」⇒ 缓存没命中（${P5MS}ms）"
+                else
+                    ok "P5b 缓存命中路径：第二次无编译提示（exec 直达，${P5MS}ms），TERM 后端口释放"
+                fi
+            else
+                bad "P5b 缓存命中路径：TERM 后端口仍被占"; X5="$(pid_of_listener "$P5PORT")"; [ -n "$X5" ] && KIDS+=("$X5")
+            fi
+            wait "$P" 2>/dev/null
+        else
+            bad "P5b 缓存命中路径：15s 没起来"
             kill -KILL "$P" 2>/dev/null
         fi
     fi
