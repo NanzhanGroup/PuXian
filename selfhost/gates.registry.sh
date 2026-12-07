@@ -3011,3 +3011,42 @@ run m469_io_bytes bash examples/m469_io_bytes/verify.sh
 #     本门不覆盖 VM 轨（成本考虑，已在台账注明）。
 gate_timeout m470_errprop 300
 run m470_errprop bash examples/m470_errprop/verify.sh
+
+# ── m471_fs_errno：fs: 族抛异常吞掉 errno（缺陷 1107 · M471）────────────────
+#   病史（px 0.2.470 实测）：remove(不存在) 与 remove(非空目录) 产出**逐字相同**的
+#     「fs: 删除失败 <path>」；list_dir(不存在) 与 list_dir(是文件) 同理。同域 _opt 变体
+#     （list_dir_opt）与 io: 族（read_file/truncate_file/file_size）都带 strerror ⇒
+#     docs/ERROR_CODES.md:77 只要求「不带 R 码、带域前缀」，从未允许丢原因。
+#   修法：runtime.c 一处 helper fs_raise_errno(动作, 路径) ⇒
+#     px_error("fs: %s失败 %s: %s (os error %d)", …)；用于 bi_list_dir / bi_remove。
+#     只增诊断文本、不改返回值（仓内 15 处调用无一处解析消息）。
+#   判据：C1/C2 两对原因必须**不同文** · C3–C6 每条带 errno 文本（LC_ALL=C 固定）·
+#     C7/C8 正控（remove 普通文件=null · list_dir 正常=1 项）· C9–C11 静态守卫（helper 在位 /
+#     两处调用已替换 / 旧文案已清除 —— 修前件必红）。
+gate_timeout m471_fs_errno 300
+run m471_fs_errno bash examples/m471_fs_errno/verify.sh
+
+# ── m471_lint_leadzero：前导零整数字面量静默按十进制（缺陷 1106 · M471）────────
+#   病史（px 0.2.470 实测）：print(0644)=644（十进制）；chmod(p, 0644) ⇒ mode 0o1204
+#     （-rwsrwsrwt，setuid+sticky）。CHEATSHEET:517 说 chmod = Go os.Chmod、:519 把 px 的
+#     0o644 与 Go 的 0644 并排写，spec:86 未定义前导零 ⇒ 照 Go 写就静默拿到 setuid，lint 零提示。
+#   修法（B 方案）：lint 新规则 L009（错误级）—— 跳过字符串/注释后，裸 '0' 紧跟数字且前一字符
+#     不是标识符/数字/点 ⇒ 报 L009。A 方案（词法 E1001 拒绝）属破坏性变更，本轮不做。
+#   判据：C1–C3 三例必须报 L009 · C4 L009 为 E 级 · C5–C14 十个正控零误伤（0o644/0x1a4/644/
+#     123/1_000_000/0/浮点/字符串/注释/普通十进制）· C15 仓内量面自证（前导零 0 处）·
+#     C16/C17 静态守卫（规则函数在位 / L009 已接线 —— 修前件必红）。
+gate_timeout m471_lint_leadzero 300
+run m471_lint_leadzero bash examples/m471_lint_leadzero/verify.sh
+
+# ── m471_io_errno：io: 族写侧抛异常吞 errno（缺陷 1108 · M471）──────────────
+#   病史（px 0.2.470 实测）：write_file / append_file / write_bytes 失败到不存在目录 ⇒
+#     「io: 写入文件失败 <path>」（无原因，丢 ENOENT）；read_bytes 同样丢原因。
+#     同族对照 read_file / write_at / truncate_file / file_size / read_at 与 _opt 变体**都带**
+#     strerror ⇒ 同一 io: 域内部不一致（docs/ERROR_CODES.md:77 只要求带域前缀，未允许丢原因）。
+#   修法：runtime.c 通用 helper io_raise_errno(动作, 路径)（与 fs_raise_errno 并列），
+#     用于 bi_read_file / bi_write_file（open + 写出错）/ bi_append_file（open + 写出错）/
+#     bi_read_bytes / bi_write_bytes 共 7 处。
+#   判据：C1–C4 四条失败消息必须带 errno 文本（LC_ALL=C 固定）· C5 写入与追加消息不同 ·
+#     C6/C7 正控（写通读回 / 追加 = ab）· C8/C9 静态守卫（helper 在位 / 七处调用已替换）。
+gate_timeout m471_io_errno 300
+run m471_io_errno bash examples/m471_io_errno/verify.sh

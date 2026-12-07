@@ -107,13 +107,25 @@ if [ "$NEG" = 1 ]; then
     nc_static() {   # nc_static <名> <判据命令> <打桩命令>
         local name="$1" judge="$2" patch="$3"
         restore_all
+        # 前提自证（CRITERIA ④）：打桩必须**真改到文件** —— M471 重构了 io: 族的调用形态
+        #   （px_error 直接调用 → io_raise_errno helper），旧 PAT2 的靶点消失、sed 无命中仍 rc=0，
+        #   于是「判据仍为绿」被误读成「负控没牙」。现在无变化即判 FAIL（靶点过期，要更新本门）。
+        local pre post
+        pre="$(cat "$RT" "$IC" "$CO" 2>/dev/null | sha256sum)"
         eval "$patch" >/dev/null 2>&1 || { echo "  FAIL 负控 $name：打桩失败"; fail=$((fail+1)); return; }
+        post="$(cat "$RT" "$IC" "$CO" 2>/dev/null | sha256sum)"
+        if [ "$pre" = "$post" ]; then
+            echo "  FAIL 负控 $name：打桩未生效（靶点不存在 —— 调用点重构后本门未同步）"
+            fail=$((fail+1)); restore_all; return
+        fi
         if ( eval "$judge" ); then echo "  FAIL 负控 $name：判据仍为绿（负控没有牙）"; fail=$((fail+1));
         else echo "  PASS 负控 $name：静态判据已判红（符合预期）"; pass=$((pass+1)); fi
         restore_all
     }
     PAT1='s/px_error("R1006: 切片步长不能为 0")/px_error("切片步长不能为 0")/'
-    PAT2='s|px_error("io: 读取文件失败 %s", path)|px_error("fileio: 读取文件失败 %s", path)|'
+    # M471：io: 族已重构为 io_raise_errno(动作, 路径) helper（缺陷 1108）⇒ 靶点改到 helper 内的
+    #   px_error 字面量（旧靶 'px_error("io: 读取文件失败 %s", path)' 已不存在）。
+    PAT2='s|px_error("io: %s失败|px_error("fileio: %s失败|'
     PAT3='s/i_r1005("方法 upper 不接受参数", pos)/i_r1002("方法 upper 不接受参数", pos)/'
     PAT4='s/if (nargs != 2) px_error("R1002: join 需要 2 个参数（分隔符, 列表）");/if (nargs != 2 || args[0].type != PX_STR) px_error("R1002: join 需要 2 个参数（分隔符, 列表）");/'
     nc_static "A 去掉 R 码（语言层无码）" "static_ok" "sed -i '$PAT1' '$RT'"

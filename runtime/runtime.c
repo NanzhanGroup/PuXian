@@ -10125,12 +10125,26 @@ static char* px_read_all(FILE* f, int* out_len) {
     return buf;
 }
 
+// D1107/D1108（M471）：库·环境族（docs/ERROR_CODES.md:77）抛异常时必须带 strerror ——
+//   同域的 `_opt` 变体（read_file_opt / write_file_opt / append_file_opt / list_dir_opt）与
+//   多数入口都带原因，只有下面几处丢了 ⇒ 不同 errno 产出**逐字相同**的消息（路径本身已写着，
+//   等于零信息）。只增诊断文本、不改返回值与语义（仓内调用无一处解析消息）。
+static void fs_raise_errno(const char* action, const char* path) {
+    int e = errno;
+    px_error("fs: %s失败 %s: %s (os error %d)", action, path, strerror(e), e);
+}
+
+static void io_raise_errno(const char* action, const char* path) {
+    int e = errno;
+    px_error("io: %s失败 %s: %s (os error %d)", action, path, strerror(e), e);
+}
+
 static LXValue bi_read_file(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_STR) px_error("R1002: read_file 需要一个路径参数");
     const char* path = args[0].as.obj->as.str.data;
     FILE* f = fopen(path, "rb");
-    if (!f) px_error("io: 读取文件失败 %s", path);
+    if (!f) io_raise_errno("读取文件", path);
     // M117（qg-issue 72 F1）：st_size==0 的**伪文件**（/proc、/sys）此前读出**空串** ——
     //   fseek/ftell 给 0 ⇒ 一个字节都不读（Go os.ReadFile 走 read-until-EOF 不受 st_size 影响）。
     //   实测：read_file("/proc/sys/kernel/hostname") = ""（宿主机名 dongyue 读不到），
@@ -10188,13 +10202,13 @@ static LXValue bi_write_file(LXValue* args, int nargs, void* ctx) {
         has_mode = 1;
     }
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
-    if (fd < 0) px_error("io: 写入文件失败 %s", path);
+    if (fd < 0) io_raise_errno("写入文件", path);
     if (has_mode) fchmod(fd, mode);  // 显式 mode 不受 umask 影响（写 0600 密钥）
     const char* p = content;
     int left = clen;
     while (left > 0) {
         ssize_t n = write(fd, p, (size_t)left);
-        if (n < 0) { if (errno == EINTR) continue; int e = errno; close(fd); errno = e; px_error("io: 写入文件失败 %s", path); }
+        if (n < 0) { if (errno == EINTR) continue; int e = errno; close(fd); errno = e; io_raise_errno("写入文件", path); }
         p += n; left -= (int)n;
     }
     close(fd);
@@ -10267,13 +10281,13 @@ static LXValue bi_append_file(LXValue* args, int nargs, void* ctx) {
         has_mode = 1;
     }
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, mode);
-    if (fd < 0) px_error("io: 追加写入失败 %s", path);
+    if (fd < 0) io_raise_errno("追加写入", path);
     if (has_mode) fchmod(fd, mode);
     const char* p = content;
     int left = clen;
     while (left > 0) {
         ssize_t n = write(fd, p, (size_t)left);
-        if (n < 0) { if (errno == EINTR) continue; int e = errno; close(fd); errno = e; px_error("io: 追加写入失败 %s", path); }
+        if (n < 0) { if (errno == EINTR) continue; int e = errno; close(fd); errno = e; io_raise_errno("追加写入", path); }
         p += n; left -= (int)n;
     }
     close(fd);
@@ -14074,7 +14088,7 @@ static LXValue bi_list_dir(LXValue* args, int nargs, void* ctx) {
     if (nargs != 1 || args[0].type != PX_STR) px_error("R1002: list_dir 需要一个路径参数");
     const char* path = args[0].as.obj->as.str.data;
     DIR* d = opendir(path);
-    if (!d) px_error("fs: 读取目录失败 %s", path);
+    if (!d) fs_raise_errno("读取目录", path);
     LXValue r = px_list(0);
     px_root_push_keep(r);   // M92 precise：累积 list 跨 px_list_push/px_str 分配
     struct dirent* e;
@@ -14182,7 +14196,7 @@ static LXValue bi_remove(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_STR) px_error("R1002: remove 需要一个路径参数");
     const char* path = args[0].as.obj->as.str.data;
-    if (remove(path) != 0 && rmdir(path) != 0) px_error("fs: 删除失败 %s", path);
+    if (remove(path) != 0 && rmdir(path) != 0) fs_raise_errno("删除", path);
     return px_null();
 }
 
@@ -17901,7 +17915,7 @@ static LXValue bi_read_bytes(LXValue* args, int nargs, void* ctx) {
     //   修前 `read_bytes(12345)` 会去开一个叫 "12345" 的文件（看似成功实则无意义）。
     const char* p = px_arg_str(args[0], "read_bytes", "路径");
     FILE* f = fopen(p, "rb");
-    if (!f) px_error("io: 读取文件失败 %s", p);
+    if (!f) io_raise_errno("读取文件", p);
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
@@ -17956,7 +17970,7 @@ static LXValue bi_write_bytes(LXValue* args, int nargs, void* ctx) {
         return px_bool(1);
     }
     FILE* f = fopen(p, "wb");
-    if (!f) px_error("io: 写入文件失败 %s", p);
+    if (!f) io_raise_errno("写入文件", p);
     size_t wr = fwrite(d, 1, (size_t)len, f);
     fclose(f);
     return px_bool(wr == (size_t)len);

@@ -8,6 +8,7 @@
 #   L001 未使用变量    L002 未定义变量引用    L003 不可达代码
 #   L004 空块          L005 重复顶层定义      L006 命名规范
 #   L007 长行(>100)    L008 行尾空白
+#   L009 前导零十进制字面量（D1106 · 八进制必须写 0o644）
 # AST 为 parser.px 产出的嵌套 list；字符串字段为 rust_str_debug
 # 格式（带引号），用 lc_unq 还原。
 # ============================================================
@@ -316,6 +317,54 @@ def lc_warn(diags, code, pos, msg):
     diags.append([code, "W", pos[0], pos[1], msg])
 def lc_error(diags, code, pos, msg):
     diags.append([code, "E", pos[0], pos[1], msg])
+# ---------- L009 前导零十进制字面量（D1106 · M471） ----------
+# px 无八进制前导零语义：0644 == 644（十进制）⇒ chmod(p, 0644) 实际得到 0o1204（setuid/sticky），
+# 与 Go/C 相反（Python 3 直接 SyntaxError），spec 亦未定义 ⇒ 静默错值。八进制必须写 0o644。
+# 扫描面：跳过字符串与 # 注释；'0' 后紧跟数字时，前一字符不得是标识符/数字/点。
+# 返回 1 起的列号，未命中 -1。
+def lc_scan_leadzero(line):
+    let n = len(line)
+    var i = 0
+    var st = 0
+    while i < n:
+        let c = line[i]
+        if st == 1:
+            if c == "\\":
+                i += 2
+            elif c == "\"":
+                st = 0
+                i += 1
+            else:
+                i += 1
+        elif st == 2:
+            if c == "\\":
+                i += 2
+            elif c == "'":
+                st = 0
+                i += 1
+            else:
+                i += 1
+        else:
+            if c == "#":
+                return -1
+            elif c == "\"":
+                st = 1
+                i += 1
+            elif c == "'":
+                st = 2
+                i += 1
+            elif c == "0" and i + 1 < n and lc_is_digit(line[i + 1]):
+                var bad = false
+                if i > 0:
+                    let p = line[i - 1]
+                    if lc_is_digit(p) or lc_is_lower(p) or lc_is_upper(p) or p == "_" or p == ".":
+                        bad = true
+                if not bad:
+                    return i + 1
+                i += 1
+            else:
+                i += 1
+    return -1
 # ---------- L007/L008 行级 ----------
 def lc_check_lines(src, diags):
     let lines = split(src, "\n")
@@ -330,6 +379,9 @@ def lc_check_lines(src, diags):
             if col < 1:
                 col = 1
             lc_warn(diags, "L008", [no, col], "行尾存在空白字符")
+        let lz = lc_scan_leadzero(line)
+        if lz > 0 and not contains(line, "# noqa"):
+            lc_error(diags, "L009", [no, lz], "前导零整数字面量按十进制解释（px 无八进制前导零语义）——八进制请写 0o644")
         ln += 1
 # ---------- L005/L006 顶层定义 ----------
 # 返回顶层定义名集合（已还原）；收集 L005/L006 到 diags

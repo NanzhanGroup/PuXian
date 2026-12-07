@@ -1067,6 +1067,39 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m470_errprop rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m470_errprop PASS"
+      - name: m471_fs_errno（fs 族抛异常吞掉 errno · M471 · 缺陷 1107）
+        #   病史（px 0.2.470 实测）：remove(不存在) 与 remove(非空目录) 消息逐字相同；
+        #     list_dir(不存在) 与 list_dir(是文件) 同理。同域 _opt 变体与 io: 族都带 strerror。
+        #   判据：C1/C2 两对原因不同文 · C3–C6 带 errno 文本 · C7/C8 正控 · C9–C11 静态守卫。
+        if: always()
+        run: |
+          set +e
+          bash examples/m471_fs_errno/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m471_fs_errno rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m471_fs_errno PASS"
+      - name: m471_lint_leadzero（前导零整数字面量 L009 · M471 · 缺陷 1106）
+        #   病史（px 0.2.470 实测）：0644 = 十进制 644 ⇒ chmod(p, 0644) 得到 0o1204（setuid+sticky），
+        #     lint 零提示；照 Go os.Chmod 的 0644 写就静默错。修法：lint L009（错误级）。
+        #   判据：C1–C3 必须报 L009 · C4 为 E 级 · C5–C14 十个正控零误伤 · C15 量面自证 · C16/C17 静态守卫。
+        if: always()
+        run: |
+          set +e
+          bash examples/m471_lint_leadzero/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m471_lint_leadzero rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m471_lint_leadzero PASS"
+      - name: m471_io_errno（io 族写侧抛异常吞 errno · M471 · 缺陷 1108）
+        #   病史（px 0.2.470 实测）：write_file/append_file/write_bytes/read_bytes 失败消息无原因；
+        #     同族 read_file/write_at/truncate_file/file_size 与 _opt 变体都带 strerror。
+        #   判据：C1–C4 带 errno 文本 · C5 写入与追加不同 · C6/C7 正控 · C8/C9 静态守卫。
+        if: always()
+        run: |
+          set +e
+          bash examples/m471_io_errno/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m471_io_errno rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m471_io_errno PASS"
       - name: m458_px_help_pure（px 帮助零副作用 · M458 · 缺陷 1011）
         #   病根 M159：usage() 未引号 heredoc ⇒ 正文反引号被 bash 执行（cwd 有 x.px 时真编一遍）。
         #   判据：五入口无编译器噪音 · 前后目录快照相同（核心）· 不按内容分叉 ·

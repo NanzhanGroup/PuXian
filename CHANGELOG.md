@@ -1,3 +1,82 @@
+## M471（2026-12-07）：前导零字面量静默按十进制（缺陷 1106）· `fs:` 族吞 errno（缺陷 1107）
+
+> **一句话**：`chmod(p, 0644)` 在 px 里是 **十进制 644** ⇒ 实际设成 `0o1204`（`-rwsrwsrwt`，setuid +
+> sticky），而 `CHEATSHEET:517` 把 `chmod` 写成「= Go `os.Chmod`」（Go 的 `0644` 是八进制）、
+> `spec:86` 又未定义前导零 ⇒ 照 Go 写就静默拿错权限，lint 零提示。同一轮把 `fs:` 族抛异常的
+> 两处补上 `strerror`（此前「文件不存在」与「目录非空」产出**逐字相同**的消息）。
+> 两条新门 `m471_fs_errno` / `m471_lint_leadzero` 在修前件上都红。
+
+### 缺陷 1106（产品面 · 语言字面量/权限位）
+
+**修前实测（px 0.2.470）**
+```
+print(0644) = 644      print(0o644) = 420      print(010) = 10
+chmod(p, 644)  ⇒ mode 1204     chmod(p, 0644) ⇒ mode 1204（与上一条完全等价）
+chmod(p, 777)  ⇒ mode 1411     open("n4", 0o100|2, 0644) ⇒ 建文件即 1204
+px lint「let m = 0644」 ⇒ 0 错误 0 警告
+```
+
+**修法（B 方案 · 不改语言语义）**：`tools/lint_core.px` 新增 **L009（错误级）** —— 跳过字符串与
+`#` 注释后，裸 `'0'` 紧跟数字、且前一字符不是标识符/数字/`.` ⇒ 报 L009（提示八进制写 `0o644`）。
+A 方案（词法 `E1001` 拒绝）属语言级破坏性变更（会打断仓外所有写 `0644` 的代码），本轮不做，
+留作独立里程碑 + 迁移脚本。
+
+**验证**：`m471_lint_leadzero` C1–C3 三例必报 L009 · C4 为 E 级 · C5–C14 十个正控零误伤
+（`0o644`/`0x1a4`/`644`/`123`/`1_000_000`/`0`/浮点/字符串/注释/普通十进制）· C15 全仓量面自证
+（仓内前导零字面量 0 处）· C16/C17 静态守卫。修前件上 C1–C4 红。
+
+### 缺陷 1107（产品面 · 诊断质量）
+
+**修前实测（px 0.2.470，LC_ALL=C）**
+```
+remove("…/gone")    ⇒ fs: 删除失败 <path>                  （ENOENT）
+remove("…/ne")      ⇒ fs: 删除失败 <path>                  （ENOTEMPTY）  ← 逐字相同
+list_dir("…/gone")  ⇒ fs: 读取目录失败 <path>              （ENOENT）
+list_dir("…/f")     ⇒ fs: 读取目录失败 <path>              （ENOTDIR）   ← 逐字相同
+同域 list_dir_opt(文件) ⇒ Err(fs: … : Not a directory (os error 20))   ← opt 变体有原因
+io: 族 read_file/truncate_file/file_size ⇒ 全部带「No such file or directory」
+```
+
+**修法**：`runtime.c` 一处 helper
+```c
+static void fs_raise_errno(const char* action, const char* path) {
+    int e = errno;
+    px_error("fs: %s失败 %s: %s (os error %d)", action, path, strerror(e), e);
+}
+```
+用于 `bi_list_dir` / `bi_remove` 两处（只增诊断文本、不改返回值；仓内 15 处调用无一处解析消息）。
+
+**验证**：`m471_fs_errno` C1/C2 两对原因必须不同文 · C3–C6 每条带 errno 文本 · C7/C8 正控
+（remove 普通文件 = null · list_dir 正常 = 1 项）· C9–C11 静态守卫（helper 在位 / 两处调用已替换 /
+旧文案已清除）。修前件上 C1–C6、C9–C11 红。
+
+### 缺陷 1108（产品面 · 诊断质量 · 同族于 1107）
+
+**修前实测（px 0.2.470，LC_ALL=C）**
+```
+write_file("…/nodir/x", "a")   ⇒ io: 写入文件失败 <path>        （丢 ENOENT）
+append_file("…/nodir/x", "a")  ⇒ io: 追加写入失败 <path>        （丢 ENOENT）
+write_bytes("…/nodir/x", …)    ⇒ io: 写入文件失败 <path>        （丢 ENOENT）
+read_bytes("…/nope")           ⇒ io: 读取文件失败 <path>        （丢 ENOENT）
+同族对照（都带原因）：read_file · write_at · truncate_file · file_size · read_at ·
+                    write_file_opt · append_file_opt
+```
+
+**修法**：`runtime.c` 通用 helper `io_raise_errno(动作, 路径)`（与 `fs_raise_errno` 并列），
+用于 `bi_read_file` / `bi_write_file`（open + 写出错）/ `bi_append_file`（open + 写出错）/
+`bi_read_bytes` / `bi_write_bytes` 共 7 处。
+
+**验证**：`m471_io_errno` C1–C4 四条失败消息必须带 errno 文本 · C5 写入与追加消息不同 ·
+C6/C7 正控（写通读回 / 追加 = ab）· C8/C9 静态守卫（helper 在位 / 七处调用已替换）。
+
+### 配套
+
+```
+版本链 7 处 bump 到 0.2.471（tools/px · compiler.px · interp.px · pxlsp.px · pxmcp.px ×2 · pxfmt.px）
+重烘 14 件（PXSRC-bc4e6b1dda1e1c0e）+ 双自举证明
+门入册：selfhost/gates.registry.sh ×2 + .github/workflows/ci.yml ×2（双向）
+```
+
 ## M470（2026-12-07）：顶层 `?` 与 try/catch —— 内部标记外泄 + 轨间不一致（缺陷 1096 · 判据面 1097）
 
 > **一句话**：`try { let v = f()? }` 在顶层、`f()` 返回 Err 时，**解释轨把解释器内部标记
