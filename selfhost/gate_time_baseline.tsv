@@ -43,7 +43,7 @@
 #   - chain-20261207-090135 = /data/gatevm/shard-20261207-090135/shard7.times.tsv（359 行）
 #   - chain-20261207-090135 = /data/gatevm/shard-20261207-090135/shard8.times.tsv（359 行）
 #   - retain（只补缺）= /data/code/puxian/selfhost/gate_time_baseline.tsv
-# 生成时间：2026-12-07 11:01:20 +0800
+# 生成时间：2026-12-07 11:28:12 +0800
 #
 # 门名	秒	状态	来源
 bootstrap_prove	13	OK	chain-20261207-041934
