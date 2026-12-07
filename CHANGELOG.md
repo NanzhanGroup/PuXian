@@ -1,4 +1,4 @@
-## M472（2026-12-07）：解释轨 `read_file` 伪造 ENOENT（缺陷 1109）· MINI_SUBSET 欠账表已修项无标记（缺陷 1110）
+## M472（2026-12-07）：解释轨 `read_file` 伪造 ENOENT（缺陷 1109）· MINI_SUBSET 欠账表已修项无标记（缺陷 1110）· m408 期望表滞后（缺陷 1112）
 
 > **一句话**：`read_file("普通文件/child")` 的解释轨报「`No such file or directory (os error 2)`」——
 > 而内核说的是 **ENOTDIR(20)**、`read_file_opt` 同一路径报的就是 20，编译轨也报 20。
@@ -58,6 +58,33 @@ M471 的 `m471_lint_leadzero` 把 lint 语料写成 `let p = "/tmp/x"` ⇒ 撞�
 `/tmp/x` 同名 ⇒ **M471 preflight 判红**（`未登记：x ⇐ m471_lint_leadzero,m66_yaml`）。
 修法：语料改成 `/tmp/m471_lint_payload`（m264 头注的既有处置口径就是「门里不复述旧路径字面量」）。
 复核：`selfhost/check_gate_shared_tmp.sh` ⇒ 扫描 327 门 · 共用名 6 个全部已登记。
+
+### 全量门首跑判红：m408 B 期望表滞后于 M471 errno 尾（缺陷 1112）
+
+**现象**（链 `20261207-213248` · shard7 · 复跑仍红 8s · 其余 364 门全绿）：唯一红门
+`m408_builtin_err_trap`，唯一红项 **B 期望表**：
+```
+4,5c4,5
+< k4 fs: 读取目录失败 /nonexistent/zzz
+< k5 io: 写入文件失败 /nonexistent/dir/x.txt
+> k4 fs: 读取目录失败 /nonexistent/zzz: No such file or directory (os error 2)
+> k5 io: 写入文件失败 /nonexistent/dir/x.txt: No such file or directory (os error 2)
+```
+**根因（门侧夹具，非产品回归）**：M471（缺陷 1107/1108）按 `docs/ERROR_CODES.md §1`
+给 `fs: 读取目录失败` / `io: 写入文件失败` 补了「`: <strerror> (os error N)`」原因尾，
+m408 的手写期望表停在补尾之前。证据：**A（三轨逐字节一致）绿、A'（DONE 在）绿** —— 被测件
+三轨同形，产品行为正确；只有拿旧文案比对的 B 红。
+
+**修法**：`examples/m408_builtin_err_trap/verify.sh` 期望表 k4/k5 补原因尾（+ 4 行注释说明
+k6 是 io: 域只带 strerror 的既有形态，本轮不动）。
+
+**证据**
+```
+修后单跑：bash examples/m408_builtin_err_trap/verify.sh ⇒ PASS=10 FAIL=0
+负控同轮：N1 期望扰动 1 处 ⇒ B 必红（判据有牙）；P/D 护栏有/无对照同轮通过
+```
+**副作用面**：只改门侧 `verify.sh`（期望表 2 行 + 注释）；runtime / selfhost / bootstrap 零改动，
+不需重烘。**回滚**：`git revert <本轮提交>`。
 
 ### 配套
 

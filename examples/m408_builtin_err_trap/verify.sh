@@ -121,12 +121,15 @@ print("DONE")
 PXEOF
 
 # ── B：门侧独立期望表（手写；域前缀族不带 R 码，语言层必须带码）──
+#   注：k4/k5 自 M471（D1107/D1108）起按 docs/ERROR_CODES.md §1 形态带原因尾
+#   「<域>: <动作>失败 <对象>: <strerror> (os error N)」；本表随之更新（M472 判红根因 · 缺陷 1112）。
+#   k6（file_size）是 io: 域未补 (os error N) 的既有形态，只带 strerror —— 与本轮修复无关。
 cat > "$WORK/expect.txt" <<'EXPEOF'
 k1 regex: 不支持的转义 \p（Unicode 类别：本引擎无 Unicode 表）
 k2 zip 读取失败 /nonexistent/notzip.bin
 k3 json: 期望对象键
-k4 fs: 读取目录失败 /nonexistent/zzz
-k5 io: 写入文件失败 /nonexistent/dir/x.txt
+k4 fs: 读取目录失败 /nonexistent/zzz: No such file or directory (os error 2)
+k5 io: 写入文件失败 /nonexistent/dir/x.txt: No such file or directory (os error 2)
 k6 io: 获取文件大小失败 /nonexistent/zzz: No such file or directory
 k7 R1002: len 不支持类型 float
 k8 R1002: sum 参数需要 list/tuple/生成器，实际是 int
