@@ -5190,11 +5190,17 @@ static LXValue px_bytes_concat2(const char* da, int la, const char* db, int lb) 
 
 LXValue px_str(const char* s) { return px_str_len(s, (int)strlen(s)); }
 // M270（同上）：**单次分配**的重复串（`str * int`）。
+// D1130（M473）：总量上限 64MiB（与 bytes_zeros 同口径）+ 乘数改 int64（原先调用点截成 int32）
 //   原路径：xmalloc 中间缓冲 → n 次 memcpy → px_str_len（再分配 + 再整串拷贝）→ xfree
 //   ⇒ 2 次分配 + (n+1) 段拷贝；本函数 = 1 次分配 + n 段拷贝。
 //   语义与 px_mul 的旧分支逐条一致：n<=0 或 len<=0 ⇒ 空串单例；其余同 px_str_len_raw。
-static LXValue px_str_repeat(const char* s, int len, int n) {
+#define PX_STR_REPEAT_MAX (64LL * 1024 * 1024)
+static LXValue px_str_repeat(const char* s, int len, int64_t n) {
     if (n <= 0 || len <= 0) return px_empty_str_get();
+    /* D1130：乘数必须是 int64（修前调用点 (int) 强转 ⇒ "a"*2^32 静默得空串）；
+       总量上限 64MiB，与 bytes_zeros 同口径。 */
+    if (n > PX_STR_REPEAT_MAX / (int64_t)len)
+        px_error("R1006: 字符串重复总长度超过上限 64MiB（len=%d n=%lld）", len, (long long)n);
     size_t total = (size_t)len * (size_t)n;
     LXObject* o = xmalloc(sizeof(LXObject) + total + 1);
     o->type = PX_STR;
@@ -6593,7 +6599,8 @@ LXValue px_mul(LXValue a, LXValue b) {
     }
     if (a.type == PX_STR && b.type == PX_INT) {
         // M270：单次分配（同 px_add 的 STR+STR 分支；见 px_str_repeat 注释）。
-        return px_str_repeat(a.as.obj->as.str.data, a.as.obj->as.str.len, (int)b.as.i);
+        // D1130（M473）：去掉 (int) 强转 —— 修前乘数被截成 32 位（"a"*2^32 ⇒ 空串）
+        return px_str_repeat(a.as.obj->as.str.data, a.as.obj->as.str.len, b.as.i);
     }
     px_error("R1002: 无法相乘: %s * %s", px_type_name(a), px_type_name(b));
     return px_null();
@@ -8696,6 +8703,28 @@ static LXValue bi_len(LXValue* args, int nargs, void* ctx) {
     return px_int(px_len(args[0]));
 }
 
+// D1128/D1129（M473）：range 的两条内存安全缺口
+//   ① 无元素上限：`len(range(0,1e11))` 直接按 1e11 物化（已登记「物化」取舍，缺的是闸）；
+//      同族 bytes_zeros 早有 64MiB 上限（见本文件 R1002 那条）⇒ 缺的是一致性
+//   ② 循环变量溢出：`for (i=start; i<end; i+=step)` 在 i 接近 INT64_MAX 时回绕为负 ⇒
+//      单元素区间变无限循环（实测 step=2、start=INT64_MAX-1 时推到 ≥3e7 元素）
+//   上限取 4M 元素（≈100–110MB，与 bytes_zeros 的 64MiB 同量级）；仓内 296 处 range 全为小常量
+#define PX_RANGE_MAX_ELEMS 4194304LL
+// 元素数（向上取整）；用无符号算差值，避免 (end-start) 有符号溢出
+static int64_t px_range_count(int64_t start, int64_t end, int64_t step) {
+    uint64_t d, s, n;
+    if (step > 0) {
+        if (start >= end) return 0;
+        d = (uint64_t)end - (uint64_t)start;
+        s = (uint64_t)step;
+    } else {
+        if (start <= end) return 0;
+        d = (uint64_t)start - (uint64_t)end;
+        s = (uint64_t)(-(step + 1)) + 1u;   /* step<0；step=INT64_MIN 时得 2^63 */
+    }
+    n = d / s + (d % s ? 1u : 0u);
+    return (n > (uint64_t)INT64_MAX) ? INT64_MAX : (int64_t)n;
+}
 static LXValue bi_range(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     int64_t start = 0, end = 0, step = 1;
@@ -8706,10 +8735,26 @@ static LXValue bi_range(LXValue* args, int nargs, void* ctx) {
     else if (nargs == 3) { start = px_arg_int(args[0], "range", "start"); end = px_arg_int(args[1], "range", "end"); step = px_arg_int(args[2], "range", "step"); }
     else px_error("R1002: range 需要 1-3 个参数");
     if (step == 0) px_error("R1006: range step 不能为 0");
+    /* D1128：上限检查放在任何分配之前（此时还没有 root 持有） */
+    int64_t cnt = px_range_count(start, end, step);
+    if (cnt > PX_RANGE_MAX_ELEMS)
+        px_error("R1006: range 元素数超过上限 %lld（start=%lld end=%lld step=%lld）",
+                 (long long)PX_RANGE_MAX_ELEMS, (long long)start, (long long)end, (long long)step);
     LXValue r = px_list(0);
     px_root_push_keep(r);   // M92 precise：累积 list 跨 px_list_push 扩容分配
-    if (step > 0) for (int64_t i = start; i < end; i += step) px_list_push(r, px_int(i));
-    else for (int64_t i = start; i > end; i += step) px_list_push(r, px_int(i));
+    if (step > 0) {
+        for (int64_t i = start; i < end; ) {
+            px_list_push(r, px_int(i));
+            if (i > INT64_MAX - step) break;   /* D1129：再加就回绕 ⇒ 终止 */
+            i += step;
+        }
+    } else {
+        for (int64_t i = start; i > end; ) {
+            px_list_push(r, px_int(i));
+            if (i < INT64_MIN - step) break;   /* step<0 ⇒ INT64_MIN-step 可表示 */
+            i += step;
+        }
+    }
     px_root_pop();
     return r;
 }

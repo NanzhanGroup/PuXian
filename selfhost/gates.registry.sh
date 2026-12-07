@@ -3072,3 +3072,30 @@ run m472_errno_parity bash examples/m472_errno_parity/verify.sh
 #     负控抹标记 ⇒ 带标记行数必须下降（无标记可抹时 SKIP，不假红）。
 gate_timeout m472_doc_owed_table 120
 run m472_doc_owed_table bash examples/m472_doc_owed_table/verify.sh
+
+# ── m473_range_cap：range 无元素上限（缺陷 1128 · M473）────────────────────
+#   病史（px 0.2.472 实测）：`len(range(0,1e8))` 在 1.5G 限制下直接 `内存不足【xmalloc 大对象】`
+#     （无 R 码、不可捕获）；1e11 同形。真实事故：03:00 一个 len(range(0,1e11)) 把整机吃满，
+#     RSS 6.9GB / D 态 81 分钟 / token-cache 39 次重启。
+#   契约：MINI_SUBSET:168 已登记「range 物化为 list」（物化不是缺陷）；ERROR_CODES:104 R1006 含
+#     「长度上限（数值型）」；bytes_zeros 有 64MiB 上限 ⇒ 缺的是一致性。
+#   修法：px_range_count()（无符号差值，避免 end-start 溢出）+ 分配前判 4M 元素上限 ⇒ R1006。
+#   判据：C0 前提 · C1 同族锚点 · C2 缺陷面 · C3–C6 正控 · C7 量面自证。
+gate_timeout m473_range_cap 300
+run m473_range_cap bash examples/m473_range_cap/verify.sh
+
+# ── m473_range_overflow：range 溢出死循环（缺陷 1129 · M473）──────────────
+#   病史：`for (int64_t i = start; i < end; i += step)` 在 i 接近 INT64_MAX 时回绕为负 ⇒
+#     单元素区间（start=INT64_MAX-1,end=INT64_MAX,step=2）变无限循环，实测推到 ≥33M 元素后 OOM。
+#   修法：先 push 再判溢出（`if (i > INT64_MAX - step) break;`），负 step 侧对称。
+#   判据：C0 正控 · C1 前提自证（step=1 必须返回 1）· C2 缺陷面必须终止 · C3 负 step 正控。
+gate_timeout m473_range_overflow 300
+run m473_range_overflow bash examples/m473_range_overflow/verify.sh
+
+# ── m473_str_repeat：字符串重复乘数 32 位截断（缺陷 1130 · M473）────────────
+#   病史（px 0.2.472 实测）：`px_mul` 调用点 `(int)b.as.i` ⇒ "a"*4294967296 静默得空串、
+#     "a"*1e10 截断成 1410065408 后试图分配 1.41GB 致命；"a"*1e9 直接 1GB 成功（无上限）。
+#   修法：px_str_repeat 参数改 int64_t + 总长上限 64MiB（与 bytes_zeros 同口径）⇒ R1006。
+#   判据：C0 正控 · C1 2^32 不得静默空串 · C2 1e10 不得致命 · C3 同族锚点 · C4 量面自证。
+gate_timeout m473_str_repeat 300
+run m473_str_repeat bash examples/m473_str_repeat/verify.sh

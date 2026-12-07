@@ -3494,3 +3494,33 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m472_doc_owed_table rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m472_doc_owed_table PASS"
+      - name: m473_range_cap（range 无元素上限 · M473 · 缺陷 1128）
+        #   病史：len(range(0,1e11)) 直接按 1e11 物化（整机 RSS 6.9GB / D 态 81min）。
+        #   判据：C1 同族锚点（bytes_zeros 64MiB）· C2 超长 range 必须有 R 码 · C3–C6 正控 · C7 量面。
+        if: always()
+        run: |
+          set +e
+          bash examples/m473_range_cap/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m473_range_cap rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m473_range_cap PASS"
+      - name: m473_range_overflow（range 溢出死循环 · M473 · 缺陷 1129）
+        #   病史：i += step 在 INT64_MAX 附近回绕 ⇒ 单元素区间变无限循环。
+        #   判据：C1 前提自证（step=1 返回 1）· C2 必须终止 · C0/C3 正控。
+        if: always()
+        run: |
+          set +e
+          bash examples/m473_range_overflow/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m473_range_overflow rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m473_range_overflow PASS"
+      - name: m473_str_repeat（字符串重复乘数 32 位截断 · M473 · 缺陷 1130）
+        #   病史："a"*2^32 静默得空串；"a"*1e10 截断后试图分配 1.41GB。
+        #   判据：C0 正控 · C1 不得静默空串 · C2 不得致命无 R 码 · C3 锚点 · C4 量面。
+        if: always()
+        run: |
+          set +e
+          bash examples/m473_str_repeat/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m473_str_repeat rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m473_str_repeat PASS"

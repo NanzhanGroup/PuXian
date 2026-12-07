@@ -1,4 +1,51 @@
-## M472（2026-12-07）：解释轨 `read_file` 伪造 ENOENT（缺陷 1109）· MINI_SUBSET 欠账表已修项无标记（缺陷 1110）· m408 期望表滞后（缺陷 1112）
+## M473（2026-12-08）：range 与字符串重复的内存安全三缺陷（缺陷 1128 / 1129 / 1130）
+
+> **一句话**：三条都是「内存入口没有闸」——`range(0, 1e11)` 直接按 1e11 物化（03:00 把东月整机吃满、
+> 6.9GB RSS、D 态 81 分钟、token-cache 39 次重启）、`range(INT64_MAX-1, INT64_MAX, 2)` 因 `i += step`
+> 有符号回绕变成**单元素区间死循环**、`"a" * 2^32` 因乘数被截成 int32 而**静默返回空串**。
+> 同仓 `bytes_zeros` 早有 64MiB 上限（R1002）⇒ 缺的是一致性；三条一次补齐，上限一律 `R1006`。
+
+### 缺陷 1128（产品面 · 内存安全 · 高）
+
+| 用例（修前 px 0.2.472） | 实测 |
+|---|---|
+| `len(range(0, 100000000))` | ulimit 1.5G ⇒ `内存不足【xmalloc 大对象】申请 1073741824 字节`（无 R 码、不可捕获） |
+| `len(range(0, 100000000000))` | 同上，尝试 2GB 单次分配 |
+| 真实事故 | 无 ulimit ⇒ RSS 6.9GB + swap，D 态 81min，整机节流（token-cache 全断 80min） |
+
+**根因**：`bi_range` 只做参数类型/step=0 检查，直接 `for (…) px_list_push`；`px_list_push` 只倍增 cap，无元素上限。
+**修法**：新增 `px_range_count()`（无符号差值算元素数，避免 `end-start` 溢出），分配前判 `> PX_RANGE_MAX_ELEMS(4M)` ⇒ `R1006`。
+
+### 缺陷 1129（产品面 · 控制流 · 高）
+
+`start=INT64_MAX-1, end=INT64_MAX, step=2` ⇒ 第二次 `i += 2` 回绕为负 ⇒ 条件恒真。
+实测：800MB 限制下推到 ≥33M 元素后 OOM；编译轨（px build 产物）同形。
+**修法**：循环改「先 push 再判溢出再自增」：`if (i > INT64_MAX - step) break;`（负 step 侧 `if (i < INT64_MIN - step) break;`）。
+
+### 缺陷 1130（产品面 · 类型/内存 · 中高）
+
+| 用例（修前） | 实测 | 修后 |
+|---|---|---|
+| `len("a" * 4294967296)` | **0**（静默空串，两轨同） | `R1006` |
+| `len("a" * 4294967297)` | **1** | `R1006` |
+| `len("a" * 10000000000)` | 截断成 1410065408 ⇒ 试图分配 1.41GB ⇒ 致命 | `R1006` |
+| `"a" * 1000000000` | 1GB 分配成功（无上限） | `R1006` |
+
+**根因**：`px_mul` 调用点 `(int)b.as.i` 把乘数截成 int32；`px_str_repeat` 内 `size_t total = len * n` 无检查。
+**修法**：参数改 `int64_t n`，`n > PX_STR_REPEAT_MAX / len` ⇒ `R1006: 字符串重复总长度超过上限 64MiB`；调用点去强转。
+
+### 验证
+
+```
+m473_range_cap       修前件 7绿/1红 → 修后件 8绿/0红
+m473_range_overflow  修前件 3绿/1红 → 修后件 4绿/0红
+m473_str_repeat      修前件 3绿/2红 → 修后件 5绿/0红
+两轨对拍：pxi（解释轨）与 px build 产物（VM 轨）逐条一致
+```
+
+⚠️ **行为变更**：`range` 元素数 > 4M、`str * int` 总长 > 64MiB 从「慢慢吃内存」变「立刻 R1006」。
+与 `bytes_zeros` 同口径；CHEATSHEET / ERROR_CODES / MINI_SUBSET 已明写。
+
 
 > **一句话**：`read_file("普通文件/child")` 的解释轨报「`No such file or directory (os error 2)`」——
 > 而内核说的是 **ENOTDIR(20)**、`read_file_opt` 同一路径报的就是 20，编译轨也报 20。

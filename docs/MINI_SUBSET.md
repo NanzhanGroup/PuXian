@@ -165,7 +165,7 @@
 | 1 | **`{}` 字面量是空块=null，不是空 dict** | `type({})`=\"null\"；`let d = {}` 后 `d[\"k\"]=v` 报\"索引赋值目标不支持\"（对 null 赋值） | 空 dict 用 `{\"_\": 0}` 创建后 `remove(\"_\")`；dict 字面量必须有至少一个键值对 |
 | 2 | **共享引用 dict 比较死循环**（解释器） | `let b = a; a == b`（同一 dict 引用）无限递归被杀（Rust HashMap PartialEq 自引用）；独立构造的 dict 比较正常 | 禁止比较共享引用的 dict（env 的 parent 链不要直接 `==` 比较，用行为验证）；测试脚本规避 |
 | 3 | **编译模式类型对象不可用**（TypeRef） | `type(Color)` / 把 enum/struct 类型名作为值传参 → 编译版报\"未定义变量: Color\"（codegen 不注册类型名到全局，仅内联 px_enum/px_struct 构造） | enum/struct 类型名只用于构造（`Color.Red`、`Point(1,2)`），不作值传递；对拍用例跳过 type 对象断言 |
-| 4 | **编译模式 range() 物化为 list** | `str(range(3))` 编译版 \"[0, 1, 2]\" vs 解释器 \"range(0, 3, 1)\" | range 只用于 `for` 迭代，不打印/转字符串；对拍用例不跨模式对比 range 的 str |
+| 4 | **编译模式 range() 物化为 list** | `str(range(3))` 编译版 \"[0, 1, 2]\" vs 解释器 \"range(0, 3, 1)\" | range 只用于 `for` 迭代，不打印/转字符串；对拍用例不跨模式对比 range 的 str。**M473 起**：物化有上限 —— 元素数 > 4,194,304 ⇔ `R1006`（分配前拒绝，见 CHEATSHEET「三个内存入口的上限」） |
 | 5 | **编译模式闭包显示名带序号** | `str(fn(x){x})` 编译版 \"\<fn \<closure2\>\>\" vs 解释器 \"\<fn \<closure\>\>\" | 不依赖闭包显示名（语义不受影响） |
 | 6 | **dict 键必须字符串**（语言级） | 整数键 `d[1]` 编译/解释均按字符串键 \"1\" 处理（`keys()` 返回 [\"1\"]） | 显式 `str(k)` 作键 |
 | 7 | **模块顶层 `let` 导出** | ~~import 不导出非 Const VarDecl~~ **M70-S3 已修**：import 导出顶层 let/var/const（模块级状态槽），主程序可直名读写（let 只读） | 模块顶层 var 初始化表达式于 import 方启动执行一次（保持纯值初始；可变状态建议 init 函数惰性初始化） |
