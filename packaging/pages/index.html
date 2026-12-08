@@ -198,11 +198,11 @@ a { color: var(--accent); text-decoration: none; }
 
 /* 列表 / 步骤 */
 ul.plain { list-style: none; display: grid; gap: 14px; }
-ul.plain li { position: relative; padding-left: 22px; font-size: 15px; line-height: 1.72; color: var(--text-2); }
+ul.plain li { min-width: 0; position: relative; padding-left: 22px; font-size: 15px; line-height: 1.72; color: var(--text-2); }
 ul.plain li::before { content: ""; position: absolute; left: 2px; top: 11px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: .75; }
 ul.plain strong { color: var(--text); font-weight: 600; }
 ol.steps { list-style: none; counter-reset: s; display: grid; gap: 18px; }
-ol.steps li { counter-increment: s; position: relative; padding-left: 44px; font-size: 15px; line-height: 1.7; color: var(--text-2); }
+ol.steps li { min-width: 0; counter-increment: s; position: relative; padding-left: 44px; font-size: 15px; line-height: 1.7; color: var(--text-2); }
 ol.steps li::before {
   content: counter(s); position: absolute; left: 0; top: 1px; width: 28px; height: 28px;
   border-radius: 9px; display: grid; place-items: center; font-size: 13px; font-weight: 700;
@@ -226,7 +226,7 @@ table.t td code { word-break: break-all; }
 
 /* 代码 */
 code { font-family: ui-monospace, SFMono-Regular, Consolas, "JetBrains Mono", monospace; font-size: .88em; background: var(--surface-2); border-radius: 6px; padding: 2px 6px; color: var(--text); overflow-wrap: anywhere; }
-pre { background: var(--bg-2); border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 18px 20px; overflow-x: auto; font-size: 13.2px; line-height: 1.75; }
+pre { background: var(--bg-2); border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 18px 20px; max-width: 100%; overflow-x: auto; font-size: 13.2px; line-height: 1.75; }
 pre code { background: none; padding: 0; color: var(--text-2); }
 pre .cm { color: var(--text-3); }
 .cmd { margin-top: 12px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--bg-2); overflow: hidden; }
@@ -247,6 +247,7 @@ details.log .log-body p + p { margin-top: 10px; }
 .muted { color: var(--text-3); }
 .small { font-size: 13.5px; }
 .split { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: start; }
+.split > * { min-width: 0; }
 .sub-h { font-size: 16px; font-weight: 640; letter-spacing: -.01em; margin-bottom: 12px; }
 .linkrow { display: flex; flex-wrap: wrap; gap: 20px; font-size: 14.5px; }
 
