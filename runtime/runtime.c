@@ -17951,7 +17951,7 @@ static LXValue bi_bytes_find(LXValue* args, int nargs, void* ctx) {
     //   bytes_find(buf, 0) 在含 "0" 的任意位置误命中（**搜索接口的误命中是静默错答案**）。
     //   域内口径对照：bytes_get(b, "x") ⇒ R1002（索引必须是整数）。
     if (args[1].type != PX_STR && args[1].type != PX_BYTES)
-        px_error("R1002: bytes_find 的 sub 需要 bytes 或 string，实际是 %s（数值先转 bytes：bytes(str(n))）",
+        px_error("R1002: bytes_find 的 sub 需要 bytes 或 string（数值先转 bytes：bytes(str(n))），实际是 %s",
                  px_type_name(args[1]));
     const char* b = args[0].as.obj->as.str.data;
     int bl = args[0].as.obj->as.str.len;

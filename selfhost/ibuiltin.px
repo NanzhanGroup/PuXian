@@ -844,7 +844,7 @@ def i_call_builtin(name, args, pos):
         #   VM/C 轨 R1002「sub 需要 bytes 或 string」，解释轨落到 start 范围错、词条不同。
         #   ⚠️ 顺序必须与 runtime.c 一致（nargs → args[0] → sub → start），否则探针换一种分叉。
         if i_type_name(args[1]) != "bytes" and i_type_name(args[1]) != "string":
-            return Err(i_r1002("bytes_find 的 sub 需要 bytes 或 string，实际是 " + i_type_name(args[1]) + "（数值先转 bytes：bytes(str(n))）", pos))
+            return Err(i_r1002("bytes_find 的 sub 需要 bytes 或 string（数值先转 bytes：bytes(str(n))），实际是 " + i_type_name(args[1]), pos))
         if len(args) == 3:
             if i_type_name(args[2]) != "int":
                 return Err(i_r1002("bytes_find 的 start 需要整数，实际是 " + i_type_name(args[2]), pos))
