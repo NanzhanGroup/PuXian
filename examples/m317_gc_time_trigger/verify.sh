@@ -276,6 +276,11 @@ slope_of() {  # slope_of <tag> ⇒ slope2_mbpr（分配器 map_bytes 斜率，�
 echo "── [3] 关闭档 PX_GC_MAX_INTERVAL_MS=0（必须线性增长 = 复现缺陷）"
 if [ "$BUILD_OK" = 1 ] && run_case closed "PX_GC_MAX_INTERVAL_MS=0" 3000 0; then
     s=$(slope_of closed)
+    # 缺陷 1016 续（2026-12-09）：CI @1c9d203 在 [3.1] 读到 3724 < 4096，而本机 5 次实测 6007–7853。
+    #   只凭「一个数字」分不清「机器差异 / 量具噪声 / 读数丢失」——CI 只回传 ^(  ❌|     ) 开头的行，
+    #   故证据行必须以 **5 个空格**开头，把 drive 的原始读数与量具环境留在 CI 日志里。
+    echo "     ℹ️ [3] 关闭档证据：$(cat "$W/closed.res" 2>/dev/null)"
+    echo "     ℹ️ [3] 量具环境：nproc=$(nproc 2>/dev/null) · workers=${PX_SERVE_WORKERS:-default} · $(grep -o 'alloc_since_gc=[0-9]*B' "$W/pxy_closed.out" 2>/dev/null | tail -1) · $(grep -o 'slab n=[0-9]* map_bytes=[0-9]*KB' "$W/pxy_closed.out" 2>/dev/null | tail -1)"
     chkge "[3.1] 关闭档后半程分配器斜率 ≥ 4096 B/请求（实测修复前 ~10KB）" "${s:--1}" 4096
     runs=$(statv "$W/pxy_closed.snap" 'runs')
     chk "[3.2] 关闭档 GC 轮次 = 0（证明「低流量下两条判据都打不到」）" "${runs:--1}" "0"
@@ -299,6 +304,8 @@ if [ "$BUILD_OK" = 1 ] && run_case open "PX_GC_MAX_INTERVAL_MS=1000 PX_GC_TIME_F
     #   增量来自线程栈/arena，与 GC 无关 ⇒ 「唯一红」是量具混淆，不是回归。
     #   [4.1] 阈值不动：换成 map_bytes 后它仍必须 ≤ 2048（判据只换量具，不放松）。
     chkle "[4.1] 开启档后半程分配器斜率 ≤ 2048 B/请求" "${s:--1}" 2048
+    # 缺陷 1016 续（2026-12-09）：同 [3] 的理由 —— 开启档原始读数也要能被 CI 日志取到。
+    echo "     ℹ️ [4] 开启档证据：$(cat "$W/open.res" 2>/dev/null)"
     tr=$(statv "$W/pxy_open.snap" 'time_runs')
     chkge "[4.2] 时间触发轮次 ≥ 1（GC 真的被时间判据驱动）" "${tr:--1}" 1
     # 与前档对比：必须显著更低（同一机器同一装置，只差一个 env）
