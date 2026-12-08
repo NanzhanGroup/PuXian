@@ -119,7 +119,7 @@ runtime/win32/shim/sys/{socket,un,ioctl,mman,wait,resource,epoll,syscall,poll}.h
 runtime/win32/shim/linux/futex.h
 ```
 ```
-干净克隆验证（/data/code/PuXianForWin，HEAD 上一提交即可复现）：
+干净克隆验证（/data/code/puxian，HEAD 上一提交即可复现）：
   ./tools/px build --target x86_64-windows hello_win.px
   → 编译成功: build/hello_win （1,940,480 字节）  PE32+ executable (console) x86-64
   → wine 运行：hello windows / 4950          ✅ 与真机结果逐字节一致

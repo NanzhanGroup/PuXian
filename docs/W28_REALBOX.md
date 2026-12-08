@@ -1,5 +1,7 @@
 # W28 · 真机验收单（wine 预演 → 真实 Windows）
 
+> 注（2026-12-08）：`PuXianForWin` 仓库已归档（Archived），代码与 Windows 发行包一并并入 `NanzhanGroup/PuXian` main；本文为当时记录，仓库路径一律以 `docs/WIN_CROSS_ENV.md` 为准。
+
 > 这一页只解决一件事：**怎么在真实 Windows 上花 3 分钟，把「Linux 侧用 wine 预演」
 > 升级成「真机验收」**，以及把只有真机才能回答的两个问题（IOCP 能否立项、
 > 时延能否判）取回来。仓库侧的一切改动都以这一页的产物为准。

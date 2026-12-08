@@ -1,5 +1,7 @@
 # W21 · 服务面其它 kind 首次走事件循环：px_serve / SSE 的 A/B，以及一个真缺陷
 
+> 注（2026-12-08）：`PuXianForWin` 仓库已归档（Archived），代码与 Windows 发行包一并并入 `NanzhanGroup/PuXian` main；本文为当时记录，仓库路径一律以 `docs/WIN_CROSS_ENV.md` 为准。
+
 日期：2026-12-01 ｜ 前置：W19（事件循环上 Windows）、W20（2000 档池曲线）
 仓库：`PuXianForWin` ｜ 环境：podman + wine 8.0（`localhost/wine-px:8.0`）
 判据脚本：`tests/win32/run_w21_kinds.sh`（px_serve 700 + SSE 300 长连接，各带 `PX_EV_OFF=1` 负控）

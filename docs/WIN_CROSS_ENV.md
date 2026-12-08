@@ -62,7 +62,7 @@ PXWIN_DEBUG=1 pxwin app.exe   # wine 详细日志
 PuXian 侧：
 
 ```bash
-cd /data/code/PuXianForWin
+cd /data/code/puxian
 ./tools/px build --target x86_64-windows examples/hello.px
 pxwin examples/build/hello.exe
 ```

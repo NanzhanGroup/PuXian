@@ -1,5 +1,7 @@
 # W22 · SSE 负控两簇的定位：不是环境噪声，是量具测错了对象
 
+> 注（2026-12-08）：`PuXianForWin` 仓库已归档（Archived），代码与 Windows 发行包一并并入 `NanzhanGroup/PuXian` main；本文为当时记录，仓库路径一律以 `docs/WIN_CROSS_ENV.md` 为准。
+
 日期：2026-12-01 ｜ 前置：W21（服务面其它 kind 首次事件化 + accepted socket 非阻塞缺陷）
 仓库：`PuXianForWin` ｜ 环境：podman + wine 8.0（`localhost/wine-px:8.0`）
 

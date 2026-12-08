@@ -1,5 +1,7 @@
 # Windows 移植 · 立项台账（WIN32 LEDGER）
 
+> 注（2026-12-08）：`PuXianForWin` 仓库已归档（Archived），代码与 Windows 发行包一并并入 `NanzhanGroup/PuXian` main；本文为当时记录，仓库路径一律以 `docs/WIN_CROSS_ENV.md` 为准。
+
 > 上位文档：`docs/PORTING_WINDOWS.md`（缺口与四阶段）、`docs/WIN32_SHIM.md`（平台层能力矩阵）。
 > 本文件只记**立项单元**：每个单元的目标 / 判据 / 现状 / 提交号。
 > 纪律：**每个立项必须自带可机器判定的判据**，跑绿才算完成；没有判据的改动不进台账。

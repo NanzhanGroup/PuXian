@@ -127,7 +127,7 @@ WSARecv·WSASend 完成包 / CancelIoEx 取消回执。**这一段不计入 PASS
 
 八、这个包是怎么来的（可复现）
 ------------------------------
-仓库 PuXianForWin 里：
+仓库 `NanzhanGroup/PuXian`（main 分支；原 `PuXianForWin` 已于 2026-12-08 归档并入）里：
   tools/win32/build_pxc_win.sh     编 pxc.exe
   tools/win32/build_pxi_win.sh     编 pxi.exe
   tools/win32/make_wintool_pkg.sh  打这个 zip

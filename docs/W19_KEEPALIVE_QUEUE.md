@@ -1,5 +1,7 @@
 # W19 · 700 keep-alive 突发的「首响应 3 秒」：排队形态量化与真因
 
+> 注（2026-12-08）：`PuXianForWin` 仓库已归档（Archived），代码与 Windows 发行包一并并入 `NanzhanGroup/PuXian` main；本文为当时记录，仓库路径一律以 `docs/WIN_CROSS_ENV.md` 为准。
+
 日期：2026-12-01 ｜ 前置：W17（accept 分段诊断）、W18（epoll/套接字登记表容量）
 仓库：`PuXianForWin` ｜ 环境：podman + wine 8.0（`localhost/wine-px:8.0`）
 判据脚本：`tests/win32/run_w19_evloop.sh`（正控 3×700 + 负控 `PX_EV_OFF=1`）

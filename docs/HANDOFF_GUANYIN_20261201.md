@@ -1,5 +1,7 @@
 # 交接单 · PuXianForWin（Windows 化）→ 观音
 
+> 注（2026-12-08）：`PuXianForWin` 仓库已归档（Archived），代码与 Windows 发行包一并并入 `NanzhanGroup/PuXian` main；本文为当时记录，仓库路径一律以 `docs/WIN_CROSS_ENV.md` 为准。
+
 - 交接时间：2026-12-01 21:4x
 - 交方：wsa-lulu（服务器在美国，到客户 Windows 设备的通道不稳定）
 - 接方：wsa-guanyin（离客户设备最近）
