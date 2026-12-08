@@ -29,3 +29,5 @@
     缺陷一起发）。证据 /data/autodrive/m471-preflight.log（m264_gate_shared_tmp 红）+
     提交 6a68c28e（M471）→ 9b5093d2（M472）。
 
+474 M474 未单独发版：版本位在 M475 轮次内一度预涨到 0.2.474（bump 后未成版，CHANGELOG 无 M474 节），
+    与 M475 四缺陷同批并入 v0.2.475。证据 提交 d2e07da2（bump 到 0.2.474）→ 84d948f9（m410 例外表）→ 本版。
