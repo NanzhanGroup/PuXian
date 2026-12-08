@@ -1,69 +1,687 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8">
+<meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PuXian 仓库 · rpm / dnf · yum</title>
+<title>普贤 PuXian · 编译为静态单文件的编程语言</title>
+<meta name="description" content="普贤（PuXian）v0.2.475：编译为 C、产出零依赖静态二进制的编程语言。Linux 一行安装（rpm / dnf）、Windows 开发工具包、aarch64 引导包与源码 tarball。">
+<meta property="og:title" content="普贤 PuXian · 编译为静态单文件的编程语言">
+<meta property="og:description" content="v0.2.475 发布：Linux rpm / Windows 开发包 / aarch64 引导包 / 源码 tarball，附校验值与镜像。">
 <style>
-  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 820px; margin: 48px auto; padding: 0 20px; color: #1f2937; line-height: 1.7; }
-  h1 { border-bottom: 2px solid #e5e7eb; padding-bottom: 12px; }
-  h2 { margin-top: 34px; }
-  pre { background: #f3f4f6; padding: 14px 16px; border-radius: 8px; overflow-x: auto; }
-  code { background: #f3f4f6; padding: 2px 6px; border-radius: 4px; }
-  pre code { background: none; padding: 0; }
-  a { color: #2563eb; text-decoration: none; }
-  a:hover { text-decoration: underline; }
-  table { border-collapse: collapse; width: 100%; }
-  th, td { border: 1px solid #e5e7eb; padding: 8px 10px; text-align: left; font-size: 0.95em; }
-  th { background: #f9fafb; }
-  .ok { color: #059669; font-weight: 600; }
-  .muted { color: #6b7280; font-size: 0.9em; }
+/* 普贤落地页 —— 自包含样式（同一份文件同时用于 soft.xiusoft.cn/puxian 与 GitHub Pages）
+   规范取自 KBS「Apple 设计美学 × AI 生成 UI」：
+   · 中性底 + 单一强调色，文字用灰阶分层而非纯黑纯白
+   · 间距走 8pt 节奏，区块之间留白 > 区块之内留白
+   · 圆角成体系：容器 20 / 内部 12 / 小件 8
+   · 毛玻璃 = 半透明 + blur + 1px 细描边，底下必须有可模糊的背景
+   · 深色/浅色是整套变量切换，不是反色
+   · 动效有方向（上浮 2px、箭头右移），并尊重 prefers-reduced-motion
+*/
+:root {
+  color-scheme: dark;
+  --bg: #080c14;
+  --bg-2: #0b111c;
+  --surface: rgba(255, 255, 255, .045);
+  --surface-2: rgba(255, 255, 255, .075);
+  --hairline: rgba(255, 255, 255, .09);
+  --hairline-2: rgba(255, 255, 255, .18);
+  --nav-bg: rgba(8, 12, 20, .72);
+  --text: #eef2f8;
+  --text-2: #a4b1c3;
+  --text-3: #6d7c92;
+  --accent: #7aa2ff;
+  --accent-ink: #060f1e;
+  --accent-soft: rgba(122, 162, 255, .13);
+  --ok: #57d3b4;
+  --warn: #e8b976;
+  --r-xl: 24px;
+  --r-lg: 20px;
+  --r-md: 12px;
+  --r-sm: 8px;
+  --maxw: 1120px;
+  --nav-h: 64px;
+  --shadow: 0 18px 48px rgba(0, 0, 0, .45);
+  --ease: cubic-bezier(.2, .7, .3, 1);
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f6f7fa;
+    --bg-2: #eef1f6;
+    --surface: rgba(255, 255, 255, .72);
+    --surface-2: rgba(255, 255, 255, .95);
+    --hairline: rgba(16, 24, 40, .09);
+    --hairline-2: rgba(16, 24, 40, .2);
+    --nav-bg: rgba(246, 247, 250, .78);
+    --text: #111827;
+    --text-2: #4a5668;
+    --text-3: #5e6a7d;
+    --accent: #2f62d8;
+    --accent-ink: #fff;
+    --accent-soft: rgba(47, 98, 216, .09);
+    --ok: #0f9d7a;
+    --warn: #a3721c;
+    --shadow: 0 18px 40px rgba(16, 24, 40, .1);
+  }
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1.7;
+  letter-spacing: .005em;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+/* 毛玻璃的背景：没有它，卡片上的 blur 看不出来 */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(720px 420px at 12% -6%, var(--accent-soft), transparent 70%),
+    radial-gradient(680px 420px at 92% 4%, rgba(87, 211, 180, .07), transparent 70%);
+}
+a { color: var(--accent); text-decoration: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+.wrap { width: 100%; max-width: var(--maxw); margin: 0 auto; padding: 0 24px; }
+
+/* 导航 */
+.nav {
+  position: sticky; top: 0; z-index: 50;
+  background: var(--nav-bg);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+  border-bottom: 1px solid var(--hairline);
+}
+.nav-inner {
+  height: var(--nav-h); max-width: var(--maxw); margin: 0 auto; padding: 0 24px;
+  display: flex; align-items: center; justify-content: space-between; gap: 24px;
+}
+.brand { display: flex; align-items: center; gap: 10px; color: var(--text); font-size: 16.5px; font-weight: 650; white-space: nowrap; }
+.brand .logo {
+  width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
+  background: var(--accent); color: var(--accent-ink); font-weight: 800; font-size: 15px;
+}
+.brand em { font-style: normal; font-weight: 450; font-size: 13px; color: var(--text-3); padding-left: 12px; margin-left: 4px; border-left: 1px solid var(--hairline); }
+.nav .links { display: flex; align-items: center; gap: 2px; }
+.nav .links a { color: var(--text-2); font-size: 14.5px; padding: 7px 12px; border-radius: var(--r-sm); transition: color .18s var(--ease), background .18s var(--ease); }
+.nav .links a:hover { color: var(--text); background: var(--surface); }
+.nav .links a[aria-current="page"] { color: var(--text); background: var(--accent-soft); font-weight: 600; }
+.burger { display: none; background: none; border: 1px solid var(--hairline); border-radius: var(--r-sm); color: var(--text); width: 38px; height: 38px; font-size: 17px; cursor: pointer; }
+
+/* 页头 */
+.hero { padding: 88px 0 8px; }
+.eyebrow { font-size: 12px; letter-spacing: .18em; text-transform: uppercase; color: var(--text-3); font-weight: 600; }
+.hero h1 { margin-top: 20px; font-size: clamp(32px, 4.8vw, 52px); line-height: 1.14; letter-spacing: -.022em; font-weight: 680; max-width: 860px; text-wrap: balance; }
+.hero .lead { margin-top: 20px; max-width: 680px; font-size: 17px; line-height: 1.75; color: var(--text-2); }
+.cta { margin-top: 32px; display: flex; flex-wrap: wrap; gap: 12px; }
+
+.metrics {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px;
+  margin-top: 56px; background: var(--hairline);
+  border: 1px solid var(--hairline); border-radius: var(--r-lg); overflow: hidden;
+}
+.metric { background: var(--bg-2); padding: 24px; }
+.metric b { display: block; font-size: 26px; font-weight: 680; letter-spacing: -.02em; line-height: 1.2; }
+.metric span { display: block; margin-top: 6px; font-size: 12.5px; color: var(--text-3); }
+
+/* 按钮 */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 13px 22px; border-radius: var(--r-md); border: 1px solid transparent;
+  font-size: 15px; font-weight: 600; cursor: pointer;
+  transition: transform .18s var(--ease), background .18s var(--ease), border-color .18s var(--ease), color .18s var(--ease), filter .18s var(--ease);
+}
+.btn-primary { background: var(--accent); color: var(--accent-ink); box-shadow: 0 10px 26px var(--accent-soft); }
+.btn-primary:hover { transform: translateY(-1px); filter: brightness(1.06); }
+.btn-ghost { border-color: var(--hairline-2); color: var(--text); background: transparent; }
+.btn-ghost:hover { border-color: var(--accent); color: var(--accent); }
+
+/* 区块 */
+.section { padding: 56px 0; }
+.section + .section { padding-top: 8px; }
+.section-head { margin-bottom: 28px; }
+.section-head h2 { font-size: 23px; font-weight: 650; letter-spacing: -.012em; }
+.section-head .sub { margin-top: 8px; font-size: 15px; color: var(--text-2); }
+.card-block { padding: 28px 32px; border-radius: var(--r-lg); border: 1px solid var(--hairline); background: var(--surface); }
+
+/* Bento */
+.bento { display: grid; grid-template-columns: repeat(12, 1fr); gap: 24px; }
+.tile {
+  grid-column: span 12; position: relative; display: flex; flex-direction: column; gap: 16px;
+  padding: 32px; border-radius: var(--r-lg); background: var(--surface);
+  border: 1px solid var(--hairline);
+  -webkit-backdrop-filter: blur(18px) saturate(150%); backdrop-filter: blur(18px) saturate(150%);
+  color: inherit;
+  transition: transform .18s var(--ease), background .18s var(--ease), border-color .18s var(--ease), box-shadow .18s var(--ease);
+}
+.tile:hover { transform: translateY(-2px); background: var(--surface-2); border-color: var(--hairline-2); box-shadow: var(--shadow); }
+.tile .kicker { font-size: 11.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--text-3); font-weight: 600; }
+.tile h3 { font-size: 21px; font-weight: 640; letter-spacing: -.012em; line-height: 1.35; }
+.tile p { font-size: 14.8px; line-height: 1.7; color: var(--text-2); }
+.tile .go { margin-top: auto; padding-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13.5px; color: var(--text-3); }
+.tile .arrow { font-size: 17px; color: var(--text-3); transition: transform .18s var(--ease), color .18s var(--ease); }
+.tile:hover .arrow { transform: translateX(4px); color: var(--accent); }
+.span-7 { grid-column: span 7; }
+.span-4 { grid-column: span 4; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { font-size: 12.5px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--hairline); color: var(--text-2); white-space: nowrap; }
+.chip.ok { color: var(--ok); border-color: rgba(87, 211, 180, .38); }
+
+/* 下载面板 */
+.dl {
+  display: grid; grid-template-columns: 1fr auto; gap: 28px; align-items: center;
+  padding: 28px 32px; border-radius: var(--r-lg); border: 1px solid var(--hairline);
+  background: linear-gradient(135deg, var(--accent-soft), transparent 62%), var(--surface);
+  -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
+}
+.dl .kicker { font-size: 11.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--text-3); font-weight: 600; }
+.dl h2 { margin-top: 8px; font-size: 25px; font-weight: 660; letter-spacing: -.015em; overflow-wrap: anywhere; }
+.dl .meta { margin-top: 6px; font-size: 14px; color: var(--text-2); }
+.dl .sha {
+  grid-column: 1 / -1; margin-top: 4px; padding-top: 16px; border-top: 1px solid var(--hairline);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-3);
+}
+.dl .sha code { background: var(--surface-2); border: 1px solid var(--hairline); border-radius: 6px; padding: 3px 8px; font-size: 11.8px; word-break: break-all; color: var(--text-2); }
+.copy { background: none; border: 1px solid var(--hairline); border-radius: 6px; color: var(--text-3); font-size: 11.5px; padding: 3px 9px; cursor: pointer; transition: color .18s, border-color .18s; }
+.copy:hover { color: var(--accent); border-color: var(--accent); }
+
+/* 列表 / 步骤 */
+ul.plain { list-style: none; display: grid; gap: 14px; }
+ul.plain li { position: relative; padding-left: 22px; font-size: 15px; line-height: 1.72; color: var(--text-2); }
+ul.plain li::before { content: ""; position: absolute; left: 2px; top: 11px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: .75; }
+ul.plain strong { color: var(--text); font-weight: 600; }
+ol.steps { list-style: none; counter-reset: s; display: grid; gap: 18px; }
+ol.steps li { counter-increment: s; position: relative; padding-left: 44px; font-size: 15px; line-height: 1.7; color: var(--text-2); }
+ol.steps li::before {
+  content: counter(s); position: absolute; left: 0; top: 1px; width: 28px; height: 28px;
+  border-radius: 9px; display: grid; place-items: center; font-size: 13px; font-weight: 700;
+  color: var(--accent); background: var(--accent-soft); border: 1px solid var(--hairline);
+}
+ol.steps strong { color: var(--text); font-weight: 600; }
+
+/* 规格表 */
+.spec { display: grid; grid-template-columns: 128px 1fr; }
+.spec dt, .spec dd { padding: 14px 0; border-bottom: 1px solid var(--hairline); font-size: 14.5px; line-height: 1.65; }
+.spec dt { color: var(--text-3); font-size: 13.5px; }
+.spec dd { color: var(--text-2); }
+.spec dd strong { color: var(--text); font-weight: 600; }
+
+/* 数据表：横向不够时只在容器里滚，不撑破页面 */
+.table-wrap { border: 1px solid var(--hairline); border-radius: var(--r-md); overflow-x: auto; }
+table.t { width: 100%; border-collapse: collapse; font-size: 14px; }
+table.t th { text-align: left; padding: 12px 16px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; font-weight: 600; color: var(--text-3); background: var(--surface); white-space: nowrap; }
+table.t td { padding: 12px 16px; border-top: 1px solid var(--hairline); color: var(--text-2); vertical-align: top; }
+table.t td code { word-break: break-all; }
+
+/* 代码 */
+code { font-family: ui-monospace, SFMono-Regular, Consolas, "JetBrains Mono", monospace; font-size: .88em; background: var(--surface-2); border-radius: 6px; padding: 2px 6px; color: var(--text); overflow-wrap: anywhere; }
+pre { background: var(--bg-2); border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 18px 20px; overflow-x: auto; font-size: 13.2px; line-height: 1.75; }
+pre code { background: none; padding: 0; color: var(--text-2); }
+pre .cm { color: var(--text-3); }
+.cmd { margin-top: 12px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--bg-2); overflow: hidden; }
+.cmd-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--hairline); font-size: 11.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); }
+.cmd pre { margin: 0; border: 0; border-radius: 0; background: transparent; }
+
+/* 折叠 */
+details.log { border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface); padding: 0 20px; }
+details.log summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 0; font-size: 15px; font-weight: 600; color: var(--text); cursor: pointer; list-style: none; }
+details.log summary::-webkit-details-marker { display: none; }
+details.log summary::after { content: "+"; color: var(--text-3); font-weight: 400; }
+details.log[open] summary::after { content: "−"; }
+details.log .log-body { padding: 0 0 18px; font-size: 14.5px; color: var(--text-2); }
+details.log .log-body p + p { margin-top: 10px; }
+
+.note { border-left: 2px solid var(--warn); background: rgba(232, 185, 118, .08); padding: 12px 16px; border-radius: 0 var(--r-sm) var(--r-sm) 0; font-size: 14px; color: var(--text-2); }
+.note strong { color: var(--text); }
+.muted { color: var(--text-3); }
+.small { font-size: 13.5px; }
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: start; }
+.sub-h { font-size: 16px; font-weight: 640; letter-spacing: -.01em; margin-bottom: 12px; }
+.linkrow { display: flex; flex-wrap: wrap; gap: 20px; font-size: 14.5px; }
+
+/* 页脚 */
+.footer { margin-top: auto; padding: 40px 0 56px; border-top: 1px solid var(--hairline); }
+.footer-inner { display: flex; flex-direction: column; align-items: center; gap: 12px; font-size: 13px; color: var(--text-3); text-align: center; }
+.footer-links { display: flex; justify-content: center; gap: 20px; flex-wrap: wrap; }
+.footer-links a { color: var(--text-3); }
+.footer-links a:hover { color: var(--accent); }
+
+/* 响应式：1200 / 992 / 768 */
+@media (max-width: 1200px) {
+  .span-7 { grid-column: span 12; }
+  .span-4 { grid-column: span 6; }
+}
+@media (max-width: 992px) {
+  .metrics { grid-template-columns: repeat(2, 1fr); }
+  .split { grid-template-columns: 1fr; gap: 24px; }
+  .hero { padding: 72px 0 8px; }
+}
+@media (max-width: 768px) {
+  .span-4 { grid-column: span 12; }
+  .bento { gap: 16px; }
+  .tile, .card-block { padding: 24px; }
+  .dl { grid-template-columns: 1fr; padding: 24px; }
+  .dl .btn { width: 100%; }
+  .spec { grid-template-columns: 1fr; }
+  .spec dt { padding-bottom: 0; border-bottom: 0; }
+  .spec dd { padding-top: 4px; }
+  .metric { padding: 18px; }
+  .metric b { font-size: 22px; }
+  .section { padding: 40px 0; }
+  .nav .links {
+    display: none; position: absolute; top: var(--nav-h); left: 0; right: 0;
+    flex-direction: column; align-items: stretch; gap: 2px; padding: 12px 16px 18px;
+    background: var(--nav-bg);
+    -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+    border-bottom: 1px solid var(--hairline);
+  }
+  .nav .links.open { display: flex; }
+  .nav .links a { padding: 12px 14px; font-size: 16px; }
+  .burger { display: grid; place-items: center; }
+  .brand em { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+  .tile:hover { transform: none; }
+  .tile:hover .arrow { transform: none; }
+  .btn-primary:hover { transform: none; }
+}
 </style>
 </head>
 <body>
-<h1>PuXian 仓库 · rpm / dnf · yum</h1>
-<p>PuXian —— 给 AI 使用的新时代编程语言（Python 语法 + Rust 类型 + Go 并发 + C 出身，编译为 C 静态零依赖单二进制）。</p>
 
-<p class="ok">✅ RHEL 9 系（Rocky / Alma / CentOS Stream 9 / Oracle 9）一行安装：</p>
-<pre><code>curl -fsSL -o install-rpm.sh https://soft.xiusoft.cn/puxian/install-rpm.sh
-sudo bash install-rpm.sh          # 写入仓库 + 导入 GPG 公钥（双验签）
-sudo dnf install puxian           # 一行安装
-sudo dnf upgrade puxian           # 里程碑自动升级
-</code></pre>
+<nav class="nav">
+  <div class="nav-inner">
+    <a class="brand" href="https://soft.xiusoft.cn/"><span class="logo">达</span>达者同游<em>软件中心</em></a>
+    <div class="links" id="navLinks">
+      <a href="https://soft.xiusoft.cn/ws-win/">Windows</a>
+      <a href="https://soft.xiusoft.cn/ws-android/">Android</a>
+      <a href="https://soft.xiusoft.cn/puxian/" aria-current="page">PuXian</a>
+    </div>
+    <button class="burger" aria-label="菜单" aria-expanded="false">☰</button>
+  </div>
+</nav>
 
-<p class="ok">✅ RHEL 7 系（CentOS 7 / Oracle 7）：同上，包管理器自动识别为 <code>yum</code>（<code>yum install puxian</code> / <code>yum update puxian</code>）。</p>
+<header class="hero">
+  <div class="wrap">
+    <p class="eyebrow">普贤 PuXian · v0.2.475</p>
+    <h1>编译一次，只出一个文件。</h1>
+    <p class="lead">普贤是一门面向服务器与智能体的编程语言：语法接近 Python，编译后端产出 C，最终得到零依赖的静态二进制。同一份源码有三条执行路径——解释执行、字节码轨、C 轨——改一行立刻看结果，上线只带一个文件。</p>
+    <div class="cta">
+      <a class="btn btn-primary" href="#windows">下载 Windows 开发包</a>
+      <a class="btn btn-ghost" href="#linux">Linux 一行安装</a>
+      <a class="btn btn-ghost" href="https://px.dzty.club/">阅读教程</a>
+    </div>
 
-<p class="ok">✅ openEuler 22.03 LTS / 24.03 LTS（M168 新增，x86_64）：同上 <code>dnf install puxian</code>。安装脚本会写入 <b>字面</b>目录 <code>rpm/openeuler/&lt;版本&gt;/x86_64/</code>（不用 <code>$releasever</code> —— openEuler 的它是 <code>22.03LTS</code>，靠它展开必然 404）。</p>
-<p class="muted">先看后装（免 root，会报出本机该去哪个仓库）：<code>bash install-rpm.sh status</code> ／ 只看将写入的内容：<code>bash install-rpm.sh --dry-run</code></p>
-<p class="muted">其它发行版（el8 / Fedora / openEuler 20.03 / 非 x86_64）当前<b>无 rpm 仓库</b>：脚本会打印支持矩阵并给出可执行的替代路线（发布 tarball 或 aarch64 官方引导包）。aarch64 用户请用 <code>puxian-bootstrap-aarch64-&lt;tag&gt;.tar.gz</code>（<b>包内工具链全静态、零 glibc 依赖</b> —— M168 起）。</p>
+    <div class="metrics">
+      <div class="metric"><b>v0.2.475</b><span>当前发布 · 558958f4</span></div>
+      <div class="metric"><b>195</b><span>registry 包（0.2.475 时点）</span></div>
+      <div class="metric"><b>4</b><span>RPM 仓库（el7 / el9 / openEuler ×2）</span></div>
+      <div class="metric"><b>275</b><span>页在线教程</span></div>
+    </div>
+  </div>
+</header>
 
-<h2>两个等价仓库（双活）</h2>
-<p>同一发布产物在两处等价托管；GPG 签名按内容校验、<b>不绑定域名</b>，两处可互换。</p>
-<table>
-  <tr><th>仓库</th><th>baseurl</th><th>说明</th></tr>
-  <tr><td>国内镜像（默认）</td><td><code>https://soft.xiusoft.cn/puxian/rpm/…</code></td><td>安装脚本内置 3s 探测，通过即用</td></tr>
-  <tr><td>上游 GitHub Pages</td><td><code>https://nanzhangroup.github.io/PuXian/rpm/…</code></td><td>探测失败自动回退</td></tr>
-</table>
-<p class="muted">目录：el7 → <code>rpm/7/x86_64/</code> · el9 → <code>rpm/9/x86_64/</code> · openEuler → <code>rpm/openeuler/&lt;ver&gt;/x86_64/</code>；gpgkey 统一在 <code>rpm/PUXIAN-GPG-KEY.asc</code>。</p>
-<p class="muted">强制指定：<code>sudo PUXIAN_RPM_BASE=&lt;baseurl&gt; bash install-rpm.sh</code></p>
+<main>
 
-<h2>发布包（源码 tarball）</h2>
-<pre><code># 国内镜像
-https://soft.xiusoft.cn/puxian/releases/
-# 上游 GitHub Releases
-https://github.com/NanzhanGroup/PuXian/releases
-</code></pre>
+  <section class="section">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>按平台取</h2>
+        <p class="sub">三个入口覆盖服务器、桌面与 ARM 机器；源码包另附校验值。</p>
+      </div>
 
-<h2>校验链（GPG 双层签名）</h2>
-<ul>
-  <li>公钥：<code>rpm/PUXIAN-GPG-KEY.asc</code>（<a href="/puxian/rpm/PUXIAN-GPG-KEY.asc">下载</a>）</li>
-  <li>仓库元数据签名：<code>repomd.xml.asc</code>（<code>repo_gpgcheck=1</code>）</li>
-  <li>包签名：每个 <code>.rpm</code> 内嵌（<code>gpgcheck=1</code>）</li>
-</ul>
+      <div class="bento">
+        <a class="tile span-4" href="#linux">
+          <span class="kicker">Linux · x86_64</span>
+          <h3>rpm / dnf / yum 一行装</h3>
+          <p>覆盖 RHEL 7 系、RHEL 9 系与 openEuler 22.03 / 24.03 LTS。脚本写入仓库、导入 GPG 公钥，之后 <code>dnf upgrade</code> 跟随里程碑升级。</p>
+          <div class="chips">
+            <span class="chip">RHEL 9 系</span>
+            <span class="chip">RHEL 7 系</span>
+            <span class="chip">openEuler</span>
+          </div>
+          <div class="go"><span>看安装步骤</span><span class="arrow">→</span></div>
+        </a>
 
-<h2>镜像状态</h2>
-<p>镜像自证文件：<a href="/puxian/version.json">version.json</a>（版本 / tag / 同步时间 / 发布包 sha256）。</p>
+        <a class="tile span-4" href="#windows">
+          <span class="kicker">Windows · v0.3.17</span>
+          <h3>开发工具包</h3>
+          <p>含编译器、解释器、格式化、静态检查、LSP 与测试运行器，以及整份 Windows 运行时。解压即用；<code>px run</code> 不需要 C 编译器。</p>
+          <div class="chips">
+            <span class="chip">Windows 10 / 11 x64</span>
+            <span class="chip">14.2 MB</span>
+            <span class="chip ok">本版新增</span>
+          </div>
+          <div class="go"><span>下载与自检</span><span class="arrow">→</span></div>
+        </a>
 
-<p class="muted">站点在 tag 发布时由 CI 自动更新（<code>rpm/</code> 树只保留最新版；旧版 rpm 由 GitHub Release 资产留存）。</p>
+        <a class="tile span-4" href="#aarch64">
+          <span class="kicker">Linux · aarch64</span>
+          <h3>引导包</h3>
+          <p>包内工具链全静态、零 glibc 依赖。当前发布线没有 aarch64 的 rpm 仓库，ARM 机器用这个包解压即可。</p>
+          <div class="chips">
+            <span class="chip">27.2 MB</span>
+            <span class="chip">tar.gz</span>
+          </div>
+          <div class="go"><span>查看说明</span><span class="arrow">→</span></div>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="linux">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Linux：三行装完</h2>
+        <p class="sub">装完即有 <code>px</code> 与 <code>pxvm</code>；后者约 9.4 MB，是运行字节码产物所需的最小宿主。</p>
+      </div>
+
+      <div class="card-block">
+        <ol class="steps">
+          <li>
+            <strong>写仓库、导公钥</strong>（一次性）
+            <div class="cmd">
+              <div class="cmd-bar"><span>bash</span><button class="copy" type="button" data-copy="curl -fsSL -o install-rpm.sh https://soft.xiusoft.cn/puxian/install-rpm.sh && sudo bash install-rpm.sh">复制</button></div>
+              <pre><code>curl -fsSL -o install-rpm.sh https://soft.xiusoft.cn/puxian/install-rpm.sh
+sudo bash install-rpm.sh</code></pre>
+            </div>
+          </li>
+          <li>
+            <strong>安装</strong>
+            <div class="cmd">
+              <div class="cmd-bar"><span>bash</span><button class="copy" type="button" data-copy="sudo dnf install puxian">复制</button></div>
+              <pre><code>sudo dnf install puxian</code></pre>
+            </div>
+          </li>
+          <li>
+            <strong>跟随里程碑升级</strong>
+            <div class="cmd">
+              <div class="cmd-bar"><span>bash</span><button class="copy" type="button" data-copy="sudo dnf upgrade puxian">复制</button></div>
+              <pre><code>sudo dnf upgrade puxian</code></pre>
+            </div>
+          </li>
+        </ol>
+
+        <p class="small muted" style="margin-top:20px">
+          先看后装（免 root）：<code>bash install-rpm.sh status</code> 报出本机该去哪个仓库；
+          <code>bash install-rpm.sh --dry-run</code> 只打印将写入的内容。
+          需要指定源时：<code>sudo PUXIAN_RPM_BASE=&lt;baseurl&gt; bash install-rpm.sh</code>。
+        </p>
+      </div>
+
+      <div class="table-wrap" style="margin-top:28px">
+        <table class="t">
+          <tr><th>发行版</th><th>仓库路径</th><th>包</th></tr>
+          <tr><td>RHEL 7 系（CentOS 7 / Oracle 7）</td><td><code>rpm/7/x86_64/</code></td><td><code>puxian-0.2.475-1.m475.el7.x86_64.rpm</code></td></tr>
+          <tr><td>RHEL 9 系（Rocky / Alma / Stream 9 / Oracle 9）</td><td><code>rpm/9/x86_64/</code></td><td><code>puxian-0.2.475-1.m475.el9.x86_64.rpm</code></td></tr>
+          <tr><td>openEuler 22.03 LTS</td><td><code>rpm/openeuler/22.03/x86_64/</code></td><td>同一个 el9 包</td></tr>
+          <tr><td>openEuler 24.03 LTS</td><td><code>rpm/openeuler/24.03/x86_64/</code></td><td>同一个 el9 包</td></tr>
+          <tr><td>其它（el8 / Fedora / 非 x86_64）</td><td>—</td><td>用源码 tarball，或 aarch64 引导包</td></tr>
+        </table>
+      </div>
+
+      <div id="aarch64" style="margin-top:32px">
+        <div class="dl">
+          <div>
+            <p class="kicker">aarch64 · 引导包</p>
+            <h2>puxian-bootstrap-aarch64-v0.2.475.tar.gz</h2>
+            <p class="meta">约 27.2 MB · 包内工具链全静态、零 glibc 依赖</p>
+          </div>
+          <a class="btn btn-primary" href="https://soft.xiusoft.cn/puxian/releases/puxian-bootstrap-aarch64-v0.2.475.tar.gz">⬇ 下载</a>
+          <p class="sha">
+            <span>SHA256</span>
+            <code>fd851946fa7858caf0976052bb9fdb70a0681b1b4b9d87a05cd6d2ca8f5bfe95</code>
+            <button class="copy" type="button" data-copy="fd851946fa7858caf0976052bb9fdb70a0681b1b4b9d87a05cd6d2ca8f5bfe95">复制</button>
+          </p>
+        </div>
+        <p class="small muted" style="margin-top:14px">解压后直接用：包内的 <code>px</code> 与 <code>pxvm</code> 都是静态链接，不依赖系统 glibc。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="windows">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Windows：解压就能写</h2>
+        <p class="sub">只有 <code>px build</code> 需要一个 C 编译器；<code>px run</code> 只需要包内的解释器。</p>
+      </div>
+
+      <div class="dl">
+        <div>
+          <p class="kicker">最新版本 · 工具包 0.3.17</p>
+          <h2>PuXianWin-0.3.17-x86_64.zip</h2>
+          <p class="meta">Windows 10 / 11 · x64 · 约 14.2 MB（解压 37 MB）· 内核 v0.2.475</p>
+        </div>
+        <a class="btn btn-primary" href="https://soft.xiusoft.cn/puxian/releases/PuXianWin-0.3.17-x86_64.zip">⬇ 下载</a>
+        <p class="sha">
+          <span>SHA256</span>
+          <code>501b3d33608c6d2ecc61a6510df34927a6283b5b1392c03f51f604ba2774705d</code>
+          <button class="copy" type="button" data-copy="501b3d33608c6d2ecc61a6510df34927a6283b5b1392c03f51f604ba2774705d">复制</button>
+        </p>
+      </div>
+
+      <div class="split" style="margin-top:32px">
+        <div>
+          <h3 class="sub-h">四步跑通</h3>
+          <ol class="steps">
+            <li><strong>解压</strong>到任意目录（路径带中文或空格也可以，自检里专门验了这一项）。</li>
+            <li>
+              <strong>装一个 C 编译器</strong>（只 <code>build</code> 需要）：zig 解压后加进 PATH 最省事；
+              或用 MSYS2 的 <code>x86_64-w64-mingw32-gcc</code>；也可 <code>set PX_CC=…</code> 指定。
+            </li>
+            <li>
+              <strong>跑一次自检</strong>
+              <div class="cmd">
+                <div class="cmd-bar"><span>cmd</span><button class="copy" type="button" data-copy="selfcheck.cmd">复制</button></div>
+                <pre><code>selfcheck.cmd</code></pre>
+              </div>
+            </li>
+            <li>
+              <strong>编第一个程序</strong>——产物是单文件 exe，不依赖任何普贤运行时 DLL
+              <div class="cmd">
+                <div class="cmd-bar"><span>cmd</span><button class="copy" type="button" data-copy="px.cmd build hello.px">复制</button></div>
+                <pre><code>px.cmd build hello.px
+<span class="cm">→ build\hello.exe</span></code></pre>
+              </div>
+            </li>
+          </ol>
+        </div>
+
+        <div>
+          <h3 class="sub-h">已知边界（不是 bug）</h3>
+          <ul class="plain">
+            <li><strong>没有 fork</strong>：<code>exec_sh</code>、<code>os_capture</code> 走 posix_spawn，可用；fork 语义是 Linux 专有。</li>
+            <li><strong>GC 单线程回收</strong>：Windows 没有「停世界」信号，行为等价但时机不同。</li>
+            <li><strong>AF_UNIX 走本地回环实现</strong>：与 Linux 的真 AF_UNIX 有细微差异。</li>
+            <li><strong>QUIC / HTTP3 默认裁剪</strong>：第三方库只有 Linux 版。</li>
+            <li><strong>产物依赖只有 WS2_32 与 UCRT</strong>：Win10 及以上自带。</li>
+          </ul>
+        </div>
+      </div>
+
+      <details class="log" style="margin-top:28px">
+        <summary>自检跑什么、基线怎么取</summary>
+        <div class="log-body">
+          <p><code>selfcheck.cmd</code> 逐个编译并运行 6 个程序：纯计算与中文输出、跨帧异常、AF_UNIX、中文与空格路径的读写与列目录、子进程与输出捕获、TCP 回环双向。全部 PASS 说明这台机器上核心能力可用。</p>
+          <p>紧接着还会跑一段 <code>[diag] iocp</code>，检查完成端口的建端口、AcceptEx 投递、收发完成包与取消回执——这一段不计入 PASS/FAIL，真机期望 <code>nfail=0</code>。</p>
+          <p>时延基线用 <code>baseline.cmd</code>（加 <code>--quick</code> 只跑 c=1 / c=10 两档，约 30 秒）；第一次运行记录基线，之后按「每档 p99 ≤ 基线 × 2 + 20ms」判定。</p>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <section class="section" id="language">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>这门语言是什么样</h2>
+        <p class="sub">语法轻、约束明确；刻意不做的东西也写在这里，省得猜。</p>
+      </div>
+
+      <div class="split">
+        <div>
+          <dl class="spec">
+            <dt>语法</dt><dd><code>def</code> 定义函数，<code>struct</code> + <code>impl</code> 组织数据与方法，<code>trait</code> 收拢接口；类型标注可写可不写。</dd>
+            <dt>刻意不做</dt><dd><strong>类继承</strong>（用 trait + 组合替代）、<strong>函数重载</strong>（用泛型替代）、<strong>联合类型</strong>（用 enum / Result 表达）——都是选型时明确砍掉的。</dd>
+            <dt>泛型</dt><dd>定义级泛型，类型擦除；约束是声明性的，运行期不再检查。</dd>
+            <dt>错误</dt><dd>Result / Option 与 <code>?</code>、<code>!</code> 传播；错误码形如 <code>R1003</code>。</dd>
+            <dt>执行</dt><dd><code>px run</code> 解释执行；<code>px build</code> 默认字节码轨，产出静态 ELF；<code>--c</code> 走 C 源码轨。</dd>
+            <dt>产物</dt><dd>单个静态可执行文件，零依赖；<code>.pxe</code> 形态只有几百字节，需要本机有 pxvm。</dd>
+          </dl>
+        </div>
+
+        <div>
+          <h3 class="sub-h">工具链</h3>
+          <div class="table-wrap">
+            <table class="t">
+              <tr><th>命令</th><th>作用</th></tr>
+              <tr><td><code>px build</code></td><td>编成静态可执行文件</td></tr>
+              <tr><td><code>px run</code></td><td>解释执行，改一行立刻看结果</td></tr>
+              <tr><td><code>px lint</code></td><td>静态检查（L001–L009）</td></tr>
+              <tr><td><code>px fmt</code></td><td>格式化；<code>-w</code> 原地改写</td></tr>
+              <tr><td><code>px test</code></td><td>跑测试目录</td></tr>
+              <tr><td><code>px lsp</code></td><td>给编辑器的语言服务（stdio）</td></tr>
+              <tr><td><code>px mcp</code></td><td>MCP 服务端，给智能体调用</td></tr>
+              <tr><td><code>pxpkg</code></td><td>包管理，依赖落在项目 <code>.px_modules/</code></td></tr>
+            </table>
+          </div>
+          <p class="small muted" style="margin-top:14px">registry 现有 195 个包，覆盖 MySQL / Redis / JWT / 验证码 / 二维码 / 压缩 / 编解码等；教程的 registry 页按分类列全。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="source">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>源码、校验与镜像</h2>
+        <p class="sub">装包与取源码都走同一条校验链：内容哈希 + 两层 GPG 签名。</p>
+      </div>
+
+      <div class="dl">
+        <div>
+          <p class="kicker">源码 tarball</p>
+          <h2>puxian-0.2.475-558958f4.tar.gz</h2>
+          <p class="meta">约 86.3 MB · 含完整工具链、运行时、registry 与构建脚本</p>
+        </div>
+        <a class="btn btn-ghost" href="https://soft.xiusoft.cn/puxian/releases/puxian-0.2.475-558958f4.tar.gz">下载</a>
+        <p class="sha">
+          <span>SHA256</span>
+          <code>501dabae199a81658f532a232510ec51e68234267e90d976161c4bfc439e0f4a</code>
+          <button class="copy" type="button" data-copy="501dabae199a81658f532a232510ec51e68234267e90d976161c4bfc439e0f4a">复制</button>
+        </p>
+      </div>
+
+      <div class="split" style="margin-top:32px">
+        <div>
+          <h3 class="sub-h">校验链</h3>
+          <ul class="plain">
+            <li><strong>公钥</strong>：<a href="https://soft.xiusoft.cn/puxian/rpm/PUXIAN-GPG-KEY.asc">rpm/PUXIAN-GPG-KEY.asc</a>，按内容校验、不绑定域名。</li>
+            <li><strong>仓库元数据签名</strong>：<code>repodata/repomd.xml.asc</code>，对应 <code>repo_gpgcheck=1</code>。</li>
+            <li><strong>包签名</strong>：每个 <code>.rpm</code> 内嵌，对应 <code>gpgcheck=1</code>。</li>
+            <li><strong>文件哈希</strong>：<a href="https://soft.xiusoft.cn/puxian/releases/sha256sums.txt">releases/sha256sums.txt</a>；Windows 包另有同名 <code>.sha256</code>。</li>
+          </ul>
+        </div>
+
+        <div>
+          <h3 class="sub-h">镜像</h3>
+          <div class="table-wrap">
+            <table class="t">
+              <tr><th>位置</th><th>内容</th></tr>
+              <tr><td>本站（默认）</td><td>rpm 仓库 + 全部发布包（含 Windows 与 aarch64）</td></tr>
+              <tr><td>GitHub Pages</td><td>仅 rpm 仓库，不含 releases 目录</td></tr>
+            </table>
+          </div>
+          <p class="small muted" style="margin-top:14px">
+            本站自证文件：<a href="https://soft.xiusoft.cn/puxian/version.json">version.json</a>（版本 / commit / 同步时间 / 各包 sha256）。
+            安装脚本会先探测本站，3 秒内不通再回落到 GitHub Pages。
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>先读哪几页</h2>
+        <p class="sub">教程站共 275 页，这五页覆盖入门到查错。</p>
+      </div>
+      <div class="card-block">
+        <div class="linkrow">
+          <a href="https://px.dzty.club/install.html">安装</a>
+          <a href="https://px.dzty.club/builtin.html">内建函数</a>
+          <a href="https://px.dzty.club/registry.html">registry 包</a>
+          <a href="https://px.dzty.club/ai-rules.html">给智能体的写法约束</a>
+          <a href="https://px.dzty.club/error.html">错误码</a>
+          <a href="https://px.dzty.club/">全部教程 →</a>
+        </div>
+        <p class="small muted" style="margin-top:16px">
+          页面上所有示例都是实跑录制；标了版本号的页面注明录制时所用的 px 版本，跨版本差异以实跑为准。
+        </p>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <p>© 2013–2026 北京秀软科技有限公司</p>
+    <p class="footer-links">
+      <a href="https://soft.xiusoft.cn/">软件中心</a>
+      <a href="https://soft.xiusoft.cn/puxian/">PuXian</a>
+      <a href="https://px.dzty.club/">教程</a>
+      <a href="https://github.com/NanzhanGroup/PuXian">GitHub</a>
+    </p>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var burger = document.querySelector('.burger');
+  var links = document.querySelector('.nav .links');
+  if (burger && links) {
+    burger.addEventListener('click', function () {
+      var open = links.classList.toggle('open');
+      burger.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+    links.addEventListener('click', function (e) {
+      if (e.target.tagName === 'A') {
+        links.classList.remove('open');
+        burger.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+  document.querySelectorAll('.copy').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var text = btn.getAttribute('data-copy') || '';
+      if (!text) return;
+      var old = btn.textContent;
+      var done = function () { btn.textContent = '已复制'; setTimeout(function () { btn.textContent = old; }, 1500); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function () {});
+      } else {
+        var ta = document.createElement('textarea');
+        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        try { document.execCommand('copy'); done(); } catch (e) {}
+        document.body.removeChild(ta);
+      }
+    });
+  });
+})();
+</script>
 </body>
 </html>
