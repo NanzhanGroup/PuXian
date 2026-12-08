@@ -839,6 +839,12 @@ def i_call_builtin(name, args, pos):
             return Err(i_r1002("bytes_find 需要 (bytes, sub[, start]) 参数", pos))
         if i_type_name(args[0]) != "bytes":
             return Err(i_r1002("bytes_find 需要 bytes，实际是 " + i_type_name(args[0]), pos))
+        # D1133（M475）：与 C 轨 bi_bytes_find 同轮同口径 —— sub 只收 bytes|string。
+        #   修前解释轨不加这条守卫 ⇒ 探针 bytes_find__p1（sub=dict）三轨分叉：
+        #   VM/C 轨 R1002「sub 需要 bytes 或 string」，解释轨落到 start 范围错、词条不同。
+        #   ⚠️ 顺序必须与 runtime.c 一致（nargs → args[0] → sub → start），否则探针换一种分叉。
+        if i_type_name(args[1]) != "bytes" and i_type_name(args[1]) != "string":
+            return Err(i_r1002("bytes_find 的 sub 需要 bytes 或 string，实际是 " + i_type_name(args[1]) + "（数值先转 bytes：bytes(str(n))）", pos))
         if len(args) == 3:
             if i_type_name(args[2]) != "int":
                 return Err(i_r1002("bytes_find 的 start 需要整数，实际是 " + i_type_name(args[2]), pos))

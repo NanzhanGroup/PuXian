@@ -17946,7 +17946,7 @@ static LXValue bi_bytes_find(LXValue* args, int nargs, void* ctx) {
     //   「从上次位置继续找」只能每次从头扫，复杂度退化成 O(n²)。
     if (nargs != 2 && nargs != 3) px_error("R1002: bytes_find 需要 (bytes, sub[, start]) 参数");
     if (args[0].type != PX_BYTES) px_error("R1002: bytes_find 需要 bytes，实际是 %s", px_type_name(args[0]));
-    // D1133（M475 · 缺陷 1124 扫描盲区的补丁面）：sub 只收 bytes|str —— 修前走 bdata/blen
+    // D1133（M475）：bdata/blen 族「任意值 → 文本形态」的补丁面（同族盲区另案立项）—— 修前走 bdata/blen
     //   的「任意值 → 其文本形态」兜底 ⇒ bytes_find(bytes("anull"), null) 凭空搜 "null" 四字节、
     //   bytes_find(buf, 0) 在含 "0" 的任意位置误命中（**搜索接口的误命中是静默错答案**）。
     //   域内口径对照：bytes_get(b, "x") ⇒ R1002（索引必须是整数）。

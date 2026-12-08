@@ -13,12 +13,25 @@ assert(bytes_to_int(b2, "little") == 0x01020304)
 let bn = int_to_bytes(-1, 4, "big", true)
 assert(bytes_to_hex(bn) == "ffffffff")
 assert(bytes_to_int(bn, "big", true) == -1)
-# 无符号负数 -> null
-let r = int_to_bytes(-1, 4)
-assert(r == null)
-# 越界 -> null
-assert(int_to_bytes(256, 1) == null)
-assert(int_to_bytes(128, 1, "big", true) == null)
+# 无符号负数 / 越界 → R1003（M475 缺陷 1119：修前静默 null；反函数 bytes_to_int 在 M201 已是 R1003）
+var neg_raised = false
+try:
+    int_to_bytes(-1, 4)
+catch e:
+    neg_raised = true
+assert(neg_raised == true)# 无符号负数 → R1003
+var ovf_raised = false
+try:
+    int_to_bytes(256, 1)
+catch e:
+    ovf_raised = true
+assert(ovf_raised == true)# 无符号越界 → R1003
+var sgn_raised = false
+try:
+    int_to_bytes(128, 1, "big", true)
+catch e:
+    sgn_raised = true
+assert(sgn_raised == true)# 有符号越界 → R1003
 # 边界值
 assert(bytes_to_hex(int_to_bytes(127, 1, "big", true)) == "7f")
 assert(bytes_to_hex(int_to_bytes(-128, 1, "big", true)) == "80")
