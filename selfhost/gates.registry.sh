@@ -3099,3 +3099,20 @@ run m473_range_overflow bash examples/m473_range_overflow/verify.sh
 #   判据：C0 正控 · C1 2^32 不得静默空串 · C2 1e10 不得致命 · C3 同族锚点 · C4 量面自证。
 gate_timeout m473_str_repeat 300
 run m473_str_repeat bash examples/m473_str_repeat/verify.sh
+
+# ── m475_num_silent：数值面静默错答案（缺陷 1117 / 1118 · M475）─────────────
+#   病史：`bit_length(n<=0) → 0` ⇒ bit_length(-1) 与 bit_length(0) 不可区分（同域的
+#     bit_count(-1) 一直是 64，m22 自己断言过）；`abs(INT64_MIN)` 静默回绕 ⇒ 绝对值函数返回负数。
+#   修法：bit_length 改按 uint64 位模式计数；abs 对 INT64_MIN 响亮 R1003（C 轨 bi_abs + 解释轨 ibuiltin.px 同轮）。
+#   判据：C0 前提 · C1 同域锚点 · C2/C3 缺陷面 · C4/C6 正控 · C5 缺陷面 · C7 编译轨同形。
+gate_timeout m475_num_silent 300
+run m475_num_silent bash examples/m475_num_silent/verify.sh
+
+# ── m475_bytes_silent：bytes 面静默错答案（缺陷 1119 / 1133 · M475）──────────
+#   病史：`int_to_bytes(70000,2)` 越界**静默 null**（反函数 bytes_to_int 早在 M201 就改成 R1003，
+#     「null 会流到下游，指不到越界点」⇒ 同一条理由只修了一侧）；`bytes_find(b, null)` 凭空搜
+#     "null" 四字节、`bytes_find(b, 5)` 把 "5" 当字节拼进去（同族 bdata/blen 静默串化第三入口）。
+#   修法：int_to_bytes 三处越界改 R1003；bytes_find 的 sub 只收 bytes|str（其余 R1002）。
+#   判据：C1 同族锚点 · C2/C3/C5/C6 缺陷面 · C4/C7 正控 · C8 编译轨同形。
+gate_timeout m475_bytes_silent 300
+run m475_bytes_silent bash examples/m475_bytes_silent/verify.sh

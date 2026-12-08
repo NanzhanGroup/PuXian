@@ -40,13 +40,14 @@ def main():
     p("C6", bytes_to_hex(int_to_bytes(255, 1)))
     p("C7", bytes_to_hex(int_to_bytes(-2, 8, "big", true)))
 
-    # ---- ④ 越界 / 域外：一律 null（三轨同）----
-    p("D1", int_to_bytes(300, 1))
-    p("D2", int_to_bytes(-1, 2))
-    p("D3", int_to_bytes(128, 1, "big", true))
+    # ---- ④ 越界 / 域外 ----
     # M201：`bytes_to_int` 的**长度越界**（>8）从"静默 null"改为**响亮 R1003** ⇒
     #   该用例**不能再放在正例里**（会中止整个程序），已移到拒绝侧 `neg/b2i_len.px`。
     #   要读更宽的整数用 `bytes_to_dec`（1..16 字节，精确十进制）。
+    # M475：`int_to_bytes` 的**值域越界**同理（D1119）—— 修前它静默 null，而反函数
+    #   bytes_to_int 早在 M201 就改成了 R1003（同一条理由只修了一侧）；现三处越界一律
+    #   R1003 ⇒ 原来的 D1/D2/D3 三个正例（300/1、-1/2、128/1 signed）会中止程序，
+    #   已整体移到拒绝侧 `neg/i2b_range.px`。
     p("D5", bytes_to_int(hex_to_bytes("00")))
 
     # ---- ⑤ 往返定点（端序 × 符号 组合）----

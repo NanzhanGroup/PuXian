@@ -9364,7 +9364,14 @@ static LXValue bi_abs(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1) px_error("R1002: abs 需要一个参数");
     LXValue a = args[0];
-    if (a.type == PX_INT) return px_int(a.as.i < 0 ? -a.as.i : a.as.i);
+    if (a.type == PX_INT) {
+        // D1118（M475）：修前 abs(-9223372036854775808) 静默回绕、**返回负数**（-INT64_MIN
+        //   不可表示，构建未开 -fwrapv ⇒ UB）。绝对值函数给出负值是最坏形状的静默错答案。
+        //   与同族 int(1e19) ⇒ R1003 同一口径：超出可表示范围就响亮报错。
+        if (a.as.i == (-9223372036854775807LL - 1))
+            px_error("R1003: abs 的结果超出 int64 范围（abs(-9223372036854775808) 无法表示）");
+        return px_int(a.as.i < 0 ? -a.as.i : a.as.i);
+    }
     if (a.type == PX_FLOAT) return px_float(fabs(a.as.f));
     px_error("R1002: abs 不支持类型 %s", px_type_name(a));
     return px_null();
@@ -11625,12 +11632,16 @@ static LXValue bi_bit_count(LXValue* args, int nargs, void* ctx) {
     return px_int(c);
 }
 
-// bit_length(n) → int（二进制位数；n<=0 → 0）
+// bit_length(n) → int（二进制位数，按 **uint64 位模式** 计数；0 → 0）
+// D1117（M475）：修前 `n <= 0 → 0` ⇒ bit_length(-1) / bit_length(-256) 全给 0，
+//   与 bit_length(0) 不可区分（静默错答案），而**同一按位域**的 bit_count(-1) 一直是 64
+//   （examples/m22_bitwise_data.px 自己断言了这个 64）⇒ 同域两条口径打架。
+//   现与 bit_count 同域：负数按其 uint64 补码位模式计数（Go bits.Len64(uint64(n)) 亦然）。
 static LXValue bi_bit_length(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1) px_error("R1002: bit_length 需要一个参数");
     int64_t n = px_arg_int(args[0], "bit_length", "n");
-    if (n <= 0) return px_int(0);
+    if (n == 0) return px_int(0);
     int bits = 0;
     uint64_t v = (uint64_t)n;
     while (v) { bits++; v >>= 1; }
@@ -17935,6 +17946,13 @@ static LXValue bi_bytes_find(LXValue* args, int nargs, void* ctx) {
     //   「从上次位置继续找」只能每次从头扫，复杂度退化成 O(n²)。
     if (nargs != 2 && nargs != 3) px_error("R1002: bytes_find 需要 (bytes, sub[, start]) 参数");
     if (args[0].type != PX_BYTES) px_error("R1002: bytes_find 需要 bytes，实际是 %s", px_type_name(args[0]));
+    // D1133（M475 · 缺陷 1124 扫描盲区的补丁面）：sub 只收 bytes|str —— 修前走 bdata/blen
+    //   的「任意值 → 其文本形态」兜底 ⇒ bytes_find(bytes("anull"), null) 凭空搜 "null" 四字节、
+    //   bytes_find(buf, 0) 在含 "0" 的任意位置误命中（**搜索接口的误命中是静默错答案**）。
+    //   域内口径对照：bytes_get(b, "x") ⇒ R1002（索引必须是整数）。
+    if (args[1].type != PX_STR && args[1].type != PX_BYTES)
+        px_error("R1002: bytes_find 的 sub 需要 bytes 或 string，实际是 %s（数值先转 bytes：bytes(str(n))）",
+                 px_type_name(args[1]));
     const char* b = args[0].as.obj->as.str.data;
     int bl = args[0].as.obj->as.str.len;
     const char* sub = bdata(args[1]);
@@ -18048,19 +18066,29 @@ static LXValue bi_int_to_bytes(LXValue* args, int nargs, void* ctx) {
         signed_ = args[3].as.b ? 1 : 0;
     }
     if (size < 1 || size > 8) px_error("R1002: int_to_bytes 的 size 必须在 1..8");
-    // 范围检查
+    // 范围检查（D1119 / M475）：修前越界**静默返回 null** —— 与 M201 已收口的反函数
+    //   bytes_to_int 口径分裂（那边早改成 R1003，注释原文「null 会流到下游，报的是
+    //   '无法比较 null 与 int'，指不到越界点」）。同一条理由、同一个文件、只修了一侧。
+    //   下游实证：write_bytes(p, int_to_bytes(70000,2)) 修前返回 true 并写入 ASCII "null"。
+    //   现与 bytes_to_int 一致：越界响亮 R1003，并指明更宽写法。
     if (signed_) {
         if (size < 8) {
             int64_t lo = -(int64_t)1 << (8 * size - 1);
             int64_t hi = ((int64_t)1 << (8 * size - 1)) - 1;
-            if (n < lo || n > hi) return px_null();
+            if (n < lo || n > hi)
+                px_error("R1003: int_to_bytes 的值 %lld 超出 size=%d 有符号可表示范围 [%lld, %lld]；需要更宽请加大 size 或用 int_to_hex",
+                         (long long)n, size, (long long)lo, (long long)hi);
         }
         // size == 8：i64 全范围合法
     } else {
-        if (n < 0) return px_null();
+        if (n < 0)
+            px_error("R1003: int_to_bytes 的值 %lld 为负，无符号编码不可表示；负值请传 signed=true",
+                     (long long)n);
         if (size < 8) {
             uint64_t hi = ((uint64_t)1 << (8 * size)) - 1;
-            if ((uint64_t)n > hi) return px_null();
+            if ((uint64_t)n > hi)
+                px_error("R1003: int_to_bytes 的值 %lld 超出 size=%d 无符号可表示范围 [0, %llu]；需要更宽请加大 size 或传 signed=true",
+                         (long long)n, size, (unsigned long long)hi);
         }
     }
     uint64_t v = (uint64_t)n;

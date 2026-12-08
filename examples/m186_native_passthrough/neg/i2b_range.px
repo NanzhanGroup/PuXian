@@ -1,0 +1,9 @@
+# M475 拒绝侧（沿用 M201 的 `b2i_len` 先例）：int_to_bytes **值域越界**
+# 修前（0.2.471–0.2.473）：三轨一致地**静默返回 null** —— 而反函数 bytes_to_int 早在 M201
+#   就因同一条理由（「null 流到下游只报'无法比较 null 与 int'，指不到越界点」）改成 R1003。
+#   下游实证：write_bytes(p, int_to_bytes(70000, 2)) 修前返回 true，文件内容为 ASCII "null"。
+# M475 起：响亮 `R1003`，并给出可表示范围与「加大 size / 传 signed=true」的指引。
+def main():
+    print("before")
+    print(str(int_to_bytes(300, 1)))
+    print("after")

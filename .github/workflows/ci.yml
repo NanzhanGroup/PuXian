@@ -3524,3 +3524,23 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m473_str_repeat rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m473_str_repeat PASS"
+      - name: m475_num_silent（bit_length 负数恒 0 / abs(INT64_MIN) 回绕 · M475 · 缺陷 1117/1118）
+        #   病史：bit_length(-1)==bit_length(0)==0（同域 bit_count(-1) 一直是 64）；abs(INT64_MIN) 返回负数。
+        #   判据：C1 同域锚点 · C2/C3/C5 缺陷面 · C4/C6 正控 · C7 编译轨同形。
+        if: always()
+        run: |
+          set +e
+          bash examples/m475_num_silent/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m475_num_silent rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m475_num_silent PASS"
+      - name: m475_bytes_silent（int_to_bytes 越界 null / bytes_find 串化 needle · M475 · 缺陷 1119/1133）
+        #   病史：int_to_bytes(70000,2) 静默 null（反函数早已 R1003）；bytes_find(b, null) 凭空搜 "null"。
+        #   判据：C1 同族锚点 · C2/C3/C5/C6 缺陷面 · C4/C7 正控 · C8 编译轨同形。
+        if: always()
+        run: |
+          set +e
+          bash examples/m475_bytes_silent/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m475_bytes_silent rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m475_bytes_silent PASS"

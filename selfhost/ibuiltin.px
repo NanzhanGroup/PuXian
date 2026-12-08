@@ -105,8 +105,13 @@ def i_call_builtin(name, args, pos):
             return Err(i_r1002("abs 需要一个参数", pos))
         let t = i_type_name(args[0])
         if t == "int":
+            # D1118（M475）：与 C 轨 bi_abs 同口径 —— abs(-9223372036854775808) 的
+            #   结果不可表示（-INT64_MIN 回绕）⇒ 修前解释轨静默返回负数（绝对值给负值）。
+            #   ⚠️ 与 runtime.c 的守卫必须**同轮同口径**，否则两轨分叉。
+            if args[0] == (0 - 9223372036854775807 - 1):
+                return Err(i_r1003("abs 的结果超出 int64 范围（abs(-9223372036854775808) 无法表示）", pos))
             if args[0] < 0:
-                return Ok(-args[0])
+                return Ok(0 - args[0])
             return Ok(args[0])
         if t == "float":
             if args[0] < 0.0:
