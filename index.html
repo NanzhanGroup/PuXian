@@ -591,7 +591,7 @@ sudo bash install-rpm.sh</code></pre>
             <li><strong>公钥</strong>：<a href="https://soft.xiusoft.cn/puxian/rpm/PUXIAN-GPG-KEY.asc">rpm/PUXIAN-GPG-KEY.asc</a>，按内容校验、不绑定域名。</li>
             <li><strong>仓库元数据签名</strong>：<code>repodata/repomd.xml.asc</code>，对应 <code>repo_gpgcheck=1</code>。</li>
             <li><strong>包签名</strong>：每个 <code>.rpm</code> 内嵌，对应 <code>gpgcheck=1</code>。</li>
-            <li><strong>文件哈希</strong>：<a href="https://soft.xiusoft.cn/puxian/releases/sha256sums.txt">releases/sha256sums.txt</a>；Windows 包另有同名 <code>.sha256</code>。</li>
+            <li><strong>文件哈希</strong>：<a href="https://soft.xiusoft.cn/puxian/releases/sha256sums.txt">releases/sha256sums.txt</a> 登记 tarball 与 aarch64 引导包；Windows 工包的哈希见上方下载面板，也写在 <a href="https://soft.xiusoft.cn/puxian/version.json">version.json</a> 的 <code>windows_zip_sha256</code>。</li>
           </ul>
         </div>
 
