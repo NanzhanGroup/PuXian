@@ -345,7 +345,7 @@ echo "== E SSE 帧编码 =="
 python3 - "$T" "$PX" <<'PYEOF'
 import os, sys, socket, subprocess, time, signal
 T, PX = sys.argv[1], sys.argv[2]
-PORT = 18097
+PORT = 28505
 def port_busy(p):
     # 用 bind 探测（不依赖 iproute2 的 ss；CI 精简镜像没有也能判环境）
     s = socket.socket()
