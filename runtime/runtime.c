@@ -6201,6 +6201,23 @@ static char* rsb_done_len(RStrBuf* b, int* out_len) {   // M155：带长度收�
     if (out_len) *out_len = b->len;
     return rsb_done(b);
 }
+// M505（缺陷 1192）：定长缓冲的**饱和**追加 —— 禁止再出现 `off += snprintf(buf, CAP - off, ...)`。
+//   根因：snprintf 返回「本应写出的长度」，`off` 一旦 ≥ CAP，`CAP - off` 为负 ⇒ 转 size_t 成巨值
+//   ⇒ 越界写。本函数：整条放得下才追加；放不下**整条丢弃**（回退 off 并保持 NUL），
+//   从而既不会越界，也不会留下半行协议头（半行 = 畸形输出）。
+static int px_append_fmt(char* buf, int cap, int off, const char* fmt, ...) {
+    if (!buf || cap <= 0) return off;
+    if (off < 0) off = 0;
+    if (off >= cap - 1) { buf[cap - 1] = 0; return cap - 1; }
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf + off, (size_t)(cap - off), fmt, ap);
+    va_end(ap);
+    if (n < 0) { buf[off] = 0; return off; }
+    if (n > cap - off - 1) { buf[off] = 0; return off; }   // 放不下：整条丢弃
+    return off + n;
+}
+
 // M155（缺陷 150）：dict 渲染的排序项「文本 + 长度」随行 —— 排序键仍是 strcmp（口径不变），
 //   但 append 用真长度（此前 append 用 strlen(parts[i])，含内嵌 NUL 的值会被截断）。
 typedef struct { char* p; int len; } PxDisp;
@@ -6255,9 +6272,20 @@ static void px_path_pop(PxPath* p) { if (p->n > 0) p->n--; }
 //   而全部调用方一律 `strlen(s)` / `printf("%s")` ⇒ **渲染出的内嵌 NUL 被截断**：
 //   实测 `print(bytes_to_str(hex_to_bytes("410042")))` 只写出 `A`（Go 的 `fmt.Print` 写 3 字节）。
 //   命名口径：`_n(v, &len)` 出长度；`px_fmt_value(v)` 保留为包装（语义逐字节不变）。
-static char* px_fmt_value_raw_n(LXValue v, int* out_len);
-static char* px_fmt_value_raw(LXValue v) { int n; return px_fmt_value_raw_n(v, &n); }
-static char* px_fmt_value_n(LXValue v, int* out_len) {
+// M505（缺陷 1131 / 1157）：渲染/序列化递归的**深度守卫**。
+//   同仓先例：bi_deep_copy 有 PX_DEEP_COPY_MAX_DEPTH=256 + 环检测 ⇒ R1002。
+//   这里补的是「入侧不受限、渲染侧递归」的另一半：深嵌套值（json_parse 一条 20KB 的
+//   `[[[…]]]` 就够）→ str/print/join/json_stringify 递归到底 ⇒ SIGSEGV（无诊断）。
+//   上限与 stdlib/go_json_scan.px 的 GJS_MAX_DEPTH / Go encoding/json scanner 对齐（10000）；
+//   渲染器帧更大，取 4096（实测崩溃临界 ~19000 层，留 4× 余量）。
+#define PX_FMT_MAX_DEPTH   4096
+#define PX_JSON_MAX_DEPTH 10000
+
+static char* px_fmt_value_raw_n(LXValue v, int* out_len, int depth);
+static char* px_fmt_value_raw(LXValue v) { int n; return px_fmt_value_raw_n(v, &n, 0); }
+static char* px_fmt_value_d(LXValue v, int* out_len, int depth) {
+    if (depth > PX_FMT_MAX_DEPTH)
+        px_error("R1006: 渲染嵌套超过 %d 层（深嵌套值不适合一次性渲染）", PX_FMT_MAX_DEPTH);
     // 缺陷 125（M145）：环保护（**路径**语义 ⇒ 共享而非环的对象照常完整渲染）
     if (px_is_container(v)) {
         if (px_path_has(&g_fmt_path, v.as.obj)) {
@@ -6266,11 +6294,23 @@ static char* px_fmt_value_n(LXValue v, int* out_len) {
             return rsb_done_len(&b, out_len);
         }
         px_path_push(&g_fmt_path, v.as.obj);
-        char* out = px_fmt_value_raw_n(v, out_len);
+        char* out = px_fmt_value_raw_n(v, out_len, depth);
         px_path_pop(&g_fmt_path);
         return out;
     }
-    return px_fmt_value_raw_n(v, out_len);
+    return px_fmt_value_raw_n(v, out_len, depth);
+}
+static char* px_fmt_value_n(LXValue v, int* out_len) { return px_fmt_value_d(v, out_len, 0); }
+
+// M505（缺陷 1131 解释轨对齐）：解释器的 `i_to_str` 是 .px 实现，无法在函数返回值是 str 的位置
+//    "抛错"。这个内建给它一个**与 C 轨同文案同上限**的守卫入口：深度超 `PX_FMT_MAX_DEPTH` ⇒
+//    `px_error`（解释器侧经 guard 转 Err，与 C 轨 R1006 一致）。
+LXValue bi_fmt_depth_guard(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 1 || args[0].type != PX_INT) px_error("R1002: __fmt_depth_guard 需要 1 个 int");
+    if (args[0].as.i > (long long)PX_FMT_MAX_DEPTH)
+        px_error("R1006: 渲染嵌套超过 %d 层（深嵌套值不适合一次性渲染）", PX_FMT_MAX_DEPTH);
+    return px_null();
 }
 static char* px_fmt_value(LXValue v) { int n; return px_fmt_value_n(v, &n); }
 
@@ -6288,7 +6328,7 @@ int px_match_tuple(LXValue v, int n) {
     if (v.type != PX_TUPLE && v.type != PX_LIST) return 0;
     return ((int)px_len(v) == n) ? 1 : 0;
 }
-static char* px_fmt_value_raw_n(LXValue v, int* out_len) {
+static char* px_fmt_value_raw_n(LXValue v, int* out_len, int depth) {
     RStrBuf b = {0};
     switch (v.type) {
         case PX_NULL: rsb_append(&b, "null", 4); break;
@@ -6303,7 +6343,7 @@ static char* px_fmt_value_raw_n(LXValue v, int* out_len) {
             for (int i = 0; i < o->as.list.len; i++) {
                 if (i) rsb_append(&b, ", ", 2);
                 int sn = 0;
-                char* s = px_fmt_value_n(o->as.list.items[i], &sn);
+                char* s = px_fmt_value_d(o->as.list.items[i], &sn, depth + 1);
                 rsb_append(&b, s, sn);
                 xfree(s);
             }
@@ -6316,7 +6356,7 @@ static char* px_fmt_value_raw_n(LXValue v, int* out_len) {
             for (int i = 0; i < o->as.tuple.len; i++) {
                 if (i) rsb_append(&b, ", ", 2);
                 int sn = 0;
-                char* s = px_fmt_value_n(o->as.tuple.items[i], &sn);
+                char* s = px_fmt_value_d(o->as.tuple.items[i], &sn, depth + 1);
                 rsb_append(&b, s, sn);
                 xfree(s);
             }
@@ -6329,7 +6369,7 @@ static char* px_fmt_value_raw_n(LXValue v, int* out_len) {
             PxDisp* parts = n > 0 ? xmalloc((size_t)n * sizeof(PxDisp)) : NULL;
             for (int i = 0; i < n; i++) {
                 int vlen = 0;
-                char* vs = px_fmt_value_n(o->as.dict.vals[i], &vlen);
+                char* vs = px_fmt_value_d(o->as.dict.vals[i], &vlen, depth + 1);
                 int klen = (int)strlen(o->as.dict.keys[i]);
                 parts[i].p = xmalloc((size_t)klen + vlen + 4);
                 memcpy(parts[i].p, o->as.dict.keys[i], klen);
@@ -6362,7 +6402,7 @@ static char* px_fmt_value_raw_n(LXValue v, int* out_len) {
             rsb_append(&b, eo->as.enum_inst.variant, (int)strlen(eo->as.enum_inst.variant));
             if (!px_is_null(eo->as.enum_inst.payload)) {
                 int plen = 0;
-                char* ps = px_fmt_value_n(eo->as.enum_inst.payload, &plen);
+                char* ps = px_fmt_value_d(eo->as.enum_inst.payload, &plen, depth + 1);
                 if (ps) {
                     rsb_append(&b, "(", 1);
                     rsb_append(&b, ps, plen);
@@ -6375,7 +6415,7 @@ static char* px_fmt_value_raw_n(LXValue v, int* out_len) {
         case PX_RESULT: {
             LXObject* o = v.as.obj;
             int sn = 0;
-            char* s = px_fmt_value_n(o->as.result.value, &sn);
+            char* s = px_fmt_value_d(o->as.result.value, &sn, depth + 1);
             if (o->as.result.ok) {
                 rsb_append(&b, "Ok(", 3);
                 rsb_append(&b, s, sn);
@@ -14340,9 +14380,13 @@ static char* json_str_raw(JsonCtx* j, int* out_len) {
     return out;
 }
 
-static LXValue json_parse_value(JsonCtx* j);
+static LXValue json_parse_value(JsonCtx* j, int depth);
 
-static LXValue json_parse_value(JsonCtx* j) {
+static LXValue json_parse_value(JsonCtx* j, int depth) {
+    // M505（缺陷 1157）：解析器同样递归 —— 深层 `[[[…]]]` 直接 SIGSEGV；这里与
+    //   stdlib/go_json_scan.px 的 GJS_MAX_DEPTH（Go scanner 口径）对齐，超限响亮报错。
+    if (depth > PX_JSON_MAX_DEPTH)
+        px_error("R2003: json 嵌套超过 %d 层", PX_JSON_MAX_DEPTH);
     json_ws(j);
     if (*j->p == '{') {
         j->p++;
@@ -14358,7 +14402,7 @@ static LXValue json_parse_value(JsonCtx* j) {
             json_ws(j);
             if (*j->p != ':') px_error("json: 期望 ':'");
             j->p++;
-            LXValue v = json_parse_value(j);
+            LXValue v = json_parse_value(j, depth + 1);
             px_dict_set(d, key, v);
             xfree(key);
             json_ws(j);
@@ -14376,7 +14420,7 @@ static LXValue json_parse_value(JsonCtx* j) {
         json_ws(j);
         if (*j->p == ']') { j->p++; px_root_pop(); return a; }
         while (1) {
-            LXValue v = json_parse_value(j);
+            LXValue v = json_parse_value(j, depth + 1);
             px_list_push(a, v);
             json_ws(j);
             if (*j->p == ',') { j->p++; continue; }
@@ -14449,7 +14493,7 @@ static LXValue bi_json_parse(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_STR) px_error("R1002: json_parse 需要一个字符串参数");
     JsonCtx j = { args[0].as.obj->as.str.data };
-    LXValue r = json_parse_value(&j);
+    LXValue r = json_parse_value(&j, 0);
     // M390（清歌 PX-010）：**尾随垃圾必须响亮** —— 修前 `{"a":1}x` 静默返回 `{a:1}`。
     //   Go json.Unmarshal 报 `invalid character 'x' after top-level value`。
     json_ws(&j);
@@ -14497,21 +14541,25 @@ static void jout_escape_n(JOut* o, const char* s, int n) {
     jout_append(o, "\"");
 }
 static void jout_escape(JOut* o, const char* s) { jout_escape_n(o, s, (int)strlen(s)); }
-static void json_stringify_value_raw(JOut* o, LXValue v);
-static void json_stringify_value(JOut* o, LXValue v) {
+static void json_stringify_value_raw(JOut* o, LXValue v, int depth);
+static void json_stringify_value_d(JOut* o, LXValue v, int depth) {
+    // M505（缺陷 1131 / 1157）：深度守卫（环检测之外的另一半）—— 超限响亮报错，不 SIGSEGV
+    if (depth > PX_JSON_MAX_DEPTH)
+        px_error("R2003: json 嵌套超过 %d 层（序列化拒绝深嵌套值）", PX_JSON_MAX_DEPTH);
     // 缺陷 125（M145）：环上**报错**（不段错误）。Go `json.Marshal` 在环上返回
     //   `json: unsupported value: encountered a cycle via ...` ⇒ 此处同族文案可诊断。
     if (px_is_container(v)) {
         if (px_path_has(&g_json_path, v.as.obj))
             px_error("json: unsupported value: encountered a cycle via %s", px_type_name(v));
         px_path_push(&g_json_path, v.as.obj);
-        json_stringify_value_raw(o, v);
+        json_stringify_value_raw(o, v, depth);
         px_path_pop(&g_json_path);
         return;
     }
-    json_stringify_value_raw(o, v);
+    json_stringify_value_raw(o, v, depth);
 }
-static void json_stringify_value_raw(JOut* o, LXValue v) {
+static void json_stringify_value(JOut* o, LXValue v) { json_stringify_value_d(o, v, 0); }
+static void json_stringify_value_raw(JOut* o, LXValue v, int depth) {
     switch (v.type) {
         case PX_NULL: jout_append(o, "null"); break;
         case PX_BOOL: jout_append(o, v.as.b ? "true" : "false"); break;
@@ -14533,7 +14581,7 @@ static void json_stringify_value_raw(JOut* o, LXValue v) {
             LXObject* ob = v.as.obj;
             for (int i = 0; i < ob->as.list.len; i++) {
                 if (i) jout_append(o, ",");
-                json_stringify_value(o, ob->as.list.items[i]);
+                json_stringify_value_d(o, ob->as.list.items[i], depth + 1);
             }
             jout_append(o, "]");
             break;
@@ -14543,7 +14591,7 @@ static void json_stringify_value_raw(JOut* o, LXValue v) {
             LXObject* ob = v.as.obj;
             for (int i = 0; i < ob->as.tuple.len; i++) {
                 if (i) jout_append(o, ",");
-                json_stringify_value(o, ob->as.tuple.items[i]);
+                json_stringify_value_d(o, ob->as.tuple.items[i], depth + 1);
             }
             jout_append(o, "]");
             break;
@@ -14555,7 +14603,7 @@ static void json_stringify_value_raw(JOut* o, LXValue v) {
                 if (i) jout_append(o, ",");
                 jout_escape(o, ob->as.dict.keys[i]);
                 jout_append(o, ":");
-                json_stringify_value(o, ob->as.dict.vals[i]);
+                json_stringify_value_d(o, ob->as.dict.vals[i], depth + 1);
             }
             jout_append(o, "}");
             break;
@@ -14566,7 +14614,7 @@ static void json_stringify_value_raw(JOut* o, LXValue v) {
             jout_append(o, "{\"ok\":");
             jout_append(o, ob->as.result.ok ? "true" : "false");
             jout_append(o, ",\"value\":");
-            json_stringify_value(o, ob->as.result.value);
+            json_stringify_value_d(o, ob->as.result.value, depth + 1);
             jout_append(o, "}");
             break;
         }
@@ -15207,7 +15255,7 @@ static LXValue bi_json_path(LXValue* args, int nargs, void* ctx) {
     LXValue v = args[0];
     if (v.type == PX_STR) {
         JsonCtx j = { v.as.obj->as.str.data };
-        v = json_parse_value(&j);
+        v = json_parse_value(&j, 0);
     }
     if (args[1].type != PX_STR) px_error("R1002: json_path 的 path 需要字符串");
     JPathSeg segs[64];
@@ -15224,7 +15272,7 @@ static LXValue bi_json_path_set(LXValue* args, int nargs, void* ctx) {
     LXValue v = args[0];
     if (v.type == PX_STR) {
         JsonCtx j = { v.as.obj->as.str.data };
-        v = json_parse_value(&j);
+        v = json_parse_value(&j, 0);
     }
     if (args[1].type != PX_STR) px_error("R1002: json_path_set 的 path 需要字符串");
     JPathSeg segs[64];
@@ -15434,6 +15482,8 @@ void px_register_builtins(void) {
     px_set_global("type", px_native("type", bi_type));
     px_set_global("object_id", px_native("object_id", bi_object_id));
     px_set_global("str", px_native("str", bi_str));
+    // M505（缺陷 1131）：解释轨渲染深度守卫（i_to_str 是 .px，需从 native 侧抛错）
+    px_set_global("__fmt_depth_guard", px_native("__fmt_depth_guard", bi_fmt_depth_guard));
     px_set_global("int", px_native("int", bi_int));
     px_set_global("float", px_native("float", bi_float));
     // M185（第 63 轮）：严格解析的判定器（与 int()/float() 同一谓词；第三方 PX-DEF-002 的配套）
@@ -21431,13 +21481,13 @@ static LXValue bi_http_request(LXValue* args, int nargs, void* ctx) {
                 LXObject* lo = hv.as.obj;
                 for (int j = 0; j < lo->as.list.len && off < 4095; j++) {
                     if (lo->as.list.items[j].type != PX_STR) continue;
-                    off += snprintf(extra_headers + off, 4096 - (size_t)off, "%s: %s\r\n",
+                    off = px_append_fmt(extra_headers, 4096, off, "%s: %s\r\n",
                                     ho->as.dict.keys[i], lo->as.list.items[j].as.obj->as.str.data);
                 }
                 continue;
             }
             if (hv.type != PX_STR) continue;
-            off += snprintf(extra_headers + off, 4096 - (size_t)off, "%s: %s\r\n",
+            off = px_append_fmt(extra_headers, 4096, off, "%s: %s\r\n",
                             ho->as.dict.keys[i], hv.as.obj->as.str.data);
         }
     }
@@ -21757,7 +21807,7 @@ static LXValue bi_http_unix(LXValue* args, int nargs, void* ctx) {
         int off = 0;
         for (int i = 0; i < ho->as.dict.len && off < 4095; i++) {
             if (ho->as.dict.vals[i].type != PX_STR) continue;
-            off += snprintf(extra_headers + off, 4096 - (size_t)off, "%s: %s\r\n",
+            off = px_append_fmt(extra_headers, 4096, off, "%s: %s\r\n",
                             ho->as.dict.keys[i], ho->as.dict.vals[i].as.obj->as.str.data);
         }
     }
@@ -23505,31 +23555,38 @@ static char* px_http_build_response(LXValue v, int* out_len, int* keep_alive_out
 
     const char* reason = px_http_status_reason(status);
     int has_ct = strstr(extra_headers, "Content-Type") != NULL || strstr(extra_headers, "content-type") != NULL;
-    char* out = xmalloc(8192 + body_len);
+    // M505（缺陷 1192）：头区预算独立（8192），body 另算 —— 旧写法 `8192 + body_len - off`
+    //   在 off > 8192+body_len 时尺寸变负；且 body memcpy 只按 off 递增，头一旦超预算就越界。
+    int hdr_cap = 8192;
+    int out_cap = hdr_cap + body_len + 8;
+    char* out = xmalloc((size_t)out_cap);
     int off = 0;
-    off += snprintf(out + off, 8192 + body_len - off, "HTTP/1.1 %d %s\r\n", status, reason);
+    off = px_append_fmt(out, hdr_cap - 3, off, "HTTP/1.1 %d %s\r\n", status, reason);
     if (!chunked && status != 204 && status != 304) {
-        off += snprintf(out + off, 8192 + body_len - off, "Content-Length: %d\r\n", body_len);
+        off = px_append_fmt(out, hdr_cap - 3, off, "Content-Length: %d\r\n", body_len);
     }
-    off += snprintf(out + off, 8192 + body_len - off, keep_alive ? "Connection: keep-alive\r\n" : "Connection: close\r\n");
+    off = px_append_fmt(out, hdr_cap - 3, off, keep_alive ? "Connection: keep-alive\r\n" : "Connection: close\r\n");
     if (keep_alive_out) *keep_alive_out = keep_alive;
     if (extra_headers[0]) {
         int l = (int)strlen(extra_headers);
-        memcpy(out + off, extra_headers, (size_t)l);
-        off += l;
+        // 头区只剩 CRLF(2)+NUL(1) 的空间：整条丢弃而不是写到 body 区（半行/越界都是畸形响应）
+        if (off + l <= hdr_cap - 3) {
+            memcpy(out + off, extra_headers, (size_t)l);
+            off += l;
+        }
     }
     if (gzip) {
-        off += snprintf(out + off, 8192 + body_len - off, "Content-Encoding: gzip\r\n");
+        off = px_append_fmt(out, hdr_cap - 3, off, "Content-Encoding: gzip\r\n");
     }
     if (chunked) {
-        off += snprintf(out + off, 8192 + body_len - off, "Transfer-Encoding: chunked\r\n");
+        off = px_append_fmt(out, hdr_cap - 3, off, "Transfer-Encoding: chunked\r\n");
     }
     if (!has_ct && body_len > 0) {
         // M130（qg-issue 87 缺陷 59）：**空响应体不加嗅探 CT** —— 对齐 Go net/http。
         // Go 的 sniffing 发生在**首次 Write** 时：handler 只 WriteHeader、不写体
         // （如 http.Redirect 对非 GET 请求）⇒ 响应**没有 Content-Type 头**。
         // 此前本实现无条件补 text/plain，导致「307 空体跳转」多出一个头（对拍实证）。
-        off += snprintf(out + off, 8192 + body_len - off, "Content-Type: text/plain; charset=utf-8\r\n");
+        off = px_append_fmt(out, hdr_cap - 3, off, "Content-Type: text/plain; charset=utf-8\r\n");
     }
     memcpy(out + off, "\r\n", 2);
     off += 2;
@@ -23894,6 +23951,34 @@ static int http_send_resp(int fd, LXValue req, LXValue resp, int method_head, in
     return 2;
 }
 
+// M505（缺陷 1167）：chunked「块大小」的**严格**解析（服务端两处实现共用）。
+//   只允许 1..16 位十六进制（可带前后 OWS），尾随非空白即失败；拒绝 > LLONG_MAX。
+//   修前 `strtoll(line,NULL,16)` + `(int)` 截断 + 有符号加法 ⇒
+//   ① 声明 4GiB 被当成 1 字节静默收下（200 + 丢数据）；
+//   ② `10 + 7FFFFFF5` 溢出为负 ⇒ 绕过 body_max ⇒ 32MB 灌进 8KB 堆缓冲（SIGSEGV）。
+static int px_chunk_size_parse(const char* s, long long* out) {
+    while (*s == ' ' || *s == '\t') s++;
+    if (!((*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'f') || (*s >= 'A' && *s <= 'F'))) return 0;
+    unsigned long long v = 0;
+    int digits = 0;
+    for (;;) {
+        char c = *s;
+        int d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else break;
+        if (++digits > 16) return 0;
+        v = (v << 4) | (unsigned)d;
+        s++;
+    }
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s != 0) return 0;
+    if (v > 0x7FFFFFFFFFFFFFFFULL) return 0;
+    *out = (long long)v;
+    return 1;
+}
+
 // M144（缺陷 123）：服务端 chunked 请求体解码。
 //   Go 的 net/http 服务端**支持** `Transfer-Encoding: chunked` 请求体（r.ContentLength = -1，
 //   body 可正常读）；而本 worker（http_serve / http_serve_unix 共用）此前**只**认
@@ -23942,9 +24027,9 @@ static int px_read_chunked_body(int fd, const char* pend, int pend_len,
         {
             char* semi = strchr(line, ';');
             if (semi) *semi = 0;
-            csize = strtoll(line, NULL, 16);
+            if (!px_chunk_size_parse(line, &csize)) { rc = 1; goto fin; }   // 畸形/超长 ⇒ 413（响亮拒绝）
         }
-        if (csize <= 0) {
+        if (csize == 0) {
             // 末块（0）：吞掉 trailer 区（0 个或多个头行）直到空行 —— 否则残留字节会被
             //   当成**下一个请求**（keep-alive 串包）。
             int lines = 0;
@@ -23968,12 +24053,12 @@ static int px_read_chunked_body(int fd, const char* pend, int pend_len,
             rc = 0;
             break;
         }
-        if (dlen + (int)csize > body_max) { rc = 1; goto fin; }
-        if (dlen + (int)csize + 1 > dcap) {
-            while (dcap < dlen + (int)csize + 1) dcap *= 2;
+        if (csize > (long long)body_max - dlen) { rc = 1; goto fin; }   // int64 比较，杜绝 (int) 截断/加法溢出
+        if ((long long)dlen + csize + 1 > dcap) {
+            while ((long long)dcap < (long long)dlen + csize + 1) dcap *= 2;
             dbuf = xrealloc(dbuf, (size_t)dcap);
         }
-        // ② 读 csize 字节数据
+        // ② 读 csize 字节数据（已证 csize ≤ body_max - dlen ⇒ 可安全落 int）
         {
             int need = (int)csize;
             while (need > 0) {
@@ -26167,53 +26252,57 @@ static void sse_cli_feed(int idx, const unsigned char* data, int n) {
 }
 
 // SSE 帧编码：str → `data: xxx\n\n`；dict → event/data/id/retry。返回 xmalloc，调用者 xfree。
+//   M505（缺陷 1192）：改用动态缓冲。修前是定长 8192 + `off += snprintf(..., 8192 - off)`：
+//   `off` 超过 CAP 后 `CAP - off` 为负 ⇒ 转 size_t 成巨值 ⇒ 堆越界写；最轻的产物是
+//   **>8KB 的事件被静默丢弃**（实测 20KB data：只收到 111 字节响应头，两个事件全丢）。
+static void sse_append_field(RStrBuf* b, const char* field, const char* s, int n) {
+    int fl = (int)strlen(field);
+    int start = 0;
+    for (int i = 0; i <= n; i++) {
+        if (i == n || s[i] == '\n') {
+            rsb_append(b, field, fl);
+            rsb_append(b, s + start, i - start);
+            rsb_append(b, "\n", 1);
+            start = i + 1;
+        }
+    }
+}
 static char* sse_frame_c(LXValue data) {
-    char* out = xmalloc(8192);
-    int off = 0;
+    RStrBuf b = {0};
     if (data.type == PX_STR) {
         const char* s = data.as.obj->as.str.data;
         int n = data.as.obj->as.str.len;
-        int start = 0;
-        for (int i = 0; i <= n; i++) {
-            if (i == n || s[i] == '\n') {
-                off += snprintf(out + off, 8192 - off, "data: %.*s\n", i - start, s + start);
-                start = i + 1;
-            }
-        }
-        off += snprintf(out + off, 8192 - off, "\n");
+        sse_append_field(&b, "data: ", s, n);
+        rsb_append(&b, "\n", 1);
     } else if (data.type == PX_DICT) {
         LXObject* o = data.as.obj;
         for (int i = 0; i < o->as.dict.len; i++) {
             const char* k = o->as.dict.keys[i];
             LXValue v = o->as.dict.vals[i];
             if (strcmp(k, "id") == 0 && v.type == PX_STR) {
-                off += snprintf(out + off, 8192 - off, "id: %s\n", v.as.obj->as.str.data);
+                sse_append_field(&b, "id: ", v.as.obj->as.str.data, v.as.obj->as.str.len);
             } else if (strcmp(k, "event") == 0 && v.type == PX_STR) {
-                off += snprintf(out + off, 8192 - off, "event: %s\n", v.as.obj->as.str.data);
+                sse_append_field(&b, "event: ", v.as.obj->as.str.data, v.as.obj->as.str.len);
             } else if (strcmp(k, "retry") == 0 && v.type == PX_INT) {
-                off += snprintf(out + off, 8192 - off, "retry: %lld\n", (long long)v.as.i);
+                char tmp[64];
+                int t = snprintf(tmp, sizeof(tmp), "retry: %lld\n", (long long)v.as.i);
+                if (t > 0) rsb_append(&b, tmp, t);
             } else if (strcmp(k, "data") == 0) {
                 if (v.type == PX_STR) {
-                    const char* s = v.as.obj->as.str.data;
-                    int n = v.as.obj->as.str.len;
-                    int start = 0;
-                    for (int j = 0; j <= n; j++) {
-                        if (j == n || s[j] == '\n') {
-                            off += snprintf(out + off, 8192 - off, "data: %.*s\n", j - start, s + start);
-                            start = j + 1;
-                        }
-                    }
+                    sse_append_field(&b, "data: ", v.as.obj->as.str.data, v.as.obj->as.str.len);
                 } else if (v.type != PX_NULL) {
-                    off += snprintf(out + off, 8192 - off, "data: %s\n", val_cstr(v));
+                    const char* vs = val_cstr(v);
+                    sse_append_field(&b, "data: ", vs, (int)strlen(vs));
                 }
             }
         }
-        off += snprintf(out + off, 8192 - off, "\n");
+        rsb_append(&b, "\n", 1);
     } else {
-        off += snprintf(out + off, 8192 - off, "data: %s\n\n", val_cstr(data));
+        const char* vs = val_cstr(data);
+        sse_append_field(&b, "data: ", vs, (int)strlen(vs));
+        rsb_append(&b, "\n", 1);
     }
-    out[off] = 0;
-    return out;
+    return rsb_done(&b);
 }
 
 // ==================== M95-S4：sse_serve handler 协程化辅助 ====================
@@ -26610,7 +26699,7 @@ static LXValue bi_sse_start(LXValue* args, int nargs, void* ctx) {
     int status = (int)args[1].as.i;
     char block[8192];
     int off = 0;
-    off += snprintf(block + off, sizeof(block) - (size_t)off,
+    off = px_append_fmt(block, (int)sizeof(block) - 2, off,
                     "HTTP/1.1 %d %s\r\n", status, px_http_status_reason(status));
     LXObject* ho = args[2].as.obj;
     for (int i = 0; i < ho->as.dict.len; i++) {
@@ -26625,10 +26714,10 @@ static LXValue bi_sse_start(LXValue* args, int nargs, void* ctx) {
                         ho->as.dict.keys[i], nh);
             continue;
         }
-        off += snprintf(block + off, sizeof(block) - (size_t)off, "%s: %s\r\n",
+        off = px_append_fmt(block, (int)sizeof(block) - 2, off, "%s: %s\r\n",
                         ho->as.dict.keys[i], vv.as.obj->as.str.data);
     }
-    off += snprintf(block + off, sizeof(block) - (size_t)off, "\r\n");
+    off = px_append_fmt(block, (int)sizeof(block) - 2, off, "\r\n");
     int ck = hdr_block_chunked(block);
     pthread_mutex_lock(&g_sse_mu);
     int idx = sse_find(conn);
@@ -26991,7 +27080,7 @@ static LXValue stream_takeover_conn(int fd, LXValue req, int route_idx) {
         for (int i = 0; i < novr; i++) used[i] = 0;
         char block[8192];
         int off = 0;
-        off += snprintf(block + off, sizeof(block) - (size_t)off, "HTTP/1.1 200 OK\r\n");
+        off = px_append_fmt(block, (int)sizeof(block) - 2, off, "HTTP/1.1 200 OK\r\n");
         for (int i = 0; i < 3; i++) {
             const char* v = dval[i];
             for (int j = 0; j < novr; j++) {
@@ -27004,7 +27093,7 @@ static LXValue stream_takeover_conn(int fd, LXValue req, int route_idx) {
                     fprintf(stderr, "[http_stream] 响应头被拒（%s 覆写值非法）累计=%ld\n", dname[i], nh);
                 v = dval[i];
             }
-            off += snprintf(block + off, sizeof(block) - (size_t)off, "%s: %s\r\n", dname[i], v);
+            off = px_append_fmt(block, (int)sizeof(block) - 2, off, "%s: %s\r\n", dname[i], v);
         }
         for (int j = 0; j < novr; j++) {
             if (!used[j]) {
@@ -27016,11 +27105,11 @@ static LXValue stream_takeover_conn(int fd, LXValue req, int route_idx) {
                                 oname[j], nh);
                     continue;
                 }
-                off += snprintf(block + off, sizeof(block) - (size_t)off, "%s: %s\r\n",
+                off = px_append_fmt(block, (int)sizeof(block) - 2, off, "%s: %s\r\n",
                                 oname[j], oval[j]);
             }
         }
-        off += snprintf(block + off, sizeof(block) - (size_t)off, "\r\n");
+        off = px_append_fmt(block, (int)sizeof(block) - 2, off, "\r\n");
         px_conn_write(c, block, (size_t)off);
         auto_chunked = hdr_block_chunked(block);
         if (auto_chunked) {
@@ -29934,13 +30023,14 @@ static void px_out11_begin(PxHttpOut* o, int status, const char* ct, long long b
     PxConn* c = (PxConn*)o->impl;
     const char* reason = px_http_status_reason(status);
     char head[8192];   // M109-S2：2048 → 8192（extra 预算升至 4096 后，原 2048 会在此处静默截断）
-    int off = snprintf(head, sizeof(head), "HTTP/1.1 %d %s\r\n", status, reason);
+    // M505（缺陷 1192）：饱和追加（off 超界后 `sizeof(head)-off` 变负 = 越界写）
+    int off = px_append_fmt(head, (int)sizeof(head), 0, "HTTP/1.1 %d %s\r\n", status, reason);
     // M446：204/304 不带 Content-Length（RFC 9110 §15.3.5 / §15.4.5）
     if (status != 204 && status != 304)
-        off += snprintf(head + off, sizeof(head) - (size_t)off, "Content-Length: %lld\r\n", body_len);
-    off += snprintf(head + off, sizeof(head) - (size_t)off, "Connection: %s\r\n",
+        off = px_append_fmt(head, (int)sizeof(head) - 2, off, "Content-Length: %lld\r\n", body_len);
+    off = px_append_fmt(head, (int)sizeof(head) - 2, off, "Connection: %s\r\n",
                     keep_alive ? "keep-alive" : "close");
-    if (ct && *ct) off += snprintf(head + off, sizeof(head) - (size_t)off, "Content-Type: %s\r\n", ct);
+    if (ct && *ct) off = px_append_fmt(head, (int)sizeof(head) - 2, off, "Content-Type: %s\r\n", ct);
     if (extra_headers && *extra_headers) {
         int l = (int)strlen(extra_headers);
         int room = (int)sizeof(head) - off - 1;      // 留 NUL
@@ -29956,9 +30046,9 @@ static void px_out11_begin(PxHttpOut* o, int status, const char* ct, long long b
     }
     // M33：Alt-Svc 通告（HTTP/3 协商；px_serve opts{alt_svc}，extra 未含时统一注入）
     if (g_px_alt_svc[0] && !(extra_headers && strstr(extra_headers, "Alt-Svc:"))) {
-        off += snprintf(head + off, sizeof(head) - (size_t)off, "Alt-Svc: %s\r\n", g_px_alt_svc);
+        off = px_append_fmt(head, (int)sizeof(head) - 2, off, "Alt-Svc: %s\r\n", g_px_alt_svc);
     }
-    off += snprintf(head + off, sizeof(head) - (size_t)off, "\r\n");
+    off = px_append_fmt(head, (int)sizeof(head) - 2, off, "\r\n");
     px_conn_write(c, head, (size_t)off);
 }
 
@@ -30749,7 +30839,7 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
                 int gzlen = 0;
                 char* gz = px_gzip_compress(body ? body : "", blen, &gzlen);
                 if (gz) {
-                    hdr_off += snprintf(gz_extra + hdr_off, sizeof(gz_extra) - (size_t)hdr_off,
+                    hdr_off = px_append_fmt(gz_extra, (int)sizeof(gz_extra), hdr_off,
                                         "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n");
                     pout->respond(pout, status, ct2, gz, gzlen, head_only, client_keep_alive, gz_extra);
                     xfree(gz);
@@ -31661,13 +31751,12 @@ static int px_body_read_chunked(PxBodySrc* s, PxBodySink* k, int max_body, int* 
         line[ll] = 0;
         char* semi = strchr(line, ';');        // chunk-ext 忽略
         if (semi) *semi = 0;
-        char* endp = NULL;
-        long long csize = strtoll(line, &endp, 16);
-        if (endp == line || csize < 0) return 1;
+        long long csize = 0;
+        if (!px_chunk_size_parse(line, &csize)) return 1;   // 畸形/超长 ⇒ 400（响亮拒绝）
         if (csize == 0) break;                 // 末块
-        if (total + (int)csize > max_body) return 2;
+        if (csize > (long long)max_body - total) return 2;
         char tb[16384];
-        int remain = (int)csize;
+        int remain = (int)csize;               // 已证 csize ≤ max_body ⇒ 可安全落 int
         while (remain > 0) {
             int want = remain < (int)sizeof(tb) ? remain : (int)sizeof(tb);
             int n = px_body_src_pull(s, tb, want);

@@ -45,32 +45,39 @@ def i_type_name(v):
 #   无界递归 ⇒ C 栈溢出 ⇒ 段错误（编译轨 px_fmt_value 同族，两条轨同批修）。
 #   语义：**路径**上的对象再次出现 ⇒ 渲染 `...`（共享而非环的对象照常完整渲染，
 #   不采用累积集合——那会把 `{"p":a,"q":a}` 的第二次出现误渲染成 `...`）。
-var STR_S_PATH = []
+# M505（缺陷 1131）：路径改为**参数传递**（纯函数），不再用模块级 STR_S_PATH。
+#   为什么：深度超限要抛 R1006，而 .px 没有 finally/rethrow ⇒ 模块级栈在抛错时不会回卷，
+#   残留 4096 条 ⇒ **后续所有 str() 一进来就超限**（实测：深 5000 层报错后，浅 4000 层也渲染不了）。
+#   参数化后异常展开不留全局状态；深度上限仍与 C 轨 px_fmt_value_d 一致（4096）。
 def i_to_str(v):
+    return i_to_str_p(v, [])
+def i_to_str_p(v, path):
     let t0 = i_type_name(v)
     if t0 == "list" or t0 == "tuple" or t0 == "dict":
         let idv = object_id(v)
-        if idv != 0 and contains(STR_S_PATH, idv):
+        if idv != 0 and contains(path, idv):
             return "..."
-        STR_S_PATH.append(idv)
-        let r = i_to_str_raw(v)
-        STR_S_PATH = STR_S_PATH[0:(len(STR_S_PATH) - 1)]
-        return r
-    return i_to_str_raw(v)
+        # 与 C 轨同文案同上限：超 4096 层 ⇒ native 抛（解释器侧转可捕获 R1006）
+        __fmt_depth_guard(len(path) + 1)
+        return i_to_str_raw_p(v, path + [idv])
+    return i_to_str_raw_p(v, path)
+# 旧入口保留（历史调用语义不变：顶层渲染）
 def i_to_str_raw(v):
+    return i_to_str_raw_p(v, [])
+def i_to_str_raw_p(v, path):
     let t = i_type_name(v)
     if t == "list":
         let parts = []
         var i = 0
         while i < len(v):
-            parts.append(i_to_str(v[i]))
+            parts.append(i_to_str_p(v[i], path))
             i += 1
         return "[" + join(", ", parts) + "]"
     if t == "tuple":
         let parts = []
         var i = 0
         while i < len(v):
-            parts.append(i_to_str(v[i]))
+            parts.append(i_to_str_p(v[i], path))
             i += 1
         return "(" + join(", ", parts) + ")"
     if t == "dict":
@@ -78,7 +85,7 @@ def i_to_str_raw(v):
         let ks = v.keys()
         var i = 0
         while i < len(ks):
-            parts.append(ks[i] + ": " + i_to_str(v[ks[i]]))
+            parts.append(ks[i] + ": " + i_to_str_p(v[ks[i]], path))
             i += 1
         let sp = sorted(parts)
         return "{" + join(", ", sp) + "}"
@@ -92,7 +99,7 @@ def i_to_str_raw(v):
         let p = v["payload"]
         if p == null:
             return v["__enum__"] + "." + v["variant"]
-        return v["__enum__"] + "." + v["variant"] + "(" + i_to_str(p) + ")"
+        return v["__enum__"] + "." + v["variant"] + "(" + i_to_str_p(p, path) + ")"
     if t == "type":
         return "<type " + v["name"] + ">"
     if t == "generator":

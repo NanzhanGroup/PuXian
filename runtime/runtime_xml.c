@@ -169,10 +169,15 @@ static int xml_skip_misc(XmlP* p) {
     return 1;
 }
 
-static LXValue xml_parse_element(XmlP* p);
+// M505（缺陷 1137 / 1158）：元素递归的深度上陀。同一文件里 DOCTYPE 的 `[ ]` 配对早有
+//   depth 计数，元素嵌套却没有 ⇒ 5 万层 `<a>` 直接 SIGSEGV（无诊断）。
+//   与 deep_copy（256 层）/ json scanner（10000）同族口径；xml 帧更大，取 4096。
+#define PX_XML_MAX_DEPTH 4096
+
+static LXValue xml_parse_element(XmlP* p, int depth);
 
 // 解析元素内容直到结束标签；children 收集中，text 拼接到 textbuf
-static int xml_parse_content(XmlP* p, const char* name, LXValue children, XBuf* textbuf) {
+static int xml_parse_content(XmlP* p, const char* name, LXValue children, XBuf* textbuf, int depth) {
     for (;;) {
         if (p->pos >= p->len) return 0;  // 未闭合
         if (xp_peek(p) == '<') {
@@ -205,7 +210,7 @@ static int xml_parse_content(XmlP* p, const char* name, LXValue children, XBuf* 
                     free(dec);
                     textbuf->len = 0; if (textbuf->data) textbuf->data[0] = '\0';
                 }
-                LXValue child = xml_parse_element(p);
+                LXValue child = xml_parse_element(p, depth + 1);
                 px_list_push(children, child);
             }
         } else {
@@ -216,7 +221,9 @@ static int xml_parse_content(XmlP* p, const char* name, LXValue children, XBuf* 
 }
 
 // 解析一个元素（pos 指向 '<'）
-static LXValue xml_parse_element(XmlP* p) {
+static LXValue xml_parse_element(XmlP* p, int depth) {
+    if (depth > PX_XML_MAX_DEPTH)
+        px_error("XML 解析错误：元素嵌套超过 %d 层（拒绝深嵌套输入）", PX_XML_MAX_DEPTH);
     if (xp_next(p) != '<') px_error("XML 解析错误：期望 '<'");
     int ns; int nl = xml_parse_name(p, &ns);
     if (nl == 0) px_error("XML 解析错误：缺少标签名");
@@ -274,7 +281,7 @@ static LXValue xml_parse_element(XmlP* p) {
     LXValue children = px_list(0);
     PX_KEEP(children);   // M170：children 跨递归 xml_parse_element 与 px_str 分配
     XBuf textbuf = {0};
-    if (!xml_parse_content(p, name, children, &textbuf)) {
+    if (!xml_parse_content(p, name, children, &textbuf, depth)) {
         // M193（缺陷 220 · use-after-free）：修前顺序是「先 free(name)，再用 %s 引 name 抛错」
         //   ⇒ 消息里的名字指向**已释放**的堆 ⇒ 实测输出乱码（`元素 <q(> 未闭合…` 等）。
         //   抛出函数不返回，故必须「**先**把名字拷进局部缓冲 → 再 free → 再抛」。
@@ -316,7 +323,7 @@ LXValue bi_xml_parse(LXValue* args, int nargs, void* ctx) {
     XmlP p = { args[0].as.obj->as.str.data, args[0].as.obj->as.str.len, 0 };
     if (!xml_skip_misc(&p)) px_error("XML 解析错误：注释/处理指令未闭合");
     if (xp_peek(&p) != '<') px_error("XML 解析错误：缺少根元素");
-    LXValue root = xml_parse_element(&p);
+    LXValue root = xml_parse_element(&p, 0);
     if (!xml_skip_misc(&p)) px_error("XML 解析错误：根元素后存在非法内容");
     return root;
 }

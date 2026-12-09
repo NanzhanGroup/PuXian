@@ -3544,3 +3544,14 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m475_bytes_silent rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m475_bytes_silent PASS"
+      - name: m505_mem_safety（递归深度 / 图像回绕 / zip 声明 / chunked 块大小 / SSE 帧 · M505 · 缺陷 1131/1137/1147/1150/1157/1158/1167/1191/1192）
+        #   病史：深嵌套 json/xml/str SIGSEGV；2^32×2^32 图绕过尺寸校验；zip 32 位字段有符号 + 信任声明长度；
+        #         服务端 chunked 块大小截断/加法溢出；SSE 定长 8192 + `8192-off` 越界。
+        #   判据：P1–P12 正控 · C1–C17 缺陷面（崩溃即红）· S1 判据自证。
+        if: always()
+        run: |
+          set +e
+          bash examples/m505_mem_safety/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m505_mem_safety rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m505_mem_safety PASS"

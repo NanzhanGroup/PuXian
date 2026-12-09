@@ -3116,3 +3116,17 @@ run m475_num_silent bash examples/m475_num_silent/verify.sh
 #   判据：C1 同族锚点 · C2/C3/C5/C6 缺陷面 · C4/C7 正控 · C8 编译轨同形。
 gate_timeout m475_bytes_silent 300
 run m475_bytes_silent bash examples/m475_bytes_silent/verify.sh
+
+# ── m505_mem_safety：远程可达的内存破坏 9 条（M505 · 缺陷 1131/1137/1147/1150/1157/1158/1167/1191/1192）──
+#   病史（px 0.2.475 实测）：深嵌套 json/xml/str → SIGSEGV（无诊断）；4 字节 pixels 冒充 2^32×2^32 图
+#     ⇒ 尺寸校验被整数回绕绕过（OOB 读 / SIGSEGV）；zip 中央目录 4 个 32 位字段按有符号 int 解读、
+#     且信任中央目录 uncomp_size（负数 ⇒ malloc(1) + avail_out 2^64 级 = 堆溢出；错误路径先 free 后打印 = UAF）；
+#     服务端 chunked 块大小 `strtoll` + `(int)` 截断 ⇒ 4GiB 当 1 字节静默收下 / 加法溢出 ⇒ 32MB 灌进 8KB 堆缓冲；
+#     SSE 帧定长 8192 + `off += snprintf(..., 8192 - off)` ⇒ >8KB 事件静默丢弃 + off 超界后负尺寸转 size_t = 越界写。
+#   修法：渲染/解析/XML 递归深度守卫（fmt 4096 · json 10000 · xml 4096）· 图像尺寸改除法判 + 减法比较 ·
+#     zip 全链无符号 + 单条目上限 256MiB + 先格式化后释放 · chunk 大小严格解析 + int64 加法 ·
+#     SSE 改动态缓冲 + 定长头块统一走 px_append_fmt（饱和追加，放不下整条丢弃）。
+#   判据：P1–P12 正控（浅层 / 1x1 裁剪 / 合法 zip / 正常 chunked / 2KB 事件照常）·
+#     C1–C17 缺陷面（崩溃一律红；响亮拒绝或正确返回皆可）· S1 判据自证（同判据对浅层必绿）。
+gate_timeout m505_mem_safety 900
+run m505_mem_safety bash examples/m505_mem_safety/verify.sh

@@ -1,3 +1,63 @@
+## M505（2026-12-10）：安全止血第 1 期 —— 远程可达的内存破坏 9 条（缺陷 1131 / 1137 / 1147 / 1150 / 1157 / 1158 / 1167 / 1191 / 1192）
+
+> **一句话**：这九条的共同形状是「**外部可控的数字或深度，直接变成递归帧数 / 分配尺寸 / 偏移**」——
+> 一条 20KB 的 `[[[…]]]`、一个 5 万层 `<a>`、一个 4 字节的 pixels 配 `2^32×2^32`、一个改过中央目录的
+> 1214 字节 zip、一行 `Transfer-Encoding: chunked` 的块大小、一个 20KB 的 SSE 事件，都能让进程
+> **无诊断地死掉**或**越界写**。九条一次收口：递归深度守卫（fmt 4096 / json 10000 / xml 4096）、
+> 尺寸校验改除法判 + 减法比较、zip 全链无符号 + 单条目上限 256MiB + 先格式化后释放、
+> chunk 大小严格解析 + int64 加法、SSE 改动态缓冲 + 定长头块统一 `px_append_fmt`（饱和追加）。
+
+**版本**：0.2.475 → **0.2.505**（M476–M504 为缺陷清点 / 复核轮，只写台账与探针、零产品代码改动，
+按用户 2026-12-10 批准的《分期修复方案》并入本版；登记见 `selfhost/golden/version_skips.txt`）。
+
+**改动半径**：`runtime/runtime.c`（深度守卫 / chunk 大小 / SSE / 定长头块）·
+`runtime/runtime_xml.c`（元素递归 depth）· `runtime/runtime_image.c`（尺寸无溢出判）·
+`runtime/runtime_zip.c`（bi_zip_unpack 重写）· 新门 `examples/m505_mem_safety/` · 版本字面量 9 处。
+
+### 修的是什么（按族）
+
+| # | 缺陷 | 病根 | 修法 |
+|---|---|---|---|
+| 1131 | 渲染/序列化递归无深度守卫 → SIGSEGV | `px_fmt_value_n` / `json_stringify_value` 只有环检测、没有深度计数；解释轨 `i_to_str` 同形 | `PX_FMT_MAX_DEPTH=4096` / `PX_JSON_MAX_DEPTH=10000`，超限 `R1006` / `R2003` 响亮；解释轨 `i_to_str` 加 `__fmt_depth_guard`（native 抛错），**双轨同文案同上限**；渲染路径改**参数传递**（原模块级 `STR_S_PATH` 在抛错后不会回卷 ⇒ 实测「深 5000 层报错后，浅 4000 层也渲染不了」） |
+| 1157 | json 解析/序列化递归无上限 | `json_parse_value` 递归下降无计数（15 万层 SIGSEGV） | 解析与序列化各加 depth 参数，上限 10000（与 `stdlib/go_json_scan.px` GJS_MAX_DEPTH / Go scanner 对齐） |
+| 1137 / 1158 | `xml_parse` 元素递归无上限 | 同文件 DOCTYPE 的 `[ ]` 配对**有** depth，元素嵌套**没有** | `xml_parse_element(p, depth)` + `PX_XML_MAX_DEPTH=4096`，超限 `XML 解析错误：元素嵌套超过 N 层` |
+| 1147 | 图像族尺寸校验被整数回绕绕过 | `(int64_t)w*h > 1e8` 与 `*plen < w*h*4` 都可回绕（2^32×2^32 ≡ 0）；`img_crop` 的 `x+cw > w` 可溢出 | `img_dims_ok()`（除法判 w*h）+ uint64 长度比较 + 裁剪改 `cw > w - x`（先减后比） |
+| 1150 | zip 信任中央目录 `uncomp_size` | `(int)` 截断为负 → `malloc(1)` + `avail_out` 2^64 级 = **堆溢出**；三处 `free(name)` 后打印 name（UAF 乱码） | 无符号取值 + 单条目上限 `PX_ZIP_MAX_UNCOMP=256MiB` + 分配判 NULL + `z_fail_entry`（先格式化、后释放）；错误文案统一以 `zip ` 域前缀开头（M192 棘轮：runtime_zip.c 无码站点必须 0） |
+| 1191 | zip 中央目录 4 个 32 位字段按有符号 int 解读 | `cd_off/cd_size/local_off/comp_size` 高位即负数 ⇒ `cd_off + cd_size > fsize` 恒不成立 ⇒ `data[负]` / `memcpy` 巨值 | 全链 uint64 + 减法式越界判（`off > fsize || size > fsize - off`）；>2GiB 明确拒绝（rd_u* 偏移是 int） |
+| 1167 | 服务端 chunked 块大小无校验（远程未认证可致进程死亡） | 两处实现 `strtoll(line,NULL,16)` + `dlen + (int)csize`：4GiB 当 1 字节静默收下；`16 + 7FFFFFF5` 溢出为负 ⇒ 绕过 body_max ⇒ 32MB 灌进 8KB 堆缓冲 | `px_chunk_size_parse`（1–16 位纯十六进制、尾随非空白即失败）+ int64 加法 + 超限 413 |
+| 1192 | `off += snprintf(buf, CAP - off, ...)` 家族 | `snprintf` 返回「本应写出的长度」⇒ off 过 CAP 后 `CAP - off` 负 ⇒ 转 size_t 巨值 ⇒ 越界写；最轻产物是 >8KB SSE 事件静默丢失 | SSE 帧改 **动态缓冲**（RStrBuf）；其余定长头块统一 `px_append_fmt`（整条放得下才写，放不下**整条丢弃**，永不越界、不留半行） |
+
+### 证据（修后件 · 2026-12-10 00:2x–00:5x，px 0.2.505）
+
+```
+既有门（修前件即负控，证据见各提案 evidence/）
+  g1_render_depth（D1131）        PASS=7  FAIL=0   （修前 C1–C4 全 rc=139）
+  M484-DEPTH/gates/verify.sh      PASS=13 FAIL=0   （D1157/1158，浅层 1000/10000 仍绿）
+  M479 g2_xml_depth（D1137）      PASS=2  FAIL=0   （40000 层 → caught，非 SIGSEGV）
+  M481 g1_img_bounds（D1147）     PASS=14 FAIL=0   （C1–C8 全「拒」，P1–P5 照常）
+  M481 g3_zip_decl（D1150）       PASS=6  FAIL=0   （C3/C4 报出条目名 hello/a.txt，非已释放内存）
+  M494 g1_zip_offsets（D1191）    PASS=6  FAIL=0   （4 个畸形变体 rc=1 消息明确，base 正常解出）
+  M487 g1_server_chunk（D1167）   PASS=10 FAIL=0   （A5/B3 4GiB → 413；A6 畸形块大小进程存活）
+新门 examples/m505_mem_safety   PASS=24 FAIL=0   （P1–P12 正控 + C1–C17/C3b 缺陷面 + S1 自证）
+```
+
+**一处诚实标注（不掩盖）**：M494 的 `g2_sse_frame.py` 在修后件上仍报 `F1` 红 —— 原因是**该门自己的观察窗口**
+（客户端只读 2.5s）短于它自己构造负载的时间：它用 20000 次字符串拼接造 20KB（O(n²)，实测 5.0s）。
+把窗口放到 30s 或改用 `"A" * 20000`，同一断言立刻绿：**bytes=20133 / A=20000 / SECOND=true**。
+新门 `C16` 就是用 `"A" * 20000` 表达同一条断言，已绿。⇒ 结论是「门的窗口不够」，不是「事件仍丢」；
+该门的判据本轮未改（改判据要单独议），只在交付门里补了等价判据。
+
+### 边界（不夸大）
+
+- 九条都只测**解释轨（px run）**与 **VM 构建轨（px build）**；C 轨共用同一批 runtime 函数，未逐条单测。
+- 1167 的堆写越界是**经 SIGSEGV 间接证到**（修前 rc=-11 + 32MB 灌入），未用 ASAN 量化越界字节数；
+  修后以「进程存活 + 4GiB 声明 413」为判据。
+- 1192 的 SSE 越界写同样是读码 + 行为推断；修后用「20KB 事件完整到达 + 后一事件不丢」判。
+- zip 的 `>2GiB` 是**新增明确拒绝**（`rd_u16/rd_u32` 偏移是 int）；不是「已支持超大包」。
+- 1147 未做「哪些调用点实参来自外部」的可达性普查 ⇒ 不声称线上已在坏。
+- 递归上限是**契约值**（fmt 4096 / json 10000 / xml 4096），实测崩溃临界远高于此（19000 / 150000 / 50000 层），
+  门只拿「够深」的样例当代表，不把临界值写进判据。
+
 ## M475（2026-12-08）：数值面与 bytes 面的「静默错答案」四缺陷（缺陷 1117 / 1118 / 1119 / 1133）
 
 > **一句话**：四条都是「输入明摆着不成立，函数却给出一个像样的值」——`bit_length(-1)` 与

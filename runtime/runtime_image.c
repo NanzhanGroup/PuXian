@@ -61,6 +61,16 @@ static const unsigned char* img_bytes(LXValue v, int* len) {
     return NULL;
 }
 
+// ---- M505（缺陷 1147）：尺寸合法性必须**无溢出**地判 ----
+//   修前 `(int64_t)w * h > 100000000LL` 与 `*plen < w*h*4` 都可回绕：
+//   2^32×2^32 ≡ 0 (mod 2^64) ⇒ 两道检查全为假 ⇒ 4 字节被当成整幅图（OOB 读 / SIGSEGV）。
+static int img_dims_ok(int64_t w, int64_t h) {
+    if (w <= 0 || h <= 0) return 0;
+    if (w > 100000000LL) return 0;
+    if (h > 100000000LL / w) return 0;   // w*h > 1e8（除法判，不做可能溢出的乘法）
+    return 1;
+}
+
 // img_decode(data) → {w,h,pixels:bytes RGBA} | Err
 LXValue bi_img_decode(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
@@ -84,7 +94,7 @@ LXValue bi_img_decode(LXValue* args, int nargs, void* ctx) {
         }
         return px_err(px_str("img: 解码失败（非支持图片格式或数据损坏）"));
     }
-    if ((int64_t)w * h > 100000000LL) {  // 1 亿像素上限（防御恶意超大图）
+    if (!img_dims_ok(w, h)) {  // 1 亿像素上限（防御恶意超大图，无溢出）
         stbi_image_free(px);
         return px_err(px_str("img: 图片过大"));
     }
@@ -180,10 +190,10 @@ LXValue bi_img_scale(LXValue* args, int nargs, void* ctx) {
     if (args[1].type != PX_INT || args[2].type != PX_INT ||
         args[3].type != PX_INT || args[4].type != PX_INT)
         px_error("R1002: img_scale 的 w/h/nw/nh 需要 int");
-    if (w <= 0 || h <= 0 || nw <= 0 || nh <= 0 || nw > 100000 || nh > 100000)
+    if (!img_dims_ok(w, h) || nw <= 0 || nh <= 0 || nw > 100000 || nh > 100000)
         return px_err(px_str("img: 非法尺寸"));
-    if (!pix || plen < w * h * 4) return px_err(px_str("img: pixels 长度不足 w*h*4"));
-    if ((int64_t)nw * nh > 100000000LL) return px_err(px_str("img: 输出过大"));
+    if (!img_dims_ok(nw, nh)) return px_err(px_str("img: 输出过大"));
+    if (!pix || (uint64_t)plen < (uint64_t)w * (uint64_t)h * 4u) return px_err(px_str("img: pixels 长度不足 w*h*4"));
     unsigned char* tmp = (unsigned char*)malloc((size_t)(nw * nh * 4));
     if (!tmp) return px_err(px_str("img: OOM"));
     if (use_nearest) img_nearest(pix, (int)w, (int)h, tmp, (int)nw, (int)nh);
@@ -219,11 +229,11 @@ LXValue bi_img_encode_jpeg(LXValue* args, int nargs, void* ctx) {
     int64_t w = args[0].as.i, h = args[1].as.i, q = args[3].as.i;
     if (args[0].type != PX_INT || args[1].type != PX_INT || args[3].type != PX_INT)
         px_error("R1002: img_encode_jpeg 的 w/h/q 需要 int");
-    if (w <= 0 || h <= 0 || (int64_t)w * h > 100000000LL)
+    if (!img_dims_ok(w, h))
         return px_err(px_str("img: 非法尺寸"));
-    if (!pix || plen < w * h * 4) return px_err(px_str("img: pixels 长度不足 w*h*4"));
     if (q < 1) q = 1;
     if (q > 100) q = 100;
+    if (!pix || (uint64_t)plen < (uint64_t)w * (uint64_t)h * 4u) return px_err(px_str("img: pixels 长度不足 w*h*4"));
     // RGBA → RGB（JPEG 无 alpha）
     unsigned char* rgb = (unsigned char*)malloc((size_t)(w * h * 3));
     if (!rgb) return px_err(px_str("img: OOM"));
@@ -279,9 +289,10 @@ LXValue bi_img_encode_jpeg(LXValue* args, int nargs, void* ctx) {
 
 // ---- M451 小工具：RGBA 入参校验（返回 1=ok / 0=尺寸非法 / 2=长度不足；类型错仍响亮 px_error）----
 static int img_rgba_in(LXValue v, int64_t w, int64_t h, const unsigned char** out, int* plen) {
-    if (w <= 0 || h <= 0 || (int64_t)w * h > 100000000LL) return 0;
+    if (!img_dims_ok(w, h)) return 0;
     const unsigned char* p = img_bytes(v, plen);
-    if (!p || *plen < w * h * 4) return 2;
+    // 已证 w*h ≤ 1e8 ⇒ w*h*4 ≤ 4e8，可用 uint64 安全比较
+    if (!p || (uint64_t)*plen < (uint64_t)w * (uint64_t)h * 4u) return 2;
     *out = p;
     return 1;
 }
@@ -307,7 +318,8 @@ LXValue bi_img_crop(LXValue* args, int nargs, void* ctx) {
     int st = img_rgba_in(args[0], w, h, &pix, &plen);
     if (st != 1) return img_dims_err(st);
     (void)plen;
-    if (cw <= 0 || ch <= 0 || x < 0 || y < 0 || x + cw > w || y + ch > h)
+    // M505（缺陷 1147）：改成「先校验范围、再减法比较」—— `x + cw` 在 x 近 INT64_MAX 时回绕成负数。
+    if (cw <= 0 || ch <= 0 || x < 0 || y < 0 || x >= w || y >= h || cw > w - x || ch > h - y)
         return px_err(px_str("img_crop: 裁剪矩形越界（要求 0≤x, 0≤y, x+cw≤w, y+ch≤h；本函数不做静默裁剪）"));
     size_t row = (size_t)cw * 4;
     unsigned char* dst = (unsigned char*)malloc((size_t)ch * row);

@@ -361,6 +361,27 @@ static void z_mkdirs(const char* path) {
 // zip_unpack(zip_path, out_dir[, password]) → int（解压文件数）
 // 支持 deflate + store + 防路径穿越；第三参 password 支持密码 zip：
 //   zipcrypto（PKWARE 传统）与 WinZip AES-128/192/256（AE-1/AE-2，PBKDF2-HMAC-SHA1 + AES-CTR）。
+// M505（缺陷 1150 / 1191）：zip_unpack 的外部字段一律**无符号**解读 + 全链越界/上限检查。
+//   修前把 EOCD/中央目录里的 4 个 32 位字段 `(int)` 解读：0x80000000 变负数 ⇒
+//   `cd_off + cd_size > fsize` 恒不成立 ⇒ data[负] 读 / memcpy 巨值；uncomp_size 为负时
+//   malloc(1) + avail_out 变 2^64 级 ⇒ 堆溢出（121 字节的包即可确定性杀进程）。
+//   上限口径与 read_file / http_get 同族（R1006）：单条目解压后 ≤ 256 MiB。
+#define PX_ZIP_MAX_UNCOMP (256u * 1024u * 1024u)
+
+// M505（缺陷 1150）：错误出口必须**先格式化、后释放** ——
+//   修前 `free(name); px_error("...'%s'", name)` 把已释放内存当条目名打印（实测乱码 'A\x1f'）。
+static void z_fail_entry(const char* why, const char* name,
+                         unsigned char* content, unsigned char* data) {
+    char nb[192];
+    snprintf(nb, sizeof(nb), "%.160s", name ? name : "");
+    free((void*)name);
+    free(content);
+    free(data);
+    // 字面量自带域前缀（docs/ERROR_CODES.md §3 E4：`zip `）—— 扫描器判的是**字面量**，
+    //   写成 "%s: '%s'" 会被判成「无码站点」（M192 棘轮：runtime_zip.c 无码必须为 0）。
+    px_error("zip %s: '%s'", why, nb);
+}
+
 LXValue bi_zip_unpack(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs < 2 || nargs > 3) px_error("R1002: zip_unpack 需要 2-3 个参数: (zip_path, out_dir[, password])");
@@ -380,129 +401,152 @@ LXValue bi_zip_unpack(LXValue* args, int nargs, void* ctx) {
     FILE* f = fopen(zip_path, "rb");
     if (!f) px_error("zip 读取失败 %s", zip_path);
     fseek(f, 0, SEEK_END);
-    long fsize = ftell(f);
+    long fsz_l = ftell(f);
     fseek(f, 0, SEEK_SET);
-    unsigned char* data = (unsigned char*)malloc(fsize > 0 ? fsize : 1);
-    if (fsize > 0 && fread(data, 1, fsize, f) != (size_t)fsize) { fclose(f); free(data); px_error("zip 读取失败 %s", zip_path); }
+    if (fsz_l < 22) { fclose(f); px_error("zip 缺少 EOCD"); }
+    // rd_u16/rd_u32 的偏移是 int；>2GiB 的包会静默截断偏移 ⇒ 明说上限，不硬撑
+    if ((unsigned long long)fsz_l > 2147483647ULL) { fclose(f); px_error("zip 文件过大（>2GiB 不支持）"); }
+    uint64_t fsize = (uint64_t)fsz_l;
+    unsigned char* data = (unsigned char*)malloc((size_t)fsize);
+    if (!data) { fclose(f); px_error("zip 内存不足（%llu 字节）", (unsigned long long)fsize); }
+    if (fread(data, 1, (size_t)fsize, f) != (size_t)fsize) { fclose(f); free(data); px_error("zip 读取失败 %s", zip_path); }
     fclose(f);
-    // 找 EOCD
-    int eocd = -1;
-    int start = fsize - 65557; if (start < 0) start = 0;
-    for (int i = fsize - 4; i >= start; i--) {
+    // 找 EOCD（注释最长 65535，故只回扫 65557 字节）
+    int64_t eocd = -1;
+    int64_t start = (int64_t)fsize - 65557; if (start < 0) start = 0;
+    for (int64_t i = (int64_t)fsize - 22; i >= start; i--) {
         if (data[i] == 'P' && data[i + 1] == 'K' && data[i + 2] == 5 && data[i + 3] == 6) { eocd = i; break; }
     }
     if (eocd < 0) { free(data); px_error("zip 缺少 EOCD"); }
-    int entries = (int)rd_u16(data, eocd + 10);
-    int cd_size = (int)rd_u32(data, eocd + 12);
-    int cd_off = (int)rd_u32(data, eocd + 16);
-    if (cd_off + cd_size > fsize) { free(data); px_error("zip 中央目录越界"); }
-    int count = 0;
-    int pos = cd_off;
-    for (int i = 0; i < entries; i++) {
-        if (pos + 46 > fsize || data[pos] != 'P' || data[pos + 1] != 'K') { free(data); px_error("zip 中央目录条目损坏"); }
-        int entry_start = pos;
-        int flag = (int)rd_u16(data, pos + 8);
-        int method = (int)rd_u16(data, pos + 10);
-        int comp_size = (int)rd_u32(data, pos + 20);
-        int uncomp_size = (int)rd_u32(data, pos + 24);
-        int name_len = (int)rd_u16(data, pos + 28);
-        int extra_len = (int)rd_u16(data, pos + 30);
-        int comment_len = (int)rd_u16(data, pos + 32);
-        int local_off = (int)rd_u32(data, pos + 42);
-        unsigned crc = rd_u32(data, entry_start + 16);
-        if (pos + 46 + name_len > fsize) { free(data); px_error("zip 中央目录条目越界"); }
-        char* name = (char*)malloc(name_len + 1);
+    uint32_t entries = (uint32_t)rd_u16(data, (int)eocd + 10);
+    uint64_t cd_size = (uint64_t)rd_u32(data, (int)eocd + 12);
+    uint64_t cd_off  = (uint64_t)rd_u32(data, (int)eocd + 16);
+    // 无符号比较 + 减法式越界判（`cd_off + cd_size > fsize` 在溢出/负数时不可靠）
+    if (cd_off > fsize || cd_size > fsize - cd_off) { free(data); px_error("zip 中央目录越界"); }
+    uint64_t count = 0;
+    uint64_t pos = cd_off;
+    for (uint32_t i = 0; i < entries; i++) {
+        if (pos > fsize || fsize - pos < 46) { free(data); px_error("zip 中央目录条目损坏"); }
+        if (data[pos] != 'P' || data[pos + 1] != 'K') { free(data); px_error("zip 中央目录条目损坏"); }
+        uint64_t entry_start = pos;
+        uint32_t flag = (uint32_t)rd_u16(data, (int)pos + 8);
+        uint32_t method = (uint32_t)rd_u16(data, (int)pos + 10);
+        uint64_t comp_size = (uint64_t)rd_u32(data, (int)pos + 20);
+        uint64_t uncomp_size = (uint64_t)rd_u32(data, (int)pos + 24);
+        uint32_t name_len = (uint32_t)rd_u16(data, (int)pos + 28);
+        uint32_t extra_len = (uint32_t)rd_u16(data, (int)pos + 30);
+        uint32_t comment_len = (uint32_t)rd_u16(data, (int)pos + 32);
+        uint64_t local_off = (uint64_t)rd_u32(data, (int)pos + 42);
+        uint32_t crc = (uint32_t)rd_u32(data, (int)entry_start + 16);
+        if (fsize - pos < 46 + (uint64_t)name_len) { free(data); px_error("zip 中央目录条目越界"); }
+        char* name = (char*)malloc((size_t)name_len + 1);
+        if (!name) { free(data); px_error("zip 内存不足"); }
         memcpy(name, data + pos + 46, name_len);
         name[name_len] = '\0';
-        pos += 46 + name_len + extra_len + comment_len;
+        pos += 46 + (uint64_t)name_len + (uint64_t)extra_len + (uint64_t)comment_len;
+        if (pos > fsize) { free(name); free(data); px_error("zip 中央目录条目越界"); }
         // 目录条目跳过
         if (name_len > 0 && name[name_len - 1] == '/') { free(name); continue; }
-        // 安全校验：拒绝绝对路径与路径穿越
+        // 安全校验：拒绝绝对路径与路径穿越（保持原逻辑）
         int unsafe = name[0] == '\0' || name[0] == '/';
-        for (int k = 0; k < name_len && !unsafe; k++) {
+        for (uint32_t k = 0; k < name_len && !unsafe; k++) {
             if (k + 1 < name_len && name[k] == '.' && name[k + 1] == '.')
                 if (k == 0 || name[k - 1] == '/') unsafe = 1;
         }
-        if (unsafe) { free(data); px_error("zip 条目路径非法: '%s'", name); }
+        if (unsafe) {
+            char eb[512];
+            snprintf(eb, sizeof(eb), "条目路径非法: '%.400s'", name);
+            free(name); free(data);
+            px_error("zip %s", eb);
+        }
         // 读取 local header 与数据
-        if (local_off + 30 > fsize || data[local_off] != 'P' || data[local_off + 1] != 'K') { free(name); free(data); px_error("zip 本地文件头损坏"); }
-        int l_flag = (int)rd_u16(data, local_off + 6);
-        int l_name_len = (int)rd_u16(data, local_off + 26);
-        int l_extra_len = (int)rd_u16(data, local_off + 28);
-        int data_start = local_off + 30 + l_name_len + l_extra_len;
-        if (data_start + comp_size > fsize) { free(name); free(data); px_error("zip 文件数据越界"); }
+        if (local_off > fsize || fsize - local_off < 30) { free(name); free(data); px_error("zip 本地文件头损坏"); }
+        if (data[local_off] != 'P' || data[local_off + 1] != 'K') { free(name); free(data); px_error("zip 本地文件头损坏"); }
+        uint32_t l_flag = (uint32_t)rd_u16(data, (int)local_off + 6);
+        uint32_t l_name_len = (uint32_t)rd_u16(data, (int)local_off + 26);
+        uint32_t l_extra_len = (uint32_t)rd_u16(data, (int)local_off + 28);
+        uint64_t data_start = local_off + 30 + (uint64_t)l_name_len + (uint64_t)l_extra_len;
+        if (data_start > fsize || comp_size > fsize - data_start) { free(name); free(data); px_error("zip 文件数据越界"); }
+        // M505（缺陷 1150）：外部声明的解压后大小必须有上限（R1006 同族口径）
+        if (uncomp_size > (uint64_t)PX_ZIP_MAX_UNCOMP) {
+            z_fail_entry("解压后大小超过上限（256MiB）", name, NULL, data);
+        }
         int encrypted = (flag & 1) || (l_flag & 1);
-        unsigned char* content = (unsigned char*)malloc(uncomp_size > 0 ? uncomp_size : 1);
-        int content_len;
+        unsigned char* content = (unsigned char*)malloc((size_t)(uncomp_size > 0 ? uncomp_size : 1));
+        if (!content) { free(name); free(data); px_error("zip 内存不足"); }
+        int content_len = 0;
         int crc_ok = 1;
         if (encrypted) {
             if (!password) {
-                free(name); free(content); free(data);
-                px_error("zip 需要密码: '%s'（zip_unpack 第三参传 password）", name);
+                z_fail_entry("需要密码（zip_unpack 第三参传 password）", name, content, data);
             }
             unsigned char* raw = NULL;
             int raw_len = 0;
-            if (zip_decrypt_entry(data, (int)fsize, data_start, comp_size,
+            if (zip_decrypt_entry(data, (int)fsize, (int)data_start, (int)comp_size,
                                   (const unsigned char*)password, pwlen, 1,
-                                  local_off, l_name_len, l_extra_len,
+                                  (int)local_off, (int)l_name_len, (int)l_extra_len,
                                   &raw, &raw_len, &crc_ok) != 0) {
-                free(name); free(content); free(data);
-                px_error("zip 密码错误或条目损坏: '%s'（zipcrypto/AES-256）", name);
+                z_fail_entry("密码错误或条目损坏（zipcrypto/AES-256）", name, content, data);
             }
             // 解密后 raw 为 deflate/store 压缩数据
             if (method == 99) {
-                // AES 条目：实际压缩方法在 AES extra（zip_decrypt_entry 已校验），
-                // method==99 时 extra 中记录真实方法；raw 已解密 → 直接按 deflate/store 推断：
-                // 简化：AES extra 真实 method 无法从本函数得知，统一先试 deflate 再试 store。
+                // AES 条目：实际压缩方法在 AES extra 中，统一先试 deflate 再试 store。
                 int ok = 0;
-                if (z_raw_inflate(raw, raw_len, content, uncomp_size, &content_len) == 0) ok = 1;
-                if (!ok && raw_len == uncomp_size) {
+                if (z_raw_inflate(raw, raw_len, content, (int)uncomp_size, &content_len) == 0) ok = 1;
+                if (!ok && (uint64_t)raw_len == uncomp_size) {
                     memcpy(content, raw, (size_t)raw_len);
                     content_len = raw_len;
                     ok = 1;
                 }
                 free(raw);
-                if (!ok) { free(name); free(content); free(data); px_error("zip AES 解压失败: '%s'", name); }
+                if (!ok) z_fail_entry("AES 解压失败", name, content, data);
             } else if (method == 0) {
-                if (raw_len != uncomp_size) { free(raw); free(name); free(content); free(data); px_error("zip store 长度不符"); }
+                if ((uint64_t)raw_len != uncomp_size) { free(raw); z_fail_entry("store 长度不符", name, content, data); }
                 memcpy(content, raw, (size_t)raw_len);
                 content_len = raw_len;
                 free(raw);
             } else if (method == 8) {
-                if (z_raw_inflate(raw, raw_len, content, uncomp_size, &content_len) != 0) {
-                    free(raw); free(name); free(content); free(data); px_error("zip 解压失败: '%s'", name);
+                if (z_raw_inflate(raw, raw_len, content, (int)uncomp_size, &content_len) != 0) {
+                    free(raw);
+                    z_fail_entry("解压失败", name, content, data);
                 }
                 free(raw);
             } else {
                 free(raw); free(name); free(content); free(data);
-                px_error("zip 不支持的压缩方法: %d", method);
+                px_error("zip 不支持的压缩方法: %d", (int)method);
             }
         } else if (method == 0) {
-            if (comp_size != uncomp_size) { free(name); free(content); free(data); px_error("zip store 长度不符"); }
-            memcpy(content, data + data_start, comp_size);
-            content_len = comp_size;
+            if (comp_size != uncomp_size) { z_fail_entry("store 长度不符", name, content, data); }
+            memcpy(content, data + data_start, (size_t)comp_size);
+            content_len = (int)comp_size;
         } else if (method == 8) {
-            if (z_raw_inflate(data + data_start, comp_size, content, uncomp_size, &content_len) != 0) {
-                free(name); free(content); free(data); px_error("zip 解压失败: '%s'", name);
+            if (z_raw_inflate(data + data_start, (int)comp_size, content, (int)uncomp_size, &content_len) != 0) {
+                z_fail_entry("解压失败", name, content, data);
             }
         } else {
             free(name); free(content); free(data);
-            px_error("zip 不支持的压缩方法: %d", method);
+            px_error("zip 不支持的压缩方法: %d", (int)method);
         }
-        if (content_len != uncomp_size) { free(name); free(content); free(data); px_error("zip 解压长度不符"); }
-        if (crc_ok && mz_crc32(0, content, (size_t)content_len) != crc) { free(name); free(content); free(data); px_error("zip CRC32 校验失败: '%s'", name); }
+        if ((uint64_t)content_len != uncomp_size) { z_fail_entry("解压长度不符", name, content, data); }
+        if (crc_ok && mz_crc32(0, content, (size_t)content_len) != crc) { z_fail_entry("CRC32 校验失败", name, content, data); }
         // 写文件
         char full[4096];
-        snprintf(full, sizeof(full), "%s/%s", out_dir, name);
+        int fn = snprintf(full, sizeof(full), "%s/%s", out_dir, name);
+        if (fn < 0 || fn >= (int)sizeof(full)) { z_fail_entry("条目路径过长", name, content, data); }
         z_mkdirs(full);
         FILE* wf = fopen(full, "wb");
-        if (!wf) { free(name); free(content); free(data); px_error("zip 写入文件失败 %s", full); }
-        int wok = fwrite(content, 1, content_len, wf) == (size_t)content_len;
+        if (!wf) {
+            char eb[4200];
+            snprintf(eb, sizeof(eb), "写入文件失败 %.4000s", full);
+            free(name); free(content); free(data);
+            px_error("zip %s", eb);
+        }
+        int wok = fwrite(content, 1, (size_t)content_len, wf) == (size_t)content_len;
         fclose(wf);
         free(name); free(content);
         if (!wok) { free(data); px_error("zip 写入文件失败 %s", full); }
         count++;
     }
     free(data);
-    return px_int(count);
+    return px_int((long long)count);
 }
