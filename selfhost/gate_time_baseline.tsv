@@ -48,8 +48,9 @@
 #   - preflight-20261208-135405 = /data/gatevm/preflight-20261208-135405.times.tsv（370 行）
 #   - preflight-20261208-145111 = /data/gatevm/preflight-20261208-145111.times.tsv（370 行）
 #   - preflight-20261208-154008 = /data/gatevm/preflight-20261208-154008.times.tsv（370 行）
+#   - m505-bootstrap = /tmp/m505-boot.tsv（371 行）
 #   - retain（只补缺）= /data/code/puxian/selfhost/gate_time_baseline.tsv
-# 生成时间：2026-12-08 18:53:58 +0800
+# 生成时间：2026-12-10 02:19:43 +0800
 #
 # 门名	秒	状态	来源
 bootstrap_prove	14	OK	chain-20261208-162159
@@ -377,6 +378,7 @@ m473_range_overflow	1	OK	chain-20261208-054516
 m473_str_repeat	1	OK	chain-20261208-054516
 m475_bytes_silent	2	OK	chain-20261208-162159
 m475_num_silent	1	OK	chain-20261208-162159
+m505_mem_safety	32	OK	m505-bootstrap
 m63_langfix	7	OK	chain-20261208-002835
 m64_fmt	1	OK	chain-20261208-162159
 m64_lint	0	OK	chain-20261208-002835
