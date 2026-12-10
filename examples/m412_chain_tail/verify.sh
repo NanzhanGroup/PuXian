@@ -296,7 +296,9 @@ SCTL
     # S14/S15（缺陷 1135 尾巴）：run-<hex>.scope 机械段 —— 单元名不带脚本名，只能看 Description。
     #   正控必须命中五个脚本名之一；负控（sleep 之类）不许算载体，否则一个无关 systemd-run 就能静音警报。
     printf 'run-1a2b3c4d.scope loaded active running /usr/bin/bash\n' > "$T/units"
-    printf 'run-1a2b3c4d.scope\tbash -c cd /data/code/puxian && selfhost/run_gates.sh --only m412\nrun-deadbeef.scope\t/usr/bin/sleep 60\n' > "$T/desc"
+    # ⚠️ 夹具里不许写死开发机路径（M213 缺陷 300）：用本脚本推导的临时根 $NGR。
+    #   写死 /data/code/puxian 时本机绿、CI 红（CI 树在 /home/runner/work/…）。
+    printf 'run-1a2b3c4d.scope\tbash -c cd %s && selfhost/run_gates.sh --only m412\nrun-deadbeef.scope\t/usr/bin/sleep 60\n' "$NGR" > "$T/desc"
     out="$(STUB_UNITS="$T/units" STUB_DESC="$T/desc" PATH="$T/bin:$PATH" bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" 2>&1)"; rc=$?
     nscan=$((nscan + 1))
     [ "$rc" = 0 ] && grep -q 'busy=1' <<<"$out" && ok "S14 正控：run-*.scope 描述含 run_gates.sh ⇒ busy=1 ⇒ OK" || bad "S14 rc=$rc out=$out"

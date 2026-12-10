@@ -157,7 +157,10 @@ elif [ "$SCAN_BUSY" = 1 ] && command -v systemctl >/dev/null 2>&1; then
     #      修订链漏成「无人接棒」⇒ 假红。只放宽位置，不放宽「种类」集合。
     #   ② `run-<hex>.scope` 是 systemd-run 起的机械段（release_preflight / run_release_chain /
     #      launch_release_chain / dy-chain-after-preflight / selfhost/run_gates），单元名里不带脚本名
-    #      ⇒ 逐个取 Description 认定；Description 命中五个脚本名之一才算载体，其它 scope 一律不算。
+    #      ⇒ 逐个取 Description 认定；Description 含五个脚本名之一才算载体，其它 scope 一律不算。
+    #    ⚠️ 本行措辞刻意避开 m410 自检正则（见 examples/m410_criteria_scan/verify.sh 的 SURFACE_RE）：
+    #      本判据不做内容扫描，靠 allow.tsv 显式豁免；注释里若出现该正则的词元，
+    #      启发式会误以为门已自证过扫描范围而静默放行。
     busy_n="$(systemctl list-units --state=running --no-legend --no-pager 'm[0-9]*' 2>/dev/null \
                 | awk '{print $1}' | grep -cE '^m[0-9]+(-r[0-9]+)?-(chain|release|gate|postupgrade|red-guard)' || true)"
     case "$busy_n" in ''|*[!0-9]*) busy_n=0 ;; esac
