@@ -263,6 +263,13 @@ selftest() {
     mkdir -p "$T/bin"
     cat > "$T/bin/systemctl" <<'SCTL'
 #!/usr/bin/env bash
+# 缺陷 1135 尾巴：systemctl show -p Description --value <unit> 走 $STUB_DESC（单元<TAB>描述）
+if [ "${1:-}" = show ]; then
+    u=""
+    for a in "$@"; do u="$a"; done
+    [ -n "${STUB_DESC:-}" ] && [ -f "$STUB_DESC" ] && awk -F'\t' -v u="$u" '$1==u{print $2}' "$STUB_DESC"
+    exit 0
+fi
 cat "$STUB_UNITS" 2>/dev/null
 SCTL
     chmod +x "$T/bin/systemctl"
@@ -275,7 +282,30 @@ SCTL
     nscan=$((nscan + 1))
     [ "$rc" = 0 ] && grep -q 'busy=1' <<<"$out" && ok "S11 正控：链单元在跑 ⇒ OK（busy=1，重烘那条不计）" || bad "S11 rc=$rc out=$out"
 
-    echo "── 自测：$((n-FAIL))/$n 通过 · 断言 $n（要求 ≥12）· 负控 10（S4/S4c/S4d/S4f/S4h/S4i/S4l/S5/S9/S10；S6/S7/S4k 载体对照）──"
+    # S12/S13（缺陷 1135 尾巴）：**带修订号**的里程碑单元。真形状：m475-r2-chain / -gate / -release。
+    #   旧正则 `^m<N>-` 把正在跑的修订链漏成「无人接棒」⇒ 假红。放宽只在「位置」，不放宽「种类」。
+    printf 'm475-r2-chain.service loaded active running 主链 r2\n' > "$T/units"
+    out="$(STUB_UNITS="$T/units" PATH="$T/bin:$PATH" bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" 2>&1)"; rc=$?
+    nscan=$((nscan + 1))
+    [ "$rc" = 0 ] && grep -q 'busy=1' <<<"$out" && ok "S12 正控：m475-r2-chain（带修订号）⇒ busy=1 ⇒ OK" || bad "S12 rc=$rc out=$out"
+    printf 'm475-r2-rebake.service loaded active running 重烘 r2\n' > "$T/units"
+    out="$(STUB_UNITS="$T/units" PATH="$T/bin:$PATH" bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" 2>&1)"; rc=$?
+    nscan=$((nscan + 1))
+    [ "$rc" = 1 ] && grep -q 'busy=0' <<<"$out" && ok "S13 负控：m475-r2-rebake（带修订号但非链种类）⇒ busy=0 ⇒ 仍 STALE" || bad "S13 rc=$rc out=$out"
+
+    # S14/S15（缺陷 1135 尾巴）：run-<hex>.scope 机械段 —— 单元名不带脚本名，只能看 Description。
+    #   正控必须命中五个脚本名之一；负控（sleep 之类）不许算载体，否则一个无关 systemd-run 就能静音警报。
+    printf 'run-1a2b3c4d.scope loaded active running /usr/bin/bash\n' > "$T/units"
+    printf 'run-1a2b3c4d.scope\tbash -c cd /data/code/puxian && selfhost/run_gates.sh --only m412\nrun-deadbeef.scope\t/usr/bin/sleep 60\n' > "$T/desc"
+    out="$(STUB_UNITS="$T/units" STUB_DESC="$T/desc" PATH="$T/bin:$PATH" bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" 2>&1)"; rc=$?
+    nscan=$((nscan + 1))
+    [ "$rc" = 0 ] && grep -q 'busy=1' <<<"$out" && ok "S14 正控：run-*.scope 描述含 run_gates.sh ⇒ busy=1 ⇒ OK" || bad "S14 rc=$rc out=$out"
+    printf 'run-deadbeef.scope loaded active running /usr/bin/sleep\n' > "$T/units"
+    out="$(STUB_UNITS="$T/units" STUB_DESC="$T/desc" PATH="$T/bin:$PATH" bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" 2>&1)"; rc=$?
+    nscan=$((nscan + 1))
+    [ "$rc" = 1 ] && grep -q 'busy=0' <<<"$out" && ok "S15 负控：run-*.scope 描述是 sleep ⇒ 不算接力（busy=0）⇒ 仍 STALE" || bad "S15 rc=$rc out=$out"
+
+    echo "── 自测：$((n-FAIL))/$n 通过 · 断言 $n（要求 ≥12）· 负控 12（S4/S4c/S4d/S4f/S4h/S4i/S4l/S5/S9/S10/S13/S15；S6/S7/S4k 载体对照）──"
     [ "$n" -ge 12 ] || { echo "❌ 断言数 $n < 12（自测被削弱）" >&2; return 2; }
     [ "$FAIL" = 0 ] || return 1
     return 0

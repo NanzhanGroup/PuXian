@@ -149,12 +149,31 @@ if [ -n "$BUSY" ]; then
     busy_n="$BUSY"
     case "$busy_n" in ''|*[!0-9]*) echo "❌ --busy 必须是整数：$BUSY" >&2; exit 2 ;; esac
 elif [ "$SCAN_BUSY" = 1 ] && command -v systemctl >/dev/null 2>&1; then
-    # 只认「发布链相关」的里程碑单元：m<数字>-{chain,release,gate,postupgrade,red-guard}。
+    # 只认「发布链相关」的里程碑单元：m<数字>[-r<数字>]-{chain,release,gate,postupgrade,red-guard}。
     #   第一版写成 m[0-9]* 通配 ⇒ 一个不相干的 m412-rebake（重烘）也会被判成「有人在接力」，
     #   而重烘/探针根本不是本轮工作被接棒。载体判据宁可窄，不许宽。
+    # 缺陷 1135 尾巴（2026-12-10 · 链跑完后落地）：
+    #   ① 允许修订号：`m475-r2-chain` 是真实形状（M475 第二轮），旧正则 `^m<N>-` 会把正在跑的
+    #      修订链漏成「无人接棒」⇒ 假红。只放宽位置，不放宽「种类」集合。
+    #   ② `run-<hex>.scope` 是 systemd-run 起的机械段（release_preflight / run_release_chain /
+    #      launch_release_chain / dy-chain-after-preflight / selfhost/run_gates），单元名里不带脚本名
+    #      ⇒ 逐个取 Description 认定；Description 命中五个脚本名之一才算载体，其它 scope 一律不算。
     busy_n="$(systemctl list-units --state=running --no-legend --no-pager 'm[0-9]*' 2>/dev/null \
-                | awk '{print $1}' | grep -cE '^m[0-9]+-(chain|release|gate|postupgrade|red-guard)' || true)"
+                | awk '{print $1}' | grep -cE '^m[0-9]+(-r[0-9]+)?-(chain|release|gate|postupgrade|red-guard)' || true)"
     case "$busy_n" in ''|*[!0-9]*) busy_n=0 ;; esac
+    scope_hit=0
+    scope_u=""
+    while IFS= read -r scope_u; do
+        [ -n "$scope_u" ] || continue
+        scope_desc="$(systemctl show -p Description --value "$scope_u" 2>/dev/null || true)"
+        case "$scope_desc" in
+            *release_preflight*|*run_release_chain*|*launch_release_chain*|*dy-chain-after-preflight*|*run_gates*)
+                scope_hit=1; break ;;
+        esac
+    done <<SCOPES
+$(systemctl list-units --state=running --no-legend --no-pager 'run-*' 2>/dev/null | awk '{print $1}')
+SCOPES
+    busy_n=$((busy_n + scope_hit))
 else
     busy_n=0
 fi
