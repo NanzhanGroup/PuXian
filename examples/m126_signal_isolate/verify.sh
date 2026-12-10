@@ -115,9 +115,25 @@ for case_spec in "B abort 4000 1" "C huge 4000 1" "D inject 4000 1 PX_ALLOC_FAIL
       ;;
     C)
       grep -q "\[px-signal\]" "$LOG" && ok "C [px-signal] 隔离行" || bad "C 无 [px-signal] 行"
-      grep -qE "运行时错误: (内存不足|分配尺寸非法)" "$LOG" && ok "C 报出分类真因" || bad "C 未报分类真因"
-      grep -q "信号处理器隔离点内 → 只终止本次处理器调用" "$LOG" && ok "C 文案标注「处理器调用级」（区分于协程级）" || bad "C 文案未区分隔离点种类"
-      grep -q "errno=" "$LOG" && ok "C 文案带 errno" || bad "C 缺 errno"
+      # M507（缺陷 1138）后的语义变更：read_file 有 256MiB 预算，100GB 稀疏文件在**分配前**
+      #   就被拒（R1006 大小上限），不再走到 mmap ⇒ 分类真因有两条合法形态：
+      #   ① 预算拒绝 "R1006: read_file 大小超过上限 <N> 字节"（带确定字节数）
+      #   ② 真分配失败 "运行时错误: 内存不足/分配尺寸非法 … errno="（M507 前的形态）
+      #   判据意图不变：处理器内失败必须**报出可分类的真因**，不许只剩一句笼统隔离。
+      grep -qE "运行时错误: (内存不足|分配尺寸非法)|R1006: read_file 大小超过上限" "$LOG" \
+        && ok "C 报出分类真因" || bad "C 未报分类真因"
+      # 「处理器调用级」隔离：旧形态由 px_alloc_fail 打「隔离点内 → 只终止本次处理器调用」，
+      #   新形态由 px_sig_err_note 打「[px-signal] 信号处理器运行时错误已隔离 … 本次处理器调用已终止」。
+      #   两者都必须出现其一 —— 拿掉隔离点（PX_SPAWN_ISOLATE=0，见 F 档）就没有这两行。
+      grep -qE "信号处理器隔离点内 → 只终止本次处理器调用|信号处理器运行时错误已隔离" "$LOG" \
+        && ok "C 文案标注「处理器调用级」（区分于协程级）" || bad "C 文案未区分隔离点种类"
+      # errno 只属于**系统错误**路径（分配/IO）；预算拒绝是纯判据错误（无 errno），
+      #   所以按实际走到的路径二选一要求，而不是无条件要求 errno。
+      if grep -q "R1006: read_file 大小超过上限" "$LOG"; then
+        grep -q "268435456" "$LOG" && ok "C 预算拒绝带字节上限（替代 errno）" || bad "C 预算拒绝缺字节上限"
+      else
+        grep -q "errno=" "$LOG" && ok "C 文案带 errno" || bad "C 缺 errno"
+      fi
       ;;
     D)
       grep -q "\[px-signal\]" "$LOG" && ok "D [px-signal] 隔离行" || bad "D 无 [px-signal] 行"

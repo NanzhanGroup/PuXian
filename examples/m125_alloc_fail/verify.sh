@@ -66,10 +66,20 @@ grep -qE "运行时错误: (内存不足|分配尺寸非法)【xmalloc" /tmp/m12
 grep -q "errno=" /tmp/m125_A.log && ok "stderr 带 errno" || bad "stderr 缺 errno"
 grep -q "协程隔离点内 → 只终止本请求" /tmp/m125_A.log && ok "明确标注按请求级失败处理" || bad "未标注请求级处理"
 
-echo "[3/5] B 真·大分配（read_file 100 GB ⇒ mmap 必被拒）"
+echo "[3/5] B 真·大分配（read_file 100 GB ⇒ M507 预算在分配前拒绝 / 老路径 mmap 被拒）"
 run B b
-grep -q "申请 10737418240" /tmp/m125_B.log && ok "stderr 报出真实申请字节数（100 GB 级）" || bad "stderr 未报出真实字节数"
-grep -q "errno=12 (Cannot allocate memory)" /tmp/m125_B.log && ok "stderr 带 errno=ENOMEM 说明" || bad "stderr 缺 errno 说明"
+# M507（缺陷 1138）：read_file 有 256MiB 预算 ⇒ 100GB 稀疏文件在**分配前**就被
+#   "R1006: read_file 大小超过上限 268435456 字节" 拒绝，不再有「申请 10737418240 + errno=12」。
+#   ⇒ 分类真因有两条合法形态（取其一），判据意图不变：stderr 必须给出可分类真因与确定字节量。
+#   ① 预算拒绝：带确定上限字节数（268435456 = PX_BUDGET_FILE；判据错误，无 errno）
+#   ② 真 mmap 拒绝：申请 10737418240 字节 + errno=ENOMEM（M507 前的形态）
+if grep -q "R1006: read_file 大小超过上限 268435456" /tmp/m125_B.log; then
+  ok "stderr 报出预算上限 268435456 字节（分配前拒绝：100 GB 不再变成分配量 · 无 errno 符合判据错误口径）"
+elif grep -q "申请 10737418240" /tmp/m125_B.log && grep -q "errno=12 (Cannot allocate memory)" /tmp/m125_B.log; then
+  ok "stderr 报出真实申请字节数（100 GB 级）+ errno=ENOMEM"
+else
+  bad "stderr 未报出分类真因（既无预算上限，也无 100 GB 申请 + ENOMEM）"
+fi
 
 echo "[4/5] 负控：不注入（阈值抬到 1 TB）"
 run N n PX_ALLOC_FAIL_MIN=999999999999

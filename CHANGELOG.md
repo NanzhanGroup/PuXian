@@ -114,6 +114,21 @@ HTTP 客户端 / SSE / 子进程捕获 / input / GC 大块预算）· `runtime/r
 - 首轮定向门曾出 4 个假红（D1174/D1176/D1178/D1208）：各门读二进制的入口不同（PX_BIN / PX / argv，
   D1174 还要静态件进 chroot），按各门自身约定重跑后全绿 —— 假红记在这里，避免后来者重踩
 
+### 补（2026-12-11 05:5x · 65272af 推送后 CI 对账抓回的 2 条红）
+
+远端 CI @65272af 在「工具链自举质量门」红两处，`ci_parity_check.sh` 报 GAP（未登记）。两条都是
+**本里程碑语义变更的下游后果**，不是独立新缺陷；版本仍 0.2.507（tag 未打，修复并入本轮）：
+
+| 门 | 现象 | 根因 | 修法 |
+|---|---|---|---|
+| m117_realworld_defects（CI「工具自测」step） | ①b/①b2：`read_at("/proc/sys/kernel/hostname",0,4096)` 与 `/proc/uptime` 双轨均返回空串 | D1156 的「按 st_size 截到文件尾」把 **st_size==0 的伪文件**一并收成 0（/proc /sys 内容由内核按需生成，size 报 0）⇒ 一律空读 | `bi_read_at`：仅 `S_ISREG && st.st_size > 0` 才按 st_size 收窄；伪文件/真空文件交 `pread` 判。分配面不变（want 先过 `PX_BUDGET_FILE`） |
+| m403_orphan_batch → m125_alloc_fail | B 档 2 条断言红（「申请 10737418240」与「errno=12」） | 同上：100GB read_file 被预算在分配前拒，mmap 路径不再到达 | B 档接受两条合法形态：预算拒绝（带 268435456 上限字节数）或原「申请 100GB + errno=ENOMEM」；A 档注入仍覆盖 errno/分类真因 |
+| m403_orphan_batch → m126_signal_isolate | C 档 3 条断言红（分类真因 / 隔离点种类 / errno） | D1138 的 `read_file` 256MiB 预算使 100GB 稀疏文件**在分配前**被 `R1006: read_file 大小超过上限` 拒，不再走 `px_alloc_fail`（旧文案 + errno） | 判据跟随已批准语义：接受「R1006 大小上限（带字节数）」**或**原「内存不足/尺寸非法 + errno」；隔离行允许 `px_sig_err_note` 新形态。判据意图不变（处理器调用级隔离 + 可分类真因） |
+
+**证据**：修前 `m117 verify` = pass=7 fail=2（`read_at=||`）；修后 = pass=4 fail=0（①b 双轨逐字节一致、①b2 up 差 0.0s）。
+`m125 verify` 修后 pass=10 fail=0；`m126 verify` 修后 pass=43 fail=0（日志 `/data/autodrive/m12{5,6}-after-fix.log`）。`rebake_bin.sh --check-all` = 14/14。
+**负控未退**：m117 未知 POSIX 类名仍须报错；m126 F 档（PX_SPAWN_ISOLATE=0）仍须 exit 非 0。
+
 ## M505（2026-12-10）：安全止血第 1 期 —— 远程可达的内存破坏 9 条（缺陷 1131 / 1137 / 1147 / 1150 / 1157 / 1158 / 1167 / 1191 / 1192）
 
 > **一句话**：这九条的共同形状是「**外部可控的数字或深度，直接变成递归帧数 / 分配尺寸 / 偏移**」——

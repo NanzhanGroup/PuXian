@@ -10528,7 +10528,13 @@ static LXValue bi_read_at(LXValue* args, int nargs, void* ctx) {
     // 申请 256MB（旧实现就是这么一次 xmalloc(length) 的）。
     long long want = want64;
     struct stat st;
-    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+    // M507 补（缺陷 1156 回归 · 由 M117 门 ①b/①b2 抓回）：**st_size==0 的伪文件不是空文件**。
+    //   /proc /sys 下的伪文件 fstat 报 size=0，内容由内核按需生成；拿 st_size 收窄
+    //   ⇒ remain=0 ⇒ want=0 ⇒ 一律读成空串（真文件读得对，伪文件全哑 —— 正是本门守的形态）。
+    //   口径：只有**已知非零大小**的常规文件才按 st_size 截到文件尾；伪文件/真空文件交给
+    //   pread 自己判（真空文件 pread 返回 0，仍是空串，不引入假数据）。
+    //   分配面不变：want 已先过 PX_BUDGET_FILE 上限（上一条 if），不会因伪文件放大成无界分配。
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
         long long remain = (long long)st.st_size - offset;
         if (remain < 0) remain = 0;
         if (want > remain) want = remain;
