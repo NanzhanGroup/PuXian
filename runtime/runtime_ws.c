@@ -1216,10 +1216,36 @@ LXValue bi_ws_recv(LXValue* args, int nargs, void* ctx) {
             { LXValue _lr = (px_null()); px_conn_release(c); return _lr; }
         }
         if (opcode == WS_OP_TEXT || opcode == WS_OP_BINARY || opcode == WS_OP_CONT) {
+            // M507（缺陷 1189）：分片累积**无上限** + realloc 返回值不检查 ——
+            //   无限分片（1MiB×N, fin=0）配 RLIMIT_AS 直接 SIGSEGV（realloc 失败返回 NULL
+            //   后 memcpy 到 NULL）。现在：超预算 / 分配失败都按「协议异常」收口（清理 + null），
+            //   不再用崩溃表达。
+            if (mlen + plen > (size_t)PX_BUDGET_WS) {
+                free(payload); free(msg);
+                pthread_mutex_lock(&g_ws_mu);
+                int oidx = ws_find(conn);
+                if (oidx >= 0) { g_ws_conns[oidx].active = 0; g_ws_conns[oidx].fd = -1;
+                                 g_ws_conns[oidx].conn = NULL; ws_free_hs_locked(oidx); }
+                pthread_mutex_unlock(&g_ws_mu);
+                px_conn_close(c);
+                { LXValue _lr = (px_null()); px_conn_release(c); return _lr; }
+            }
             if (mlen + plen > mcap) {
                 size_t ncap = mcap ? mcap * 2 : (plen + 64);
                 if (ncap < mlen + plen) ncap = mlen + plen + 64;
-                msg = (unsigned char*)realloc(msg, ncap);
+                if (ncap > (size_t)PX_BUDGET_WS) ncap = (size_t)PX_BUDGET_WS;
+                unsigned char* nm = (unsigned char*)realloc(msg, ncap);
+                if (!nm) {
+                    free(payload); free(msg);
+                    pthread_mutex_lock(&g_ws_mu);
+                    int oidx = ws_find(conn);
+                    if (oidx >= 0) { g_ws_conns[oidx].active = 0; g_ws_conns[oidx].fd = -1;
+                                     g_ws_conns[oidx].conn = NULL; ws_free_hs_locked(oidx); }
+                    pthread_mutex_unlock(&g_ws_mu);
+                    px_conn_close(c);
+                    { LXValue _lr = (px_null()); px_conn_release(c); return _lr; }
+                }
+                msg = nm;
                 mcap = ncap;
             }
             memcpy(msg + mlen, payload, plen);

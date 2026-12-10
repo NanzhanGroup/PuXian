@@ -1,4 +1,72 @@
-## M506（2026-12-10）：安全止血第 2 期 —— 认证 / 路径 / 头注入 / 端口 / 会话 18 条
+## M507（2026-12-11）：资源上限第 3 期 —— 外部字节数不得直接变成分配量（16 条）
+
+> **一句话**：这十六条的共同形状是「**外部可控的长度，被当成可信的分配量**」——
+> 一个 `Content-Length: 999999999999` 就能让客户端去申请 2^64 字节、一条 9 字符的
+> `a[100000000]` 让 JSON 写面物化 1e8 个元素、一个 1MiB 的 gzip 炸弹解出 1GiB、
+> 一个永不发换行的 SSE 流把行缓冲顶到进程死。十六条一次收口为**统一预算**：
+> 分配**之前**判上限，超限按既有错误通道**响亮拒绝**（R1006 / null / Err / 413），
+> 不再「先分配再检查」，也不再静默截断（65535 / 4095 / 127 那三处）。
+
+**版本**：0.2.506 → **0.2.507**。
+
+**改动半径**：`runtime/runtime.h`（统一预算常量，跨 TU）· `runtime/runtime.c`（分配族 / 读取族 /
+HTTP 客户端 / SSE / 子进程捕获 / input / GC 大块预算）· `runtime/runtime_ws.c`（ws 分片累积）·
+入库件重烘 14 件 · 版本字面量 9 处 · `packaging/ci_known_red.tsv`（m317 销账）。
+
+### 统一预算（runtime.h，一处定义、跨 TU 共用）
+
+| 预算 | 值 | 覆盖面 |
+|---|---|---|
+| `PX_BUDGET_CAPTURE` | 64 MiB | os_capture / os_spawn_capture / px_exec 输出 |
+| `PX_BUDGET_FILE` | 256 MiB | read_file / read_at 单次读取 |
+| `PX_BUDGET_GZIP` | 256 MiB | 解压输出（zip bomb） |
+| `PX_BUDGET_HTTP` | 64 MiB | HTTP 客户端响应体（CL / chunked / EOF 三种收尾） |
+| `PX_BUDGET_SSE` | 8 MiB | SSE 单行 / 单事件（pending 与 rbuf） |
+| `PX_BUDGET_WS` | 64 MiB | WebSocket 单条消息（分片累积） |
+| `PX_BUDGET_JSON_IDX` | 1e6 | json_path_set 可物化元素数（R1006 的 range 4M 同族） |
+| `PX_BUDGET_INPUT` | 8 MiB | input() 单行 |
+| `PX_BUDGET_ENV` | 96 KiB | PX_INIT_GLOBALS（内核 MAX_ARG_STRLEN 128KB 之下） |
+
+配套新增 `px_budget_parse_dec`：严格解析十进制长度（全数字、不溢出、有上限），
+替掉三处 `atoi(Content-Length)` —— atoi 溢出是 UB（实测同一头被解析成负数 / 0 / 巨值三种结局）。
+
+### 修的是什么（逐条）
+
+| # | 缺陷 | 病根 | 修法 |
+|---|---|---|---|
+| 1 | D1134 | tcp_recv 类大块流（64KiB/块）打不到对象数（100 万）与字节（512MiB）阈值 ⇒ 32MiB 流过 RSS 全额滞留 | 新增 `g_big_alloc_bytes`：单块 ≥64KiB 单独记账，攒到 **2MiB** 请求回收（空 slab 要连 4 轮才归还 OS，故预算取小） |
+| 2 | D1136 | os_capture 捕获缓冲翻倍到 2GiB ⇒ xmalloc 致命 | 缓冲按预算扩容，超限杀子进程并返回 -2 → 调用方 R1006 |
+| 3 | D1138 | read_file 对 /dev/zero 翻倍到 2GiB（M117 回归） | `px_read_all` 加 max/over；read_file 抛 R1006、read_file_opt 返回 Err |
+| 4 | D1139 | gzip_uncompress 无输出上限，1MiB 炸弹解 1GiB | `px_gzip_decompress` 真正的 256MiB 封顶（注释早就写着 2^30，实现没有） |
+| 5 | D1140 | http_get 读到 EOF 为止，cap 每轮翻倍且无上限 ⇒ int 溢出 | `px_http_once` 分配前判预算，到顶截断并 stderr 留痕（可判定结果，非致命） |
+| 6 | D1145 | json_path_set 下标无守卫 ⇒ 9 字符路径物化 1e8 元素 | 下标 > 1e6 即 R1006（P4 a[10000] 仍可用，语义不变） |
+| 7 | D1156 | read_at 的长度 int64→int 静默截断（2^32 → 0 字节） | 先按 int64 校验（>256MiB 响亮），再按文件剩余长度收窄（顺带不再为 10 字节文件申请 256MB） |
+| 8 | D1159 | http_request 的 CL 用 atoi + 无上限 | `h_exchange` 严格解析（非法/超预算 = -2 响亮），chunked 与 EOF 体同样 64MiB 封顶 |
+| 9 | D1162 | 同 D1139（另一条门，同一函数） | 同上（一条修法覆盖两条缺陷） |
+| 10 | D1183 | SSE pending 无上限 + 每次调用重扫整段（O(n²)） | pending/rbuf 8MiB 封顶 + `over_budget` 立即返回 null；`pend_scanned` 只扫新字节（O(n)） |
+| 11 | D1184 | chunked 客户端无总量上限，永不终结块 ⇒ 1GiB 申请致命 | 两处 chunked 路径总量封顶（h_exchange 收口 / 流式路径 complete=false） |
+| 12 | D1189 | ws_recv 分片累积无上限 + realloc 不检查 ⇒ SIGSEGV | 累积 64MiB 封顶 + realloc 失败按协议异常收口（清理注册 + 返回 null） |
+| 13 | D1194 | px_exec 输出硬截断 65535 字节（px_exec 与 px_serve 两条路） | 输出缓冲动态扩张到 64MiB，超预算 rc=3 → R1006 |
+| 14 | D1195 | POST ≥ ~43.6KB ⇒ PX_INIT_GLOBALS 超 MAX_ARG_STRLEN ⇒ execve E2BIG ⇒ 页面不执行、500 | 分配前判 96KiB，超限**响亮 413**（不再是 500 假失败）；进程池任务帧定长 64KB 改按需分配 |
+| 15 | D1198 | input() 用 fgets(4096)：单行 >4095 静默截断且不消费余下字节 | 改 getline：整行读入、消费整行、超 8MiB 响亮；NUL 不再被 strlen 截断 |
+| — | D1135 | ws-backup receiver 的 conn_worker 无读超时 | **不在本仓**：`/data/app/ws/core/ws-backup` 只有二进制、无 Go 源 ⇒ 跨项目工单（见下「边界」） |
+
+### 定向门（修后件实测，逐条留档 /data/autodrive/M507-targeted/）
+
+- **15/15 绿**（15 条产品缺陷各一门；D1135 无源可改，单列）
+- 关键读数：D1134 RSS 增量 **2388KB ≤ 16384KB**（正控每 64 轮 gc 为 732KB ≤ 4096KB）·
+  D1145 8/8（大下标 R1006、a[10000] 仍 len=10001）· D1156 6/6（2^32/2^32+7/2^33+3 全响亮）·
+  D1184 5/5（无限 chunked 峰值 **116MB < 256MB**，且给调用方可判定结果）
+- 自证纪律：每门自带正控与 S1 判据自证；**修前红**沿用各台账 2026-12-08/09 的实测记录
+  （六轮立项各自跑过，非本轮补造）
+
+### 边界（不夸大）
+
+- **D1135 未修**：ws-backup 属文殊系统，本机无源码。要修必须先在源仓改并在文殊侧部署 ——
+  在不存在的源码上「假装修了」比不修更坏，故单列跨项目工单。
+- D1195 采用**响亮拒绝**（413）而非「把上下文改走文件/stdin」：后者需要改 interp.px 的注入
+  契约，属语言层改动（M510 的半径），本轮只做「分配前有预算 + 超限响亮」。
+
 
 > **一句话**：这十八条的共同形状是「**外部可控的字符串，被当成可信的结构拼进协议或路径**」——
 > 一个 `../` 的 pxsid 就能读写会话目录外的文件、一个带 CRLF 的 multipart filename 就能伪造分段、

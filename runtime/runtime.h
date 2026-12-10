@@ -4,6 +4,23 @@
 #ifndef PX_RUNTIME_H
 #define PX_RUNTIME_H
 
+// ══════════════════════════════════════════════════════════════════════════════
+// M507（第 3 期 · 资源上限）：**外部可控长度 → 分配量**的统一预算（跨 TU 共享）
+//   验收口径：所有外部可控长度在「分配前」有预算；超限按既有错误通道**响亮**拒绝
+//   （R1006 / null / Err），绝不「先分配再检查」，绝不静默截断。
+//   集中一处的原因：修前同一道理散成 16 个各自为政的魔法数（4096 / 65535 / atoi…），
+//   六轮立项（M479/M483/M485/M493/M494/M495/M496）各发现同族 —— 改一处漏一处。
+// ══════════════════════════════════════════════════════════════════════════════
+#define PX_BUDGET_CAPTURE  (64LL * 1024 * 1024)    // 子进程捕获输出（os_capture / os_spawn_capture / px_exec）
+#define PX_BUDGET_FILE     (256LL * 1024 * 1024)   // read_file / read_at 单次读取
+#define PX_BUDGET_GZIP     (256LL * 1024 * 1024)   // 解压输出（防 zip bomb）
+#define PX_BUDGET_HTTP     (64LL * 1024 * 1024)    // HTTP 客户端响应体（CL / chunked 总量）
+#define PX_BUDGET_SSE      (8LL * 1024 * 1024)     // SSE 单行 / 单事件（client pending 与 rbuf）
+#define PX_BUDGET_WS       (64LL * 1024 * 1024)    // WebSocket 单条消息（分片累积）
+#define PX_BUDGET_JSON_IDX (1000000LL)             // json_path_set 可物化元素数（R1006 的 range 4M 同族）
+#define PX_BUDGET_INPUT    (8LL * 1024 * 1024)     // input() 单行
+#define PX_BUDGET_ENV      (96 * 1024)             // PX_INIT_GLOBALS（环境变量注入；内核单串上限 128KB）
+
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>

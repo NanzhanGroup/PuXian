@@ -1167,6 +1167,33 @@ static size_t g_slab_range_cap = 0;
 //      致命语义（_exit(1)，不静默续跑，避免状态不一致）。
 // 与文档口径一致：runtime 运行时错误从「进程级」收紧到「请求级」。
 #define PX_ALLOC_ABSURD ((size_t)1 << 62)
+
+// ══════════════════════════════════════════════════════════════════════════════
+// M507（第 3 期 · 资源上限）：预算常量在 runtime.h（跨 TU 共享，runtime_ws.c 也用）。
+//   此处只放本 TU 的严格解析助手。
+// ══════════════════════════════════════════════════════════════════════════════
+// 严格解析「十进制非负长度」字段（Content-Length 等）：全数字、无符号、不溢出、有上限。
+//   返回 1 = 合法（*out 赋值）；0 = 非法（空串 / 非数字 / 溢出 / > max）。
+//   为什么不用 atoi：溢出是 UB（实测 `Content-Length: 99999999999999999999` 被解析成
+//   负数 / 0 / 巨值三种结局）；strtoll 则静默饱和 —— 两者都无法「响亮拒绝」。
+static int px_budget_parse_dec(const char* v, long long max, long long* out) {
+    if (!v) return 0;
+    while (*v == ' ' || *v == '\t') v++;
+    if (*v < '0' || *v > '9') return 0;
+    long long n = 0;
+    while (*v >= '0' && *v <= '9') {
+        int d = *v - '0';
+        if (n > (max - d) / 10) return 0;   // 先判后乘：不溢出、不越限
+        n = n * 10 + d;
+        v++;
+    }
+    while (*v == ' ' || *v == '\t' || *v == '\r') v++;
+    if (*v) return 0;
+    if (n > max) return 0;
+    *out = n;
+    return 1;
+}
+
 static void px_alloc_fail(size_t n, size_t total, const char* what);  // 定义见 px_error 之后
 static size_t px_alloc_fail_min(void);                                // 测试钩子（PX_ALLOC_FAIL_MIN）
 static int    px_alloc_fail_take(size_t n);                           // 测试钩子（M418 注入预算 · 缺陷 840）
@@ -1986,6 +2013,18 @@ static void g_hash_put(uint64_t hv, int slot) {
 //     · 单线程 CLI/编译轨：到量即内联回收（无安全点问题）
 //     · 多线程服务轨：仍走既有「延迟到安全点」路径（改动只影响**何时**触发）
 #define GC_TRIGGER_BYTES_DEFAULT (512LL * 1024 * 1024)
+// M507（缺陷 1134）：**大块分配**预算。
+//   现场：tcp_recv / 文件块 / 网络体每块 32–64KiB，一块一个临时对象；32MiB 流过之后
+//   产生 500+ 个 64KiB 垃圾 —— 对象数（100 万）与字节阈值（512MiB）**都打不到** ⇒
+//   GC 不跑，RSS 全额滞留（实测 32MiB 接收 = RSS +32MB；正控每 64 轮显式 gc() 后 +0）。
+//   修法：单块 ≥64KiB 的分配单独记账，攒到 8MiB 就请求一次回收。
+//   为什么不是把全局字节阈值调小：那会把小对象密集负载（编译器、模板渲染）的 GC
+//   频率抬上去（每次 GC 是 O(堆)）。只对大块流设预算，等于「谁制造大垃圾谁先付账」。
+#define GC_BIG_ALLOC_MIN (64LL * 1024)
+//   预算取值依据（实测，不是拍的）：空 slab 要连续 4 轮（SLAB_FREE_STREAK）才归还 OS ⇒
+//   预算太大时「32MiB 流只触发 3 轮 GC」→ 页还没到归还水位 → RSS 增量 21–27MB（门限 16MB）。
+//   2MiB ⇒ 32MiB 触发 16 轮 ⇒ 稳定跨过 4 轮水位；实测增量落到门限内（见 M507-WORKLOG）。
+#define GC_BIG_BUDGET (2LL * 1024 * 1024)
 // M317（缺陷 551）：时间 + 增量触发的缺省值（语义见文件上方 M317 段注释）。
 //   30s：GC 成本是 O(存活对象)（实测 5 万对象 ~4ms、5 千对象 <1ms）⇒ 每 30s 摊薄后 <0.02%；
 //        而它把「高水位」钉在 **速率 × 30s**：实测 490 rps × 10KB/请求（≈4.9MB/s）
@@ -2002,6 +2041,7 @@ static LXObject** g_objs = NULL;
 static int g_obj_count = 0;
 static int g_obj_cap = 0;
 static long long g_alloc_bytes = 0;
+static long long g_big_alloc_bytes = 0;   // M507（缺陷 1134）：单块 ≥64KiB 的累计字节（大块流预算）
 static long long g_gc_trigger_bytes = 0;  // 0 = 未启用字节阈值
 static int g_gc_threshold = GC_THRESHOLD_DEFAULT;
 // ISSUE28-B1（qg-issue 28）：GC 延迟到安全点（服务模式）。多线程服务场景把"对象越阈值
@@ -4527,6 +4567,7 @@ _m409_no_hold:;
         g_obj_count = w;
         g_gc_live_bytes = live_b;
         g_alloc_bytes = 0;
+        g_big_alloc_bytes = 0;   // M507（缺陷 1134）：大块预算随每轮回收清零
         g_gc_last_ms = gc_now_ms();      // M317（缺陷 551）：时间判据基准
         g_gc_time_check_at = 0;
         g_gc_freed += freed;
@@ -4629,6 +4670,7 @@ _m409_no_hold:;
     g_obj_count = w;
     g_gc_live_bytes = live_b;
     g_alloc_bytes = 0;
+    g_big_alloc_bytes = 0;   // M507（缺陷 1134）：大块预算随每轮回收清零
     g_gc_last_ms = gc_now_ms();      // M317（缺陷 551）：时间判据基准
     g_gc_time_check_at = 0;
     g_gc_freed += freed;
@@ -5037,9 +5079,11 @@ static void gc_register(LXObject* o, long long est) {
         g_a_total++;
     }
     g_alloc_bytes += est;
+    if ((long long)est >= GC_BIG_ALLOC_MIN) g_big_alloc_bytes += (long long)est;   // M507（缺陷 1134）
     g_tmp_root = o;  // 保护刚创建对象
     int need = (g_obj_count >= g_gc_threshold) ||
-               (g_gc_trigger_bytes && g_alloc_bytes >= g_gc_trigger_bytes);
+               (g_gc_trigger_bytes && g_alloc_bytes >= g_gc_trigger_bytes) ||
+               (g_big_alloc_bytes >= GC_BIG_BUDGET);
     // M317（缺陷 551）：时间 + 增量判据（与上面两条并列，只决定「何时」，不改回收语义）。
     //   持 g_gc_mu 内 ⇒ g_gc_time_check_at 无需原子；时钟只在每分配 256KiB 后取一次。
     if (!need && g_gc_max_interval_ms > 0 && g_alloc_bytes >= g_gc_time_floor &&
@@ -9725,11 +9769,24 @@ static LXValue bi_input(LXValue* args, int nargs, void* ctx) {
         fwrite(args[0].as.obj->as.str.data, 1, args[0].as.obj->as.str.len, stdout);
         fflush(stdout);
     }
-    char buf[4096];
-    if (!fgets(buf, sizeof(buf), stdin)) return px_str("");
-    int len = (int)strlen(buf);
-    while (len > 0 && (buf[len-1] == '\n' || buf[len-1] == '\r')) len--;
-    return px_str_len(buf, len);
+    char* line = NULL;
+    size_t lcap = 0;
+    // M507（缺陷 1198）：修前 `char buf[4096] + fgets` —— 单行 > 4095 字节被**静默截断**，
+    //   且余下字节仍留在 stdin 里（下一次 input 读到上一行尾巴）；NUL 行被当空串。
+    //   getline 按需扩容并**消费整行**，超预算才响亮拒绝。
+    ssize_t got = getline(&line, &lcap, stdin);
+    if (got < 0) { free(line); return px_str(""); }
+    if ((long long)got > PX_BUDGET_INPUT) {
+        long long n = got;
+        free(line);
+        px_error("R1006: input 单行上限 %lld 字节（实际 %lld）",
+                 (long long)PX_BUDGET_INPUT, n);
+    }
+    long long len = (long long)got;
+    while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r')) len--;
+    LXValue r = px_str_len(line, (int)len);
+    free(line);
+    return r;
 }
 
 static LXValue bi_exit(LXValue* args, int nargs, void* ctx) {
@@ -10187,12 +10244,18 @@ static LXValue bi_reversed(LXValue* args, int nargs, void* ctx) {
 //   移植时只能退化为 `exists(p)` 预检 —— 但有三个真实差异：① 预检与读之间是竞态；
 //   ② 目录 / 权限不足（EACCES/EISDIR）时 exists 为真却照样 panic；③ 无法区分错误种类。
 //   故新增 `read_file_opt(path)` → Ok(str) | Err(msg)（语义 = Go ReadFile 的 err 通道）。
-static char* px_read_all(FILE* f, int* out_len) {
+// M507（缺陷 1138）：读取面加**总大小预算**。*over=1 表示「超限未读」——
+//   错误通道由调用方定（read_file 响亮 R1006 / read_file_opt 返回 Err）。
+//   为什么必须在读之前判：/dev/zero 这类无长度伪文件在 fread 循环里会一直翻倍
+//   （修前 4096→8K→…→2GiB ⇒ xmalloc 致命，try/catch 捕不住）。
+static char* px_read_all(FILE* f, long long max, int* out_len, int* over) {
+    *over = 0;
     long sz = -1;
     if (fseek(f, 0, SEEK_END) == 0) {
         sz = ftell(f);
         if (sz < 0) sz = -1;
     }
+    if (sz > max) { fclose(f); *over = 1; return NULL; }
     if (sz > 0 && fseek(f, 0, SEEK_SET) == 0) {
         char* buf = xmalloc((size_t)sz + 1);
         size_t rd = fread(buf, 1, (size_t)sz, f);
@@ -10206,11 +10269,17 @@ static char* px_read_all(FILE* f, int* out_len) {
     size_t cap = 4096, len = 0;
     char* buf = xmalloc(cap + 1);
     for (;;) {
-        if (len == cap) { cap *= 2; buf = xrealloc(buf, cap + 1); }
+        if (len == cap) {
+            if ((long long)cap >= max) { *over = 1; break; }
+            cap *= 2;
+            if ((long long)cap > max) cap = (size_t)max;
+            buf = xrealloc(buf, cap + 1);
+        }
         size_t rd = fread(buf + len, 1, cap - len, f);
         len += rd;
         if (rd == 0) break;
     }
+    if (*over) { xfree(buf); fclose(f); return NULL; }
     buf[len] = 0;
     fclose(f);
     *out_len = (int)len;
@@ -10242,8 +10311,10 @@ static LXValue bi_read_file(LXValue* args, int nargs, void* ctx) {
     //   实测：read_file("/proc/sys/kernel/hostname") = ""（宿主机名 dongyue 读不到），
     //   而 /proc 下的一切（uptime/meminfo/hostname…）全中。
     //   修法：能 seek 且 size>0 走原快路径；否则（size==0 / 不可 seek）**逐块读到 EOF**。
-    int n = 0;
-    char* buf = px_read_all(f, &n);
+    int n = 0, over = 0;
+    char* buf = px_read_all(f, PX_BUDGET_FILE, &n, &over);
+    if (over) px_error("R1006: read_file 大小超过上限 %lld 字节（%s）",
+                       (long long)PX_BUDGET_FILE, path);
     LXValue v = px_str_len(buf, n);
     xfree(buf);
     return v;
@@ -10268,8 +10339,14 @@ static LXValue bi_read_file_opt(LXValue* args, int nargs, void* ctx) {
         snprintf(msg, sizeof(msg), "io: 读取文件失败 %s: %s (os error %d)", path, strerror(errno), errno);
         return px_err(px_str(msg));
     }
-    int n = 0;
-    char* buf = px_read_all(f, &n);
+    int n = 0, over = 0;
+    char* buf = px_read_all(f, PX_BUDGET_FILE, &n, &over);
+    if (over) {
+        char msg[512];
+        snprintf(msg, sizeof(msg), "io: 读取文件超过上限 %lld 字节 %s",
+                 (long long)PX_BUDGET_FILE, path);
+        return px_err(px_str(msg));
+    }
     LXValue v = px_str_len(buf, n);
     xfree(buf);
     return px_ok(v);
@@ -10436,13 +10513,29 @@ static LXValue bi_read_at(LXValue* args, int nargs, void* ctx) {
     if (nargs != 3 || args[0].type != PX_STR) px_error("R1002: read_at 需要 (路径, 偏移, 长度)");
     const char* path = args[0].as.obj->as.str.data;
     int64_t offset = px_arg_int(args[1], "read_at", "偏移");
-    int length = (int)px_arg_int(args[2], "read_at", "长度");
-    if (length < 0) px_error("R1006: read_at 长度不能为负");
-    if (length == 0) return px_str("");
+    // M507（缺陷 1156）：长度先按 int64 校验，**再**收窄到 int。
+    //   修前 `int length = (int)px_arg_int(...)` 把 2^32+7 静默截成 7（少读）、
+    //   2^32 截成 0（空读）——同一函数里 2^31+7 却响亮 R1006，一半响一半哑。
+    int64_t want64 = px_arg_int(args[2], "read_at", "长度");
+    if (want64 < 0) px_error("R1006: read_at 长度不能为负");
+    if (want64 > PX_BUDGET_FILE)
+        px_error("R1006: read_at 长度上限 %lld 字节（实际 %lld）",
+                 (long long)PX_BUDGET_FILE, (long long)want64);
+    if (want64 == 0) return px_str("");
     int fd = open(path, O_RDONLY);
     if (fd < 0) px_error("io: 打开文件失败 %s: %s", path, strerror(errno));
-    char* buf = xmalloc((size_t)length);
-    ssize_t rd = pread(fd, buf, (size_t)length, (off_t)offset);
+    // 「要多少给多少，截到文件尾」：按文件实际剩余长度收窄，避免为 10 字节文件
+    // 申请 256MB（旧实现就是这么一次 xmalloc(length) 的）。
+    long long want = want64;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        long long remain = (long long)st.st_size - offset;
+        if (remain < 0) remain = 0;
+        if (want > remain) want = remain;
+    }
+    if (want == 0) { close(fd); return px_str(""); }
+    char* buf = xmalloc((size_t)want);
+    ssize_t rd = pread(fd, buf, (size_t)want, (off_t)offset);
     close(fd);
     if (rd < 0) { xfree(buf); px_error("io: 随机读失败 %s: %s", path, strerror(errno)); }
     LXValue r = px_str_len(buf, (int)rd);
@@ -15177,6 +15270,12 @@ static LXValue json_path_set_at(LXValue base, JPathSeg* segs, int n, LXValue new
     if (n == 0) return new_val;
     if (segs[0].is_idx) {
         long long idx = segs[0].idx;
+        // M507（缺陷 1145）：下标是外部可控的「元素个数」—— 修前 9 字符路径 `a[100000000]`
+        //   就让进程物化 1e8 个元素（≈2.1GB，cgroup 杀 / xmalloc 致命）。与 R1006 里
+        //   bytes_zeros 64MiB · range 元素数 4M 同一口径：分配前判上限，越限响亮。
+        if (idx > PX_BUDGET_JSON_IDX)
+            px_error("R1006: json_path_set 数组下标上限 %lld（实际 %lld）",
+                     (long long)PX_BUDGET_JSON_IDX, idx);
         LXValue lst = (base.type == PX_LIST) ? base : px_list(0);
         LXObject* o = lst.as.obj;
         int len = o->as.list.len;
@@ -17021,6 +17120,7 @@ static int px_spawn_run_capture(const char* cmd, char** argv, const PxSpawnOpts*
     char* bo = (char*)xmalloc(capo);
     char* be = (errp[0] >= 0) ? (char*)xmalloc(cape) : NULL;
     int eof_o = 0, eof_e = (errp[0] < 0), killed = 0;
+    int overflow = 0;   // M507（缺陷 1136）：捕获输出超预算（= 外部可控的分配量，必须封顶）
     long long deadline = 0;
     if (o->timeout_ms > 0) {
         struct timespec ts;
@@ -17031,6 +17131,7 @@ static int px_spawn_run_capture(const char* cmd, char** argv, const PxSpawnOpts*
     { int fl = fcntl(outp[0], F_GETFL); if (fl >= 0) fcntl(outp[0], F_SETFL, fl | O_NONBLOCK); }
     if (errp[0] >= 0) { int fl = fcntl(errp[0], F_GETFL); if (fl >= 0) fcntl(errp[0], F_SETFL, fl | O_NONBLOCK); }
     while (!eof_o || !eof_e) {
+        if (overflow) break;   // M507：预算耗尽即收口，不再往 buf 里灌
         struct pollfd fds[3];
         int n = 0, wi = -1, oi = -1, ei = -1;
         if (inp[1] >= 0) { fds[n].fd = inp[1]; fds[n].events = POLLOUT; fds[n].revents = 0; wi = n; n++; }
@@ -17063,7 +17164,12 @@ static int px_spawn_run_capture(const char* cmd, char** argv, const PxSpawnOpts*
         }
         if (oi >= 0 && (fds[oi].revents & (POLLIN | POLLHUP | POLLERR))) {
             for (;;) {
-                if (no + 65536 > capo) { capo *= 2; bo = (char*)xrealloc(bo, capo); }
+                if (no + 65536 > capo) {
+                    if ((long long)capo >= PX_BUDGET_CAPTURE) { overflow = 1; break; }
+                    capo *= 2;
+                    if ((long long)capo > PX_BUDGET_CAPTURE) capo = (size_t)PX_BUDGET_CAPTURE;
+                    bo = (char*)xrealloc(bo, capo);
+                }
                 ssize_t r = read(outp[0], bo + no, capo - no);
                 if (r > 0) { no += (size_t)r; continue; }
                 if (r == 0) { eof_o = 1; break; }
@@ -17074,7 +17180,12 @@ static int px_spawn_run_capture(const char* cmd, char** argv, const PxSpawnOpts*
         }
         if (ei >= 0 && (fds[ei].revents & (POLLIN | POLLHUP | POLLERR))) {
             for (;;) {
-                if (ne + 65536 > cape) { cape *= 2; be = (char*)xrealloc(be, cape); }
+                if (ne + 65536 > cape) {
+                    if ((long long)cape >= PX_BUDGET_CAPTURE) { overflow = 1; break; }
+                    cape *= 2;
+                    if ((long long)cape > PX_BUDGET_CAPTURE) cape = (size_t)PX_BUDGET_CAPTURE;
+                    be = (char*)xrealloc(be, cape);
+                }
                 ssize_t r = read(errp[0], be + ne, cape - ne);
                 if (r > 0) { ne += (size_t)r; continue; }
                 if (r == 0) { eof_e = 1; break; }
@@ -17084,12 +17195,22 @@ static int px_spawn_run_capture(const char* cmd, char** argv, const PxSpawnOpts*
             }
         }
     }
+    if (overflow) {
+        // M507：输出超预算 ⇒ 先杀子进程再收尸（否则子进程继续写管道会卡在 waitpid）
+        if (o->group) kill(-pid, SIGKILL);
+        kill(pid, SIGKILL);
+    }
     if (inp[1] >= 0) close(inp[1]);
     close(outp[0]);
     if (errp[0] >= 0) close(errp[0]);
     px_free_envp(envp);
     int status = 0;
     if (waitpid(pid, &status, 0) < 0) { xfree(bo); xfree(be); return -1; }
+    if (overflow) {
+        xfree(bo); xfree(be);
+        *obuf = NULL; *ebuf = NULL; *olen = 0; *elen = 0;
+        return -2;   // -2 = 输出超预算（调用方响亮报 R1006）
+    }
     if (WIFEXITED(status)) *rc = WEXITSTATUS(status);
     else if (WIFSIGNALED(status)) *rc = 128 + (int)WTERMSIG(status);
     *obuf = bo;
@@ -17126,6 +17247,8 @@ static LXValue bi_os_spawn_capture(LXValue* args, int nargs, void* ctx) {
     char *bo = NULL, *be = NULL;
     int r = px_spawn_run_capture(cmd, argv, &o, 1, &rc, &bo, &no, &be, &ne);
     px_argv_free(argv, argc);
+    if (r == -2) px_error("R1006: 子进程输出超过上限 %lld 字节（%s）",
+                          (long long)PX_BUDGET_CAPTURE, cmd);
     if (r != 0) return px_null();
     LXValue res[2];
     res[0] = px_int((int64_t)rc);
@@ -17162,6 +17285,8 @@ static LXValue bi_os_spawn_capture_sep(LXValue* args, int nargs, void* ctx) {
     char *bo = NULL, *be = NULL;
     int r = px_spawn_run_capture(cmd, argv, &o, 0, &rc, &bo, &no, &be, &ne);
     px_argv_free(argv, argc);
+    if (r == -2) px_error("R1006: 子进程输出超过上限 %lld 字节（%s）",
+                          (long long)PX_BUDGET_CAPTURE, cmd);
     if (r != 0) return px_null();
     LXValue d = px_dict();
     px_root_push_keep(d);
@@ -17419,6 +17544,8 @@ static LXValue bi_os_capture(LXValue* args, int nargs, void* ctx) {
     char *bo = NULL, *be = NULL;
     int r = px_spawn_run_capture(cmd, argv, &o, 0, &rc, &bo, &no, &be, &ne);
     px_argv_free(argv, argc);
+    if (r == -2) px_error("R1006: 子进程输出超过上限 %lld 字节（%s）",
+                          (long long)PX_BUDGET_CAPTURE, cmd);
     if (r != 0) return px_null();
     LXValue d = px_dict();
     // M207（缺陷 259）：`d` 是**裸 C 局部**，而紧接着的 `px_str_len(bo, no)` 就是一次分配
@@ -21336,7 +21463,13 @@ static int h_exchange(HPoolSlot* slot, const char* req, int rlen,
             char* ve = v + strlen(v);
             while (ve > v && (ve[-1] == ' ' || ve[-1] == '\r')) ve--;
             *ve = 0;
-            if (strcasecmp(k, "Content-Length") == 0) content_length = atoi(v);
+            if (strcasecmp(k, "Content-Length") == 0) {
+                // M507（缺陷 1159/1140）：CL 是外部可控的「分配量」，必须先判后分配。
+                //   修前 `atoi(v)`：溢出是 UB（实测 10 字符头就被解析成 1.8e19 ⇒ xmalloc 致命），
+                //   非数字则静默当 0（体被当下一请求解析）。现在非法/超预算 ⇒ -2（响亮失败）。
+                long long clv = 0;
+                content_length = px_budget_parse_dec(v, PX_BUDGET_HTTP, &clv) ? (int)clv : -2;
+            }
             if (strcasecmp(k, "Transfer-Encoding") == 0 && strstr(v, "chunked")) chunked = 1;
             if (strcasecmp(k, "Content-Encoding") == 0 && strstr(v, "gzip")) gzip = 1;
             // M97-S2：协议感知 keep_alive——Connection: close 一律关；
@@ -21392,6 +21525,12 @@ static int h_exchange(HPoolSlot* slot, const char* req, int rlen,
         if (bl > 0) { body_buf = xmalloc(bl); memcpy(body_buf, buf + header_end + 4, (size_t)bl); }
         for (;;) {
             if (body_buf && bl >= 5 && memcmp(body_buf + bl - 5, "0\r\n\r\n", 5) == 0) break;
+            if ((long long)bl + 4096 > PX_BUDGET_HTTP) {   // M507（缺陷 1184）：chunked 体总量预算
+                if (body_buf) xfree(body_buf);
+                px_root_pop();
+                xfree(buf);
+                return -1;
+            }
             body_buf = xrealloc(body_buf, bl + 4096);
             int n = conn_recv(tls, fd, body_buf + bl, 4096);
             if (n <= 0) break;
@@ -21399,6 +21538,12 @@ static int h_exchange(HPoolSlot* slot, const char* req, int rlen,
         }
         char* dec = px_chunked_decode(body_buf, bl, &body_len);
         if (dec) { xfree(body_buf); body_buf = dec; }
+    } else if (content_length == -2) {
+        // M507（缺陷 1159）：CL 非法或超预算 —— 响亮失败（调用方转 Err），
+        //   绝不退化成「按无长度读到 EOF」（修前非法 CL 就是这么被当成 0 的）。
+        px_root_pop();
+        xfree(buf);
+        return -1;
     } else if (content_length >= 0) {
         int copied = have > 0 ? (have < content_length ? have : content_length) : 0;
         body_buf = xmalloc((size_t)content_length + 1);
@@ -21415,6 +21560,12 @@ static int h_exchange(HPoolSlot* slot, const char* req, int rlen,
         int bl = have > 0 ? have : 0;
         if (bl > 0) { body_buf = xmalloc(bl); memcpy(body_buf, buf + header_end + 4, (size_t)bl); }
         for (;;) {
+            if ((long long)bl + 4096 > PX_BUDGET_HTTP) {   // M507（缺陷 1140）：无 CL 的 EOF 体同样受预算
+                if (body_buf) xfree(body_buf);
+                px_root_pop();
+                xfree(buf);
+                return -1;
+            }
             body_buf = xrealloc(body_buf, bl + 4096);
             int n = conn_recv(tls, fd, body_buf + bl, 4096);
             if (n <= 0) break;
@@ -22520,7 +22671,11 @@ static LXValue bi_http_get_stream(LXValue* args, int nargs, void* ctx) {
             *colon = 0;
             char* v = colon + 1;
             while (*v == ' ') v++;
-            if (strcasecmp(line, "Content-Length") == 0) content_length = atoi(v);
+            if (strcasecmp(line, "Content-Length") == 0) {
+                // M507（缺陷 1140）：流式路径的 CL 也必须先判后分配（原为 atoi）。
+                long long clv = 0;
+                content_length = px_budget_parse_dec(v, PX_BUDGET_HTTP, &clv) ? (int)clv : -2;
+            }
             if (strcasecmp(line, "Transfer-Encoding") == 0 && strstr(v, "chunked")) chunked = 1;
             if (strcasecmp(line, "Content-Encoding") == 0 && strstr(v, "gzip")) gzip = 1;
         }
@@ -22528,6 +22683,13 @@ static LXValue bi_http_get_stream(LXValue* args, int nargs, void* ctx) {
     }
     // 流式读 body 并分块回调
     bool complete = true;
+    if (content_length == -2) {
+        // M507（缺陷 1140）：非法/超预算 CL —— 响亮收口（返回 false ⇒ 调用方报错），
+        //   不再「按无长度一直读到 EOF」把异常头变成无界读取。
+        if (buf) xfree(buf);
+        if (tls) https_close(tls); else close(fd);
+        return px_bool(false);
+    }
     int pending_off = header_end + 4;
     int pending_len = len - pending_off;
     char* pending = NULL;
@@ -22599,6 +22761,12 @@ static LXValue bi_http_get_stream(LXValue* args, int nargs, void* ctx) {
                 }
             }
             // 数据不完整：继续读
+            if ((long long)pending_len + 4096 > PX_BUDGET_HTTP) {
+                // M507（缺陷 1184）：chunked 响应体总量预算 —— 收口（complete=false），
+                //   调用方拿到**已收到的部分**而不是「内存不足 → 致命退出」。
+                complete = false;
+                goto stream_done;
+            }
             pending = xrealloc(pending, pending_len + 4096);
             int n = conn_recv(tls, fd, pending + pending_len, 4096);
             if (n <= 0) break;
@@ -22970,7 +23138,22 @@ static char* px_http_once(const char* url, const char* method, const char* body,
         int cap = 4096, len = 0;
         resp = xmalloc(cap);
         for (;;) {
-            if (len + 4096 > cap) { cap *= 2; resp = xrealloc(resp, cap); }
+            if (len + 4096 > cap) {
+                // M507（缺陷 1140）：http_get/http_post（px_http_once）读到 EOF 为止 ——
+                //   修前 cap 每轮翻倍且**无上限**，对端一个「读到关闭」的无限流就把它顶到
+                //   int 溢出（实测申请 2^64-2^31 字节 ⇒ xmalloc 致命，try/catch 捕不住）。
+                //   现在：分配前判预算，超限走 Err（可捕获），连接与缓冲都收干净。
+                if ((long long)cap >= PX_BUDGET_HTTP) {
+                    // 有界收口：保留**已收到的部分**（调用方拿到可判定的结果），并在 stderr
+                    // 留一行证据 —— 「截断」是显式行为，不是静默丢数据。
+                    fprintf(stderr, "[px] net: 响应体超过上限 %lld 字节（无终结的流），已截断\n",
+                            (long long)PX_BUDGET_HTTP);
+                    break;
+                }
+                cap *= 2;
+                if ((long long)cap > PX_BUDGET_HTTP) cap = (int)PX_BUDGET_HTTP;
+                resp = xrealloc(resp, cap);
+            }
             int n = (int)recv(fd, resp + len, 4096, 0);
             if (n < 0 && errno == EINTR) continue;   // M152（缺陷 146）：EINTR 重试
             if (n <= 0) break;
@@ -23471,7 +23654,14 @@ static char* px_gzip_decompress(const char* in, int inlen, int* outlen) {
     //   为何不是"扩容后续跑"：miniz 在 `avail_in == 0` 且 flush=MZ_FINISH 时直接返回
     //   MZ_BUF_ERROR（NEEDS_MORE_INPUT 且入口输入已空），**无法接着跑** ⇒ 只能重来一次
     //   （容量翻倍，均摊 O(n)）。上限 2^30 防 zip bomb。
+    // M507（缺陷 1139 / 1162）：**真正的**输出上限。修前注释写着「上限 2^30 防 zip bomb」，
+    //   实现只有 `attempt < 24 && cap > 0`（每轮翻倍）—— 1MiB 的炸弹解出 1GiB 时去申请 1.6GB，
+    //   xmalloc 失败走「无隔离点 → 致命退出」，try/catch 捕不住，连 http_get 都被带走。
+    //   现在：一旦下一轮容量越过预算就返回 NULL（既有「解压失败返回 null」语义，调用方
+    //   h_exchange / gzip_uncompress 各自有 null 处理），绝不先分配再检查。
+    if (inlen <= 0 || inlen > (0x7fffffff - 4096) / 3) return NULL;   // M507：先判乘溢出（在乘法之前）
     int cap = inlen * 3 + 4096;
+    if ((long long)cap > PX_BUDGET_GZIP) return NULL;
     for (int attempt = 0; attempt < 24 && cap > 0; attempt++) {
         mz_stream s;
         memset(&s, 0, sizeof(s));
@@ -23490,7 +23680,11 @@ static char* px_gzip_decompress(const char* in, int inlen, int* outlen) {
             return out;
         }
         xfree(out);
-        if (r == MZ_BUF_ERROR && left == 0) { cap = cap * 2; continue; }
+        if (r == MZ_BUF_ERROR && left == 0) {
+            if ((long long)cap * 2 > PX_BUDGET_GZIP) return NULL;   // M507：预算封顶，不靠 24 次翻倍
+            cap = cap * 2;
+            continue;
+        }
         return NULL;      // 数据错误 / 输入截断 ⇒ 保持"返回 NULL"的既有语义
     }
     return NULL;
@@ -26155,6 +26349,8 @@ typedef struct {
     unsigned char* pending;   // 已解码、未解析缓冲（sse_read / sse_read_line 只看它）
     int pend_len;
     int pend_cap;
+    int pend_scanned;         // M507（缺陷 1183）：[0,pend_scanned) 已确认无 '\n' ⇒ 不再重扫（O(n²)→O(n)）
+    int over_budget;          // M507（缺陷 1183）：pending/rbuf 超预算 ⇒ 本次读返回 null（不无限等待/不打满 CPU）
     // ── M131（qg-issue 87 缺陷 69）：chunked 解码状态 ──
     //   原始到达字节先进 rbuf，经 sse_cli_pump 按 RFC 7230 §4.1 解码进 pending。
     unsigned char* rbuf;
@@ -26287,6 +26483,12 @@ static void sse_cli_pump(int idx) {
         if (c->rlen <= 0) break;
         if (!c->chunked) {
             int need = c->pend_len + c->rlen;
+            if ((long long)need > PX_BUDGET_SSE) {        // M507（缺陷 1183）：无换行的洪流不许无界堆积
+                c->over_budget = 1;
+                c->pend_len = 0; c->pend_scanned = 0;
+                c->rlen = 0; c->chunk_done = 1;
+                return;
+            }
             if (need > c->pend_cap) {
                 int ncap = c->pend_cap ? c->pend_cap : 64;
                 while (ncap < need) ncap *= 2;
@@ -26343,6 +26545,12 @@ static void sse_cli_pump(int idx) {
         int take = (c->rlen < c->chunk_left) ? c->rlen : (int)c->chunk_left;
         if (take <= 0) break;
         int need = c->pend_len + take;
+        if ((long long)need > PX_BUDGET_SSE) {            // M507（缺陷 1183/1184）：解出的体也受同一预算
+            c->over_budget = 1;
+            c->pend_len = 0; c->pend_scanned = 0;
+            c->rlen = 0; c->chunk_done = 1;
+            return;
+        }
         if (need > c->pend_cap) {
             int ncap = c->pend_cap ? c->pend_cap : 64;
             while (ncap < need) ncap *= 2;
@@ -26364,6 +26572,13 @@ static void sse_cli_pump(int idx) {
 static void sse_cli_feed(int idx, const unsigned char* data, int n) {
     SseClientSlot* c = &g_sse_clients[idx];
     if (n <= 0) return;
+    if ((long long)c->rlen + n > PX_BUDGET_SSE) {   // M507（缺陷 1183）：raw 缓冲同样受预算
+        c->over_budget = 1;
+        c->rlen = 0;
+        c->pend_len = 0; c->pend_scanned = 0;
+        c->chunk_done = 1;
+        return;
+    }
     if (c->rlen + n > c->rcap) {
         int ncap = c->rcap ? c->rcap : 64;
         while (ncap < c->rlen + n) ncap *= 2;
@@ -27992,6 +28207,10 @@ static LXValue bi_sse_read(LXValue* args, int nargs, void* ctx) {
     pthread_mutex_lock(&g_sse_cli_mu);
     idx = sse_cli_find(conn);
     if (idx < 0) { pthread_mutex_unlock(&g_sse_cli_mu); return px_null(); }
+    if (g_sse_clients[idx].over_budget) {   // M507（缺陷 1183）：超预算 ⇒ 本次读给 null，不无限等待
+        pthread_mutex_unlock(&g_sse_cli_mu);
+        return px_null();
+    }
     fd = g_sse_clients[idx].fd;
     pthread_mutex_unlock(&g_sse_cli_mu);
     for (;;) {
@@ -28121,9 +28340,13 @@ static int sse_line_take(int idx, int whole_residual,
     if (!g_sse_clients[idx].pending || g_sse_clients[idx].pend_len <= 0) return -2;
     unsigned char* p = g_sse_clients[idx].pending;
     int n = g_sse_clients[idx].pend_len;
+    if (g_sse_clients[idx].pend_scanned > n) g_sse_clients[idx].pend_scanned = 0;
     int nl = -1;
     if (!whole_residual) {
-        for (int i = 0; i < n; i++) if (p[i] == '\n') { nl = i; break; }
+        // M507（缺陷 1183）：只扫**新到**的字节。修前每次调用都从 0 扫整段，
+        //   上游「永不发换行」时变成 O(n²)（实测 interp 99% CPU / 10s 不返回）。
+        for (int i = g_sse_clients[idx].pend_scanned; i < n; i++) if (p[i] == '\n') { nl = i; break; }
+        if (nl < 0) g_sse_clients[idx].pend_scanned = n;
     }
     int have = (nl >= 0) || whole_residual;
     if (!have && (g_sse_clients[idx].chunk_done || !g_sse_clients[idx].active))
@@ -28138,12 +28361,14 @@ static int sse_line_take(int idx, int whole_residual,
         if (ll > 0) memcpy(small, p, (size_t)ll);
         if (rest > 0) memmove(p, p + cut, (size_t)rest);
         g_sse_clients[idx].pend_len = rest;
+        g_sse_clients[idx].pend_scanned = 0;   // M507：内容前移 ⇒ 扫描进度作废
         return ll;
     }
     if ((size_t)ll + 1 <= big_cap) {                    // ② 长行：复用堆缓冲
         if (ll > 0) memcpy(big, p, (size_t)ll);
         if (rest > 0) memmove(p, p + cut, (size_t)rest);
         g_sse_clients[idx].pend_len = rest;
+        g_sse_clients[idx].pend_scanned = 0;   // M507：内容前移 ⇒ 扫描进度作废
         *in_big = 1;
         return ll;
     }
@@ -28173,6 +28398,11 @@ static LXValue bi_sse_read_line(LXValue* args, int nargs, void* ctx) {
         pthread_mutex_lock(&g_sse_cli_mu);
         int idx = sse_cli_find(conn);
         if (idx < 0) { pthread_mutex_unlock(&g_sse_cli_mu); break; }
+        if (g_sse_clients[idx].over_budget) {   // M507（缺陷 1183）：超预算 ⇒ 立即返回 null
+            pthread_mutex_unlock(&g_sse_cli_mu);
+            if (big) xfree(big);
+            return px_null();
+        }
         sse_cli_pump(idx);   // M131：chunked 解码（唯一解码点）
         int fd = g_sse_clients[idx].fd;
         HttpsSession* tls = g_sse_clients[idx].tls;
@@ -28730,20 +28960,29 @@ static int px_write_all(int fd, const char* data, int len) {
 // 写任务帧（4 字节大端长度 + path\0env_json\0dump\0timeout_ms）
 static int px_pool_send_task(int idx, const char* path, const char* env_json,
                              int dump_response, int timeout_ms) {
-    char payload[65536];
-    int plen = snprintf(payload, sizeof(payload), "%s%c%s%c%c%c%d",
+    // M507（缺陷 1195）：修前 payload 是定长 65536 —— env_json 稍大就返回 -1，
+    //   调用方据此反复 respawn worker（3 次）再回落 fork 路径，纯浪费。改成按需分配。
+    size_t need = strlen(path) + (env_json ? strlen(env_json) : 0) + 32;
+    char stackbuf[4096];
+    char* payload = (need <= sizeof(stackbuf)) ? stackbuf : (char*)xmalloc(need);
+    int plen = snprintf(payload, need, "%s%c%s%c%c%c%d",
                         path, 0,
                         env_json ? env_json : "", 0,
                         dump_response ? '1' : '0', 0,
                         timeout_ms);
-    if (plen < 0 || plen >= (int)sizeof(payload)) return -1;
+    if (plen < 0 || (size_t)plen >= need) {
+        if (payload != stackbuf) xfree(payload);
+        return -1;
+    }
     PXWorker* w = &g_px_pool[idx];
     uint32_t len = (uint32_t)plen;
     uint8_t hdr[4] = { (uint8_t)(len >> 24), (uint8_t)(len >> 16),
                        (uint8_t)(len >> 8), (uint8_t)len };
     // 管道 fd 不能用 send()（ENOTSOCK），用 write 循环
-    if (px_write_all(w->in_fd, (const char*)hdr, 4) < 0) return -1;
-    if (px_write_all(w->in_fd, payload, plen) < 0) return -1;
+    int wr = px_write_all(w->in_fd, (const char*)hdr, 4);
+    if (wr >= 0) wr = px_write_all(w->in_fd, payload, plen);
+    if (payload != stackbuf) xfree(payload);   // M507：堆形态用完即还
+    if (wr < 0) return -1;
     return 0;
 }
 
@@ -28872,6 +29111,7 @@ static int px_run_px_child(const char* path, const char* env_json, int dump_resp
     char* buf = xmalloc((size_t)cap);
     int total = 0;
     int timedout = 0;
+    int overflow = 0;   // M507（缺陷 1194）：修前定长 65536 ⇒ 超过 65535 字节**静默截断**
     long long t0 = px_mono_ms();
     for (;;) {
         if (timeout_ms > 0) {
@@ -28883,12 +29123,19 @@ static int px_run_px_child(const char* path, const char* env_json, int dump_resp
             if (r == 0) { timedout = 1; break; }
             if (r < 0) { if (errno == EINTR) continue; break; }
         }
+        if (total >= cap - 1) {
+            if ((long long)cap >= PX_BUDGET_CAPTURE) { overflow = 1; break; }
+            int ncap = cap * 2;
+            if ((long long)ncap > PX_BUDGET_CAPTURE) ncap = (int)PX_BUDGET_CAPTURE;
+            buf = xrealloc(buf, (size_t)ncap);
+            cap = ncap;
+        }
         ssize_t n = read(pfd[0], buf + total, (size_t)(cap - 1 - total));
         if (n <= 0) break;
         total += (int)n;
-        if (total >= cap - 1) break;
     }
     if (timedout) kill(pid, SIGKILL);
+    if (overflow) kill(pid, SIGKILL);   // 子进程还在写管道 ⇒ 先杀再收尸，避免 waitpid 卡住
     close(pfd[0]);
     int status = 0;
     waitpid(pid, &status, 0);
@@ -28901,6 +29148,7 @@ static int px_run_px_child(const char* path, const char* env_json, int dump_resp
     }
     // M423（缺陷 859）：child 以 127 退出且无输出 = **解释器启动失败**（execlp 失败的那一支）。
     //   旧实现把它当「脚本跑完了、没输出」⇒ px_exec 静默返回 ""（CI 上就是这样判红却又说不清）。
+    if (overflow) { xfree(buf); *out = NULL; *out_len = 0; if (exit_code) *exit_code = 1; return 3; }
     if (WIFEXITED(status) && WEXITSTATUS(status) == 127 && total == 0) return 2;
     return timedout ? 1 : (WIFEXITED(status) ? 0 : 2);
 }
@@ -31003,6 +31251,25 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
         px_dict_set(env, "SERVER", server);
         LXValue j = px_call(px_get_global("json_stringify"), &env, 1);
         char* env_json = (j.type == PX_STR) ? strdup(j.as.obj->as.str.data) : NULL;
+        // M507（缺陷 1195）：请求上下文是经**环境变量**注入子进程的 —— env+argv 受内核
+        //   MAX_ARG_STRLEN(128KB)/ARG_MAX 约束。修前 POST ≥ ~43.6KB 时 execve 返回 E2BIG，
+        //   页面**从未执行**，前端却收到 500（默认 max_body=10MB 明示接受该请求 ⇒ 假失败）。
+        //   现在：分配前判预算，超限**响亮 413**（而非 500），调用方可据此分流。
+        if (env_json && strlen(env_json) > (size_t)PX_BUDGET_ENV) {
+            char msg[256];
+            int ml = snprintf(msg, sizeof(msg),
+                              "413 Payload Too Large: 请求上下文 %zu 字节超过注入上限 %d 字节"
+                              "（内核 MAX_ARG_STRLEN；请减小请求体或改用流式接口）",
+                              strlen(env_json), (int)PX_BUDGET_ENV);
+            char ex2[256];
+            snprintf(ex2, sizeof(ex2), "X-Request-Id: %s\r\n", req_id);
+            free(env_json);
+            pout->respond(pout, 413, "text/plain; charset=utf-8", msg, ml, head_only, client_keep_alive, ex2);
+            px_access_log("[px-access] %lld %s %s %s %d %d 0ms req=%s\n",
+                          (long long)time(NULL), log_remote, method, path, 413, ml, req_id);
+            px_root_pop();
+            return 0;
+        }
 
         char* out = NULL;
         int out_len = 0, exit_code = 0;
@@ -34127,6 +34394,12 @@ static LXValue bi_px_exec(LXValue* args, int nargs, void* ctx) {    (void)ctx;
         dprintf(STDERR_FILENO, "px: px_exec 执行失败 rc=2 path=%s（解释器启动失败）\n", path);
         if (out) xfree(out);
         px_error("R1002: px_exec 无法启动 px 解释器（PX_BIN / PATH / 自身路径附近均不可执行）");
+    }
+    if (rc == 3) {
+        // M507（缺陷 1194）：输出超预算 —— 响亮拒绝，**不**静默交付 65535 字节（修前形状）
+        if (out) xfree(out);
+        px_error("R1006: px_exec 子进程输出超过上限 %lld 字节（%s）",
+                 (long long)PX_BUDGET_CAPTURE, path);
     }
     if (rc != 0)
         dprintf(STDERR_FILENO, "px: px_exec 执行失败 rc=%d path=%s\n", rc, path);
