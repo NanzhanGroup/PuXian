@@ -54,6 +54,7 @@
 # 用法：verify.sh [--neg-skip] [--keep]
 # ============================================================
 . "$(dirname "$0")/../../selfhost/gate_lock.sh" || { echo "❌ [M276] 门级互斥锁 source 失败（selfhost/gate_lock.sh）" >&2; exit 2; }
+. "$(dirname "$0")/criteria.sh" || { echo "❌ [M317] 判据模块 source 失败（examples/m317_gc_time_trigger/criteria.sh）" >&2; exit 2; }
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -281,7 +282,12 @@ if [ "$BUILD_OK" = 1 ] && run_case closed "PX_GC_MAX_INTERVAL_MS=0" 3000 0; then
     #   故证据行必须以 **5 个空格**开头，把 drive 的原始读数与量具环境留在 CI 日志里。
     echo "     ℹ️ [3] 关闭档证据：$(cat "$W/closed.res" 2>/dev/null)"
     echo "     ℹ️ [3] 量具环境：nproc=$(nproc 2>/dev/null) · workers=${PX_SERVE_WORKERS:-default} · $(grep -o 'alloc_since_gc=[0-9]*B' "$W/pxy_closed.out" 2>/dev/null | tail -1) · $(grep -o 'slab n=[0-9]* map_bytes=[0-9]*KB' "$W/pxy_closed.out" 2>/dev/null | tail -1)"
-    chkge "[3.1] 关闭档后半程分配器斜率 ≥ 4096 B/请求（实测修复前 ~10KB）" "${s:--1}" 4096
+    # 方案 A（用户 2026-12-10 12:23 拍板「选 A」）：控制档锚点从绝对数 4096 改为**绝对下限 1024**。
+    #   病灶：4096 标定自 RssAnon 时代（10.2KB/请求 的 40%），缺陷 1016 换 map_bytes 后同一提交的
+    #   每请求分配量跨机器差 2–3 倍（本机 6007–7853 / CI 2577·3091·3724）⇒ 这条线对 CI 恒假红
+    #   （CRITERIA ②：绝对数 / 环境指纹不得作判据）。
+    #   相对部分（4× 开启档）要等 open 档跑完才拿得到 ⇒ 放在 [4.4]。
+    chkge "[3.1] 关闭档后半程分配器斜率 ≥ 1024 B/请求（绝对下限：确认确实在线性增长）" "${s:--1}" 1024
     runs=$(statv "$W/pxy_closed.snap" 'runs')
     chk "[3.2] 关闭档 GC 轮次 = 0（证明「低流量下两条判据都打不到」）" "${runs:--1}" "0"
     bad_=$(grep -oE 'bad=[0-9]+' "$W/closed.res" | cut -d= -f2)
@@ -315,6 +321,21 @@ if [ "$BUILD_OK" = 1 ] && run_case open "PX_GC_MAX_INTERVAL_MS=1000 PX_GC_TIME_F
         chkle "[4.3] 开启档斜率 ≤ 关闭档的 50%（$so ⇄ $sc B/请求 ⇒ ${ratio}%）" "$ratio" 50
     else
         bad "[4.3] 无法比较斜率（closed=$sc open=$so）"
+    fi
+    # [4.4] 方案 A 主判据：closed ≥ max(1024, 4×open)
+    #   [3.1] 的 1024 下限 + 这条 = 完整的方案 A 式子。
+    #   [4.3] 只要求「开启 ≤ 50% 关闭」，[4.4] 把倍数收到 4×（= 开启 ≤ 25%）⇒ 补偿 [3.1] 绝对阈的下调。
+    #   开启档正常时 map_bytes 平台化（12-10 实测本机 0.0：map1_kb=800 map2_kb=800）
+    #   ⇒ 判据退化为 1024 下限，不会把噪声当增长。
+    if [ -n "$sc" ] && [ -n "$so" ] && [ "${sc:--1}" -ge 0 ] 2>/dev/null && [ "${so:--1}" -ge 0 ] 2>/dev/null; then
+        need4=$(m317_need "$so")
+        if m317_rel_ok "$sc" "$so"; then
+            ok "[4.4] closed ≥ max(1024, 4×open)（closed=$sc open=$so ⇒ need=$need4）"
+        else
+            bad "[4.4] closed < max(1024, 4×open)（closed=$sc open=$so ⇒ need=$need4）"
+        fi
+    else
+        bad "[4.4] 无法计算相对判据（closed=${sc:-?} open=${so:-?}）"
     fi
 fi
 
@@ -521,6 +542,17 @@ else
     bad "[7.E] 抠掉 boot 调用行后仍命中 ${_c:-?} 次 ⇒ [1.5c] 没有牙"
 fi
 rm -f "$_E"
+
+# ── [9] 控制档判据自测（方案 A · 数据驱动）──────────────────
+#   改判据而不验判据 = 换一个掷硬币的面。这里用**历史实测数据**把判据本身跑一遍：
+#   四个环境正控必须全绿（不同并发度结论一致 = 本条整改的目的），三个负控必须全红（判据有牙），
+#   每条用例前先做前提自证（证明喂进去的确实是「那份数据」，而不是碰巧成立的数字）。
+echo "── [9] 控制档判据自测（方案 A · 正控 4 / 负控 3 / 前提自证 3）"
+if m317_selftest; then
+    ok "[9] 控制档判据自测全绿（正控 4 + 负控 3 + 前提 3）"
+else
+    bad "[9] 控制档判据自测有红（详见上方 ❌）"
+fi
 
 # ── [8] 覆盖边界（如实）────────────────────────────────────
 echo "── [8] 覆盖边界（如实登记）"
