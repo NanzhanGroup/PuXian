@@ -17,8 +17,13 @@
 #   新建 6 个内部 helper（sm_io_tcp/sm_io_tls/sm_rd/sm_wr_all/sm_close/sm_opt）。
 #   它们**只为库内部服务**（外部调用面无意义）⇒ 不写「假语料」去凑覆盖（同 M304 口径），
 #   如实入账，cap 随之上调一次。
+# ⚠️ M506（2026-12-10）· **cap 206 → 210 的一次性说明**：
+#   安全止血 D1154/D1155 在 std.multipart 与 std.smtp 里新增 4 个头部校验/净化 helper
+#   （multipart.mp_has_ctl / mp_hdr_param / mp_qescape · smtp.sm_hdr_value）。
+#   它们**只为库内部服务**（对外调用面无意义，直接调用会绕过公开 API 的语义）⇒
+#   不写「假语料」去凑覆盖（同 M304/M448 口径），如实入账，cap 随之上调一次。
 #
-# cap=206
+# cap=210
 
 cookiejar.cj_blank	存量欠账：尚无门的语料以调用形态提及（M300 首次建账）
 cookiejar.cj_clean	存量欠账：尚无门的语料以调用形态提及（M300 首次建账）
@@ -93,6 +98,9 @@ lunar.lr_un_civil	存量欠账：尚无门的语料以调用形态提及（M300 
 multipart.mp_boundary	存量欠账：尚无门的语料以调用形态提及（M300 首次建账）
 multipart.mp_field_bytes	存量欠账：尚无门的语料以调用形态提及（M300 首次建账）
 multipart.mp_file_bytes	存量欠账：尚无门的语料以调用形态提及（M300 首次建账）
+multipart.mp_has_ctl	新增导出（M506 · 安全止血 D1154 头部 CR/LF/NUL 校验 helper）：尚无门的语料以调用形态提及
+multipart.mp_hdr_param	新增导出（M506 · 安全止血 D1154 头部参数净化 helper）：尚无门的语料以调用形态提及
+multipart.mp_qescape	新增导出（M506 · 安全止血 D1154 引号转义 helper）：尚无门的语料以调用形态提及
 multipart.mp_val_str	存量欠账：尚无门的语料以调用形态提及（M300 首次建账）
 path.base_name	存量欠账：尚无门的语料以调用形态提及（M300 首次建账）
 path.dir_name	存量欠账：尚无门的语料以调用形态提及（M300 首次建账）
@@ -127,6 +135,7 @@ smtp.sm_close	新增导出（M448 · TLS/明文共用会话层内部 helper）�
 smtp.sm_code	存量欠账：尚无门的语料以调用形态提及（M300 首次建账）
 smtp.sm_done	存量欠账：尚无门的语料以调用形态提及（M300 首次建账）
 smtp.sm_dot_escape	存量欠账：尚无门的语料以调用形态提及（M300 首次建账）
+smtp.sm_hdr_value	新增导出（M506 · 安全止血 D1155 头部 CR/LF/NUL 校验 helper）：尚无门的语料以调用形态提及
 smtp.sm_io_tcp	新增导出（M448 · TLS/明文共用会话层内部 helper）：尚无门的语料以调用形态提及
 smtp.sm_io_tls	新增导出（M448 · TLS/明文共用会话层内部 helper）：尚无门的语料以调用形态提及
 smtp.sm_isdigit	存量欠账：尚无门的语料以调用形态提及（M300 首次建账）

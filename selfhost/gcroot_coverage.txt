@@ -18,6 +18,10 @@
 # @http_serve: HTTP 服务族 —— 同上（route/handler/vhost 经**全局表**持有的函数指针调用；
 #   注意 M213 的 R-B「全局根可达」是**豁免**规则，与本表(触发点来源)正交）。
 # @misc: 零星单点（见各条名字）—— 形状同上，但不构成族；逐条定性留待下一轮。
+#   · bi_os_remove_all（M506 D1174 新增）：过近似来自 `px_path_is_root` 里的
+#     `while (*s)` 字符解引用（`(*x` 形状）被 loose 误认成「间接调用」——
+#     是**假阳性**，非真实函数指针/回调；体内无对已知触发点的直接调用，
+#     精确规则（tight）不命中 ⇒ 合法 WEAK。已逐条定性。
 #
 bi_bus_subscribe	misc
 bi_ed25519_verify	misc
@@ -31,6 +35,7 @@ bi_http_serve	http_serve
 bi_http_serve_unix	http_serve
 bi_http_stream	http_serve
 bi_interp_bridge_install	misc
+bi_os_remove_all	misc
 bi_qs_close	qpack
 bi_qs_dec_ingest	qpack
 bi_qs_open	qpack

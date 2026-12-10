@@ -441,10 +441,10 @@ examples/m83_s1_http_body_nul/serve_daemon.px src=89df3687918162bb dep=1af98adc8
 examples/m83_s2_archive_gaps/s2_verify.px src=d89d093f2cd695fb dep=e1081bcaaee804ea rc=0 out=302fe595bc687a2547bf53d45ad2114b err=e3b0c44298fc1c14
 examples/m83_s3_ed25519/s3_verify.px src=dc19e9e2e953e786 dep=1ccacdcd1bf6a473 rc=0 out=7b7eebc1b0b2493d10a9b39cef39ef1f err=e3b0c44298fc1c14
 examples/m83_s4/s4_verify.px src=676a19572c5f8241 dep=c19a813dcaaccde9 rc=0 out=a39b2b32a4f3c973b3c093781d512f46 err=e3b0c44298fc1c14
-examples/m83_s5/libs_test.px src=c3a87733ac8cd527 dep=5cb5423bb8b5dc99 rc=0 out=b23234d78f089bf373f607ce231ae550 err=e3b0c44298fc1c14
-examples/m83_s5/m83_s5_client.px src=1017f9477bac50de dep=0ca63b86734e7192 rc=0 out=4b219b1565af649ec44efedd603ca669 err=e3b0c44298fc1c14
+examples/m83_s5/libs_test.px src=c3a87733ac8cd527 dep=f608d6b520f6a629 rc=0 out=5428527e17abaed5e1e46106f5a4ecea err=e3b0c44298fc1c14
+examples/m83_s5/m83_s5_client.px src=1017f9477bac50de dep=16538b78f3b0e7c9 rc=0 out=94a88f48eb321e9e73140b239bb11fea err=e3b0c44298fc1c14
 examples/m83_s5/serve_daemon.px src=b948e3b0294db7a4 dep=ffbb330f3a88c3bf rc=0 out=adce983ca7520c398ae5f62ff713b03c err=e3b0c44298fc1c14
-examples/m83_s5/smtp_test.px src=2053517885af434e dep=60872cdae9545798 rc=0 out=06d66b5c585759d5d201a5251487f15a err=e3b0c44298fc1c14
+examples/m83_s5/smtp_test.px src=2053517885af434e dep=4ac340b52801bde7 rc=0 out=4c9de31eeb7b180915a1769998069545 err=e3b0c44298fc1c14
 examples/m83_s6/serve_sse_daemon.px src=55ca3bedb54573ec dep=1a95b0d051b4bdb3 rc=0 out=e7babee0d47c146e6f4f1a4ede4aadc4 err=e3b0c44298fc1c14
 examples/m84_s1_http_ct/http_ct_client.px src=48c461b4114ff684 dep=03459e555b18ffde rc=0 out=9ce37511fe195aa9d6b4e85758e0b724 err=e3b0c44298fc1c14
 examples/m84_s2_hmac/s2_verify.px src=df1f84a201ac4239 dep=9cb4194dcd25360f rc=0 out=bdc88c0f162a9f399abace9dcad3c1ad err=e3b0c44298fc1c14
