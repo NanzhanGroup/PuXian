@@ -1,3 +1,51 @@
+## M506（2026-12-10）：安全止血第 2 期 —— 认证 / 路径 / 头注入 / 端口 / 会话 18 条
+
+> **一句话**：这十八条的共同形状是「**外部可控的字符串，被当成可信的结构拼进协议或路径**」——
+> 一个 `../` 的 pxsid 就能读写会话目录外的文件、一个带 CRLF 的 multipart filename 就能伪造分段、
+> 一个 600 字的密码就能让 basic_auth 只比较前缀、一个 70000 的端口号被截成 4464 静默连上、
+> 一串 `time+pid` 自增的会话 id 就能被预测。十八条一次收口：按**路径段**消解判根、按**长度**而非
+> 固定缓冲比较凭证、按**字符集白名单**收敛 sid、外部端口/位数**严格解析**、头与帧字段**一处校验**。
+
+**版本**：0.2.505 → **0.2.506**。
+
+**改动半径**：`runtime/runtime.c`（端口校验 / URL 解码带长度 / rate_limit 键 / basic_auth /
+会话 id 与 sid / 额外请求头 / 请求行 target）· `runtime/runtime_xml.c`（XML Name 净化）·
+`runtime/runtime_ws.c`（握手 path/host 校验）· `selfhost/interp.px`（PX_INIT_GLOBALS 读取侧）·
+`stdlib/multipart.px` · `stdlib/smtp.px` · 入库件重烘 14 件 · 版本字面量 9 处。
+
+### 修的是什么（按族）
+
+| # | 缺陷 | 病根 | 修法 |
+|---|---|---|---|
+| 1 | D1169 | rate_limit 的键 snprintf 到 128 字节缓冲，≥128 字节键静默失效 | 键改 64 位 FNV-1a 哈希，不再截断 |
+| 2 | D1172 | PX_INIT_GLOBALS 全仓只有写入点，无消费者 ⇒ REQUEST 恒未定义 | 新增读取侧 _wt_apply_init_globals（json_parse_opt 返回 Result，须先 unwrap 再判 dict） |
+| 3 | D1174 | os_remove_all 只拒字面量 "/" "//"，/./ /.. /// 绕过 | 按路径段消解（跳过 .、.. 回退），深度 0 且绝对路径即判根 |
+| 4 | D1178 | REQUEST.cookie.pxsid 直拼进会话路径 | sid 白名单 [A-Za-z0-9_-]{1,255}，不合规当无会话新建 |
+| 5 | D1219 | 同族：深层 ../ 写到会话目录外 | 同上（同一处校验覆盖读写两条路径） |
+| 6 | D1179 | basic_auth 用 expect[512]/[300] 拼串比较，超长静默截断 | 按解码结果第一个 : 分段 + 显式长度比较（两处） |
+| 7 | D1202 | URL 解码在第一个 NUL 处截断，/x.px%00.txt 实际执行 x.px | px_url_decode_len/into 带长度，含 %00 一律 400 |
+| 8 | D1203 | trusted_proxies 的 CIDR 位数用 atoi，写错变 /0 信任所有 | 严格解析 1-2 位纯数字 0..32，非法配置期 R1002 |
+| 9 | D1208 | 会话 id = time+pid+自增，可预测 | /dev/urandom 128 位（32 hex） |
+| 10 | D1154 | multipart 的 name/filename/type 原样拼进 MIME 头 | mp_hdr_param/mp_qescape：CR/LF/NUL 拒，引号与反斜杠转义 |
+| 11 | D1155 | smtp 的 from/to/subject 原样拼进头 | sm_hdr_value：CR/LF/NUL 一律拒（Bcc 注入面） |
+| 12 | D1171 | http 请求行 target 不校验 | px_req_target_ok：不许 SP/CTL |
+| 13 | D1173 | XML 元素名/属性键不转义，控制字符照写 | xml_name_sanitize_into + xml_escape 丢 XML1.0 禁用控制字符 |
+| 14 | D1176 | 端口不校验，70000 静默连到 4464 | hparse_url 严格解析；http_request / http_get_stream 报「端口非法」 |
+| 15 | D1181 | 9 个端口参数点各自转换 | px_port_require（0..65535）统一收口 |
+| 16 | D1180 | 额外请求头超长静默丢，调用方拿到 200 却无鉴权头 | px_extra_hdr_add：名/值过 tchar/CTL，超 4096 报错 |
+| 17 | D1190 | ws 握手 path/host 未校验 | 含 CTL/空格直接失败（不发请求） |
+| 18 | D1199 | sse 帧 id/event 含 CR/LF 注入新字段 | 整帧拒发并返回 Err，不静默改写 |
+
+### 证据
+
+- **定向门 18 道全绿**：D1154 7/7 · D1155 7/7 · D1169 5/5 · D1171 4/4 · D1172 4/4 · D1173 8/8 ·
+  D1174 6/6 · D1176 5/5 · D1178 5/5 · D1179 8/8 · D1180 4/4 · D1181 6/6 · D1190 2/2 · D1199 4/4 ·
+  D1202 6/6 · D1203 9/9 · D1208 3/3 · D1219 6/6
+- 重烘 `--check-all` 14/14 与当前源码链一致 · `engine_parity.sh` rc=0 · `diffcheck.sh --errors` rc=0
+- `px fmt --check` 通过
+- 首轮定向门曾出 4 个假红（D1174/D1176/D1178/D1208）：各门读二进制的入口不同（PX_BIN / PX / argv，
+  D1174 还要静态件进 chroot），按各门自身约定重跑后全绿 —— 假红记在这里，避免后来者重踩
+
 ## M505（2026-12-10）：安全止血第 1 期 —— 远程可达的内存破坏 9 条（缺陷 1131 / 1137 / 1147 / 1150 / 1157 / 1158 / 1167 / 1191 / 1192）
 
 > **一句话**：这九条的共同形状是「**外部可控的数字或深度，直接变成递归帧数 / 分配尺寸 / 偏移**」——
