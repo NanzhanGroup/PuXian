@@ -141,12 +141,34 @@ def sm_dot_escape(body):
             out.append(ln)
         i += 1
     return join("\r\n", out)
+# ---- M506（缺陷 1155）：RFC5322 头值不许含裸 CR/LF/NUL ----
+# 修前 sm_build_msg 把 from/to/subject 直接拼进头行：subject 里一条 CRLF 就能加 Bcc
+#   （静默多发一份给攻击者），两个 CRLF 还能提前结束头块、把正文替换成钓鱼内容。
+#   口径与运行时 px_hdr_value_ok（M434/M435）一致：拒（panic）而不是静默改写。
+def sm_hdr_value(v, field):
+    var s = str(v)
+    var i = 0
+    while i < len(s):
+        var o = ord(s[i])
+        if o == 0 or o == 10 or o == 13:
+            panic("R1002: smtp: " + field + " 含 CR/LF/NUL: " + s)
+        i += 1
+    return s
 # ---- 构造 RFC5322 消息文本 ----
 def sm_build_msg(from_addr, to_list, msg):
-    var head = "From: " + from_addr + "\r\n"
-    head += "To: " + join(", ", to_list) + "\r\n"
+    var head = "From: " + sm_hdr_value(from_addr, "from") + "\r\n"
+    # To 列表逐项校验后重建（不就地改调用方的 list）
+    var src = to_list
+    if type(src) != "list":
+        src = [src]
+    var tl = []
+    var ti = 0
+    while ti < len(src):
+        tl.append(sm_hdr_value(src[ti], "to"))
+        ti += 1
+    head += "To: " + join(", ", tl) + "\r\n"
     if msg.has("subject"):
-        head += "Subject: " + msg["subject"] + "\r\n"
+        head += "Subject: " + sm_hdr_value(msg["subject"], "subject") + "\r\n"
     var ts = int(now_ms() / 1000)
     head += "Date: " + time_format(ts, "%a, %d %b %Y %H:%M:%S") + "\r\n"
     head += "MIME-Version: 1.0\r\n"

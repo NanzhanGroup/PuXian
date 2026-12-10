@@ -17304,13 +17304,39 @@ static int rm_tree(const char* path) {
     }
     return unlink(path);
 }
+/* D1174（缺陷 1174）：判断路径是否指向文件系统根。
+ * 按「路径段」消解，而非字面量比较 —— "/" "//" "///" "/./" "/.." "/./../." 都算根。
+ * 语义：从左到右跳过 "."、用 ".." 回退一层，最后深度为 0 且以 '/' 开头 ⇒ 根。
+ * 不用 realpath：目标可能不存在（如 "/nonexistent/.."），且删除前不应依赖文件系统状态。 */
+static int px_path_is_root(const char* p) {
+    if (!p || p[0] != '/') return 0;
+    long depth = 0;
+    const char* s = p;
+    while (*s) {
+        while (*s == '/') s++;
+        if (!*s) break;
+        const char* e = s;
+        while (*e && *e != '/') e++;
+        size_t n = (size_t)(e - s);
+        if (n == 1 && s[0] == '.') {
+            /* "." 段：忽略 */
+        } else if (n == 2 && s[0] == '.' && s[1] == '.') {
+            if (depth > 0) depth--;
+        } else {
+            depth++;
+        }
+        s = e;
+    }
+    return depth == 0;
+}
+
 static LXValue bi_os_remove_all(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_STR)
         px_error("R1002: os_remove_all 需要 (path) 参数");
     const char* path = args[0].as.obj->as.str.data;
     if (!path[0]) return px_bool(false);
-    if (strcmp(path, "/") == 0 || strcmp(path, "//") == 0) return px_bool(false); /* 防删根 */
+    if (px_path_is_root(path)) return px_bool(false); /* D1174：防删根按路径段判，不再只认 "/" 与 "//" */
     return px_bool(rm_tree(path) == 0);
 }
 
@@ -19182,9 +19208,50 @@ static int sock_send_all(int fd, const char* data, int len) {
     return sock_send_all_ex(fd, data, len, NULL);
 }
 
+// ==================== M506：端口与请求行/请求头的同族校验 ====================
+// 口径来源：udp_open 既有 R1006（0..65535）与本仓 px_hdr_name_ok / px_hdr_value_ok（M434/M435）。
+// 病灶（缺陷 1181）：端口参数族除 udp_open 外**全无范围校验**，`htons((uint16_t)port)` 静默截断
+//   ⇒ tcp_listen(70001) 真绑到 4465、tcp_listen(-1) 绑到 65535、131072 绑到 0（随机端口），
+//     调用方仍以为自己在 70001；服务对外宣称的端口与真实监听端口错位。
+static int px_port_in_range(int64_t p) { return p >= 0 && p <= 65535; }
+static void px_port_require(int64_t p, const char* fn) {
+    if (!px_port_in_range(p))
+        px_error("R1006: %s 端口范围 0-65535（实际 %lld）", fn, (long long)p);
+}
+
+// 请求行 target（path + query）：RFC 9112 §3 request-line = method SP request-target SP version，
+//   target 内不许出现 SP/CTL。修前 http_get_stream / http_request / ws 握手把 URL 里的 path
+//   原样 snprintf 进请求行 ⇒ 一条 CRLF 就能注入任意请求头（缺陷 1171 / 1190）。
+static int px_req_target_ok(const char* s) {
+    if (!s) return 0;
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++)
+        if (*p <= 0x20 || *p == 0x7f) return 0;
+    return 1;
+}
+
+// 前向声明：定义在下方（M434/M435 建的头字段判定），而 1180 的请求头构造点在它之前。
+static int px_hdr_name_ok(const char* k);
+static int px_hdr_value_ok(const char* v);
+
+// 请求头逐条写入（缺陷 1180）：名字/值先过 tchar / CTL 校验；空间不足**报错**而不是静默丢弃。
+//   修前：key 与 value 零校验（一条 CRLF 即注入 Authorization / X-Forwarded-For），
+//   且超出 4096 后后续头整条消失而调用方拿到 200（带了鉴权头也白带）。
+static void px_extra_hdr_add(char* buf, int cap, int* off, const char* k, const char* v, const char* fn) {
+    if (!px_hdr_name_ok(k)) px_error("R1002: %s 的请求头名含非法字符: %s", fn, k);
+    if (!px_hdr_value_ok(v)) px_error("R1002: %s 的请求头 %s 的值含控制字符", fn, k);
+    int need = (int)strlen(k) + (int)strlen(v) + 4;   // ": " + CRLF
+    if (*off + need >= cap)
+        px_error("R1002: %s 的请求头总长超过 %d 字节上限", fn, cap - 1);
+    int n = snprintf(buf + *off, (size_t)(cap - *off), "%s: %s\r\n", k, v);
+    if (n > 0) *off += n;
+}
+
+// 前向声明已在上方（M506 的 px_extra_hdr_add 之前）。
+
 static LXValue bi_tcp_listen(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_INT) px_error("R1002: tcp_listen 需要 (port) 参数");
+    px_port_require(args[0].as.i, "tcp_listen");
     int port = (int)args[0].as.i;
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) px_error("net: 创建 socket 失败");
@@ -19226,6 +19293,7 @@ static LXValue bi_tcp_connect(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 2 || args[0].type != PX_STR || args[1].type != PX_INT) px_error("R1002: tcp_connect 需要 (host, port) 参数");
     const char* host = args[0].as.obj->as.str.data;
+    px_port_require(args[1].as.i, "tcp_connect");
     int port = (int)args[1].as.i;
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
@@ -19369,6 +19437,7 @@ static LXValue bi_udp_send(LXValue* args, int nargs, void* ctx) {
     }
     int fd = (int)args[0].as.i;
     const char* ip = args[1].as.obj->as.str.data;
+    px_port_require(args[2].as.i, "udp_send");
     int port = (int)args[2].as.i;
     const char* data;
     int len;
@@ -19550,6 +19619,7 @@ static LXValue bi_udp_serve(LXValue* args, int nargs, void* ctx) {
         if (args[2].type != PX_DICT) px_error("R1002: udp_serve 的 opts 需要 dict{read_timeout_ms}");
         rt_ms = px_opt_dur_ms(args[2], "read_timeout_ms", "udp_serve", &has_rt);
     }
+    px_port_require(args[0].as.i, "udp_serve");
     int port = (int)args[0].as.i;
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) px_error("udp_serve: socket 创建失败");
@@ -20315,6 +20385,7 @@ static LXValue bi_tls_connect(LXValue* args, int nargs, void* ctx) {
     const char* host = px_arg_str(args[0], "tls_connect", "host");
     if (args[1].type != PX_INT)
         px_error("R1002: tls_connect 的 port 需要整数，实际是 %s", px_type_name(args[1]));
+    px_port_require(args[1].as.i, "tls_connect");
     int port = (int)args[1].as.i;
     int64_t timeout_ms = 0;
     int verify = 0;
@@ -20697,9 +20768,20 @@ static int hparse_url(const char* url, int* is_https, char* host, int host_cap, 
     *port = *is_https ? 443 : 80;
     const char* p = rest + hl;
     if (*p == ':') {
-        *port = atoi(p + 1);
+        // M506（缺陷 1176）：端口严格解析 —— 修前是 atoi(p+1) 无范围校验，而 http_request /
+        //   http_get_stream 走这里 ⇒ ":70000" 经 snprintf("%d") 进 getaddrinfo 时被 16 位截断
+        //   （70000 & 0xFFFF == 4464），静默连到**另一个端口**并拿到别人的 200 响应。
         const char* q = p + 1;
-        while (*q && *q != '/') q++;
+        int64_t pv = 0;
+        int nd = 0;
+        while (*q >= '0' && *q <= '9') {
+            pv = pv * 10 + (*q - '0');
+            if (pv > 65535) return -2;      // 提前截断，避免长串溢出
+            q++; nd++;
+        }
+        if (nd == 0) return -2;             // `http://h:/path`（空端口）
+        if (*q && *q != '/') return -2;     // 端口后还有非法字符（含多冒号）
+        *port = (int)pv;
         p = q;
     }
     *path = (*p == '/') ? p : "/";
@@ -20963,6 +21045,7 @@ static LXValue bi_tcp_connect_ex(LXValue* args, int nargs, void* ctx) {
     if (args[0].type != PX_STR) px_error("R1002: tcp_connect_ex 的 host 需要 str");
     if (args[1].type != PX_INT) px_error("R1002: tcp_connect_ex 的 port 需要 int");
     const char* host = args[0].as.obj->as.str.data;
+    px_port_require(args[1].as.i, "tcp_connect_ex");
     int port = (int)args[1].as.i;
     int64_t timeout_ms = 0;
     int nodelay = 1;
@@ -21479,16 +21562,18 @@ static LXValue bi_http_request(LXValue* args, int nargs, void* ctx) {
             LXValue hv = ho->as.dict.vals[i];
             if (hv.type == PX_LIST) {
                 LXObject* lo = hv.as.obj;
-                for (int j = 0; j < lo->as.list.len && off < 4095; j++) {
+                for (int j = 0; j < lo->as.list.len; j++) {
                     if (lo->as.list.items[j].type != PX_STR) continue;
-                    off = px_append_fmt(extra_headers, 4096, off, "%s: %s\r\n",
-                                    ho->as.dict.keys[i], lo->as.list.items[j].as.obj->as.str.data);
+                    // M506（缺陷 1180）：名字/值校验 + 超长报错（修前 4096 满后静默丢头）
+                    px_extra_hdr_add(extra_headers, 4096, &off,
+                                     ho->as.dict.keys[i], lo->as.list.items[j].as.obj->as.str.data,
+                                     "http_request");
                 }
                 continue;
             }
             if (hv.type != PX_STR) continue;
-            off = px_append_fmt(extra_headers, 4096, off, "%s: %s\r\n",
-                            ho->as.dict.keys[i], hv.as.obj->as.str.data);
+            px_extra_hdr_add(extra_headers, 4096, &off, ho->as.dict.keys[i],
+                             hv.as.obj->as.str.data, "http_request");
         }
     }
     // M37：opts{retries, timeout_ms, proxy}
@@ -21512,8 +21597,14 @@ static LXValue bi_http_request(LXValue* args, int nargs, void* ctx) {
     char host[256];
     int port = 80;
     const char* path = "/";
-    if (hparse_url(url, &is_https, host, sizeof(host), &port, &path) != 0)
-        return px_net_err("net: 不支持的协议: %s", url);
+    {
+        int urc = hparse_url(url, &is_https, host, sizeof(host), &port, &path);
+        if (urc != 0)
+            return px_net_err(urc == -2 ? "net: 端口非法: %s" : "net: 不支持的协议: %s", url);
+    }
+    // M506（缺陷 1171）：path 原样进请求行 ⇒ CRLF 即请求头注入；此处与 M434/M435 同族收口。
+    if (!px_req_target_ok(path))
+        return px_net_err("net: URL 路径含非法字符（CTL/空格）: %s", url);
     // M37：代理——连接代理地址。
     // M408（PX-017）：**只有明文**用 Absolute-URI 请求行；https 走 CONNECT 隧道
     //   （隧道建立后请求行仍是 origin-form，由目标源站解析 —— 修前这里对 https 也写绝对
@@ -21527,6 +21618,8 @@ static LXValue bi_http_request(LXValue* args, int nargs, void* ctx) {
             int pl = (int)(pc - proxy);
             if (pl > 0 && pl < 255) { memcpy(conn_host, proxy, (size_t)pl); conn_host[pl] = 0; }
             else snprintf(conn_host, sizeof(conn_host), "%s", proxy);
+            // M506（缺陷 1176）：代理端口与主端口同口径（修前 atoi 后直接进 getaddrinfo）
+            px_port_require(atoi(pc + 1), "代理地址端口");
             conn_port = atoi(pc + 1);
         } else {
             snprintf(conn_host, sizeof(conn_host), "%s", proxy);
@@ -22345,8 +22438,14 @@ static LXValue bi_http_get_stream(LXValue* args, int nargs, void* ctx) {
     char host[256];
     int port = 80;
     const char* path = "/";
-    if (hparse_url(url, &is_https, host, sizeof(host), &port, &path) != 0)
-        return px_net_err("net: 不支持的协议: %s", url);
+    {
+        int urc = hparse_url(url, &is_https, host, sizeof(host), &port, &path);
+        if (urc != 0)
+            return px_net_err(urc == -2 ? "net: 端口非法: %s" : "net: 不支持的协议: %s", url);
+    }
+    // M506（缺陷 1171）：path 原样进请求行 ⇒ CRLF 即请求头注入；此处与 M434/M435 同族收口。
+    if (!px_req_target_ok(path))
+        return px_net_err("net: URL 路径含非法字符（CTL/空格）: %s", url);
     // M37：代理——连接代理地址。
     // M408（PX-017）：**只有明文**用 Absolute-URI 请求行；https 走 CONNECT 隧道
     //   （隧道建立后请求行仍是 origin-form，由目标源站解析 —— 修前这里对 https 也写绝对
@@ -22360,6 +22459,8 @@ static LXValue bi_http_get_stream(LXValue* args, int nargs, void* ctx) {
             int pl = (int)(pc - proxy);
             if (pl > 0 && pl < 255) { memcpy(conn_host, proxy, (size_t)pl); conn_host[pl] = 0; }
             else snprintf(conn_host, sizeof(conn_host), "%s", proxy);
+            // M506（缺陷 1176）：代理端口与主端口同口径（修前 atoi 后直接进 getaddrinfo）
+            px_port_require(atoi(pc + 1), "代理地址端口");
             conn_port = atoi(pc + 1);
         } else {
             snprintf(conn_host, sizeof(conn_host), "%s", proxy);
@@ -22815,6 +22916,8 @@ static char* px_http_once(const char* url, const char* method, const char* body,
         p = q;
     }
     const char* path = (*p == '/') ? p : "/";
+    // M506（缺陷 1171）：http_get/http_post 的请求行 path 同样不得含 CTL/空格。
+    if (!px_req_target_ok(path)) { px_net_fail(errbuf, errcap, "net: URL 路径含非法字符: %s", url); return NULL; }
 
     // 构建请求
     // M144（缺陷 121）：体不再 memcpy 进 req[4096]（>~3.9KB 的体贴着溢出 ⇒ 段错误），
@@ -23040,9 +23143,14 @@ static int px_http_hexv(char c) {
 }
 
 // URL 解码（+ → 空格，%XX → 字节）；返回 xmalloc 缓冲，调用者 xfree
-static char* px_url_decode(const char* s) {
+// D1202（M506 · 缺陷 1202）：解码结果**可能含 NUL**（%00 → 0x00），而本函数只交出 C 串
+//   ⇒ 所有调用点用 "%s" 落进定长缓冲时都在第一个 NUL 处静默截断（`GET /x.px%00.txt`
+//     实际执行 x.px、访问日志记成 /x.px、query 后的 `&y=2` 整段消失）。
+//   ⇒ 解码本体带出长度（px_url_decode_len），请求分派点用 px_url_decode_into 判「含 NUL」，
+//     含则拒绝该请求（400），绝不带着截断后的路径继续路由/静态/日志。
+static char* px_url_decode_len(const char* s, int* olen) {
     int n = (int)strlen(s);
-    char* out = xmalloc(n + 1);
+    char* out = xmalloc((size_t)n + 1);
     int oi = 0;
     for (int i = 0; i < n; i++) {
         if (s[i] == '+') {
@@ -23060,10 +23168,29 @@ static char* px_url_decode(const char* s) {
         }
     }
     out[oi] = 0;
+    if (olen) *olen = oi;
     return out;
 }
+static char* px_url_decode(const char* s) { return px_url_decode_len(s, NULL); }
 
-// 大小写不敏感查找 dict 键（HTTP 头名不区分大小写）
+// D1202：解码缓冲里是否含内嵌 NUL —— 必须按**显式长度**判（strlen 到第一个 NUL 就停，
+//   正是缺陷本身）。返回 1 = 含 NUL。
+static int px_url_dec_has_nul(const char* buf, int len) {
+    if (!buf) return 0;
+    for (int i = 0; i < len; i++) if (buf[i] == 0) return 1;
+    return 0;
+}
+
+// D1202：解码 → 拷进定长缓冲；解码结果含 NUL 时置 *bad=1（调用方必须拒该请求）。
+//   拷贝仍用 "%s"（缓冲本身必须 NUL 结尾），但「是否被截断」由显式长度判定，不再静默。
+static void px_url_decode_into(const char* src, char* dst, size_t dn, int* bad) {
+    int dl = 0;
+    char* dec = px_url_decode_len(src, &dl);
+    if (bad && px_url_dec_has_nul(dec, dl)) *bad = 1;
+    snprintf(dst, dn, "%s", dec);
+    xfree(dec);
+}
+
 LXValue px_dict_get_ci(LXValue d, const char* key) {
     if (d.type != PX_DICT) return px_null();
     LXObject* o = d.as.obj;
@@ -24340,7 +24467,9 @@ static LXValue http_conn_worker(LXValue* args, int nargs, void* ctx) {
         }
         char path[2048] = {0}, query[2048] = {0}, raw_query[2048] = {0};
         char* q = strchr(target, '?');
-        char* dec;
+        // D1202（M506）：解码后含 NUL（%00）⇒ 本请求必须拒绝（400），
+        //   否则路由/静态/日志看到的是「截断后的另一个资源」。判据按显式长度，不靠 strlen。
+        int nul_path = 0;
         if (q) {
             *q = 0;
             // M136（qg-issue 87 缺陷 90）：**原始查询串**（未解码）单列一份 ——
@@ -24349,16 +24478,10 @@ static LXValue http_conn_worker(LXValue* args, int nargs, void* ctx) {
             //   调用方再按 & 切分必然切错（值里的 %26 / %3D 被当成分隔符）。
             //   实证：/get?key=a%26b 时 Go 取到 a&b，修前本实现取到 a。
             snprintf(raw_query, sizeof(raw_query), "%s", q + 1);
-            dec = px_url_decode(target);
-            snprintf(path, sizeof(path), "%s", dec ? dec : target);
-            xfree(dec);
-            dec = px_url_decode(q + 1);
-            snprintf(query, sizeof(query), "%s", dec ? dec : q + 1);
-            xfree(dec);
+            px_url_decode_into(target, path, sizeof(path), &nul_path);
+            px_url_decode_into(q + 1, query, sizeof(query), &nul_path);
         } else {
-            dec = px_url_decode(target);
-            snprintf(path, sizeof(path), "%s", dec ? dec : target);
-            xfree(dec);
+            px_url_decode_into(target, path, sizeof(path), &nul_path);
         }
 
         // 3. 头部 + Content-Length + Connection
@@ -24370,6 +24493,7 @@ static LXValue http_conn_worker(LXValue* args, int nargs, void* ctx) {
         PxReqFraming fr;      // M432（缺陷 891）：长度声明的单一判定状态
         px_framing_reset(&fr);
         int fr_reject = 0;    // 首个致命项（400/413/501）—— 头读完统一回绝
+        if (nul_path) fr_reject = 400;   // D1202（M506）：请求目标解码后含 NUL（%00）⇒ 拒绝
         int host_n = 0;       // M434（缺陷 897）：Host 字段行计数（>1 ⇒ 400 · RFC 9112 §3.2）
         char* hline = sp2 ? sp2 + 1 : target + strlen(target);
         char* nl0 = strchr(hline, '\n');
@@ -25795,6 +25919,7 @@ static LXValue bi_http_serve(LXValue* args, int nargs, void* ctx) {
     if (handler.type != PX_FUNC && handler.type != PX_NATIVE) px_error("R1002: http_serve 的 handler 必须是函数");
     // handler 存入全局表（GC 扫描根），连接线程经全局表取回
     px_set_global("__http_handler", handler);
+    px_port_require(args[0].as.i, "http_serve");
     int port = (int)args[0].as.i;
     int sfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sfd < 0) px_error("http_serve: socket 创建失败");
@@ -26255,6 +26380,16 @@ static void sse_cli_feed(int idx, const unsigned char* data, int n) {
 //   M505（缺陷 1192）：改用动态缓冲。修前是定长 8192 + `off += snprintf(..., 8192 - off)`：
 //   `off` 超过 CAP 后 `CAP - off` 为负 ⇒ 转 size_t 成巨值 ⇒ 堆越界写；最轻的产物是
 //   **>8KB 的事件被静默丢弃**（实测 20KB data：只收到 111 字节响应头，两个事件全丢）。
+// M506（缺陷 1199）：SSE 的 id/event 是「单行字段」，值里出现 CR/LF/NUL 等于把值变成结构
+//   （WHATWG：字段值含换行 ⇒ 该字段被忽略或被拆成多行）。整帧拒发并返回错误，不静默改写。
+static int sse_field_value_ok(const char* s, int n) {
+    if (!s) return 0;
+    for (int i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '\r' || c == '\n' || c == 0) return 0;
+    }
+    return 1;
+}
 static void sse_append_field(RStrBuf* b, const char* field, const char* s, int n) {
     int fl = (int)strlen(field);
     int start = 0;
@@ -26477,20 +26612,24 @@ static LXValue sse_conn_worker(LXValue* args, int nargs, void* ctx) {
     }
     char path[2048] = {0}, query[2048] = {0}, raw_query[2048] = {0};
     char* q = strchr(target, '?');
-    char* dec;
+    // D1202（M506）：解码后含 NUL（%00）⇒ 400 并关连接，不进 SSE 会话注册。
+    int nul_path = 0;
     if (q) {
         *q = 0;
         snprintf(raw_query, sizeof(raw_query), "%s", q + 1);   // M136 缺陷 90：原始查询串
-        dec = px_url_decode(target);
-        snprintf(path, sizeof(path), "%s", dec ? dec : target);
-        xfree(dec);
-        dec = px_url_decode(q + 1);
-        snprintf(query, sizeof(query), "%s", dec ? dec : q + 1);
-        xfree(dec);
+        px_url_decode_into(target, path, sizeof(path), &nul_path);
+        px_url_decode_into(q + 1, query, sizeof(query), &nul_path);
     } else {
-        dec = px_url_decode(target);
-        snprintf(path, sizeof(path), "%s", dec ? dec : target);
-        xfree(dec);
+        px_url_decode_into(target, path, sizeof(path), &nul_path);
+    }
+    if (nul_path) {
+        const char* m400 = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                           "Content-Length: 0\r\nConnection: close\r\n\r\n";
+        px_conn_write(c, m400, strlen(m400));
+        px_conn_close(c);
+        __sync_fetch_and_sub(&g_px_inflight, 1);
+        g_cur_conn = NULL;
+        return px_null();
     }
 
     // 3. 头部
@@ -26622,6 +26761,7 @@ static LXValue bi_sse_serve(LXValue* args, int nargs, void* ctx) {
     if (handler.type != PX_FUNC && handler.type != PX_NATIVE) px_error("R1002: sse_serve 的 handler 必须是函数");
     // handler 存入全局表（GC 扫描根），连接线程经全局表取回
     px_set_global("__sse_handler", handler);
+    px_port_require(args[0].as.i, "sse_serve");
     int port = (int)args[0].as.i;
     int sfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sfd < 0) px_error("sse_serve: socket 创建失败");
@@ -26659,6 +26799,16 @@ static LXValue bi_sse_send(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 2 || args[0].type != PX_INT) px_error("R1002: sse_send 需要 (conn, data) 参数");
     int64_t conn = args[0].as.i;
+    // M506（缺陷 1199）：id/event 值含 CR/LF/NUL ⇒ 整帧拒发（否则 event 值会被拆成 data 行、
+    //   id 里的 CR 会凭空造出 retry 字段，客户端看到的事件与调用方意图不符）。
+    if (args[1].type == PX_DICT) {
+        LXValue ev = px_dict_get(args[1], "event");
+        LXValue iv = px_dict_get(args[1], "id");
+        if (ev.type == PX_STR && !sse_field_value_ok(ev.as.obj->as.str.data, ev.as.obj->as.str.len))
+            return px_err(px_str("R1002: sse_send 的 event 值含 CR/LF/NUL"));
+        if (iv.type == PX_STR && !sse_field_value_ok(iv.as.obj->as.str.data, iv.as.obj->as.str.len))
+            return px_err(px_str("R1002: sse_send 的 id 值含 CR/LF/NUL"));
+    }
     char* frame = sse_frame_c(args[1]);
     pthread_mutex_lock(&g_sse_mu);
     int idx = sse_find(conn);
@@ -29677,6 +29827,23 @@ static const char* px_session_dir(void) {
     return dir;
 }
 
+// D1178 / D1219（M506）：session sid 只允许 [A-Za-z0-9_-]{1,255}。
+//   修前只查 strlen(sid)<256（:29703）⇒ cookie 里的 `../escape_probe` / 深层 `..` 原样
+//   拼进 `px_session_path` ⇒ 会话目录不是边界：可读、改写、删除目录外任意 `*.json`
+//   （session 数据本身就是 json ⇒ 等于外部拿到一把「读/写任意 json」的钥匙）。
+//   不合规一律当「无会话」（新建），与生成侧（十六进制）同口径；session_destroy 同源。
+static int px_sid_ok(const char* sid) {
+    if (!sid) return 0;
+    size_t n = strlen(sid);
+    if (n == 0 || n > 255) return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = sid[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-')) return 0;
+    }
+    return 1;
+}
+
 static void px_session_path(char* out, size_t n, const char* sid) {
     snprintf(out, n, "%s/%s.json", px_session_dir(), sid);
 }
@@ -29746,6 +29913,21 @@ static void px_session_sweep(void) {
 
 // 生成新 session id（时间 + pid + 计数器 hex）
 static void px_new_session_id(char* out, size_t n) {
+    // D1208（M506 · 缺陷 1208）：修前是 `%llx%llx%llx` = time(NULL) + getpid() + 进程内自增
+    //   ⇒ 完全可预测（时间是公开的、pid 可枚举、自增从 0 起）：攻击者能**先算出**别人的
+    //   session id 再直接用（会话劫持），不需要先拿到 cookie。改用真实熵源（/dev/urandom，
+    //   16 字节 = 128 位，hex 32 字符），与 os_random_hex 同源。
+    unsigned char b[16];
+    FILE* f = fopen("/dev/urandom", "rb");
+    size_t got = f ? fread(b, 1, sizeof(b), f) : 0;
+    if (f) fclose(f);
+    if (got == sizeof(b)) {
+        int oi = 0;
+        for (size_t i = 0; i < sizeof(b) && (size_t)oi + 2 < n; i++)
+            oi += snprintf(out + oi, n - (size_t)oi, "%02x", (unsigned)b[i]);
+        return;
+    }
+    // 兜底（/dev/urandom 不可读：理论不达）—— 保留旧格式，绝不返回空 id。
     static long long seq = 0;
     long long s = __sync_fetch_and_add(&seq, 1);
     snprintf(out, n, "%llx%llx%llx",
@@ -29790,7 +29972,7 @@ static LXValue bi_session_open(LXValue* args, int nargs, void* ctx) {
         }
     }
     long long now = (long long)time(NULL);
-    if (sid && *sid && strlen(sid) < 256) {
+    if (sid && px_sid_ok(sid)) {   // D1178/D1219（M506）：字符集 + 长度双校验（修前只查 <256）
         LXValue sess = px_session_read(sid);
         if (px_session_valid(&sess, now)) {
             // 续期 + 复用
@@ -29911,6 +30093,16 @@ static LXValue bi_session_destroy(LXValue* args, int nargs, void* ctx) {
     return px_bool(rc);
 }
 
+/* D1179（缺陷 1179）：按长度做常数时间相等判断。
+ * px_ct_eq 内部用 strlen，遇到内嵌 NUL 会把串截短；basic_auth 的比较对象来自 base64 解码，
+ * 长度已知且可能含 NUL ⇒ 必须按显式长度比。 */
+static int px_ct_eq_n(const char* a, size_t alen, const char* b, size_t blen) {
+    if (alen != blen) return 0;
+    unsigned char d = 0;
+    for (size_t i = 0; i < alen; i++) d |= (unsigned char)(a[i] ^ b[i]);
+    return d == 0;
+}
+
 // basic_auth(user, pass)：校验 Authorization: Basic；失败记录 realm（响应 401 注入）
 static LXValue bi_basic_auth(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
@@ -29938,10 +30130,22 @@ static LXValue bi_basic_auth(LXValue* args, int nargs, void* ctx) {
             PX_KEEP(decoded);
             px_root_pop();
             if (decoded.type == PX_STR) {
-                char expect[512];
-                snprintf(expect, sizeof(expect), "%s:%s",
-                         args[0].as.obj->as.str.data, args[1].as.obj->as.str.data);
-                if (strcmp(decoded.as.obj->as.str.data, expect) == 0) return px_bool(true);
+                /* D1179（缺陷 1179）：不再用固定缓冲拼 "user:pass" —— 原实现 expect[512]
+                 * 在用户名 ≥511 字节时把 ":pass" 整段截掉，导致「只给用户名、不给密码」也能通过。
+                 * 改按解码结果里的第一个 ':' 分段，逐段做长度 + 常数时间比较。 */
+                const char* d = decoded.as.obj->as.str.data;
+                int dlen = decoded.as.obj->as.str.len;
+                const char* colon = dlen > 0 ? (const char*)memchr(d, ':', (size_t)dlen) : NULL;
+                if (colon) {
+                    size_t ulen = (size_t)(colon - d);
+                    size_t plen = (size_t)dlen - ulen - 1;
+                    const char* u = args[0].as.obj->as.str.data;
+                    const char* w = args[1].as.obj->as.str.data;
+                    size_t wu = (size_t)args[0].as.obj->as.str.len;
+                    size_t wp = (size_t)args[1].as.obj->as.str.len;
+                    if (ulen == wu && plen == wp && px_ct_eq_n(d, ulen, u, wu) &&
+                        px_ct_eq_n(colon + 1, plen, w, wp)) return px_bool(true);
+                }
             }
         }
     }
@@ -30373,6 +30577,24 @@ static void px_ip_strip_port(const char* in, char* out, size_t n) {
     snprintf(out, n, "%s", in);               // 裸 IPv4 / 裸 IPv6（多个冒号）
 }
 
+// D1203（M506 · 缺陷 1203）：CIDR 位数**严格解析**。
+//   修前用 atoi：`"10.0.0.0/abc"`、`"10.0.0.0/"`、`"10.0.0.0/8x"` 全被读成 0（= /0）
+//   ⇒ 任何 remote 都被判为可信代理 ⇒ 采信 X-Forwarded-For（client_ip / 限流分桶 / 白名单全可伪造）。
+//   合法：1..2 位纯数字且值 0..32。返回 1 = 合法（写 *out）。
+static int px_cidr_bits_parse(const char* s, int* out) {
+    if (!s) return 0;
+    int n = 0, v = 0;
+    while (s[n]) {
+        if (s[n] < '0' || s[n] > '9') return 0;
+        v = v * 10 + (s[n] - '0');
+        n++;
+        if (n > 2) return 0;
+    }
+    if (n == 0 || v > 32) return 0;
+    if (out) *out = v;
+    return 1;
+}
+
 static int px_trusted_match_ex(const char* ip, char (*tl)[64], int tn) {
     for (int i = 0; i < tn; i++) {
         const char* t = tl[i];
@@ -30389,8 +30611,8 @@ static int px_trusted_match_ex(const char* ip, char (*tl)[64], int tn) {
         base[bl] = 0;
         struct in_addr ia, ba;
         if (inet_pton(AF_INET, ip, &ia) != 1 || inet_pton(AF_INET, base, &ba) != 1) continue;
-        int bits = atoi(slash + 1);
-        if (bits < 0 || bits > 32) continue;
+        int bits = 0;
+        if (!px_cidr_bits_parse(slash + 1, &bits)) continue;   // D1203：非法位数 ⇒ 不匹配（配置期已拒）
         uint32_t mask = (bits == 0) ? 0u : (0xFFFFFFFFu << (32 - bits));
         if ((ntohl(ia.s_addr) & mask) == (ntohl(ba.s_addr) & mask)) return 1;
     }
@@ -30507,9 +30729,16 @@ static int px_auth_ok(LXValue req) {
     int olen = 0, ok = 0;
     char* dec = b64_strict_decode(h + 6, &olen, &ok);
     if (!dec || !ok) { if (dec) xfree(dec); return 0; }
-    char expect[300];
-    snprintf(expect, sizeof(expect), "%s:%s", g_px_auth_user, g_px_auth_pass);
-    int eq = (olen == (int)strlen(expect)) && px_ct_eq(dec, expect);
+    /* D1179 同族第二处：expect[300] 同样会截断 —— 改按 ':' 分段逐段比较（含长度）。 */
+    const char* colon = olen > 0 ? (const char*)memchr(dec, ':', (size_t)olen) : NULL;
+    int eq = 0;
+    if (colon) {
+        size_t ulen = (size_t)(colon - dec);
+        size_t plen = (size_t)olen - ulen - 1;
+        size_t wu = strlen(g_px_auth_user), wp = strlen(g_px_auth_pass);
+        if (ulen == wu && plen == wp && px_ct_eq_n(dec, ulen, g_px_auth_user, wu) &&
+            px_ct_eq_n(colon + 1, plen, g_px_auth_pass, wp)) eq = 1;
+    }
     xfree(dec);
     return eq;
 }
@@ -30988,19 +31217,20 @@ void px_http_dispatch_h3(PxHttpOut* pout, LXValue req, int client_keep_alive) {
     snprintf(tbuf, sizeof(tbuf), "%s", target);
     char path[2048] = {0}, query[2048] = {0}, raw_query[2048] = {0};
     char* q = strchr(tbuf, '?');
+    // D1202（M506）：解码后含 NUL（%00）⇒ 400（不得带截断路径进入 vhost/路由/静态/日志）
+    int nul_path = 0;
     if (q) {
         *q = 0;
         snprintf(raw_query, sizeof(raw_query), "%s", q + 1);   // M136 缺陷 90：原始查询串
-        char* dec = px_url_decode(tbuf);
-        snprintf(path, sizeof(path), "%s", dec ? dec : tbuf);
-        if (dec) xfree(dec);
-        dec = px_url_decode(q + 1);
-        snprintf(query, sizeof(query), "%s", dec ? dec : q + 1);
-        if (dec) xfree(dec);
+        px_url_decode_into(tbuf, path, sizeof(path), &nul_path);
+        px_url_decode_into(q + 1, query, sizeof(query), &nul_path);
     } else {
-        char* dec = px_url_decode(tbuf);
-        snprintf(path, sizeof(path), "%s", dec ? dec : tbuf);
-        if (dec) xfree(dec);
+        px_url_decode_into(tbuf, path, sizeof(path), &nul_path);
+    }
+    if (nul_path) {
+        const char* m400 = "400 Bad Request：请求目标解码后含 NUL（%00）";
+        pout->respond(pout, 400, "text/plain; charset=utf-8", m400, (int)strlen(m400), 0, 0, "");
+        return;
     }
     char req_id[64];
     px_new_req_id(req_id, sizeof(req_id));
@@ -31943,14 +32173,15 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
         if (sp2) *sp2 = 0;
         char path[2048] = {0}, query[2048] = {0}, raw_query[2048] = {0};
         char* q = strchr(target, '?');
-        char* dec;
+        // D1202（M506）：解码后含 NUL（%00）⇒ 本请求拒绝（400），不带截断路径继续分发。
+        int nul_path = 0;
         if (q) {
             *q = 0;
             snprintf(raw_query, sizeof(raw_query), "%s", q + 1);   // M136 缺陷 90：原始查询串
-            dec = px_url_decode(target); snprintf(path, sizeof(path), "%s", dec ? dec : target); xfree(dec);
-            dec = px_url_decode(q + 1); snprintf(query, sizeof(query), "%s", dec ? dec : q + 1); xfree(dec);
+            px_url_decode_into(target, path, sizeof(path), &nul_path);
+            px_url_decode_into(q + 1, query, sizeof(query), &nul_path);
         } else {
-            dec = px_url_decode(target); snprintf(path, sizeof(path), "%s", dec ? dec : target); xfree(dec);
+            px_url_decode_into(target, path, sizeof(path), &nul_path);
         }
 
         // 3. 头部 + Content-Length + keep-alive 判定
@@ -31965,6 +32196,7 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
         PxReqFraming fr;      // M432（缺陷 891）：长度声明的单一判定状态
         px_framing_reset(&fr);
         int fr_reject = 0;    // 首个致命项（400/413/501）—— 头读完统一回绝
+        if (nul_path) fr_reject = 400;   // D1202（M506）：请求目标解码后含 NUL（%00）⇒ 拒绝
         int host_n = 0;       // M434（缺陷 897）：Host 字段行计数（>1 ⇒ 400 · RFC 9112 §3.2）
         while (hline && *hline && *hline != '\r' && *hline != '\n') {
             char* eol = strstr(hline, "\r\n");
@@ -32738,9 +32970,22 @@ static void px_vhost_normalize(LXValue v, int* status, const char** ct, const ch
     }
 }
 
+/* D1169（缺陷 1169）：限流键改存 64 位 FNV-1a 哈希。
+ * 原实现用 snprintf(key, 128) 存、用全长 strcmp 查 ⇒ 键 ≥128 字节时永不命中，每次调用都新建桶，
+ * 限流静默失效。存哈希后任意长度键都能正确命中（碰撞概率 2^-64，不存原文）。 */
+static unsigned long long px_rate_key_hash(const char* key) {
+    unsigned long long h = 1469598103934665603ULL;
+    for (const unsigned char* p = (const unsigned char*)key; *p; p++) {
+        h ^= (unsigned long long)*p;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
 static int rate_bucket_find(const char* key, RateBucket** out) {
+    char k[24];
+    snprintf(k, sizeof(k), "h%016llx", px_rate_key_hash(key));
     for (RateBucket* b = g_rate_head; b; b = b->next) {
-        if (strcmp(b->key, key) == 0) { *out = b; return 1; }
+        if (strcmp(b->key, k) == 0) { *out = b; return 1; }
     }
     return 0;
 }
@@ -32781,7 +33026,7 @@ int px_rate_limit_try(const char* key, long long max, long long window_sec) {
             }
             nb->times = ntimes;
             nb->cap = ncap;
-            snprintf(nb->key, sizeof(nb->key), "%s", key);
+            snprintf(nb->key, sizeof(nb->key), "h%016llx", px_rate_key_hash(key)); /* D1169：存哈希，不存被截断的原文 */
             nb->next = g_rate_head;
             g_rate_head = nb;
             g_rate_buckets++;
@@ -32934,6 +33179,7 @@ static LXValue bi_px_serve(LXValue* args, int nargs, void* ctx) {
         px_error("R1002: px_serve 的 opts 需要字典，实际是 %s", px_type_name(args[3]));
     if (nargs >= 3 && args[2].type == PX_INT) timeout_ms = (int)args[2].as.i;
     if (timeout_ms < 1) timeout_ms = 1;
+    px_port_require(args[0].as.i, "px_serve");
     int port = (int)args[0].as.i;
 #ifndef PX_NO_QUIC
     // M53-S4：HTTP/3（QUIC/UDP）—— opts.http3 = true（自签）| {port?, cert?, key?}；port 默认=TCP port
@@ -33140,8 +33386,23 @@ static LXValue bi_px_serve(LXValue* args, int nargs, void* ctx) {
                         px_error("R1002: px_serve opts.trusted_proxies 第 %d 项需要字符串（IP 或 IPv4 CIDR），实收类型 %s",
                                  i + 1, px_opt_typename(&it));
                     const char* s = it.as.obj->as.str.data;
-                    if (strchr(s, '/') && !strchr(s, ':'))
-                        continue;   // IPv4 CIDR：解析期用 inet_pton 判，格式错的匹配不上（不算错配）
+                    const char* sl = strchr(s, '/');
+                    if (sl && !strchr(s, ':')) {
+                        // D1203（M506）：IPv4 CIDR 在**配置期**严格校验。修前这里直接 continue
+                        //   （注释写「格式错的匹配不上」—— 不成立：运行时 atoi("abc")=0 ⇒ /0）。
+                        char base[64];
+                        size_t bl = (size_t)(sl - s);
+                        int cbits = 0;
+                        struct in_addr ba0;
+                        if (bl == 0 || bl >= sizeof(base) || !px_cidr_bits_parse(sl + 1, &cbits))
+                            px_error("R1002: px_serve opts.trusted_proxies 第 %d 项 \"%s\"："
+                                     "IPv4 CIDR 位数非法（须为 0..32 的纯数字）", i + 1, s);
+                        memcpy(base, s, bl); base[bl] = 0;
+                        if (inet_pton(AF_INET, base, &ba0) != 1)
+                            px_error("R1002: px_serve opts.trusted_proxies 第 %d 项 \"%s\"："
+                                     "CIDR 基址不是合法 IPv4 地址", i + 1, s);
+                        continue;
+                    }
                     if (strchr(s, ':') && strchr(s, '/'))
                         px_error("R1002: px_serve opts.trusted_proxies 第 %d 项 \"%s\"：IPv6 CIDR 暂不支持"
                                  "（写精确地址或 IPv4 CIDR）", i + 1, s);

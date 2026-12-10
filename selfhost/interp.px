@@ -129,6 +129,34 @@ def _wt_split_nul(buf):
         i += 1
     parts.append(bytes_slice(buf, start, n))
     return parts
+# D1172（M506 · 缺陷 1172）：宿主注入全局的**读取侧**。
+#   px_serve / px_exec 把 {REQUEST, GET, POST, SERVER, …} 序列化进环境变量 PX_INIT_GLOBALS
+#   （runtime.c 的 px_run_px_child 与 _wt_worker_loop 的 ffi env_set 两个写入点），
+#   但解释器**从来不读它**（全仓只有写入点与文档）⇒ REQUEST 永远未定义：
+#   px_serve 跑 examples/webapp 直接 500（R1001 'REQUEST'）、px_exec(path, params) 参数静默失效。
+#   此处读 → JSON → env_define 进 g_globals；worker 轨与 `px run`/pxi 轨共用（main 与 _wt_run 各调一次）。
+#   返回注入的键数（0 = 无注入，不是错误）。
+def _wt_apply_init_globals():
+    let raw = env("PX_INIT_GLOBALS")
+    if type(raw) != "string":
+        return 0
+    if len(raw) == 0:
+        return 0
+    # ⚠️ json_parse_opt 返回的是 **Result**（Ok/Err），不是值本身 —— 直接判 dict 会恒返回 0
+    #   （实测 2026-12-10：type() 得 "result"，注入静默失效，门 g4 F1/F2 照旧红）。
+    var d = json_parse_opt(raw)
+    if type(d) == "result":
+        if d.is_err():
+            return 0
+        d = d.unwrap()
+    if type(d) != "dict":
+        return 0
+    var n = 0
+    let ks = d.keys()
+    for k in ks:
+        env_define(g_globals, k, d[k])
+        n += 1
+    return n
 # 执行一份脚本文件（与 main() 的解释路径逐段一致；只多了 g_script_args 的规范化）
 def _wt_run(path, argv0):
     g_script_args = [argv0]
@@ -151,6 +179,9 @@ def _wt_run(path, argv0):
     g_exit_code = 0
     i_register_builtins()
     interp_bridge_install(i_bridge_dispatch)
+    # D1172（M506）：接通宿主注入全局（PX_INIT_GLOBALS）。必须在脚本执行前 —— 否则
+    #   REQUEST/GET/POST/SERVER 在首条语句就 R1001。无注入时返回 0（普通 px run 不受影响）。
+    _wt_apply_init_globals()
     let gr = __guard_call(i_run_program, [prog])
     if not gr["ok"]:
         print_err(i_err_rt(i_rt_raw(gr["err"], i_cur_fn(), g_i_cur_line)))
@@ -344,6 +375,9 @@ def main():
     #   收到的解释轨函数值（__ufn__ / __builtin__ 包装）会自动桥成真 PX_FUNC，
     #   回调进 i_bridge_dispatch 执行。未安装时桥被调用会明确报错（不静默）。
     interp_bridge_install(i_bridge_dispatch)
+    # D1172（M506）：`px run` / pxi 轨同样接通宿主注入全局（px_exec 的 fork+exec 子进程
+    #   经环境变量继承）；无注入时返回 0，普通脚本行为零变化。
+    _wt_apply_init_globals()
     # M408（PX-002/003）：顶层也装一道受保护调用 —— 未捕获的 native 错误（例如没有 try
     #   的 regex_match 失败）修前是 longjmp 直落到进程出口，报的是**解释器内部函数名**
     #   （[i_call_builtin 行432]），用户既看不出自己哪一行出事、也捕不住。现在落回这里：

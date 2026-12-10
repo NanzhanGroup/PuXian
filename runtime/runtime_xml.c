@@ -344,7 +344,11 @@ LXValue bi_xml_escape(LXValue* args, int nargs, void* ctx) {
             case '>': xbuf_push(&out, '&'); xbuf_push(&out, 'g'); xbuf_push(&out, 't'); xbuf_push(&out, ';'); break;
             case '"': xbuf_push(&out, '&'); xbuf_push(&out, 'q'); xbuf_push(&out, 'u'); xbuf_push(&out, 'o'); xbuf_push(&out, 't'); xbuf_push(&out, ';'); break;
             case '\'': xbuf_push(&out, '&'); xbuf_push(&out, 'a'); xbuf_push(&out, 'p'); xbuf_push(&out, 'o'); xbuf_push(&out, 's'); xbuf_push(&out, ';'); break;
-            default: xbuf_push(&out, c); break;
+            default:
+                // M506（缺陷 1173）：XML 1.0 §2.2 禁止的字符（0x00-0x08 / 0x0B / 0x0C / 0x0E-0x1F）
+                //   不能原样透传（修前 "a\x01b" 产出 len=3 的非良构文本）—— 丢弃，保证产物良构。
+                if ((unsigned char)c < 0x20 && c != '\t' && c != '\n' && c != '\r') break;
+                xbuf_push(&out, c); break;
         }
     }
     LXValue r = out.data ? px_str(out.data) : px_str("");
@@ -378,6 +382,23 @@ static void xbuf_push_str(XBuf* b, const char* s) {
     while (*s) xbuf_push(b, *s++);
 }
 
+// M506（缺陷 1173）：元素名/属性名是**标识符**，不能靠转义了事 —— 修前 name="a><evil" 原样拼进标签，
+//   产出 <a><evil>t</a><evil>，元素未闭合、闭标签不匹配，连自家 xml_parse 都解不了。
+//   这里按 XML 1.0 Name 的简化子集净化（首字符 [A-Za-z_:] 或 >=0x80；其余再加 [0-9.-]），
+//   非法字符替换为 '_'（不抛错：编码器的契约是「总产出良构 XML」）。
+static int xml_name_start_ok(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == ':' || c >= 0x80;
+}
+static int xml_name_char_ok(unsigned char c) {
+    return xml_name_start_ok(c) || (c >= '0' && c <= '9') || c == '-' || c == '.';
+}
+static void xml_name_sanitize_into(XBuf* b, const char* s) {
+    const unsigned char* p = (const unsigned char*)s;
+    if (!p || !*p) { xbuf_push(b, '_'); return; }   // 空名 → "_"（修前产出 </> 畸形）
+    xbuf_push(b, xml_name_start_ok(p[0]) ? (char)p[0] : '_');
+    for (p++; *p; p++) xbuf_push(b, xml_name_char_ok(*p) ? (char)*p : '_');
+}
+
 static LXValue xml_build_node(LXValue node) {
     if (node.type == PX_STR) {
         // 纯文本节点 → 转义文本
@@ -390,6 +411,9 @@ static LXValue xml_build_node(LXValue node) {
     LXValue name_v = px_dict_get(node, "name");
     if (name_v.type != PX_STR) px_error("R1002: xml_build: 节点 dict 缺少字符串 name");
     const char* name = name_v.as.obj->as.str.data;
+    // M506（缺陷 1173）：元素名按 Name 语法净化（见文件内 xml_name_sanitize_into 注释）
+    XBuf namebuf = {0};
+    xml_name_sanitize_into(&namebuf, name);
 
     // 属性（键排序）
     XBuf attr_s = {0};
@@ -420,7 +444,14 @@ static LXValue xml_build_node(LXValue node) {
             LXValue sv = px_str(vs);
             LXValue escv = bi_xml_escape(&sv, 1, NULL);
             xbuf_push(&attr_s, ' ');
-            xbuf_push_str(&attr_s, ao->as.dict.keys[id]);
+            // M506（缺陷 1173）：属性键同样按 Name 语法净化（修前 "a b" 一个属性变两个、
+            //   `x" injected="1` 直接注入新属性）
+            {
+                XBuf kbuf = {0};
+                xml_name_sanitize_into(&kbuf, ao->as.dict.keys[id]);
+                xbuf_push_str(&attr_s, kbuf.data ? kbuf.data : "_");
+                if (kbuf.data) free(kbuf.data);
+            }
             xbuf_push_str(&attr_s, "=\"");
             xbuf_push_str(&attr_s, escv.as.obj->as.str.data);
             xbuf_push(&attr_s, '"');
@@ -447,7 +478,7 @@ static LXValue xml_build_node(LXValue node) {
 
     XBuf out = {0};
     xbuf_push(&out, '<');
-    xbuf_push_str(&out, name);
+    xbuf_push_str(&out, namebuf.data ? namebuf.data : "_");
     if (attr_s.data) xbuf_push_str(&out, attr_s.data);
     if (inner.len == 0) {
         xbuf_push_str(&out, "/>");
@@ -455,11 +486,12 @@ static LXValue xml_build_node(LXValue node) {
         xbuf_push(&out, '>');
         xbuf_push_str(&out, inner.data ? inner.data : "");
         xbuf_push_str(&out, "</");
-        xbuf_push_str(&out, name);
+        xbuf_push_str(&out, namebuf.data ? namebuf.data : "_");
         xbuf_push(&out, '>');
     }
     LXValue r = out.data ? px_str(out.data) : px_str("");
     if (out.data) free(out.data);
+    if (namebuf.data) free(namebuf.data);
     if (attr_s.data) free(attr_s.data);
     if (inner.data) free(inner.data);
     return r;

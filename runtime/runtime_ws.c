@@ -457,7 +457,18 @@ static int ws_server_handshake(PxConn* c, char** out_path, char** out_head) {
 // 客户端握手：发 Upgrade 请求 → 校验 101 + Accept。返回 0 成功。
 
 // 客户端握手（PxConn 版本：明文/TLS 统一；M32 wss 用）
+// M506（缺陷 1190）：请求行 target 与 Host 值不许含 CTL/空格（与 runtime.c 的 px_req_target_ok 同口径）。
+//   修前 ws_connect 的 path 从 URL 原样 snprintf 进 `GET %s HTTP/1.1` ⇒ 一条 CRLF 就能给握手
+//   注入任意请求头（WS 客户端常连第三方行情/推送/LLM 网关，URL 可来自配置或用户输入）。
+static int ws_req_target_ok(const char* s) {
+    if (!s) return 0;
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++)
+        if (*p <= 0x20 || *p == 0x7f) return 0;
+    return 1;
+}
+
 static int ws_client_handshake_px(PxConn* c, const char* host, int port, const char* path) {
+    if (!ws_req_target_ok(path) || !ws_req_target_ok(host)) return -1;
     static unsigned long long ws_key_seq = 0;
     unsigned long long t = (unsigned long long)time(NULL) * 2654435761u + (ws_key_seq++);
     unsigned char kb[16];

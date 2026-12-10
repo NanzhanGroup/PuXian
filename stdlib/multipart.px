@@ -20,10 +20,43 @@ let mp_crlf = "\r\n"
 # ---- 生成 boundary（固定前缀 + 随机 hex）----
 def mp_boundary():
     return "----PuXianFormBoundary" + os_random_hex(12)
+# ---- M506（缺陷 1154）：MIME 头参数校验与转义 ----
+# Content-Disposition / Content-Type 是**机器解析的协议头**：name/filename/type 直接拼接时，
+#   一个 CR/LF 就能在 body 里伪造新头行、甚至新分段（下游是接收端 MIME 解析器）。
+#   口径与运行时 C 层 px_hdr_value_ok（M434/M435 缺陷 902）一致：CTL 一律拒（panic），
+#   引号/反斜杠按 quoted-string 转义。
+def mp_has_ctl(s):
+    var i = 0
+    while i < len(s):
+        var o = ord(s[i])
+        if o == 0 or o == 10 or o == 13:
+            return true
+        i += 1
+    return false
+# quoted-string 转义：只处理反斜杠与双引号（其余原样；CTL 已在 mp_hdr_param 里拒掉）
+def mp_qescape(s):
+    var out = ""
+    var i = 0
+    while i < len(s):
+        var ch = s[i]
+        if ch == "\\":
+            out += "\\\\"
+        elif ch == "\"":
+            out += "\\\""
+        else:
+            out += ch
+        i += 1
+    return out
+def mp_hdr_param(v, what):
+    var s = str(v)
+    if mp_has_ctl(s):
+        panic("R1002: multipart: " + what + " 含 CR/LF/NUL: " + s)
+    return mp_qescape(s)
+# type 是 MIME token（无引号），只需拒 CTL
 # ---- 构造一个 field 段字节 ----
 def mp_field_bytes(boundary, name, value):
     var head = "--" + boundary + mp_crlf
-    head += "Content-Disposition: form-data; name=\"" + name + "\"" + mp_crlf
+    head += "Content-Disposition: form-data; name=\"" + mp_hdr_param(name, "字段名") + "\"" + mp_crlf
     head += mp_crlf + value + mp_crlf
     return bytes(head)
 # ---- 构造一个 file 段字节（data 收 str|bytes）----
@@ -35,9 +68,12 @@ def mp_file_bytes(boundary, fname, finfo):
         if type(ft) == "string" and len(ft) > 0:
             ftype = ft
     var head = "--" + boundary + mp_crlf
-    head += "Content-Disposition: form-data; name=\"" + fname + "\"; filename=\""
-    head += filename + "\"" + mp_crlf
-    head += "Content-Type: " + ftype + mp_crlf + mp_crlf
+    head += "Content-Disposition: form-data; name=\"" + mp_hdr_param(fname, "字段名") + "\"; filename=\""
+    head += mp_hdr_param(filename, "filename") + "\"" + mp_crlf
+    var ftype2 = ftype
+    if mp_has_ctl(ftype2):
+        panic("R1002: multipart: type 含 CR/LF/NUL: " + ftype2)
+    head += "Content-Type: " + ftype2 + mp_crlf + mp_crlf
     var seg = bytes(head)
     var data = finfo["data"]
     if type(data) == "bytes":
