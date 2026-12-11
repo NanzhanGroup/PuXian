@@ -307,7 +307,7 @@ examples/m317_gc_time_trigger/proxy.px src=efc435d59b665542 dep=37e8d19e35b4f64d
 examples/m317_gc_time_trigger/srv.px src=4f283fabf2120edf dep=3eb37068f89e0088 rc=0 out=034ae9ba0d8f330508246e6c9bc940fe err=e3b0c44298fc1c14
 examples/m318_mem_layers/diag.px src=22c239835fb6fd09 dep=a77e799c09607238 rc=0 out=4b43400defc7bb8357f972f2e687e9e3 err=e3b0c44298fc1c14
 examples/m318_mem_layers/drive.px src=d389f4e3e6efce92 dep=01dad6ef89ca88c5 rc=0 out=475174c0e4f2c6f032aecee3ddf59001 err=e3b0c44298fc1c14
-examples/m318_mem_layers/proxy.px src=77d3159123c00c61 dep=02dac1e1b4082d47 rc=0 out=d4d7ea93432012256b4c35e88f1123ca err=e3b0c44298fc1c14
+examples/m318_mem_layers/proxy.px src=98dac87c7cda4f25 dep=0f71527f33426a50 rc=0 out=d8db87eb11324fcba9cf57f5828a1381 err=e3b0c44298fc1c14
 examples/m318_mem_layers/srv.px src=a05c52e232f91274 dep=1e8855f9180a4b30 rc=0 out=f4871cca2227921e604d586c2f9e048b err=e3b0c44298fc1c14
 examples/m319_ws_eof_spin/srv.px src=65baa1acab255d65 dep=7d8e8be50b136a05 rc=0 out=1cea0970acb77c0781c28c0b0469da2c err=e3b0c44298fc1c14
 examples/m324_tls_failclosed/probe.px src=6b89fc50ceea0621 dep=dbf778215d7f1bb7 rc=0 out=11f6dd983c77381aa80783879008cdd4 err=e3b0c44298fc1c14

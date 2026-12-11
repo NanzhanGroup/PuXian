@@ -3,6 +3,18 @@
 #   ⇒ 每请求 ~10KB 垃圾（实测），是本缺陷唯一能稳定复现分配压力的最小装置。
 def mk(upstream):
     def h(req):
+        # M508-fix（2026-12-12）：/diag —— 现时读数端点。
+        #   为什么需要它：周期 dump 只在「分配路径的 1s 边界」打印，负载下关闭档整段
+        #   流量可能只打出 1 行（流量刚开始的瞬时值），门若拿「最后一行」当末态读数就会
+        #   伪红。此路由把 gc_diagnose() 的现时数值直接交给门，读数时刻＝请求时刻。
+        if req["path"] == "/diag":
+            var d = gc_diagnose()
+            var b = "slab_bytes=" + str(d["slab_bytes"]) + "\n"
+            b = b + "live_bytes=" + str(d["live_bytes"]) + "\n"
+            b = b + "slab_n=" + str(d["slab_n"]) + "\n"
+            b = b + "free_slots=" + str(d["slab_free_slots"]) + "\n"
+            b = b + "runs=" + str(d["runs"]) + "\n"
+            return {"status": 200, "body": b, "headers": {"Content-Type": "text/plain"}}
         r = http_request(upstream, "GET", "", {"X-Probe": "1"})
         if type(r) != "dict":
             return {"status": 502, "body": "upstream err\n"}

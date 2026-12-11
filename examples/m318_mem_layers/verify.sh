@@ -210,24 +210,51 @@ run_case() {
         return 1
     fi
     "$W/build/drive" "$pp" "$PXY_PID" "$n" > "$W/drive_$tag.out" 2>&1
-    # 等 slab **收敛**再采样（M465：修「固定 1.3s 采样」的时序伪红）
-    #   实测（2026-12-05，HEAD）：drive 结束后 +0.5s slab=12000KB 且 fully_empty=708
-    #   （708 个 slab 已全空，只是还没走到归还轮次）；+1.5s（第 3 轮 GC）⇒ 784KB。
-    #   原固定 sleep 1.3 恰好落在「已全空、未归还」的窗口里 ⇒ 开档读数被读成 12MB，
-    #   [4.1] 判据（关档 ≥2× 开档）随之伪红。判据本身不变，只把采样点改成
-    #   「同一读数连续 2.0s 不变（4 个样本）」；关档不跑 GC ⇒ 也会「收敛」在 ~14MB，
-    #   比值仍判红（牙不变）。上限 10s，超时按最后读数判（不静默放宽）。
-    local n=0 cur="" stable=0 slab_now="" settle_ms=0
+    local bad; bad=$(grep -oE 'bad=[0-9]+' "$W/drive_$tag.out" 2>/dev/null | tail -1 | cut -d= -f2); bad=${bad:-0}
+    # M508-fix（2026-12-12）：采样 = **流量后 + 已收敛**（两个前提缺一不可）
+    #   ① 流量后：周期 dump 只在分配路径的 1s 边界打印，负载下关闭档整段 2000 请求只打出 1 行
+    #      （实测 slab=364KB＝流量刚开始的瞬时值），拿「最后一行」当末态就是伪值
+    #      ⇒ 改用 proxy `/diag`（gc_diagnose 现时读数），随到随读，不依赖 dump 的打印时机。
+    #   ② 已收敛：开档的页归还走 SLAB_FREE_STREAK 轮次，流量刚停时读数是「已全空、未归还」的
+    #      中间态（M465 实测 +0.5s 12000KB → +1.5s 784KB）。实测反证：不收敛就取数时
+    #      开档读到 14368KB、关闭档 15548KB ⇒ [4.1] 伪红（比值 1.08）。
+    #      故每 0.5s 读一次 /diag，连续 3 次（1.5s）不变即视为收敛；上限 10s（超时按最后读数判）。
+    #      关档不跑 GC ⇒ 读数天然不变，取到的仍是末态。
+    #   判据（2×）与两条负控一条未动；[3.4]/[4.2] 把「样本来自流量后」显式判出来。
+    local sample_src="dump" live="" slab="" settle_ms=0 dump_lines=0
+    local cur="" stable=0 dsb dli dbody
     while [ "$settle_ms" -lt 10000 ]; do
-        sleep 0.5; settle_ms=$((settle_ms + 500)); n=$((n + 1))
-        slab_now=$(statv "$W/pxy_$tag.out" slabkb); slab_now=${slab_now:-0}
-        if [ -n "$cur" ] && [ "$slab_now" = "$cur" ]; then stable=$((stable + 1)); else stable=0; fi
-        cur="$slab_now"
+        dbody=$(curl -s --noproxy '*' --max-time 2 "http://127.0.0.1:$pp/diag" 2>/dev/null)
+        dsb=$(printf '%s\n' "$dbody" | grep -oE '^slab_bytes=[0-9]+' | cut -d= -f2)
+        dli=$(printf '%s\n' "$dbody" | grep -oE '^live_bytes=[0-9]+' | cut -d= -f2)
+        [ -z "$dsb" ] || [ -z "$dli" ] && break      # /diag 不可用 ⇒ 走 dump 兜底
+        sample_src="diag"
+        if [ -n "$cur" ] && [ "$dsb" = "$cur" ]; then stable=$((stable + 1)); else stable=0; fi
+        cur="$dsb"
+        slab=$((dsb / 1024)); live=$((dli / 1024))
         [ "$stable" -ge 3 ] && break
+        sleep 0.5; settle_ms=$((settle_ms + 500))
     done
-    local live slab anon_start anon_end
-    live=$(statv "$W/pxy_$tag.out" live);        live=${live:-0}
-    slab=$(v=$(statv "$W/pxy_$tag.out" slabkb); echo "${v:-0}")
+    if [ "$sample_src" != "diag" ]; then
+        # 兜底：等 dump「收敛」（同一读数连续 1.5s 不变；上限 10s），且要求 dump **≥2 行**——
+        #   只有 1 行说明它早于流量结束 ⇒ 样本不新鲜，slab 按 0 报（后续判据必红，不放宽）。
+        local n=0 slab_now=""
+        while [ "$settle_ms" -lt 10000 ]; do
+            sleep 0.5; settle_ms=$((settle_ms + 500)); n=$((n + 1))
+            slab_now=$(statv "$W/pxy_$tag.out" slabkb); slab_now=${slab_now:-0}
+            if [ -n "$cur" ] && [ "$slab_now" = "$cur" ]; then stable=$((stable + 1)); else stable=0; fi
+            cur="$slab_now"
+            [ "$stable" -ge 3 ] && break
+        done
+        dump_lines=$(grep -c 'slab n=' "$W/pxy_$tag.out" 2>/dev/null); dump_lines=${dump_lines:-0}
+        slab=$(v=$(statv "$W/pxy_$tag.out" slabkb); echo "${v:-0}")
+        live=$(statv "$W/pxy_$tag.out" live); live=${live:-0}
+        if [ "$dump_lines" -lt 2 ]; then
+            echo "     ⚠ [$tag] /diag 不可用且 dump 仅 $dump_lines 行 ⇒ 样本不新鲜，slab 按 0 报"
+            slab=0
+        fi
+    fi
+    local anon_start anon_end
     anon_start=$(statv "$W/drive_$tag.out" anon)
     anon_end=$(grep -oE 'M317-DRV end +anon=[0-9]+' "$W/drive_$tag.out" 2>/dev/null | tail -1 | grep -oE '[0-9]+$')
     anon_start=${anon_start:-0}; anon_end=${anon_end:-0}
@@ -237,11 +264,19 @@ run_case() {
         echo "ANON_START_KB=$anon_start"
         echo "ANON_END_KB=$anon_end"
         echo "SLAB_SETTLE_MS=$settle_ms"
+        echo "SAMPLE_SRC=$sample_src"
+        echo "DUMP_LINES=$dump_lines"
+        echo "DRIVE_BAD=$bad"
         echo "PROXY_DIED=0"
     } > "$W/$tag.env"
     kill -TERM "$PXY_PID" 2>/dev/null; wait "$PXY_PID" 2>/dev/null
     kill -TERM "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null
     PXY_PID=""; SRV_PID=""
+    # M508-fix：驱动器请求失败 ⇒ 本档读数无意义，按「本档没跑起来」处理（调用方会重试一次）
+    if [ "$bad" != "0" ]; then
+        echo "     ❌ [$tag] 驱动器 bad=$bad（2000 请求中有失败）⇒ 读数无效，本档重跑"
+        return 1
+    fi
     return 0
 }
 
@@ -268,15 +303,19 @@ slab_tier_verdict() {
     if [ "$c" -ge $((o * f)) ] 2>/dev/null; then echo "PASS"; else echo "FAIL"; fi
 }
 
+# M508-fix：一个档位跑一次不算数 —— 驱动器请求失败（bad>0）属于装置抖动，重试一次；
+#   两次都失败才判红（不得把装置抖动冒充成 GC 判据结论）。
+run_case_try2() { run_case "$@" && return 0; run_case "$@"; }
+
 # ── [3] 服务场景分层（编译轨 · 开启档）──────────────────────
 echo "── [3] 服务场景分层（开启档 interval=1000 · 2000 请求）"
 OPEN_OK=0
 if [ "$BUILD_OK" = 1 ]; then
-    if run_case open "PX_GC_MAX_INTERVAL_MS=1000" 2000; then
+    if run_case_try2 open "PX_GC_MAX_INTERVAL_MS=1000" 2000; then
         OPEN_OK=1
         # shellcheck disable=SC1090
         . "$W/open.env"
-        echo "     读数：live=${LIVE_KB}KB slab=${SLAB_KB}KB anon=${ANON_START_KB}→${ANON_END_KB}KB"
+        echo "     读数：live=${LIVE_KB}KB slab=${SLAB_KB}KB anon=${ANON_START_KB}→${ANON_END_KB}KB src=${SAMPLE_SRC:-dump} dump_lines=${DUMP_LINES:-0} bad=${DRIVE_BAD:-0}"
         # 判据取值依据（实测 3000 请求：live 62KB · slab 4.0MB）——阈值留 4~8× 余量：
         #   live 峰值随请求体大小而变，但「活数据是百 KB 量级」这条契约必须成立；
         #   slab 是分配器总量，3000 请求实测 4.0MB，取 16MB 上限（仍远小于关闭档的 21.5MB）。
@@ -300,6 +339,13 @@ if [ "$BUILD_OK" = 1 ]; then
         else
             bad "[3.3] live/slab 读数为 0（GC 未跑或 stats 未输出）"
         fi
+        # [3.4] 样本新鲜度自证（M508-fix）：读数必须来自 /diag（现时）或 ≥2 行 dump（末态）。
+        #   只有 1 行 dump 时，「最后一行」可能早于流量结束 ⇒ 结论不可用（M508 伪红真因）。
+        if [ "${SAMPLE_SRC:-}" = "diag" ] || [ "${DUMP_LINES:-0}" -ge 2 ]; then
+            ok "[3.4] 读数为流量后样本（src=${SAMPLE_SRC:-dump} dump_lines=${DUMP_LINES:-0}）"
+        else
+            bad "[3.4] 读数为流量前样本（src=${SAMPLE_SRC:-dump} dump_lines=${DUMP_LINES:-0}）⇒ 结论不可用"
+        fi
     else
         bad "[3.0] 开启档服务场景未跑起来（proxy died）"
     fi
@@ -321,15 +367,21 @@ fi
 if [ "$NEG_SKIP" = "1" ]; then
     echo "     ⏭  --neg-skip（CI 档）：跳过"
 elif [ "$BUILD_OK" = 1 ] && [ "$OPEN_OK" = 1 ]; then
-    if run_case closed "PX_GC_MAX_INTERVAL_MS=0" 2000; then
+    if run_case_try2 closed "PX_GC_MAX_INTERVAL_MS=0" 2000; then
         # shellcheck disable=SC1090
         . "$W/closed.env"
-        echo "     读数：live=${LIVE_KB}KB slab=${SLAB_KB}KB anon=${ANON_START_KB}→${ANON_END_KB}KB"
+        echo "     读数：live=${LIVE_KB}KB slab=${SLAB_KB}KB anon=${ANON_START_KB}→${ANON_END_KB}KB src=${SAMPLE_SRC:-dump} dump_lines=${DUMP_LINES:-0} bad=${DRIVE_BAD:-0}"
         v=$(slab_tier_verdict "${SLAB_KB:-0}" "$OPEN_SLAB" 2)
         case "$v" in
             PASS) ok "[4.1] 关闭档 slab(${SLAB_KB}KB) ≥ 2× 开启档(${OPEN_SLAB}KB) ⇒ 判据对档位敏感" ; NEG_OK=1 ;;
             *)    bad "[4.1] 关闭档 slab(${SLAB_KB}KB) < 2× 开启档(${OPEN_SLAB}KB) —— GC 档位未影响第②层（判据无牙）" ;;
         esac
+        # [4.2] 关闭档样本新鲜度（M508-fix · [4.1] 的读数前提）：必须是流量后样本
+        if [ "${SAMPLE_SRC:-}" = "diag" ] || [ "${DUMP_LINES:-0}" -ge 2 ]; then
+            ok "[4.2] 关闭档读数为流量后样本（src=${SAMPLE_SRC:-dump} dump_lines=${DUMP_LINES:-0}）"
+        else
+            bad "[4.2] 关闭档读数为流量前样本（src=${SAMPLE_SRC:-dump} dump_lines=${DUMP_LINES:-0}）⇒ [4.1] 读数无效"
+        fi
     else
         bad "[4.0] 关闭档服务场景未跑起来"
     fi
@@ -376,6 +428,11 @@ cat <<'EOF'
   · 第②层采样点 = 「slab 连续 2.0s 不变（≤10s）」而非固定 1.3s：页归还要走
     `SLAB_FREE_STREAK` 轮次，固定采样会读到「已全空但未归还」的中间态（M465 实测：
     +0.5s 12000KB/fully_empty=708 → +1.5s 784KB）。两档同协议，比值判据不受影响。
+  · **读数的时刻也是判据的一部分**（M508-fix）：[3]/[4] 的 slab/live 取自 proxy `/diag`
+    （`gc_diagnose()` 现时读数，随到随读）；只有 /diag 不可用时才退回周期 dump，且要求
+    **≥2 行**——只有 1 行说明它早于流量结束，按 0 报（[3.4]/[4.2] 把这条前提显式判）。
+    反证（2026-12-12 实测）：负载下关闭档整段 2000 请求只打出 1 行 `slab=364KB`，
+    同一二进制直接测末态是 12~15MB ⇒ 旧采样（dump 最后一行）把伪值当真值，[4.1] 伪红。
   · 本门不覆盖 QUIC/H3 连接的内存（那族由 m293/m294/m296 守着）。
 EOF
 ok "[6.1] 覆盖边界已登记"
