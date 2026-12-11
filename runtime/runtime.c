@@ -562,7 +562,7 @@ int g_px_gzip_enabled = 1;
 // 虚拟主机表（vhost(host, docroot|handler)）
 #define MAX_VHOSTS 32
 typedef struct {
-    char host[128];
+    char host[256];   // M509（D1185）：RFC 1035 允许 Host ≤255；修前 128 静默截断
     int has_root;
     char root[1024];
     int has_handler;
@@ -33410,7 +33410,10 @@ static LXValue bi_vhost(LXValue* args, int nargs, void* ctx) {
     const char* host = args[0].as.obj->as.str.data;
     if (!*host) px_error("R1002: vhost: host 不能为空");
     // 小写 host
-    char hbuf[128];
+    // M509（D1185）：超 255 响亮拒绝（修前 snprintf 静默截到 127 ⇒ 注册了一个不存在的域名，
+    //   同一个长域名的前 127 字节反而会命中该站点 = 串站）。
+    char hbuf[256];
+    if (strlen(host) >= sizeof(hbuf)) px_error("vhost: host 超过 255 字节上限（拒绝截断）");
     snprintf(hbuf, sizeof(hbuf), "%s", host);
     for (int i = 0; hbuf[i]; i++) {
         if (hbuf[i] >= 'A' && hbuf[i] <= 'Z') hbuf[i] = (char)(hbuf[i] - 'A' + 'a');
@@ -33464,6 +33467,15 @@ static LXValue bi_vhost(LXValue* args, int nargs, void* ctx) {
     return px_bool(true);
 }
 
+// M509（D1221）：注册侧 host 是否带端口 —— IPv6 字面量按 ']' 边界判（[::1]:80 才算带端口）
+static int px_host_has_port(const char* h) {
+    if (h[0] == '[') {
+        const char* rb = strchr(h, ']');
+        return rb && rb[1] == ':';
+    }
+    return strchr(h, ':') != NULL;
+}
+
 // 按 Host 头解析 vhost → 输出 docroot（out_root，未命中填 default_root）+ handler
 // 返回 1 = 命中 vhost（含 "*" 兜底）；0 = 未命中（用默认 docroot）
 static int px_vhost_resolve(const char* host_hdr, const char* default_root,
@@ -33488,7 +33500,17 @@ static int px_vhost_resolve(const char* host_hdr, const char* default_root,
     }
     char host_noport[256] = {0};
     {
-        const char* colon = strchr(hbuf, ':');
+        // M509（D1221）：IPv6 字面量 [::1] 内的冒号不是端口分隔 ⇒ 先按 ']' 边界判，
+        //   与 Go SplitHostPort 同口径。修前按第一个冒号切 ⇒ host_noport = "[" ⇒ 恒不命中。
+        const char* colon = NULL;
+        if (hbuf[0] == '[') {
+            const char* rb = strchr(hbuf, ']');
+            if (rb && rb[1] == ':') colon = rb + 1;
+            else if (rb && rb[1] == 0) colon = NULL;
+            else colon = strchr(hbuf, ':');
+        } else {
+            colon = strchr(hbuf, ':');
+        }
         if (colon) {
             int l = (int)(colon - hbuf);
             if (l > 255) l = 255;
@@ -33505,7 +33527,7 @@ static int px_vhost_resolve(const char* host_hdr, const char* default_root,
         if (!g_vhosts[i].active) continue;
         const char* rh = g_vhosts[i].host;
         if (strcmp(rh, hbuf) == 0) { hit = 1; }
-        else if (!strchr(rh, ':') && strcmp(rh, host_noport) == 0 && *host_noport) { hit = 1; }
+        else if (!px_host_has_port(rh) && strcmp(rh, host_noport) == 0 && *host_noport) { hit = 1; }
         else if (strcmp(rh, "*") == 0 && fallback_slot < 0) { fallback_slot = i; continue; }
         else continue;
         if (g_vhosts[i].has_root) snprintf(out_root, (size_t)out_root_sz, "%s", g_vhosts[i].root);

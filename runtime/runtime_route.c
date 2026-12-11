@@ -31,7 +31,7 @@ void px_client_ip_of(const LXValue* req, char* out, size_t n);
 
 typedef enum { SEG_LIT, SEG_PARAM, SEG_WILD } SegKind;
 typedef struct {
-    char seg[256];
+    char seg[1024];   // M509（D1186）：修前 256 把 literal 段静默截到 255 ⇒ 长路由永 404
     SegKind kind;
 } PxRouteSeg;
 
@@ -41,7 +41,7 @@ typedef struct {
     int nsegs;
     LXValue handler;
     // 路由 key（限流桶前缀）："METHOD pattern"
-    char pattern[300];
+    char pattern[1024];
     // M33：per-route 限流（按来源 IP；max 次 / window_sec 秒 → 超限 429；0 = 未启用）
     long long rate_max;
     long long rate_window;
@@ -64,10 +64,14 @@ static void route_parse_pattern(const char* pattern, PxRouteSeg* segs, int* nseg
         const char* slash = strchr(p, '/');
         int len = slash ? (int)(slash - p) : (int)strlen(p);
         if (*nsegs >= 32) { snprintf(err, errsz, "路由段过多: %s", pattern); return; }
-        char seg[256];
-        int cl = len < 255 ? len : 255;
-        memcpy(seg, p, (size_t)cl);
-        seg[cl] = 0;
+        char seg[1024];
+        // M509（D1186）：超限响亮拒绝（修前静默截到 255 ⇒ route() 返回 true 却永不匹配）
+        if (len >= (int)sizeof(seg)) {
+            snprintf(err, errsz, "路由段过长（%d 字节，上限 %d）: %s", len, (int)sizeof(seg) - 1, pattern);
+            return;
+        }
+        memcpy(seg, p, (size_t)len);
+        seg[len] = 0;
         if (strcmp(seg, "*") == 0) {
             segs[*nsegs].kind = SEG_WILD;
             segs[*nsegs].seg[0] = 0;
