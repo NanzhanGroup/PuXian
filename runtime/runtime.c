@@ -1077,7 +1077,7 @@ static int px_tls_check_ip_name(mbedtls_ssl_context* ssl, const char* host);
 static int px_host_is_ip_literal(const char* h);
 // M21 gzip / chunked 辅助（px_http_request 客户端解码用，定义在后方）
 static char* px_gzip_decompress(const char* in, int inlen, int* outlen);
-static char* px_chunked_decode(const char* in, int inlen, int* outlen);
+static char* px_chunked_decode(const char* in, int inlen, int* outlen, int* bad);
 // M144：分块编码（maxchunk 可参数化）—— 客户端 opts.chunked 用，定义在后方
 static char* px_chunked_encode_n(const char* in, int inlen, int maxchunk, int* outlen);
 
@@ -8910,13 +8910,30 @@ static LXValue bi_str(LXValue* args, int nargs, void* ctx) {
 //   三轨共用同一 native（解释轨 `i_builtin_int/float` 转发、VM 轨走 native 调用表、
 //   C 轨发射的也是 native 调用）⇒ 一处改、三轨同码同文；解释轨另加**前置校验**
 //   以便报错带 `行:列`（错误码与词条与编译轨逐字一致）。
+// M508（缺陷 1210）：px_num_span 要用 trim() 的空白表 —— 两者定义在本段之后，前置声明
+static int px_u8_decode(const unsigned char* p, int rem, unsigned int* out);
+static int px_u_isspace(unsigned int cp);
+
 static int px_num_span(const char* s, int len, int* b, int* e) {
-    // ⚠️ 空白集必须与 `trim()`（bi_trim：space/\t/\n/\r **四种**）**逐字符相等** ——
-    //   解释轨的前置校验走 `args[0].trim()`，这里若多 trim 了 \f/\v，
-    //   `int("\f12")` 就会解释轨拒绝、编译轨接受（三轨分叉）。口径以既有 trim 为准。
+    // M508（缺陷 1210）：空白集**只有一个来源** —— trim() 的 Unicode White_Space（bi_trim）。
+    //   修前这里只认 4 个 ASCII 空白，而 trim() 收全部 White_Space（含 VT/FF/NBSP/IDEO/NEL）
+    //   ⇒ int("\v12\v") 解释轨 12 / 编译轨 ERR，is_int_str 又不认 ⇒ 判定器↔转换器分叉。
+    //   现在两端都按 px_u8_decode + px_u_isspace 走，与 trim 逐字符相同（CHEATSHEET：同一空白集）。
+    const unsigned char* p = (const unsigned char*)s;
     int i = 0, j = len;
-    while (i < j && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) i++;
-    while (j > i && (s[j - 1] == ' ' || s[j - 1] == '\t' || s[j - 1] == '\n' || s[j - 1] == '\r')) j--;
+    while (i < j) {
+        unsigned int cp; int n = px_u8_decode(p + i, j - i, &cp);
+        if (n <= 0 || !px_u_isspace(cp)) break;
+        i += n;
+    }
+    while (j > i) {
+        int st = j - 1, back = 1;
+        while (st > i && back < 4 && ((p[st] & 0xC0) == 0x80)) { st--; back++; }
+        unsigned int cp; int n = px_u8_decode(p + st, j - st, &cp);
+        if (n <= 0 || st + n != j) break;      // 尾部残缺序列：原样保留（不吞字节，与 trim 同口径）
+        if (!px_u_isspace(cp)) break;
+        j = st;
+    }
     *b = i; *e = j;
     return j - i;                       // 0 = 全空白 ⇒ 非法
 }
@@ -10303,7 +10320,7 @@ static void io_raise_errno(const char* action, const char* path) {
 static LXValue bi_read_file(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_STR) px_error("R1002: read_file 需要一个路径参数");
-    const char* path = args[0].as.obj->as.str.data;
+    const char* path = px_req_path(args[0], "read_file");
     FILE* f = fopen(path, "rb");
     if (!f) io_raise_errno("读取文件", path);
     // M117（qg-issue 72 F1）：st_size==0 的**伪文件**（/proc、/sys）此前读出**空串** ——
@@ -10324,7 +10341,7 @@ static LXValue bi_read_file(LXValue* args, int nargs, void* ctx) {
 static LXValue bi_read_file_opt(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_STR) px_error("R1002: read_file_opt 需要一个路径参数");
-    const char* path = args[0].as.obj->as.str.data;
+    const char* path = px_req_path(args[0], "read_file_opt");
     // 目录：fopen("rb") 在 Linux 上**会成功**，读时才 EISDIR ⇒ 必须显式判目录，
     //   否则 Ok("") 与 Go 的 `os.ReadFile`（返回 "is a directory" 错误）静默分叉。
     struct stat st;
@@ -10352,10 +10369,30 @@ static LXValue bi_read_file_opt(LXValue* args, int nargs, void* ctx) {
     return px_ok(v);
 }
 
+// ============ M508（缺陷 1151）：路径 / OS / SQL / 进程入口的内嵌 NUL 守卫 ============
+// 契约：str 允许含内嵌 NUL（二进制安全 —— write_file 的**内容**参数就只能这么传），
+//   但当同一个 str 要变成 **C 串**去调 OS（path / argv / SQL 文本）时，内核只看第一个 NUL 之前的部分。
+// 修前实测（g1_nul_path 的 C1–C10 全红）：
+//   `read_file(p + chr(0) + ".png")` 静默读 p；`remove(p + chr(0)+...)` 静默删 p；
+//   `os_capture(cmd, ["hi", "there"+chr(0)+"INJ"])` 静默丢尾巴；`sqlite_exec` 只执行前缀 SQL。
+// ⇒ 这类「静默按前缀执行」是本项目一贯拒绝的静默错（同族 M155 / 缺陷 92·150·152、M508 的 1148）。
+// 修法：**执行之前**响亮拒绝（R1002），不截到 NUL、也不静默忽略。
+//   内容面（write_file 的第二个参数）不走本守卫 —— 那里 NUL 是数据，不是边界。
+const char* px_req_path(LXValue v, const char* who) {
+    if (v.type != PX_STR)
+        px_error("R1002: %s 的路径需要 str，实际是 %s", who, px_type_name(v));
+    const char* s = v.as.obj->as.str.data;
+    int n = v.as.obj->as.str.len;
+    int m = (int)strlen(s);
+    if (n != m)
+        px_error("R1002: %s 的参数含内嵌 NUL（字节长 %d，C 串止于 %d）—— 拒绝按前缀执行", who, n, m);
+    return s;
+}
+
 static LXValue bi_write_file(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs < 2 || nargs > 3 || args[0].type != PX_STR) px_error("R1002: write_file 需要 (路径, 内容[, mode])");
-    const char* path = args[0].as.obj->as.str.data;
+    const char* path = px_req_path(args[0], "write_file");
     const char* content;
     int clen;
     // M469（缺陷 1027）：写盘面必须认 PX_BYTES —— PX_STR/PX_BYTES 共享 data/len，二进制安全、内嵌 NUL 原样；
@@ -10393,7 +10430,7 @@ static LXValue bi_write_file(LXValue* args, int nargs, void* ctx) {
 static LXValue bi_write_file_opt(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs < 2 || nargs > 3 || args[0].type != PX_STR) px_error("R1002: write_file_opt 需要 (路径, 内容[, mode])");
-    const char* path = args[0].as.obj->as.str.data;
+    const char* path = px_req_path(args[0], "write_file_opt");
     const char* content;
     int clen;
     if (args[1].type == PX_STR || args[1].type == PX_BYTES) { content = args[1].as.obj->as.str.data; clen = args[1].as.obj->as.str.len; }
@@ -10437,7 +10474,7 @@ static LXValue bi_write_file_opt(LXValue* args, int nargs, void* ctx) {
 static LXValue bi_append_file(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs < 2 || nargs > 3 || args[0].type != PX_STR) px_error("R1002: append_file 需要 (路径, 内容[, mode])");
-    const char* path = args[0].as.obj->as.str.data;
+    const char* path = px_req_path(args[0], "append_file");
     const char* content;
     int clen;
     if (args[1].type == PX_STR || args[1].type == PX_BYTES) { content = args[1].as.obj->as.str.data; clen = args[1].as.obj->as.str.len; }
@@ -10474,7 +10511,7 @@ static LXValue bi_append_file(LXValue* args, int nargs, void* ctx) {
 static LXValue bi_append_file_opt(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs < 2 || nargs > 3 || args[0].type != PX_STR) px_error("R1002: append_file_opt 需要 (路径, 内容[, mode])");
-    const char* path = args[0].as.obj->as.str.data;
+    const char* path = px_req_path(args[0], "append_file_opt");
     const char* content;
     int clen;
     if (args[1].type == PX_STR || args[1].type == PX_BYTES) { content = args[1].as.obj->as.str.data; clen = args[1].as.obj->as.str.len; }
@@ -10554,7 +10591,7 @@ static LXValue bi_read_at(LXValue* args, int nargs, void* ctx) {
 static LXValue bi_write_at(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 3 || args[0].type != PX_STR) px_error("R1002: write_at 需要 (路径, 偏移, 内容)");
-    const char* path = args[0].as.obj->as.str.data;
+    const char* path = px_req_path(args[0], "write_at");
     int64_t offset = px_arg_int(args[1], "write_at", "偏移");
     const char* content;
     int clen;
@@ -11097,7 +11134,7 @@ static LXValue bi_chmod(LXValue* args, int nargs, void* ctx) {
     if (nargs != 2) px_error("R1002: chmod 需要 (path, mode) 参数");
     if (args[0].type != PX_STR) px_error("R1002: chmod 的 path 需要字符串，实际是 %s", px_type_name(args[0]));
     int mode = (int)px_arg_int(args[1], "chmod", "mode");
-    if (chmod(args[0].as.obj->as.str.data, (mode_t)mode) != 0) return px_bool(0);
+    if (chmod(px_req_path(args[0], "chmod"), (mode_t)mode) != 0) return px_bool(0);
     return px_bool(1);
 }
 
@@ -12280,16 +12317,23 @@ static LXValue bi_str_reverse_utf8(LXValue* args, int nargs, void* ctx) {
     const unsigned char* s = (const unsigned char*)so->as.str.data;
     int n = so->as.str.len;
     if (n <= 0) return px_empty_str_get();
+    // M508（缺陷 1212）：与 reversed(str) **同一把尺子**（px_utf8_step）—— 修前按「向后数续字节」
+    //   分组，把非法尾字节与前一个合法字节并成一个单比特："A\x80B" → "BA\x80"
+    //   而 reversed 给 "B\x80A"（两套反转不同结果）。现在两侧都按 px_utf8_step 走查分段。
+    int nr = px_unicode_len_n((const char*)s, n);
+    int stack_tab[1025];
+    int* tab = (nr <= 1024) ? stack_tab : (int*)xmalloc(sizeof(int) * (size_t)(nr + 1));
+    int off = 0;
+    for (int i = 0; i < nr; i++) { tab[i] = off; off += px_utf8_step(s + off, n - off); }
+    tab[nr] = off;
     char* out = (char*)xmalloc((size_t)n + 1);
-    int w = 0, i = n;
-    while (i > 0) {
-        int j = i - 1;
-        while (j > 0 && (s[j] & 0xC0) == 0x80) j--;
-        int L = i - j;
-        memcpy(out + w, s + j, (size_t)L);
+    int w = 0;
+    for (int i = nr - 1; i >= 0; i--) {
+        int L = tab[i + 1] - tab[i];
+        memcpy(out + w, s + tab[i], (size_t)L);
         w += L;
-        i = j;
     }
+    if (tab != stack_tab) xfree(tab);
     out[w] = 0;
     LXValue r = px_str_len(out, w);
     xfree(out);
@@ -13720,11 +13764,14 @@ static const unsigned char* rn_find_lit(const unsigned char* hay, int hlen, cons
     return NULL;
 }
 
-static RNode* rcompile(const char* pat, char* errbuf, int errsz) {
+// M508（缺陷 1152）：pattern 侧按**长度**编译 —— 修前 rcompile 用 strlen，pattern 含内嵌 NUL
+//   时被截断（`regex_find("a\0b", "a\0b")` 只匹配 1 字节）。这是 1152 的 pattern 半边
+//   （text 半边在上一个提交已改为 bdata/blen）。
+static RNode* rcompile_n(const char* pat, int plen, char* errbuf, int errsz) {
     RParser p;
     memset(&p, 0, sizeof(p));
     p.b = (const unsigned char*)pat;
-    p.len = (int)strlen(pat);
+    p.len = plen;
     RNode* root = rp_parse_alt(&p);
     if (root && p.pos != p.len) {
         snprintf(errbuf, errsz, "正则语法错误: 位置 %d 处意外的字符", p.pos);
@@ -13751,7 +13798,14 @@ static RNode* rcompile(const char* pat, char* errbuf, int errsz) {
     return root;
 }
 
-// ---- 匹配（候选列表回溯，与 Rust 端同序） ----
+static RNode* rcompile(const char* pat, char* errbuf, int errsz) {
+    return rcompile_n(pat, (int)strlen(pat), errbuf, errsz);
+}
+
+// M508（缺陷 1152）：按 PX_STR 的字节长度编译（pattern 里的 NUL 是正文，不是边界）
+static RNode* rcompile_val(LXValue v, char* errbuf, int errsz) {
+    return rcompile_n(bdata(v), blen(v), errbuf, errsz);
+}
 static RCandList rmatch(RNode* n, const unsigned char* text, int len, int pos, const int64_t* groups);
 
 // ---- M107-S1（Issue 34）：`X{n,}` / `X*` / `X+` 的「单字节原子」快速路径 ----
@@ -14112,14 +14166,14 @@ static void r_split(RNode* root, const unsigned char* text, int len, LXValue lis
 static LXValue bi_regex_find(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 2) px_error("R1002: regex_find 需要 2 个参数: (pattern, text)");
-    const char* pat = val_cstr(args[0]);
+    const char* pat = bdata(args[0]); int plen = blen(args[0]);   // M508（1152）：按字节长，不按 C 串
     // M508（缺陷 1152）：text 按**长度**取值 —— 修前 val_cstr + strlen 在首个 NUL 处截断，
     //   而 str_index_of / contains / ends_with 等同族函数一律 NUL-safe（两种口径）。
     const char* text = bdata(args[1]);
     int tlen = blen(args[1]);
     char err[160];
     err[0] = 0;
-    RNode* root = rcompile(pat, err, sizeof(err));
+    RNode* root = rcompile_n(pat, plen, err, sizeof(err));
     if (!root) px_error("regex: %s", err);
     int s, e;
     int64_t g[RG_N];
@@ -14138,10 +14192,10 @@ static LXValue bi_regex_find(LXValue* args, int nargs, void* ctx) {
 static LXValue bi_regex_valid(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1) px_error("R1002: regex_valid 需要 (pattern) 参数");
-    const char* pat = px_val_cstr(args[0]);
+    const char* pat = bdata(args[0]); int plen = blen(args[0]);   // M508（1152）：按字节长，不按 C 串
     char err[160];
     err[0] = 0;
-    RNode* root = rcompile(pat, err, sizeof(err));
+    RNode* root = rcompile_n(pat, plen, err, sizeof(err));
     if (!root) return px_bool(false);
     rp_free(root);
     return px_bool(true);
@@ -14150,13 +14204,13 @@ static LXValue bi_regex_valid(LXValue* args, int nargs, void* ctx) {
 static LXValue bi_regex_match(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 2) px_error("R1002: regex_match 需要 2 个参数: (pattern, text)");
-    const char* pat = val_cstr(args[0]);
+    const char* pat = bdata(args[0]); int plen = blen(args[0]);   // M508（1152）：按字节长，不按 C 串
     // M508（缺陷 1152）：text 按长度取值（修前 strlen 在首个 NUL 处截断）
     const char* text = bdata(args[1]);
     int tlen = blen(args[1]);
     char err[160];
     err[0] = 0;
-    RNode* root = rcompile(pat, err, sizeof(err));
+    RNode* root = rcompile_n(pat, plen, err, sizeof(err));
     if (!root) px_error("regex: %s", err);
     int64_t g[RG_N];
     int found = rfullmatch(root, (const unsigned char*)text, tlen, g);
@@ -14167,14 +14221,14 @@ static LXValue bi_regex_match(LXValue* args, int nargs, void* ctx) {
 static LXValue bi_regex_search(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 2) px_error("R1002: regex_search 需要 2 个参数: (pattern, text)");
-    const char* pat = val_cstr(args[0]);
+    const char* pat = bdata(args[0]); int plen = blen(args[0]);   // M508（1152）：按字节长，不按 C 串
     // M508（缺陷 1152）：text 按**长度**取值 —— 修前 val_cstr + strlen 在首个 NUL 处截断，
     //   而 str_index_of / contains / ends_with 等同族函数一律 NUL-safe（两种口径）。
     const char* text = bdata(args[1]);
     int tlen = blen(args[1]);
     char err[160];
     err[0] = 0;
-    RNode* root = rcompile(pat, err, sizeof(err));
+    RNode* root = rcompile_n(pat, plen, err, sizeof(err));
     if (!root) px_error("regex: %s", err);
     int s, e;
     int64_t g[RG_N];
@@ -14204,14 +14258,14 @@ static LXValue bi_regex_search(LXValue* args, int nargs, void* ctx) {
 static LXValue bi_regex_find_all(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 2) px_error("R1002: regex_find_all 需要 2 个参数: (pattern, text)");
-    const char* pat = val_cstr(args[0]);
+    const char* pat = bdata(args[0]); int plen = blen(args[0]);   // M508（1152）：按字节长，不按 C 串
     // M508（缺陷 1152）：text 按**长度**取值 —— 修前 val_cstr + strlen 在首个 NUL 处截断，
     //   而 str_index_of / contains / ends_with 等同族函数一律 NUL-safe（两种口径）。
     const char* text = bdata(args[1]);
     int tlen = blen(args[1]);
     char err[160];
     err[0] = 0;
-    RNode* root = rcompile(pat, err, sizeof(err));
+    RNode* root = rcompile_n(pat, plen, err, sizeof(err));
     if (!root) px_error("regex: %s", err);
     LXValue r = px_list(0);
     px_root_push_keep(r);   // M92 precise：累积 list 跨 px_list_push/px_str_len 分配
@@ -14240,14 +14294,14 @@ static LXValue bi_regex_find_all(LXValue* args, int nargs, void* ctx) {
 static LXValue bi_regex_replace(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 3) px_error("R1002: regex_replace 需要 3 个参数: (pattern, text, repl)");
-    const char* pat = val_cstr(args[0]);
+    const char* pat = bdata(args[0]); int plen = blen(args[0]);   // M508（1152）：按字节长，不按 C 串
     // M508（缺陷 1152）：text 按长度取值（修前 strlen 在首个 NUL 处截断）
     const char* text = bdata(args[1]);
     const char* repl = val_cstr(args[2]);
     int tlen = blen(args[1]);
     char err[160];
     err[0] = 0;
-    RNode* root = rcompile(pat, err, sizeof(err));
+    RNode* root = rcompile_n(pat, plen, err, sizeof(err));
     if (!root) px_error("regex: %s", err);
     RStrBuf out = {0, 0, 0};
     r_replace(root, (const unsigned char*)text, tlen, repl, &out);
@@ -14260,14 +14314,14 @@ static LXValue bi_regex_replace(LXValue* args, int nargs, void* ctx) {
 static LXValue bi_regex_split(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 2) px_error("R1002: regex_split 需要 2 个参数: (pattern, text)");
-    const char* pat = val_cstr(args[0]);
+    const char* pat = bdata(args[0]); int plen = blen(args[0]);   // M508（1152）：按字节长，不按 C 串
     // M508（缺陷 1152）：text 按**长度**取值 —— 修前 val_cstr + strlen 在首个 NUL 处截断，
     //   而 str_index_of / contains / ends_with 等同族函数一律 NUL-safe（两种口径）。
     const char* text = bdata(args[1]);
     int tlen = blen(args[1]);
     char err[160];
     err[0] = 0;
-    RNode* root = rcompile(pat, err, sizeof(err));
+    RNode* root = rcompile_n(pat, plen, err, sizeof(err));
     if (!root) px_error("regex: %s", err);
     LXValue r = px_list(0);
     px_root_push_keep(r);   // M92 precise：r_split 内部 px_list_push 分配
@@ -14379,7 +14433,7 @@ static LXValue bi_mkdir(LXValue* args, int nargs, void* ctx) {
         if (args[1].type != PX_INT) px_error("R1002: mkdir 的 mode 需要整数（如 0o700）");
         mode = (int)(args[1].as.i & 07777);
     }
-    const char* path = args[0].as.obj->as.str.data;
+    const char* path = px_req_path(args[0], "mkdir");
     // 递归创建
     char tmp[1024];
     snprintf(tmp, sizeof(tmp), "%s", path);
@@ -14407,7 +14461,7 @@ static LXValue bi_mkdir(LXValue* args, int nargs, void* ctx) {
 static LXValue bi_remove(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_STR) px_error("R1002: remove 需要一个路径参数");
-    const char* path = args[0].as.obj->as.str.data;
+    const char* path = px_req_path(args[0], "remove");
     if (remove(path) != 0 && rmdir(path) != 0) fs_raise_errno("删除", path);
     return px_null();
 }
@@ -17018,7 +17072,16 @@ static LXValue bi_os_spawn(LXValue* args, int nargs, void* ctx) {
             free(argv);
             px_error("R1002: os_spawn 的 args 必须是字符串列表");
         }
-        argv[i + 1] = strdup(v.as.obj->as.str.data);
+        // M508（缺陷 1151）：argv 项含内嵌 NUL ⇒ execve 只看前缀，静默丢尾巴（C10 实证）。
+        //   修前 `["hi", "there"+chr(0)+"INJ"]` 子进程只收到 "there"，rc=0 且无任何提示。
+        const char* a = v.as.obj->as.str.data;
+        if (v.as.obj->as.str.len != (int)strlen(a)) {
+            for (int j = 0; j <= i; j++) free(argv[j]);
+            free(argv);
+            px_error("R1002: 子进程 args 第 %d 项含内嵌 NUL（字节长 %d，C 串止于 %d）—— 拒绝按前缀执行",
+                     i, v.as.obj->as.str.len, (int)strlen(a));
+        }
+        argv[i + 1] = strdup(a);
     }
     argv[argc + 1] = NULL;
     // M115：环境覆盖在 fork **之前**备好（子进程只能 exec AS-safe 调用）
@@ -17142,7 +17205,16 @@ static char** px_argv_build(const char* cmd, LXValue args_list, const char* fnam
             free(argv);
             px_error("R1002: %s 的 args 必须是字符串列表", fname);
         }
-        argv[i + 1] = strdup(v.as.obj->as.str.data);
+        // M508（缺陷 1151）：argv 项含内嵌 NUL ⇒ execve 只看前缀，静默丢尾巴（C10 实证）。
+        //   修前 `["hi", "there"+chr(0)+"INJ"]` 子进程只收到 "there"，rc=0 且无任何提示。
+        const char* a = v.as.obj->as.str.data;
+        if (v.as.obj->as.str.len != (int)strlen(a)) {
+            for (int j = 0; j <= i; j++) free(argv[j]);
+            free(argv);
+            px_error("R1002: 子进程 args 第 %d 项含内嵌 NUL（字节长 %d，C 串止于 %d）—— 拒绝按前缀执行",
+                     i, v.as.obj->as.str.len, (int)strlen(a));
+        }
+        argv[i + 1] = strdup(a);
     }
     argv[argc + 1] = NULL;
     return argv;
@@ -17341,7 +17413,7 @@ static LXValue bi_os_spawn_capture(LXValue* args, int nargs, void* ctx) {
         px_error("R1002: os_spawn_capture 需要 (cmd, args[, opts]) 参数");
     PxSpawnOpts o;
     px_spawn_opts_parse(nargs == 3 ? args[2] : px_null(), &o, 0);
-    const char* cmd = args[0].as.obj->as.str.data;
+    const char* cmd = px_req_path(args[0], "os_capture");
     int argc = args[1].as.obj->as.list.len;
     char** argv = px_argv_build(cmd, args[1], "os_spawn_capture");
     int rc = -1, no = 0, ne = 0;
@@ -17379,7 +17451,7 @@ static LXValue bi_os_spawn_capture_sep(LXValue* args, int nargs, void* ctx) {
         px_error("R1002: os_spawn_capture_sep 需要 (cmd, args[, opts]) 参数");
     PxSpawnOpts o;
     px_spawn_opts_parse(nargs == 3 ? args[2] : px_null(), &o, 0);
-    const char* cmd = args[0].as.obj->as.str.data;
+    const char* cmd = px_req_path(args[0], "os_capture");
     int argc = args[1].as.obj->as.list.len;
     char** argv = px_argv_build(cmd, args[1], "os_spawn_capture_sep");
     int rc = -1, no = 0, ne = 0;
@@ -17423,7 +17495,16 @@ static LXValue bi_os_exec(LXValue* args, int nargs, void* ctx) {
                 free(argv);
                 px_error("R1002: os_exec 的 args 必须是字符串列表");
             }
-            argv[i + 1] = strdup(v.as.obj->as.str.data);
+            // M508（缺陷 1151）：argv 项含内嵌 NUL ⇒ execve 只看前缀，静默丢尾巴（C10 实证）。
+        //   修前 `["hi", "there"+chr(0)+"INJ"]` 子进程只收到 "there"，rc=0 且无任何提示。
+        const char* a = v.as.obj->as.str.data;
+        if (v.as.obj->as.str.len != (int)strlen(a)) {
+            for (int j = 0; j <= i; j++) free(argv[j]);
+            free(argv);
+            px_error("R1002: 子进程 args 第 %d 项含内嵌 NUL（字节长 %d，C 串止于 %d）—— 拒绝按前缀执行",
+                     i, v.as.obj->as.str.len, (int)strlen(a));
+        }
+        argv[i + 1] = strdup(a);
         }
         argv[argc + 1] = NULL;
     } else {
@@ -17477,7 +17558,7 @@ static LXValue bi_os_file_sha256(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_STR)
         px_error("R1002: os_file_sha256 需要 (path) 参数");
-    const char* path = args[0].as.obj->as.str.data;
+    const char* path = px_req_path(args[0], "os_file_sha256");
     FILE* f = fopen(path, "rb");
     if (!f) return px_null();
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return px_null(); }
@@ -17505,7 +17586,10 @@ static LXValue bi_os_rename(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 2 || args[0].type != PX_STR || args[1].type != PX_STR)
         px_error("R1002: os_rename 需要 (old_path, new_path) 参数");
-    return px_bool(rename(args[0].as.obj->as.str.data, args[1].as.obj->as.str.data) == 0);
+    // M508（缺陷 1151）：两个路径都要过 NUL 守卫（修前含 NUL 的那一侧静默按前缀改名）
+    const char* oldp = px_req_path(args[0], "os_rename(old)");
+    const char* newp = px_req_path(args[1], "os_rename(new)");
+    return px_bool(rename(oldp, newp) == 0);
 }
 
 // os_remove_all(path) → bool：递归删除文件/目录树（unlink 文件与符号链接；子目录递归后 rmdir）。
@@ -17560,7 +17644,7 @@ static LXValue bi_os_remove_all(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_STR)
         px_error("R1002: os_remove_all 需要 (path) 参数");
-    const char* path = args[0].as.obj->as.str.data;
+    const char* path = px_req_path(args[0], "os_remove_all");
     if (!path[0]) return px_bool(false);
     if (px_path_is_root(path)) return px_bool(false); /* D1174：防删根按路径段判，不再只认 "/" 与 "//" */
     return px_bool(rm_tree(path) == 0);
@@ -17646,7 +17730,7 @@ static LXValue bi_os_capture(LXValue* args, int nargs, void* ctx) {
         px_error("R1002: os_capture 需要 (cmd, args[, opts]) 参数");
     PxSpawnOpts o;
     px_spawn_opts_parse(nargs == 3 ? args[2] : px_null(), &o, 1);
-    const char* cmd = args[0].as.obj->as.str.data;
+    const char* cmd = px_req_path(args[0], "os_capture");
     int argc = args[1].as.obj->as.list.len;
     char** argv = px_argv_build(cmd, args[1], "os_capture");
     int rc = -1, no = 0, ne = 0;
@@ -17713,7 +17797,16 @@ static LXValue bi_os_popen(LXValue* args, int nargs, void* ctx) {
             free(argv);
             px_error("R1002: os_popen 的 args 必须是字符串列表");
         }
-        argv[i + 1] = strdup(v.as.obj->as.str.data);
+        // M508（缺陷 1151）：argv 项含内嵌 NUL ⇒ execve 只看前缀，静默丢尾巴（C10 实证）。
+        //   修前 `["hi", "there"+chr(0)+"INJ"]` 子进程只收到 "there"，rc=0 且无任何提示。
+        const char* a = v.as.obj->as.str.data;
+        if (v.as.obj->as.str.len != (int)strlen(a)) {
+            for (int j = 0; j <= i; j++) free(argv[j]);
+            free(argv);
+            px_error("R1002: 子进程 args 第 %d 项含内嵌 NUL（字节长 %d，C 串止于 %d）—— 拒绝按前缀执行",
+                     i, v.as.obj->as.str.len, (int)strlen(a));
+        }
+        argv[i + 1] = strdup(a);
     }
     argv[argc + 1] = NULL;
     int pin[2], pout[2], perr[2];
@@ -21663,7 +21756,15 @@ static int h_exchange(HPoolSlot* slot, const char* req, int rlen,
             if (n <= 0) break;
             bl += n;
         }
-        char* dec = px_chunked_decode(body_buf, bl, &body_len);
+        int cbad = 0;
+        char* dec = px_chunked_decode(body_buf, bl, &body_len, &cbad);
+        if (cbad) {   // M508（缺陷 1168）：畸形块大小 ⇒ 响亮失败，不交付半截
+            if (dec) xfree(dec);
+            if (body_buf) xfree(body_buf);
+            px_root_pop();
+            xfree(buf);
+            return -1;
+        }
         if (dec) { xfree(body_buf); body_buf = dec; }
     } else if (content_length == -2) {
         // M507（缺陷 1159）：CL 非法或超预算 —— 响亮失败（调用方转 Err），
@@ -22873,7 +22974,19 @@ static LXValue bi_http_get_stream(LXValue* args, int nargs, void* ctx) {
                 int sl = ci < 31 ? ci : 31;
                 memcpy(sz, pending, (size_t)sl);
                 sz[sl] = 0;
-                int csize = (int)strtol(sz, NULL, 16);
+                // M508（缺陷 1168）：块大小必须**校验**（修前 `(int)strtol` 无端）：
+                //   0x80000000 → INT_MIN ⇒ cstart+csize+2 溢出成真 ⇒ memcpy(负长) SIGSEGV；
+                //   0x100000001 → 静默只交付部分体并回 true。
+                char* szsemi = strchr(sz, ';');
+                if (szsemi) *szsemi = 0;
+                char* szend = NULL;
+                errno = 0;
+                unsigned long long szv = strtoull(sz, &szend, 16);
+                if (szend == sz || *szend != 0 || errno == ERANGE || szv > (unsigned long long)INT_MAX) {
+                    complete = false;   // 畸形块大小 ⇒ 响亮失败
+                    goto stream_done;
+                }
+                int csize = (int)szv;
                 int cstart = ci + 2;
                 if (csize == 0) { complete = true; break; }
                 if (pending_len >= cstart + csize + 2) {
@@ -23421,7 +23534,15 @@ static char* px_http_request(const char* url, const char* method, const char* bo
         if (!chunked && declared_cl >= 0 && final_len > declared_cl) final_len = declared_cl;
         char* final_buf = body_buf;
         if (chunked) {
-            char* dec = px_chunked_decode(body_buf, body_len, &final_len);
+            int cbad = 0;
+            char* dec = px_chunked_decode(body_buf, body_len, &final_len, &cbad);
+            if (cbad) {   // M508（缺陷 1168）：畸形块大小 ⇒ 响亮失败
+                if (dec) xfree(dec);
+                if (body_buf) xfree(body_buf);
+                xfree(resp);
+                px_net_fail(errbuf, errcap, "net: 畸形 chunked 块大小");
+                return NULL;
+            }
             if (dec) {
                 xfree(body_buf);
                 body_buf = NULL;   // 防止清理阶段重复释放（M22 修复：原代码此处悬垂指针导致 double-free）
@@ -23920,36 +24041,47 @@ static char* px_chunked_encode(const char* in, int inlen, int* outlen) {
 }
 
 // chunked 解码。返回 xmalloc，调用者 xfree；失败返回 NULL。
-static char* px_chunked_decode(const char* in, int inlen, int* outlen) {
+// M508（缺陷 1168）：块大小解析必须**校验**并回报「是否畸形」。
+//   修前两处调用都用 `(int)strtol(...)`：0x80000000 → (int) 截成 INT_MIN ⇒
+//   `cstart + csize + 2` 溢出成真、`bl = csize < 0` ⇒ memcpy 巨量 ⇒ SIGSEGV；
+//   0x100000001 → 超范围 ⇒ 静默只交付部分体并回 true。
+//   `bad` 出参 = 调用方据以「响亮失败」（客户端回 false/Err，服务端 400），**不静默交付半截**。
+static char* px_chunked_decode(const char* in, int inlen, int* outlen, int* bad) {
+    if (bad) *bad = 0;
     int cap = inlen + 1;
     char* out = xmalloc((size_t)cap);
     int oi = 0, i = 0;
     while (i < inlen) {
         int start = i;
         while (i < inlen && in[i] != '\r') i++;
-        if (i >= inlen) break;
+        if (i >= inlen) { if (bad) *bad = 1; break; }
         char size_line[64];
         int sl = i - start;
-        if (sl > 63) sl = 63;
+        if (sl > 63) { if (bad) *bad = 1; break; }
         memcpy(size_line, in + start, (size_t)sl);
         size_line[sl] = 0;
         i += 2;  // \r\n
         char* semi = strchr(size_line, ';');
-        if (semi) *semi = 0;
+        if (semi) *semi = 0;                 // chunk extension（;k=v）不算大小
         char* endp = NULL;
-        long size = strtol(size_line, &endp, 16);
-        if (!endp || *endp != 0 || size < 0) break;
-        if (size == 0) break;
-        if (i + size > inlen) break;
+        errno = 0;
+        unsigned long long cv = strtoull(size_line, &endp, 16);
+        if (endp == size_line || *endp != 0 || errno == ERANGE || cv > (unsigned long long)INT_MAX) {
+            if (bad) *bad = 1;               // 畸形 / 超范围 ⇒ 响亮
+            break;
+        }
+        int size = (int)cv;
+        if (size == 0) break;                 // 终止块（最后一块，带 trailer 的情况不在此门面）
+        if ((long long)i + size > inlen || oi + size < 0) { if (bad) *bad = 1; break; }
         if (oi + size >= cap) {
             while (oi + size >= cap) cap *= 2;
             out = xrealloc(out, (size_t)cap);
         }
         memcpy(out + oi, in + i, (size_t)size);
-        oi += (int)size;
-        i += (int)size;
+        oi += size;
+        i += size;
         if (i + 2 <= inlen && in[i] == '\r' && in[i+1] == '\n') i += 2;
-        else break;
+        else { if (bad) *bad = 1; break; }
     }
     out[oi] = 0;
     *outlen = oi;
@@ -33514,16 +33646,17 @@ static LXValue bi_list(LXValue* args, int nargs, void* ctx) {
     }
     if (v.type == PX_STR) {
         // UTF-8 字符列表
+        // M508（缺陷 1211）：步长必须与 len(s) / 索引**同一把尺子** —— px_utf8_step。
+        //   修前按前导字节「声称长度」（c>=0xF0→4 …）吞后续字节：
+        //   "A\xffB" 切成 ["A", "\xffB"]（len(s)=3 而 len(list(s))=2），
+        //   截断串 "\xe4\xb8" 切成 1 项。现在非法/截断字节各自成一项（px_utf8_step 返回 1）。
         const char* s = v.as.obj->as.str.data;
         int n = v.as.obj->as.str.len;
         LXValue l = px_list(0);
         px_root_push_keep(l);   // M92 precise：字符 list 跨 px_list_push/px_str_len 分配
         int i = 0;
         while (i < n) {
-            int cl = 1;
-            unsigned char c = (unsigned char)s[i];
-            if (c >= 0xF0) cl = 4; else if (c >= 0xE0) cl = 3; else if (c >= 0xC0) cl = 2;
-            if (i + cl > n) cl = n - i;
+            int cl = px_utf8_step((const unsigned char*)s + i, n - i);
             char buf[8];
             memcpy(buf, s + i, (size_t)cl);
             buf[cl] = 0;

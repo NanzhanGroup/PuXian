@@ -300,6 +300,12 @@ def i_exec_for(vars_, iterable, body, env, pos):
         let r = i_exec_block(body, env)
         if r.is_err():
             return Err(r.err())
+        # M508（缺陷 1143）：**末轮之后**也要复核。修前只在循环体开头校验，
+        #   单元素容器（或双元素容器的最后一次迭代）里改长度时，校验再也没机会跑
+        #   ⇒ 同一语义按容器大小分裂成两种结局（2 个元素报 R1003，1 个静默通过）。
+        let ck2 = i_iter_ck(iterable, itn, pos)
+        if ck2.is_err():
+            return Err(ck2.err())
         let fl = r.unwrap()
         if fl != null and type(fl) == "dict" and fl.has("__flow__"):
             if fl["__flow__"] == "break":

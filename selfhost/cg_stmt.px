@@ -324,6 +324,9 @@ def cg_gen_stmt_inner(stmt, indent):
             s += cg_gen_stmt(body[bi], indent + 1)
             bi += 1
         cg_loop_try.pop()
+        # M508（缺陷 1143）：**末轮之后**复核 —— 修前只在循环体开头校验，
+        #   单元素容器 / 末轮修改长度的情形静默通过（与解释轨/VM 轨同一条真相）。
+        s += pad + "    px_iter_ck(" + it_var + ", " + len_var + ");\n"
         s += pad + "}\n"
         cg_inited_restore(fentry)
         return s

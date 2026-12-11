@@ -475,6 +475,9 @@ LXValue px_index(LXValue obj, LXValue idx);
 LXValue px_iter_at(LXValue obj, LXValue idx);
 // M166（第 52 轮 · 缺陷 176）：迭代长度校验 —— 迭代期间长度 ≠ 进入时快照 ⇒ R1003
 void px_iter_ck(LXValue obj, int n0);
+
+// M508（缺陷 1151）：str → C 路径/SQL/argv 的内嵌 NUL 守卫（含 NUL 时响亮拒绝，不按前缀执行）
+const char* px_req_path(LXValue v, const char* who);
 // M167（第 53 轮 · 缺陷 180）：**解包校验** —— 多变量解包（`for a, b in xs` / 推导式
 //   `[k for k, v in xs]`）的被解包值必须是 list/tuple 且长度恰为 N，否则 R1002 同码同文。
 //   修前 VM/C 轨落到逐字段 INDEX ⇒ 元素是字符串时报「R1003 字符串索引越界: 1」、

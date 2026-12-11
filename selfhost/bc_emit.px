@@ -2449,6 +2449,9 @@ def bc_emit_for(stmt, func):
             func["inited"][names[qi]] = 1
         qi += 1
     bc_emit_stmts(body, func)
+    # M508（缺陷 1143）：**末轮之后**复核 —— 修前 ITERLEN 只在循环体开头，
+    #   单元素容器 / 末轮修改长度时静默通过（三轨同一条真相）。
+    bc_emit_inst(func, "ITERLEN", its, nslot, 0)
     func["loops"].pop()
     bc_inited_restore(func, entry)
     # ctr += 1 —— continue 目标 = 增量段起点（先执行 ctr+=1 再经 JMP 回 loop

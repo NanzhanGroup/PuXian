@@ -73,6 +73,11 @@ LXValue bi_sqlite_exec(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs < 2 || nargs > 3) px_error("R1002: sqlite_exec 需要 (db, sql[, params]) 参数");
     if (args[0].type != PX_INT || args[1].type != PX_STR) px_error("R1002: sqlite_exec 参数类型错误");
+    // M508（缺陷 1151）：SQL 文本含内嵌 NUL ⇒ sqlite3 只看前缀，静默只执行前半句（C9 实证）。
+    //   修前 `"CREATE TABLE victim(x)" + chr(0) + " DROP TABLE ..."` 的前半句照样执行。
+    if (args[1].as.obj->as.str.len != (int)strlen(args[1].as.obj->as.str.data))
+        px_error("R1002: sqlite_exec 的 SQL 含内嵌 NUL（字节长 %d，C 串止于 %d）—— 拒绝按前缀执行",
+                 args[1].as.obj->as.str.len, (int)strlen(args[1].as.obj->as.str.data));
     sqlite3* db = sqlite_get_db(args[0].as.i);
     if (!db) { fprintf(stderr, "[sqlite] 无效句柄 %lld\n", (long long)args[0].as.i); return px_null(); }
     if (nargs == 2) {
@@ -171,6 +176,10 @@ LXValue bi_sqlite_query(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs < 2 || nargs > 3) px_error("R1002: sqlite_query 需要 (db, sql[, params]) 参数");
     if (args[0].type != PX_INT || args[1].type != PX_STR) px_error("R1002: sqlite_query 参数类型错误");
+    // M508（缺陷 1151）：与 sqlite_exec 同口径 —— SQL 文本含内嵌 NUL ⇒ 响亮拒绝
+    if (args[1].as.obj->as.str.len != (int)strlen(args[1].as.obj->as.str.data))
+        px_error("R1002: sqlite_query 的 SQL 含内嵌 NUL（字节长 %d，C 串止于 %d）—— 拒绝按前缀执行",
+                 args[1].as.obj->as.str.len, (int)strlen(args[1].as.obj->as.str.data));
     sqlite3* db = sqlite_get_db(args[0].as.i);
     if (!db) { fprintf(stderr, "[sqlite] 无效句柄 %lld\n", (long long)args[0].as.i); return px_null(); }
     LXValue params = (nargs == 3) ? args[2] : px_null();
