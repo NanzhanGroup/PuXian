@@ -14398,12 +14398,16 @@ static LXValue bi_remove(LXValue* args, int nargs, void* ctx) {
 // ---- std.json ----
 
 typedef struct {
+    const char* base;   // M508（缺陷 1125）：JSON 文本起点 —— 错误消息要给出文本内偏移
     const char* p;
 } JsonCtx;
 
 static void json_ws(JsonCtx* j) {
     while (*j->p == ' ' || *j->p == '\t' || *j->p == '\n' || *j->p == '\r') j->p++;
 }
+// M508（缺陷 1125）：错误必须指到真因，且带**文本内位置**（Go 给 "invalid character 's'
+//   looking for beginning of value"；修前本实现六种根因共用「json: 非法数字」且无位置）。
+static int json_pos(JsonCtx* j) { return (int)(j->p - j->base); }
 // M136（qg-issue 87 缺陷 94）：**字符串值必须长度感知** ——
 //   `\u0000` 解码出来是真正的 0x00，此前调用方用 `px_str(s)` 重造 ⇒
 //   在首个 NUL 处**静默截断**（`{"s":"a\u0000b"}` 变成 `"a"`，而 Go 原样保留）。
@@ -14414,6 +14418,11 @@ static char* json_str_raw(JsonCtx* j, int* out_len) {
     char* out = xmalloc(strlen(j->p) + 1);
     int k = 0;
     while (*j->p && *j->p != '"') {
+        // M508（缺陷 1132）：**未转义的控制字符必须拒绝**（Go encoding/json 同样报错）。
+        //   修前 0x01 / TAB 原样吃进字符串 ⇒ 用户拿到含裸控制字节的「JSON 值」。
+        if ((unsigned char)*j->p < 0x20)
+            px_error("json: 字符串中含未转义的控制字符 0x%02x（位置 %d）",
+                     (unsigned)(unsigned char)*j->p, json_pos(j));
         if (*j->p == '\\') {
             j->p++;
             switch (*j->p) {
@@ -14427,7 +14436,14 @@ static char* json_str_raw(JsonCtx* j, int* out_len) {
                 case '/': out[k++] = '/'; j->p++; break;
                 case 'u': {
                     char hex[5] = {0};
-                    for (int i = 0; i < 4 && j->p[1+i]; i++) hex[i] = j->p[1+i];
+                    // M508（缺陷 1132）：`\u` 后必须是 4 位十六进制（修前 strtoul 把
+                    //   `\uZZZZ` 静默解成 U+0000，`\u12` 截断也照样吃）。
+                    for (int i = 0; i < 4; i++) {
+                        char hc = j->p[1 + i];
+                        if (!((hc >= '0' && hc <= '9') || (hc >= 'a' && hc <= 'f') || (hc >= 'A' && hc <= 'F')))
+                            px_error("json: \\u 后需要 4 位十六进制（位置 %d）", json_pos(j));
+                        hex[i] = hc;
+                    }
                     unsigned code = (unsigned)strtoul(hex, NULL, 16);
                     j->p += 5;   // 跨过 `uXXXX`
                     // M439（缺陷 920）：**UTF-16 代理对必须合并**，与 Go encoding/json 一致。
@@ -14466,14 +14482,19 @@ static char* json_str_raw(JsonCtx* j, int* out_len) {
                     }
                     break;
                 }
-                default: out[k++] = *j->p; j->p++; break;
+                default:
+                    // M508（缺陷 1132）：非法转义必须响亮（修前 `\q` 静默变成 `q`，数据被改写）。
+                    px_error("json: 非法转义 \\%c（位置 %d）", *j->p ? *j->p : '?', json_pos(j));
+                    break;
             }
         } else {
             out[k++] = *j->p;
             j->p++;
         }
     }
-    if (*j->p == '"') j->p++;
+    // M508（缺陷 1132）：未闭合的字符串（EOF）必须响亮 —— 修前静默返回已解出的前缀。
+    if (*j->p != '"') px_error("json: 字符串未闭合（位置 %d）", json_pos(j));
+    j->p++;
     out[k] = 0;
     if (out_len) *out_len = k;
     return out;
@@ -14495,11 +14516,11 @@ static LXValue json_parse_value(JsonCtx* j, int depth) {
         if (*j->p == '}') { j->p++; px_root_pop(); return d; }
         while (1) {
             json_ws(j);
-            if (*j->p != '"') px_error("json: 期望对象键");
+            if (*j->p != '"') px_error("json: 期望对象键（位置 %d）", json_pos(j));
             j->p++;
             char* key = json_str_raw(j, NULL);   // 键仍是 C 串（NUL 键不可表示，已登记）
             json_ws(j);
-            if (*j->p != ':') px_error("json: 期望 ':'");
+            if (*j->p != ':') px_error("json: 期望 ':'（位置 %d）", json_pos(j));
             j->p++;
             LXValue v = json_parse_value(j, depth + 1);
             px_dict_set(d, key, v);
@@ -14507,7 +14528,7 @@ static LXValue json_parse_value(JsonCtx* j, int depth) {
             json_ws(j);
             if (*j->p == ',') { j->p++; continue; }
             if (*j->p == '}') { j->p++; break; }
-            px_error("json: 对象解析失败");
+            px_error("json: 对象解析失败（位置 %d）", json_pos(j));
         }
         px_root_pop();
         return d;
@@ -14524,7 +14545,7 @@ static LXValue json_parse_value(JsonCtx* j, int depth) {
             json_ws(j);
             if (*j->p == ',') { j->p++; continue; }
             if (*j->p == ']') { j->p++; break; }
-            px_error("json: 数组解析失败");
+            px_error("json: 数组解析失败（位置 %d）", json_pos(j));
         }
         px_root_pop();
         return a;
@@ -14540,6 +14561,22 @@ static LXValue json_parse_value(JsonCtx* j, int depth) {
     if (strncmp(j->p, "true", 4) == 0) { j->p += 4; return px_bool(true); }
     if (strncmp(j->p, "false", 5) == 0) { j->p += 5; return px_bool(false); }
     if (strncmp(j->p, "null", 4) == 0) { j->p += 4; return px_null(); }
+    // M508（缺陷 1125）：**未识别首字符 / 输入意外结束必须报真因**。
+    //   修前这些输入全部落进下面的数字词法校验 ⇒ `str` / `[1,` / `{"a":}` / `tru` / `'a'`
+    //   六种根因共用一句「json: 非法数字」，用户无从定位（Go 给的是字符 + 位置）。
+    if (*j->p == '\0') px_error("json: 意外的输入结束（位置 %d）", json_pos(j));
+    {
+        char c0 = *j->p;
+        if (c0 != '-' && (c0 < '0' || c0 > '9')) {
+            if (c0 == '\'')
+                px_error("json: 单引号不是合法的字符串起始（位置 %d）", json_pos(j));
+            if (c0 == 't' || c0 == 'f' || c0 == 'n')
+                px_error("json: 字面量不完整或非法（位置 %d）", json_pos(j));
+            if (c0 == '+' || c0 == '.')
+                px_error("json: 非法数字（位置 %d）", json_pos(j));
+            px_error("json: 未识别的值起始字符 '%c'（位置 %d）", c0, json_pos(j));
+        }
+    }
     // 数字
     // M390（清歌 PX-010）：**先按 RFC 8259 词法严校**，再交给 strtoll/strtod。
     //   修前 strtoll 直接吃 `01` / `1.` / `+1` / `.5` ⇒ `{"a":01}` 被读成 1，
@@ -14559,7 +14596,7 @@ static LXValue json_parse_value(JsonCtx* j, int depth) {
             if (*q == '+' || *q == '-') q++;
             if (*q >= '0' && *q <= '9') { while (*q >= '0' && *q <= '9') q++; ok = 1; }
         }
-        if (!ok) px_error("json: 非法数字");
+        if (!ok) px_error("json: 非法数字（位置 %d）", json_pos(j));
     }
     char* end;
     // M136（qg-issue 87 缺陷 93）：**整数溢出必须回落浮点，而不是夹到 INT64_MAX**。
@@ -14584,19 +14621,19 @@ static LXValue json_parse_value(JsonCtx* j, int depth) {
         j->p = end;
         return px_float(dv);
     }
-    px_error("json: 无法解析");
+    px_error("json: 无法解析（位置 %d）", json_pos(j));
     return px_null();
 }
 
 static LXValue bi_json_parse(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_STR) px_error("R1002: json_parse 需要一个字符串参数");
-    JsonCtx j = { args[0].as.obj->as.str.data };
+    JsonCtx j = { args[0].as.obj->as.str.data, args[0].as.obj->as.str.data };
     LXValue r = json_parse_value(&j, 0);
     // M390（清歌 PX-010）：**尾随垃圾必须响亮** —— 修前 `{"a":1}x` 静默返回 `{a:1}`。
     //   Go json.Unmarshal 报 `invalid character 'x' after top-level value`。
     json_ws(&j);
-    if (*j.p != '\0') px_error("json: 顶层值之后存在尾随内容（严格模式）");
+    if (*j.p != '\0') px_error("json: 顶层值之后存在尾随内容（位置 %d）", json_pos(&j));
     return r;
 }
 
@@ -14670,6 +14707,11 @@ static void json_stringify_value_raw(JOut* o, LXValue v, int depth) {
         }
         case PX_FLOAT: {
             char tmp[64];
+            // M508（缺陷 1146）：**非有限值必须输出合法 JSON 令牌**。
+            //   修前 `%g` 把 NaN/±Inf 写成 `-nan` / `inf` / `-inf` —— 三者都不是 JSON 值，
+            //   且自家 json_parse 读不回（自证不成立）。同文件的 json_stringify_go 与
+            //   json_num_str 对同一输入早已输出 `null`（本仓既有答案），此处对齐。
+            if (!isfinite(v.as.f)) { jout_append(o, "null"); break; }
             snprintf(tmp, sizeof(tmp), "%g", v.as.f);
             jout_append(o, tmp);
             break;
@@ -14696,6 +14738,16 @@ static void json_stringify_value_raw(JOut* o, LXValue v, int depth) {
             break;
         }
         case PX_DICT: {
+            // M508（缺陷 1126）：解释轨把 struct/enum/function/native/type/generator 表示为
+            //   **带标记的 dict**（__struct__/__enum__/__ufn__/__builtin__/__typeref__/__gen__）。
+            //   修前数据语义接口把它当普通 dict 遍历 ⇒ 内部键直接泄进用户的 JSON
+            //   （且 json_path 能读到 __struct__），而编译轨对同输入响亮拒绝 ⇒ 双轨分叉。
+            //   px_type_name 已能把这族认回真实类型名；此处与编译轨同结论：响亮拒绝。
+            {
+                const char* tn = px_type_name(v);
+                if (strcmp(tn, "dict") != 0)
+                    px_error("json: 无法序列化类型 %s", tn);
+            }
             jout_append(o, "{");
             LXObject* ob = v.as.obj;
             for (int i = 0; i < ob->as.dict.len; i++) {
@@ -15068,6 +15120,20 @@ static void json_go_value_raw(JOut* o, LXValue v) {
             break;
         }
         case PX_DICT: {
+            // M508（缺陷 1126）：内部表示不得泄进 JSON。
+            //   struct ⇒ 对齐 Go encoding/json：只输出字段（平铺 __fields__，字段仍是用户数据）；
+            //   enum / native / function / type / generator ⇒ Go 同样拒绝序列化 ⇒ 响亮拒绝。
+            if (px_dict_get(v, "__struct__").type != PX_NULL) {
+                LXValue f = px_dict_get(v, "__fields__");
+                if (f.type != PX_DICT) { jout_append(o, "{}"); break; }
+                json_go_value(o, f);   // 走普通 dict 路径（含环检测），字段平铺输出
+                break;
+            }
+            {
+                const char* tn = px_type_name(v);
+                if (strcmp(tn, "dict") != 0)
+                    px_error("json: 无法序列化类型 %s", tn);
+            }
             jout_append(o, "{");
             LXObject* ob = v.as.obj;
             int n = ob->as.dict.len;
@@ -15218,6 +15284,10 @@ static LXValue json_path_walk(LXValue cur, JPathSeg* segs, int n) {
             cur = o->as.list.items[(int)idx];
         } else {
             if (cur.type != PX_DICT) return px_null();
+            // M508（缺陷 1126）：带内部标记的 dict（struct/enum/function/native/type/generator
+            //   在解释轨的表示）不是用户数据 —— 内部键不可读。编译轨的 struct 本来就不是
+            //   dict ⇒ 这里返回 null 与编译轨同结论（修前 `json_path(p,"__struct__")` 能读到 "Point"）。
+            if (strcmp(px_type_name(cur), "dict") != 0) return px_null();
             cur = px_dict_get(cur, segs[i].key);
             if (cur.type == PX_NULL) return px_null();
         }
@@ -15359,7 +15429,7 @@ static LXValue bi_json_path(LXValue* args, int nargs, void* ctx) {
     // 输入归一化：str → 解析
     LXValue v = args[0];
     if (v.type == PX_STR) {
-        JsonCtx j = { v.as.obj->as.str.data };
+        JsonCtx j = { v.as.obj->as.str.data, v.as.obj->as.str.data };
         v = json_parse_value(&j, 0);
     }
     if (args[1].type != PX_STR) px_error("R1002: json_path 的 path 需要字符串");
@@ -15376,7 +15446,7 @@ static LXValue bi_json_path_set(LXValue* args, int nargs, void* ctx) {
     if (nargs != 3) px_error("R1002: json_path_set 需要 (json, path, value) 参数");
     LXValue v = args[0];
     if (v.type == PX_STR) {
-        JsonCtx j = { v.as.obj->as.str.data };
+        JsonCtx j = { v.as.obj->as.str.data, v.as.obj->as.str.data };
         v = json_parse_value(&j, 0);
     }
     if (args[1].type != PX_STR) px_error("R1002: json_path_set 的 path 需要字符串");
