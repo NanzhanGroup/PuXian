@@ -12869,8 +12869,11 @@ static uint64_t xxh64(const unsigned char* data, size_t len) {
 static LXValue bi_xxhash(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1) px_error("R1002: xxhash 需要一个参数");
-    const char* data = val_cstr(args[0]);
-    return px_int((int64_t)xxh64((const unsigned char*)data, strlen(data)));
+    // M508（缺陷 1201）：按**长度**取值 —— 修前 val_cstr + strlen 在首个 NUL 处截断，
+    //   与 md5/sha1/sha256 的字节精确口径分叉（同一个 bytes 得到两种摘要）。
+    const char* data = bdata(args[0]);
+    int len = blen(args[0]);
+    return px_int((int64_t)xxh64((const unsigned char*)data, (size_t)(len > 0 ? len : 0)));
 }
 
 
@@ -15431,6 +15434,10 @@ static LXValue bi_json_path(LXValue* args, int nargs, void* ctx) {
     if (v.type == PX_STR) {
         JsonCtx j = { v.as.obj->as.str.data, v.as.obj->as.str.data };
         v = json_parse_value(&j, 0);
+        // M508（缺陷 1205）：**尾随内容必须响亮** —— 修前 json_path 用非严格解析：
+        //   `json_path("{\"a\":1}junk", "a")` 静默返回 1（与 json_parse 的严格口径分叉）。
+        json_ws(&j);
+        if (*j.p != '\0') px_error("json_path: 输入在顶层值之后存在尾随内容（位置 %d）", json_pos(&j));
     }
     if (args[1].type != PX_STR) px_error("R1002: json_path 的 path 需要字符串");
     JPathSeg segs[64];
@@ -15448,6 +15455,10 @@ static LXValue bi_json_path_set(LXValue* args, int nargs, void* ctx) {
     if (v.type == PX_STR) {
         JsonCtx j = { v.as.obj->as.str.data, v.as.obj->as.str.data };
         v = json_parse_value(&j, 0);
+        // M508（缺陷 1205）：**尾随内容必须响亮** —— 修前 json_path 用非严格解析：
+        //   `json_path("{\"a\":1}junk", "a")` 静默返回 1（与 json_parse 的严格口径分叉）。
+        json_ws(&j);
+        if (*j.p != '\0') px_error("json_path: 输入在顶层值之后存在尾随内容（位置 %d）", json_pos(&j));
     }
     if (args[1].type != PX_STR) px_error("R1002: json_path_set 的 path 需要字符串");
     JPathSeg segs[64];
@@ -17563,6 +17574,14 @@ static LXValue bi_os_kill(LXValue* args, int nargs, void* ctx) {
         px_error("R1002: os_kill 需要 (pid, sig[, group]) 参数");
     pid_t pid = (pid_t)args[0].as.i;
     int sig = (int)args[1].as.i;
+    // M508（缺陷 1127）：**pid 必须为正** —— 修前直交 kill()：pid 0 打自己的整个进程组、
+    //   负 pid（group=false 时）打本用户全部进程（root 下 ≈ 全机），而返回 bool 失败无声。
+    if (args[0].as.i <= 0)
+        px_error("R1002: os_kill 的 pid 必须为正（收到 %lld）；pid 0 会打整个进程组、负 pid 会打本用户全部进程",
+                 (long long)args[0].as.i);
+    // 信号值域：0（探活）与 1..64（Linux 实时信号上限）之外一律拒绝
+    if (sig < 0 || sig > 64)
+        px_error("R1002: os_kill 的 sig 必须在 0..64（收到 %d）", sig);
     int group = 0;
     if (nargs == 3) {
         if (args[2].type == PX_BOOL) group = args[2].as.b ? 1 : 0;
@@ -18329,7 +18348,12 @@ static LXValue bi_int_to_bytes(LXValue* args, int nargs, void* ctx) {
     if (args[0].type != PX_INT || args[1].type != PX_INT)
         px_error("R1002: int_to_bytes 的 n/size 需要 int");
     int64_t n = args[0].as.i;
-    int size = (int)args[1].as.i;
+    // M508（缺陷 1161）：**先按 64 位判值域再转 int** —— 修前 `(int)` 截断先行：
+    //   size = 2^32+8 截成 8 就通过了 1..8 校验（静默给出一个 8 字节结果）。
+    int64_t size64 = args[1].as.i;
+    if (size64 < 1 || size64 > 8)
+        px_error("R1002: int_to_bytes 的 size 必须在 1..8（收到 %lld）", (long long)size64);
+    int size = (int)size64;
     int big = 1;
     if (nargs >= 3) {
         // M194：先判**类型**再判取值 —— 修前 `int_to_bytes(1, 2, 0)` 走 `val_cstr(0)`="0"
@@ -19577,6 +19601,14 @@ static LXValue bi_ctx_set(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 2 || args[0].type != PX_STR) px_error("R1002: ctx_set 需要 (key, value) 参数");
     const char* key = args[0].as.obj->as.str.data;
+    int klen = args[0].as.obj->as.str.len;
+    // M508（缺陷 1160）：键必须能被 strcmp **原样读回** —— 修前 snprintf 截到 63 字节
+    //   （写进去读不回来），且含 NUL 的键会落到另一个键上（`user\0admin` ⇒ 键 "user"，跨键污染）。
+    if (klen <= 0 || klen >= (int)sizeof(g_px_ctx_keys[0]))
+        px_error("R1002: ctx_set 的键长度必须在 1..%d 字节（收到 %d）",
+                 (int)sizeof(g_px_ctx_keys[0]) - 1, klen);
+    if ((int)strlen(key) != klen)
+        px_error("R1002: ctx_set 的键不得含 NUL 字节（写成前缀会在另一个键上读到）");
     for (int i = 0; i < g_px_ctx_n; i++) {
         if (strcmp(g_px_ctx_keys[i], key) == 0) { g_px_ctx_vals[i] = args[1]; return px_bool(true); }
     }
@@ -34722,6 +34754,8 @@ LXValue bi_time_parse(LXValue* args, int nargs, void* ctx) {
     const char* fmt = args[1].as.obj->as.str.data;
     int si = 0, fi = 0;
     int64_t year = 1970, mon = 1, day = 1, hour = 0, minute = 0, sec = 0;
+    // M508（缺陷 1142）：**非空输入 + 空布局**必须失败 —— 修前直接落到下面的 1970-01-01。
+    if (fmt[0] == '\0' && slen > 0) return px_null();
     int64_t parsed_z = 0;
     int have_z = 0;
     while (fmt[fi]) {
@@ -34762,8 +34796,10 @@ LXValue bi_time_parse(LXValue* args, int nargs, void* ctx) {
                     break;
                 }
                 default:
-                    if (si < slen && s[si] == fmt[fi]) si++;
-                    break;
+                    // M508（缺陷 1142）：`%%` 是字面百分号（与 time_format 的 "100%%" 一致）；
+                    //   其余未知指令必须响亮 —— 修前一律当「可选字面量」静默跳过（`%Q` 就这么被吞）。
+                    if (fmt[fi] == '%') { if (si < slen && s[si] == '%') si++; break; }
+                    return px_null();
             }
         } else {
             if (fmt[fi] == ' ') {
@@ -34775,6 +34811,9 @@ LXValue bi_time_parse(LXValue* args, int nargs, void* ctx) {
         }
         fi++;
     }
+    // M508（缺陷 1142 / 1206）：**输入必须被完整消费** —— 修前 `time_parse("2026-01-01junk", "%Y-%m-%d")`
+    //   静默给出时间戳（Go 报 `extra text: "junk"`）；带时区后缀的串也被截断当成本地时间。
+    if (si != slen) return px_null();
     if (mon < 1 || mon > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || sec > 60) return px_null();
     int64_t use_off = have_z ? parsed_z : off;
     int64_t days = px_days_from_civil(year, mon, day);

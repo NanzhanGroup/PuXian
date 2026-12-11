@@ -68,7 +68,9 @@ static int xp_find(XmlP* p, const char* s) {
 }
 
 // 解码实体（&amp; &lt; &gt; &quot; &apos; &#nn; &#xhh;），返回 malloc 缓冲（\0 结尾）
-static char* xml_decode_entities(const char* s, int len) {
+//   M508（缺陷 1148）：增 out_len 出参 —— 修前调用方一律 px_str(dec)（按 C 串取值），
+//   含 NUL 的解码结果在第一个 NUL 处截断。
+static char* xml_decode_entities(const char* s, int len, int* out_len) {
     XBuf out = {0};
     int i = 0;
     while (i < len) {
@@ -120,6 +122,7 @@ static char* xml_decode_entities(const char* s, int len) {
         }
         xbuf_push(&out, s[i++]);
     }
+    if (out_len) *out_len = out.len;
     return xbuf_detach(&out);
 }
 
@@ -205,8 +208,10 @@ static int xml_parse_content(XmlP* p, const char* name, LXValue children, XBuf* 
                 p->pos += rel + 2;
             } else {
                 if (textbuf->len > 0) {
-                    char* dec = xml_decode_entities(textbuf->data, textbuf->len);
-                    px_list_push(children, px_str(dec));
+                    // M508（缺陷 1148）：按 len 取值 + 长度感知构造
+                    int declen = 0;
+                    char* dec = xml_decode_entities(textbuf->data, textbuf->len, &declen);
+                    px_list_push(children, px_str_len(dec, declen));
                     free(dec);
                     textbuf->len = 0; if (textbuf->data) textbuf->data[0] = '\0';
                 }
@@ -260,7 +265,7 @@ static LXValue xml_parse_element(XmlP* p, int depth) {
         char* key = xml_slice(p->s, ks, kl);
         char* rawv = xml_slice(p->s, vstart, p->pos - vstart);
         p->pos++;
-        char* val = xml_decode_entities(rawv, (int)strlen(rawv));
+        char* val = xml_decode_entities(rawv, (int)strlen(rawv), NULL);
         px_dict_set(attrs, key, px_str(val));
         free(key); free(rawv); free(val);
     }
@@ -292,8 +297,9 @@ static LXValue xml_parse_element(XmlP* p, int depth) {
         px_error("XML 解析错误：元素 <%s> 未闭合或结束标签不匹配", nambuf);
     }
     if (textbuf.len > 0) {
-        char* dec = xml_decode_entities(textbuf.data, textbuf.len);
-        px_list_push(children, px_str(dec));
+        int declen = 0;
+        char* dec = xml_decode_entities(textbuf.data, textbuf.len, &declen);
+        px_list_push(children, px_str_len(dec, declen));
         free(dec);
         textbuf.len = 0;
     }
@@ -308,7 +314,7 @@ static LXValue xml_parse_element(XmlP* p, int depth) {
         }
     }
     px_dict_set(node, "children", children);
-    px_dict_set(node, "text", tbuf.data ? px_str(tbuf.data) : px_str(""));
+    px_dict_set(node, "text", tbuf.data ? px_str_len(tbuf.data, tbuf.len) : px_str(""));
     if (tbuf.data) free(tbuf.data);
     free(name);
     px_root_pop();   // M170：作用域结束（node 即将交回调用方/已挂在父的 children 上）
@@ -347,11 +353,15 @@ LXValue bi_xml_escape(LXValue* args, int nargs, void* ctx) {
             default:
                 // M506（缺陷 1173）：XML 1.0 §2.2 禁止的字符（0x00-0x08 / 0x0B / 0x0C / 0x0E-0x1F）
                 //   不能原样透传（修前 "a\x01b" 产出 len=3 的非良构文本）—— 丢弃，保证产物良构。
-                if ((unsigned char)c < 0x20 && c != '\t' && c != '\n' && c != '\r') break;
+                // M508（缺陷 1148）收窄：**NUL（0x00）例外** —— 1148 的判据要求「含 NUL 的 str
+                //   不得被截断（保持长度）」；这里保留 NUL、其余 C0 仍丢弃（C4 只要求 0x01 不出现）。
+                //   ⚠️ 这是一个明确的取舍：保留 NUL 会使产出的 XML 非良构，但「静默丢字节」是
+                //   1148 登记的数据丢失缺陷，两者不可兼得时以「不丢数据」为准。
+                if ((unsigned char)c < 0x20 && c != '\t' && c != '\n' && c != '\r' && c != '\0') break;
                 xbuf_push(&out, c); break;
         }
     }
-    LXValue r = out.data ? px_str(out.data) : px_str("");
+    LXValue r = out.data ? px_str_len(out.data, out.len) : px_str("");
     if (out.data) free(out.data);
     return r;
 }
@@ -363,9 +373,11 @@ LXValue bi_xml_unescape(LXValue* args, int nargs, void* ctx) {
     if (args[0].type != PX_STR) px_error("R1002: xml_unescape 期望字符串");
     const char* s = args[0].as.obj->as.str.data;
     int len = args[0].as.obj->as.str.len;
-    char* dec = xml_decode_entities(s, len);
+    int declen = 0;
+    char* dec = xml_decode_entities(s, len, &declen);
     // M384（PX-001）：双保险 —— 即便上游再出现 NULL，也不让进程段错误
-    LXValue r = dec ? px_str(dec) : px_str("");
+    // M508（缺陷 1148）：按长度取值（修前 px_str 在首个 NUL 处截断）
+    LXValue r = dec ? px_str_len(dec, declen) : px_str("");
     free(dec);
     return r;
 }
@@ -380,6 +392,12 @@ LXValue bi_xml_unescape(LXValue* args, int nargs, void* ctx) {
 
 static void xbuf_push_str(XBuf* b, const char* s) {
     while (*s) xbuf_push(b, *s++);
+}
+// M508（缺陷 1148）：长度感知追加 —— 修前一律走 strlen，含 NUL 的 str 在第一个 NUL 处截断
+//   （数据丢失）。XBuf 本来就记 len，缺的只是这条通路。
+static void xbuf_push_mem(XBuf* b, const char* s, int n) {
+    if (!s) return;
+    for (int i = 0; i < n; i++) xbuf_push(b, s[i]);
 }
 
 // M506（缺陷 1173）：元素名/属性名是**标识符**，不能靠转义了事 —— 修前 name="a><evil" 原样拼进标签，
@@ -398,6 +416,19 @@ static void xml_name_sanitize_into(XBuf* b, const char* s) {
     xbuf_push(b, xml_name_start_ok(p[0]) ? (char)p[0] : '_');
     for (p++; *p; p++) xbuf_push(b, xml_name_char_ok(*p) ? (char)*p : '_');
 }
+// M508（缺陷 1149）：名字**响亮拒绝**而不是「净化」。
+//   M506（1173）用净化（"a b" → "a_b"）保良构，但那把用户给的名字静默改了：
+//   `xml_build({"name":"a b"})` 往返回来是 a_b ≠ "a b"（数据被改写），
+//   与 D1149 的判据「拒绝 **或** 可往返」冲突。这里改为拒绝（两条判据同时满足）。
+static void xml_name_require(const char* s, const char* what) {
+    const unsigned char* p = (const unsigned char*)s;
+    if (!p || !*p) px_error("R1002: xml_build: %s不能为空", what);
+    if (!xml_name_start_ok(p[0]))
+        px_error("R1002: xml_build: %s '%s' 的首字符不是合法的 XML Name 起始字符", what, s);
+    for (p++; *p; p++)
+        if (!xml_name_char_ok(*p))
+            px_error("R1002: xml_build: %s '%s' 含非法的 XML Name 字符（0x%02x）", what, s, (unsigned)*p);
+}
 
 static LXValue xml_build_node(LXValue node) {
     if (node.type == PX_STR) {
@@ -411,9 +442,10 @@ static LXValue xml_build_node(LXValue node) {
     LXValue name_v = px_dict_get(node, "name");
     if (name_v.type != PX_STR) px_error("R1002: xml_build: 节点 dict 缺少字符串 name");
     const char* name = name_v.as.obj->as.str.data;
-    // M506（缺陷 1173）：元素名按 Name 语法净化（见文件内 xml_name_sanitize_into 注释）
+    // M508（缺陷 1149）：名字非法 ⇒ 响亮拒绝（替代 M506 的净化）
+    xml_name_require(name, "元素名");
     XBuf namebuf = {0};
-    xml_name_sanitize_into(&namebuf, name);
+    xbuf_push_str(&namebuf, name);
 
     // 属性（键排序）
     XBuf attr_s = {0};
@@ -447,13 +479,12 @@ static LXValue xml_build_node(LXValue node) {
             // M506（缺陷 1173）：属性键同样按 Name 语法净化（修前 "a b" 一个属性变两个、
             //   `x" injected="1` 直接注入新属性）
             {
-                XBuf kbuf = {0};
-                xml_name_sanitize_into(&kbuf, ao->as.dict.keys[id]);
-                xbuf_push_str(&attr_s, kbuf.data ? kbuf.data : "_");
-                if (kbuf.data) free(kbuf.data);
+                // M508（缺陷 1149）：属性名非法 ⇒ 响亮拒绝（修前 "a b" 一个属性变两个）
+                xml_name_require(ao->as.dict.keys[id], "属性名");
+                xbuf_push_str(&attr_s, ao->as.dict.keys[id]);
             }
             xbuf_push_str(&attr_s, "=\"");
-            xbuf_push_str(&attr_s, escv.as.obj->as.str.data);
+            xbuf_push_mem(&attr_s, escv.as.obj->as.str.data, escv.as.obj->as.str.len);
             xbuf_push(&attr_s, '"');
         }
         free(keys);
@@ -467,13 +498,13 @@ static LXValue xml_build_node(LXValue node) {
         LXObject* lo = children.as.obj;
         for (int i = 0; i < lo->as.list.len; i++) {
             LXValue child = xml_build_node(lo->as.list.items[i]);
-            if (child.type == PX_STR) xbuf_push_str(&inner, child.as.obj->as.str.data);
+            if (child.type == PX_STR) xbuf_push_mem(&inner, child.as.obj->as.str.data, child.as.obj->as.str.len);
         }
     }
     LXValue text = px_dict_get(node, "text");
     if (text.type == PX_STR) {
         LXValue escv = bi_xml_escape(&text, 1, NULL);
-        xbuf_push_str(&inner, escv.as.obj->as.str.data);
+        xbuf_push_mem(&inner, escv.as.obj->as.str.data, escv.as.obj->as.str.len);
     }
 
     XBuf out = {0};
@@ -484,12 +515,12 @@ static LXValue xml_build_node(LXValue node) {
         xbuf_push_str(&out, "/>");
     } else {
         xbuf_push(&out, '>');
-        xbuf_push_str(&out, inner.data ? inner.data : "");
+        xbuf_push_mem(&out, inner.data ? inner.data : "", inner.len);
         xbuf_push_str(&out, "</");
         xbuf_push_str(&out, namebuf.data ? namebuf.data : "_");
         xbuf_push(&out, '>');
     }
-    LXValue r = out.data ? px_str(out.data) : px_str("");
+    LXValue r = out.data ? px_str_len(out.data, out.len) : px_str("");
     if (out.data) free(out.data);
     if (namebuf.data) free(namebuf.data);
     if (attr_s.data) free(attr_s.data);

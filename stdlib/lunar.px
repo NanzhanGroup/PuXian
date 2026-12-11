@@ -155,6 +155,10 @@ def lr_lunar_to_solar(y, m, d, leap):
     while mm <= 12 and not found:
         # 普通月
         if mm == m and not leap:
+            # M508（缺陷 1141）：**日必须在该月实际天数内** —— 修前 `off += d - 1` 无校验，
+            #   lr_lunar_to_solar(2026, 1, 31, false) 静默滑到二月某日（给出「另一个月的日期」）。
+            if d < 1 or d > lr_month_days(y, mm, false):
+                return {"ok": false, "error": "该农历月没有第 " + str(d) + " 天（本月只有 " + str(lr_month_days(y, mm, false)) + " 天）"}
             off += d - 1
             found = true
             break
@@ -162,6 +166,8 @@ def lr_lunar_to_solar(y, m, d, leap):
         # 闰月
         if lm != 0 and mm == lm:
             if mm == m and leap:
+                if d < 1 or d > lr_leap_days(y):
+                    return {"ok": false, "error": "该农历闰月没有第 " + str(d) + " 天（闰月只有 " + str(lr_leap_days(y)) + " 天）"}
                 off += d - 1
                 found = true
                 break
