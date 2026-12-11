@@ -69,6 +69,7 @@ static LXValue fn_v_str(LXValue* args, int nargs, void* ctx) {
             _v6 = px_iter_at(_t11, px_int(_t12));
             px_srcpos("v_str", 35);
             (void)(px_method(_v5, "append", (LXValue[]){px_call(px_get_global("v_str"), (LXValue[]){_v6}, 1)}, 1));
+            px_iter_ck(_t11, _il1);
         }
         px_srcpos("v_str", 36);
         return px_add(px_add(px_str("["), px_call(px_get_global("join"), (LXValue[]){px_str(", "), _v5}, 2)), px_str("]"));
@@ -84,6 +85,7 @@ static LXValue fn_v_str(LXValue* args, int nargs, void* ctx) {
             _v6 = px_iter_at(_t13, px_int(_t14));
             px_srcpos("v_str", 40);
             (void)(px_method(_v5, "append", (LXValue[]){px_call(px_get_global("v_str"), (LXValue[]){_v6}, 1)}, 1));
+            px_iter_ck(_t13, _il2);
         }
         px_srcpos("v_str", 41);
         return px_add(px_add(px_str("("), px_call(px_get_global("join"), (LXValue[]){px_str(", "), _v5}, 2)), px_str(")"));
@@ -101,6 +103,7 @@ static LXValue fn_v_str(LXValue* args, int nargs, void* ctx) {
             _v8 = px_iter_at(_t15, px_int(_t16));
             px_srcpos("v_str", 46);
             (void)(px_method(_v5, "append", (LXValue[]){px_add(px_add(_v8, px_str(": ")), px_call(px_get_global("v_str"), (LXValue[]){px_index(_v3, _v8)}, 1))}, 1));
+            px_iter_ck(_t15, _il3);
         }
         px_srcpos("v_str", 47);
         _v9 = px_call(px_get_global("sorted"), (LXValue[]){_v5}, 1);
@@ -187,6 +190,7 @@ static LXValue fn_v_eq(LXValue* args, int nargs, void* ctx) {
                 px_srcpos("v_eq", 75);
                 return px_bool(false);
             }
+            px_iter_ck(_t33, _il4);
         }
         px_srcpos("v_eq", 76);
         return px_bool(true);
@@ -209,6 +213,7 @@ static LXValue fn_v_eq(LXValue* args, int nargs, void* ctx) {
                 px_srcpos("v_eq", 82);
                 return px_bool(false);
             }
+            px_iter_ck(_t36, _il5);
         }
         px_srcpos("v_eq", 83);
         return px_bool(true);
@@ -238,6 +243,7 @@ static LXValue fn_v_eq(LXValue* args, int nargs, void* ctx) {
                 px_srcpos("v_eq", 92);
                 return px_bool(false);
             }
+            px_iter_ck(_t39, _il6);
         }
         px_srcpos("v_eq", 93);
         return px_bool(true);
@@ -394,6 +400,7 @@ static LXValue fn_v_arith(LXValue* args, int nargs, void* ctx) {
                 _v59 = px_iter_at(_t68, px_int(_t69));
                 px_srcpos("v_arith", 152);
                 (void)(px_method(_v58, "append", (LXValue[]){_v59}, 1));
+                px_iter_ck(_t68, _il7);
             }
             px_srcpos("v_arith", 153);
             LXValue _t70 = _v55;
@@ -403,6 +410,7 @@ static LXValue fn_v_arith(LXValue* args, int nargs, void* ctx) {
                 _v59 = px_iter_at(_t70, px_int(_t71));
                 px_srcpos("v_arith", 154);
                 (void)(px_method(_v58, "append", (LXValue[]){_v59}, 1));
+                px_iter_ck(_t70, _il8);
             }
             px_srcpos("v_arith", 155);
             return ({ LXValue _d = px_dict(); { LXValue _k = px_str("ok"); LXValue _v = px_bool(true); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("v"); LXValue _v = _v58; px_dict_set_checked(_d, _k, _v); } _d; });
@@ -1040,6 +1048,7 @@ int main(int argc, char** argv) {
         px_set_global("i", px_iter_at(_t148, px_int(_t149)));
         px_srcpos("<top>", 41);
         px_set_global("f_inf", px_mul(px_get_global("f_inf"), px_get_global("bigv")));
+        px_iter_ck(_t148, _il9);
     }
     px_srcpos("<top>", 42);
     (void)(px_call(px_get_global("check_value"), (LXValue[]){px_str("float inf"), px_get_global("f_inf")}, 2));

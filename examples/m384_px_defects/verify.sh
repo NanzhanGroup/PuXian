@@ -59,9 +59,19 @@ echo "$detach_body" | grep -q 'if (!d)' \
     && ok "[1s] xbuf_detach 有 NULL 兜底分支" \
     || bad "[1s] xbuf_detach 的 NULL 兜底不见了（空输入会重新返回 NULL）"
 unesc_body=$(awk '/bi_xml_unescape/,/^}/' runtime/runtime_xml.c | grep -v '^[[:space:]]*//')
-echo "$unesc_body" | grep -q 'dec ? px_str(dec) : px_str("")' \
-    && ok "[1s] bi_xml_unescape 有第二道保险（不裸 px_str(NULL)）" \
-    || bad "[1s] bi_xml_unescape 又直接 px_str(dec) 了"
+# M508（缺陷 1148）：取值从 px_str(dec) 改为 px_str_len(dec, declen)（首个 NUL 不截断）；
+#   兜底语义不变 —— NULL 时仍必须给空串。判据随之接受长度感知形态。
+echo "$unesc_body" | grep -q 'dec ? px_str_len(dec, declen) : px_str("")' \
+    && ok "[1s] bi_xml_unescape 有第二道保险（长度感知且不裸 px_str(NULL)）" \
+    || bad "[1s] bi_xml_unescape 又直接 px_str(dec) 了（或丢了 NULL 兜底）"
+# [1s 负控] 长度感知兜底被换成裸 px_str(dec) ⇒ 扫描器必须报警（证明判据有牙）
+sed 's/px_str_len(dec, declen)/px_str(dec)/' runtime/runtime_xml.c > "$TMP/xml_unesc_tamper.c"
+tamper_body=$(awk '/bi_xml_unescape/,/^}/' "$TMP/xml_unesc_tamper.c" | grep -v '^[[:space:]]*//')
+if echo "$tamper_body" | grep -q 'dec ? px_str_len(dec, declen) : px_str("")'; then
+    bad "[1s 负控] 篡改成裸 px_str(dec) 后扫描器仍判通过（判据无牙）"
+else
+    ok "[1s 负控] 篡改成裸 px_str(dec) ⇒ 扫描器报警（判据有牙）"
+fi
 # 负控：从**副本**里抹掉 guard，扫描器必须报警（证明 [1s] 不是恒真）
 awk '{
     if ($0 ~ /if \(!d\)/) { print "    /* guard removed by negative control */"; next }

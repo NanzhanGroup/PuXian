@@ -24,6 +24,7 @@ static LXValue fn_main(LXValue* args, int nargs, void* ctx) {
         _v2 = px_iter_at(_t6, px_int(_t7));
         px_srcpos("main", 5);
          _v1 = px_add(_v1, _v2);
+        px_iter_ck(_t6, _il1);
     }
     px_srcpos("main", 6);
     (void)(px_call(px_get_global("print"), (LXValue[]){_v1}, 1));
@@ -56,6 +57,7 @@ static LXValue fn_main(LXValue* args, int nargs, void* ctx) {
         }
         px_srcpos("main", 17);
          _v4 = px_add(_v4, px_int(1LL));
+        px_iter_ck(_t8, _il2);
     }
     px_srcpos("main", 18);
     (void)(px_call(px_get_global("print"), (LXValue[]){_v4}, 1));

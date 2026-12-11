@@ -30,6 +30,7 @@ static LXValue fn_main(LXValue* args, int nargs, void* ctx) {
         _v3 = px_iter_at(_t6, px_int(_t7));
         px_srcpos("main", 18);
         (void)(px_call(px_get_global("print"), (LXValue[]){px_index(_v3, px_str("id")), px_index(_v3, px_str("name"))}, 2));
+        px_iter_ck(_t6, _il1);
     }
     px_srcpos("main", 19);
     (void)(px_call(px_get_global("print"), (LXValue[]){px_add(px_str("escape: "), px_call(px_get_global("ffi_call"), (LXValue[]){px_str("sqlite_escape"), px_list_n((LXValue[]){px_str("O'Reilly")}, 1)}, 2))}, 1));

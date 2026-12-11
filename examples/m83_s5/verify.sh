@@ -46,7 +46,8 @@ CURL_OUT=$(curl -s -F token=t1 -F count=5 -F "avatar=@x.png;type=image/png;filen
 echo "$CURL_OUT"
 echo "$CURL_OUT" | grep -q '"token":"t1"' || { echo "FAIL curl form 字段解析"; exit 1; }
 echo "$CURL_OUT" | grep -q 'me.png' || { echo "FAIL curl 文件解析"; exit 1; }
-echo "$CURL_OUT" | grep -q 'PNGDATA-curl' || { echo "FAIL curl 文件内容"; exit 1; }
+# 服务端以 hex 回显二进制（serve_daemon.px · M508 注）⇒ 内容断言比对 hex
+echo "$CURL_OUT" | grep -q '504e47444154412d6375726c' || { echo "FAIL curl 文件内容"; exit 1; }
 kill $SRV_PID 2>/dev/null; wait $SRV_PID 2>/dev/null
 SRV_PID=0
 

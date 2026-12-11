@@ -31,5 +31,6 @@ def main():
     assert(d["form"]["token"] == "t1", "字段 token")
     assert(d["form"]["count"] == "5", "字段 count")
     assert(contains(json_stringify(d["files_keys"]), "me.png"), "文件 filename 键: " + json_stringify(d["files_keys"]))
-    assert(d["file0"] == bytes_to_str(hex_to_bytes("89504e470d0a1a01")), "二进制内容逐字节保真")
+    # 服务端以 hex 回显二进制（见 serve_daemon.px 的 M508 注）—— 解回后逐字节比对
+    assert(d["file0"] == "89504e470d0a1a01", "二进制内容逐字节保真")
     print("M83-S5-MULTIPART-CLIENT-OK")

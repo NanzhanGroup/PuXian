@@ -207,6 +207,7 @@ static LXValue fn_env_items(LXValue* args, int nargs, void* ctx) {
         _v35 = px_iter_at(_t37, px_int(_t38));
         px_srcpos("env_items", 80);
         (void)(px_method(_v33, "append", (LXValue[]){px_list_n((LXValue[]){_v35, px_index(_v34, _v35)}, 2)}, 1));
+        px_iter_ck(_t37, _il1);
     }
     px_srcpos("env_items", 81);
     return _v33;
@@ -395,6 +396,7 @@ int main(int argc, char** argv) {
         px_set_global("it", px_iter_at(_t58, px_int(_t59)));
         px_srcpos("<top>", 100);
         (void)(px_method(px_get_global("item_names"), "append", (LXValue[]){px_index(px_get_global("it"), px_int(0LL))}, 1));
+        px_iter_ck(_t58, _il2);
     }
     px_srcpos("<top>", 101);
     (void)(px_call(px_get_global("check"), (LXValue[]){px_str("items 含 x"), px_call(px_get_global("contains"), (LXValue[]){px_get_global("item_names"), px_str("x")}, 2)}, 2));

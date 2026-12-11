@@ -127,7 +127,7 @@ PXEOF
 cat > "$WORK/expect.txt" <<'EXPEOF'
 k1 regex: 不支持的转义 \p（Unicode 类别：本引擎无 Unicode 表）
 k2 zip 读取失败 /nonexistent/notzip.bin
-k3 json: 期望对象键
+k3 json: 期望对象键（位置 1）
 k4 fs: 读取目录失败 /nonexistent/zzz: No such file or directory (os error 2)
 k5 io: 写入文件失败 /nonexistent/dir/x.txt: No such file or directory (os error 2)
 k6 io: 获取文件大小失败 /nonexistent/zzz: No such file or directory

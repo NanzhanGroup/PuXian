@@ -70,6 +70,7 @@ static LXValue fn_each(LXValue* args, int nargs, void* ctx) {
         _v4 = px_iter_at(_t6, px_int(_t7));
         px_srcpos("each", 11);
         (void)(px_call(_v3, (LXValue[]){_v4}, 1));
+        px_iter_ck(_t6, _il1);
     }
 px_err_5:
     if (px_err_5_proped) return px_err_5_val;
@@ -99,6 +100,7 @@ static LXValue fn_unique(LXValue* args, int nargs, void* ctx) {
             px_srcpos("unique", 17);
             (void)(px_method(_v9, "append", (LXValue[]){_v10}, 1));
         }
+        px_iter_ck(_t12, _il2);
     }
     px_srcpos("unique", 18);
     return _v9;
@@ -136,12 +138,14 @@ static LXValue fn_flatten(LXValue* args, int nargs, void* ctx) {
                 _v17 = px_iter_at(_t21, px_int(_t22));
                 px_srcpos("flatten", 25);
                 (void)(px_method(_v15, "append", (LXValue[]){_v17}, 1));
+                px_iter_ck(_t21, _il4);
             }
         }
         else {
             px_srcpos("flatten", 27);
             (void)(px_method(_v15, "append", (LXValue[]){_v16}, 1));
         }
+        px_iter_ck(_t19, _il3);
     }
     px_srcpos("flatten", 28);
     return _v15;
@@ -174,6 +178,7 @@ static LXValue fn_zip_lists(LXValue* args, int nargs, void* ctx) {
         _v27 = px_iter_at(_t29, px_int(_t30));
         px_srcpos("zip_lists", 34);
         (void)(px_method(_v25, "append", (LXValue[]){px_list_n((LXValue[]){px_index(_v23, _v27), px_index(_v24, _v27)}, 2)}, 1));
+        px_iter_ck(_t29, _il5);
     }
     px_srcpos("zip_lists", 35);
     return _v25;
@@ -281,6 +286,7 @@ static LXValue fn_group_by(LXValue* args, int nargs, void* ctx) {
             px_srcpos("group_by", 77);
             (void)(px_method(_v42, "set", (LXValue[]){_v44, px_list_n((LXValue[]){_v43}, 1)}, 2));
         }
+        px_iter_ck(_t47, _il6);
     }
     px_srcpos("group_by", 78);
     return _v42;
@@ -312,6 +318,7 @@ static LXValue fn_sort_by(LXValue* args, int nargs, void* ctx) {
         _v52 = px_iter_at(_t56, px_int(_t57));
         px_srcpos("sort_by", 83);
         (void)(px_method(_v51, "append", (LXValue[]){px_list_n((LXValue[]){px_call(_v50, (LXValue[]){_v52}, 1), _v52}, 2)}, 1));
+        px_iter_ck(_t56, _il7);
     }
     px_srcpos("sort_by", 84);
      _v51 = px_call(px_get_global("sorted"), (LXValue[]){_v51}, 1);
@@ -325,6 +332,7 @@ static LXValue fn_sort_by(LXValue* args, int nargs, void* ctx) {
         _v54 = px_iter_at(_t58, px_int(_t59));
         px_srcpos("sort_by", 87);
         (void)(px_method(_v53, "append", (LXValue[]){px_index(_v54, px_int(1LL))}, 1));
+        px_iter_ck(_t58, _il8);
     }
     px_srcpos("sort_by", 88);
     return _v53;

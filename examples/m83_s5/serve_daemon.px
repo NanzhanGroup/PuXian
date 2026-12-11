@@ -20,7 +20,12 @@ def upload_handler(req):
     out.set("form", form)
     out.set("files_keys", fkeys)
     if len(fkeys) > 0:
-        out.set("file0", files[fkeys[0]])
+        # M508（缺陷 1132）：json_parse 起按 Go 口径**拒绝未转义控制字符**，而
+        #   json_stringify（非 _go）的既有契约就是裸输出 0x01..0x1f ⇒ 直接回显二进制
+        #   文件内容会产出非法 JSON（本门 0x1a 即踩）。回显通道改用 hex 表示（无损、
+        #   客户端解回字节逐字节比对；json_stringify_go 会把非法 UTF-8 字节换成
+        #   U+FFFD，同样不能做二进制回显）。
+        out.set("file0", bytes_to_hex(files[fkeys[0]]))
     return {"status": 200, "body": json_stringify(out), "headers": {"Content-Type": "application/json"}}
 
 def health_handler(req):

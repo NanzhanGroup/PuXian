@@ -34,6 +34,7 @@ static LXValue fn_module_search_paths(LXValue* args, int nargs, void* ctx) {
             _v5 = px_iter_at(_t7, px_int(_t8));
             px_srcpos("module_search_paths", 26);
             (void)(px_method(_v2, "append", (LXValue[]){_v5}, 1));
+            px_iter_ck(_t7, _il1);
         }
     }
     px_srcpos("module_search_paths", 27);
@@ -78,6 +79,7 @@ static LXValue fn_module_candidates(LXValue* args, int nargs, void* ctx) {
             _v14 = px_iter_at(_t19, px_int(_t20));
             px_srcpos("module_candidates", 41);
              _v13 = px_add(px_add(_v13, px_str("/")), px_index(_v9, _v14));
+            px_iter_ck(_t19, _il2);
         }
         px_srcpos("module_candidates", 42);
         (void)(px_method(_v12, "append", (LXValue[]){px_add(_v13, px_str(".px"))}, 1));
@@ -96,6 +98,7 @@ static LXValue fn_module_candidates(LXValue* args, int nargs, void* ctx) {
         _v15 = px_iter_at(_t21, px_int(_t22));
         px_srcpos("module_candidates", 49);
          _v13 = px_add(px_add(_v13, px_str("/")), _v15);
+        px_iter_ck(_t21, _il3);
     }
     px_srcpos("module_candidates", 50);
     (void)(px_method(_v12, "append", (LXValue[]){px_add(_v13, px_str(".px"))}, 1));
@@ -133,6 +136,7 @@ static LXValue fn_module_find(LXValue* args, int nargs, void* ctx) {
             px_srcpos("module_find", 58);
             return _v27;
         }
+        px_iter_ck(_t29, _il4);
     }
     px_srcpos("module_find", 59);
     return px_null();
@@ -260,6 +264,7 @@ static LXValue fn_loader_load(LXValue* args, int nargs, void* ctx) {
                 px_srcpos("loader_load", 106);
                 break;
             }
+            px_iter_ck(_t51, _il5);
         }
     }
     px_srcpos("loader_load", 107);
