@@ -41,7 +41,7 @@ examples/m133_http_unix_timeout/http_unix_timeout.px src=1015f378d6bf9220 dep=d6
 examples/m134_gc_obj_roots/gc_obj_roots.px src=7cf5c2ac3c912e3f dep=9471e173a80b5212 rc=0 out=7e4f7e77c1cf526bd4f111caba004ec6 err=e3b0c44298fc1c14
 examples/m136_go_json_fidelity/fidelity.px src=e40208c7f5d69c12 dep=fe6b4b731fc33354 rc=0 out=9b92ce7a14b5fb63e4b6d3757d7842fb err=e3b0c44298fc1c14
 examples/m137_sse_connect_ex/sse_connect_ex.px src=920035bd7c9d0eab dep=6ff39f6d9747b7c6 rc=0 out=8f9e2f5910688d5082ce56265f91fccf err=e3b0c44298fc1c14
-examples/m138_regex_go_parity/parity.px src=af34e7922797b187 dep=5f5e1e3ef5864d02 rc=0 out=cf5f3f1e6131c6cf13f2a72fb02bec35 err=e3b0c44298fc1c14
+examples/m138_regex_go_parity/parity.px src=02d628c19d9db2a5 dep=9f3ff5c50d9d0869 rc=0 out=2015620babb73bc8945664fe6bbee0b2 err=e3b0c44298fc1c14
 examples/m139_bare_ident_stmt/bad_ident.px src=0d27759bba6f0a45 dep=d8dd3471cd5039f4 rc=1 out=e3b0c44298fc1c149afbf4c8996fb924 err=c028c0aca0c491c5
 examples/m139_bare_ident_stmt/bad_indent.px src=f6d70d76443e969c dep=30cacdb5280ab986 rc=1 out=e3b0c44298fc1c149afbf4c8996fb924 err=5e9034acac30427a
 examples/m139_bare_ident_stmt/bad_pass.px src=515eca55625c2522 dep=4a418f4e40559729 rc=1 out=e3b0c44298fc1c149afbf4c8996fb924 err=baf13f5c148f1211

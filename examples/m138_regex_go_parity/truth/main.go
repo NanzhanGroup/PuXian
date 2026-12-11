@@ -175,6 +175,11 @@ func main() {
 	emitR(`\bapi_key\b`, "api_key xapi_key", "[K]")
 	emitR(`\s+`, "a  b\tc", "_")
 	emitR(`\b(\w+)\b`, "one two", "$1!")
+	// M509（D1177）：$ 后名字按 Go 规则取最长 [A-Za-z0-9_]（修前只读一位）
+	emitR(`(a)`, "a", `$1x`)
+	emitR(`(a)`, "a", `[$12]`)
+	emitR(`(a)`, "a", `${1}x`)
+	emitR(`(a)`, "a", `$x`)
 	emitS(`[,\s]+`, "a, b  c")
 	emitS(`\s+`, "a b\tc")
 	emitS(`-`, "a-b-c")

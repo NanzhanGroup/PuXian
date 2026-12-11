@@ -206,6 +206,12 @@ emit_r("a", "aaa", "$$")
 emit_r("\\bapi_key\\b", "api_key xapi_key", "[K]")
 emit_r("\\s+", "a  b" + chr(9) + "c", "_")
 emit_r("\\b(\\w+)\\b", "one two", "$1!")
+# M509（D1177）：$ 后名字按 Go 规则取最长 [A-Za-z0-9_]（修前只读一位）
+#   chr(36) = '$'（px 字符串里 ${ 是插值语法，字面量必须拼接）
+emit_r("(a)", "a", "$1x")
+emit_r("(a)", "a", "[$12]")
+emit_r("(a)", "a", chr(36) + "{1}x")
+emit_r("(a)", "a", "$x")
 emit_s("[,\\s]+", "a, b  c")
 emit_s("\\s+", "a b" + chr(9) + "c")
 emit_s("-", "a-b-c")

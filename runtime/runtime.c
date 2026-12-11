@@ -14111,21 +14111,41 @@ static int rfullmatch(RNode* root, const unsigned char* text, int len, int64_t* 
 static void r_expand_repl(const char* repl, const int64_t* g, const unsigned char* text, int tlen, RStrBuf* out) {
     int rl = (int)strlen(repl);
     for (int i = 0; i < rl; i++) {
-        if (repl[i] == '$' && i + 1 < rl) {
-            char c = repl[i + 1];
-            if (c == '$') { rsb_append(out, "$", 1); i++; continue; }
-            if (c >= '0' && c <= '9') {
-                int idx = c - '0';
-                if (idx < RG_N && g[idx] != -1) {
-                    int s = (int)(g[idx] >> 32);
-                    int e = (int)(g[idx] & 0xffffffff);
-                    if (s >= 0 && s <= e && e <= tlen) rsb_append(out, (const char*)text + s, e - s);
-                }
-                i++;
-                continue;
+        if (repl[i] != '$' || i + 1 >= rl) { rsb_append(out, repl + i, 1); continue; }
+        int j = i + 1;
+        if (repl[j] == '$') { rsb_append(out, "$", 1); i = j; continue; }
+        // M509（D1177）：照 Go regexp.expand —— ${name} 或**最长** [A-Za-z0-9_] 名字；
+        //   纯数字名字按组索引，其它名字查组名（本实现无组名表 ⇒ 视为不存在 = 空串）。
+        //   修前只认单字符 $0–$9：$10 被读成组 1 + "0"，$1x 被读成组 1 + "x"。
+        int brace = 0;
+        if (repl[j] == '{') { brace = 1; j++; }
+        char name[64];
+        int nl = 0;
+        while (j < rl && nl < (int)sizeof(name) - 1) {
+            unsigned char ch = (unsigned char)repl[j];
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+                (ch >= '0' && ch <= '9') || ch == '_') {
+                name[nl++] = (char)ch;
+                j++;
+            } else break;
+        }
+        name[nl] = 0;
+        if (brace) {
+            if (j < rl && repl[j] == '}') j++;
+            else { rsb_append(out, repl + i, 1); continue; }   // 未闭合：按字面量
+        }
+        if (nl == 0) { rsb_append(out, "$", 1); i = j - 1; continue; }
+        int all_digit = 1;
+        for (int k = 0; k < nl; k++) if (name[k] < '0' || name[k] > '9') { all_digit = 0; break; }
+        if (all_digit) {
+            long idx = strtol(name, NULL, 10);
+            if (idx >= 0 && idx < RG_N && g[idx] != -1) {
+                int s = (int)(g[idx] >> 32);
+                int e = (int)(g[idx] & 0xffffffff);
+                if (s >= 0 && s <= e && e <= tlen) rsb_append(out, (const char*)text + s, e - s);
             }
         }
-        rsb_append(out, repl + i, 1);
+        i = j - 1;
     }
 }
 
