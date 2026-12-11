@@ -21680,6 +21680,14 @@ static int h_exchange(HPoolSlot* slot, const char* req, int rlen,
             if (n <= 0) break;
             copied += n;
         }
+        // M508（缺陷 1193b）：**短读必须失败** —— 修前 break 之后 body_len = 已收字节，
+        //   调用方拿到一个「短的身体」当成功（Go 的 io.ReadAll 在这一支返回 unexpected EOF）。
+        if (copied < content_length) {
+            xfree(body_buf);
+            px_root_pop();
+            xfree(buf);
+            return -1;
+        }
         body_len = copied;
         body_buf[body_len] = 0;
     } else {
@@ -23299,6 +23307,7 @@ static char* px_http_once(const char* url, const char* method, const char* body,
         sscanf(resp, "HTTP/%*s %d", &status);
         char* hdr_end = strstr(resp, "\r\n\r\n");
         char* scan_end = hdr_end ? hdr_end : resp + resp_len;
+        long long have_cl = -1;
         char* line = resp;
         while (line && line < scan_end) {
             if (strncasecmp(line, "Location:", 9) == 0) {
@@ -23312,9 +23321,25 @@ static char* px_http_once(const char* url, const char* method, const char* body,
                 loc[vl] = 0;
                 break;
             }
+            // M508（缺陷 1193a）：顺带取 Content-Length（短读校验见下）
+            if (strncasecmp(line, "Content-Length:", 15) == 0) {
+                long long cl = atoll(line + 15);
+                if (cl >= 0) have_cl = cl;
+            }
             char* nl = strchr(line, '\n');
             if (!nl || nl + 1 >= scan_end) break;
             line = nl + 1;
+        }
+        // M508（缺陷 1193a）：**短读必须失败** —— 修前 http_get 读到 EOF 就返回，
+        //   对端只发一部分时调用方拿到「短的身体」当成功（Go 的 io.ReadAll 给 unexpected EOF）。
+        //   只对 2xx 判（3xx 重定向响应常常有 CL 而无体；HEAD 无体）。
+        if (have_cl > 0 && hdr_end && status >= 200 && status < 300) {
+            long long got = (long long)((resp + resp_len) - (hdr_end + 4));
+            if (got < have_cl) {
+                px_net_fail(errbuf, errcap, "net: 响应体短读（Content-Length=%lld，实收 %lld）", have_cl, got);
+                xfree(resp);
+                return NULL;
+            }
         }
     }
 
@@ -23369,6 +23394,7 @@ static char* px_http_request(const char* url, const char* method, const char* bo
         memcpy(body_buf, body_start, body_len);
         body_buf[body_len] = 0;
         int chunked = 0, gzip = 0;
+        int declared_cl = -1;   // M508（缺陷 1193a）：响应头里的 Content-Length
         char* hp = resp;
         while (hp < head_end) {
             char* eol = strstr(hp, "\r\n");
@@ -23381,11 +23407,18 @@ static char* px_http_request(const char* url, const char* method, const char* bo
                 line[cl] = 0;
                 if (strncasecmp(line, "Transfer-Encoding:", 18) == 0 && strcasestr(line, "chunked")) chunked = 1;
                 if (strncasecmp(line, "Content-Encoding:", 17) == 0 && strcasestr(line, "gzip")) gzip = 1;
+                if (strncasecmp(line, "Content-Length:", 15) == 0) {
+                    long long cl = atoll(line + 15);
+                    if (cl >= 0 && cl <= INT_MAX) declared_cl = (int)cl;
+                }
             }
             if (!eol || eol >= head_end) break;
             hp = eol + 2;
         }
         int final_len = body_len;
+        // M508（缺陷 1193a）：**非 chunked 且有 CL ⇒ 只交付 CL 字节** —— 修前 px_http_once
+        //   读到 EOF 为止，对端多给的字节全被当成体内容（Go 只交付 CL 字节）。
+        if (!chunked && declared_cl >= 0 && final_len > declared_cl) final_len = declared_cl;
         char* final_buf = body_buf;
         if (chunked) {
             char* dec = px_chunked_decode(body_buf, body_len, &final_len);
