@@ -3555,3 +3555,15 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m505_mem_safety rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m505_mem_safety PASS"
+      - name: m508_recursion（解释轨深递归 + @tailrec · M508 · 缺陷 1153）
+        #   病史：用户递归 ~2400 帧 SIGSEGV（rc=139，无诊断）；docs/ERROR_CODES.md §2.2 登记的
+        #         R2003 在实现里 0 次出现；spec §6.4 的 @tailrec 在词法层就是 E1001。
+        #   判据：P1–P3 正控（浅递归 / 编译轨 100000 / 累加器）· C1–C4 深递归·互递归·try 包住
+        #         一律不得信号退出 · C5 @tailrec 100000 必须跑出 100000。
+        if: always()
+        run: |
+          set +e
+          bash examples/m508_recursion/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m508_recursion rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m508_recursion PASS"

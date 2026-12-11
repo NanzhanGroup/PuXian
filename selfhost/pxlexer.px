@@ -204,7 +204,7 @@ def skip_comment():
 def scan_annotation():
     let pos_line = g_line
     let pos_col = g_col
-    advance()          # '@'
+    advance()  # '@'
     var _parts = []
     while is_ident_continue(peek()):
         _parts.append(advance())
