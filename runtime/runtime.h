@@ -831,6 +831,10 @@ extern char g_px_alt_svc[256];
 void px_h2_handle(void* c, int upgrade, const unsigned char* residual, int rlen);
 // M33：结构化访问日志（stderr + 落盘 + 轮转；runtime_route.c 的 per-route 429 共用）
 void px_access_log(const char* fmt, ...);
+// M509（D1200）：结构化记录 —— 客户端可控字段内部转义（普通行空格/换行可见化，JSON 合法化）。
+//   suffix 可为 NULL（如 "(pre_handler:auth)"）。
+void px_access_log_rec(long long ts, const char* remote, const char* method, const char* path,
+                       int status, long long bytes, const char* req, const char* suffix);
 // 路由表非空？（决定 px_serve 是否走路由优先）
 int px_route_has(void);
 // 匹配路由并执行中间件链 + handler，发送响应。返回 0=未匹配 / 1=已处理 / 2=已拆段

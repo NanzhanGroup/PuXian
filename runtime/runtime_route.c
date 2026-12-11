@@ -377,11 +377,11 @@ void px_route_respond(PxHttpOut* out, LXValue req, const char* method, int head_
     }
     route_send(out, rr.status, rr.ct, rr.body, rr.body_len, head_only, keep_alive, rsp_extra);
     // M36：route 响应统一访问日志（与解释器 log_access 一致）
+    // M509（D1200）：结构化记录，客户端可控 path 内部转义
     {
         LXValue rmt = px_dict_get(req, "remote");
         const char* lr = (rmt.type == PX_STR) ? rmt.as.obj->as.str.data : "-";
-        px_access_log("[px-access] %lld %s %s %s %d %d 0ms req=%s\n",
-                (long long)time(NULL), lr, method, pstr, rr.status, rr.body_len, req_id);
+        px_access_log_rec((long long)time(NULL), lr, method, pstr, rr.status, rr.body_len, req_id, NULL);
     }
 }
 
@@ -405,11 +405,11 @@ void px_route_mw_short_respond(PxHttpOut* out, LXValue req, const char* method, 
     }
     route_send(out, rr.status, rr.ct, rr.body, rr.body_len, head_only, keep_alive, rsp_extra);
     // M36：middleware 短路响应统一访问日志（与解释器 log_access 一致）
+    // M509（D1200）：结构化记录（同 route 响应）
     {
         LXValue rmt = px_dict_get(req, "remote");
         const char* lr = (rmt.type == PX_STR) ? rmt.as.obj->as.str.data : "-";
-        px_access_log("[px-access] %lld %s %s %s %d %d 0ms req=%s\n",
-                (long long)time(NULL), lr, method, pstr, rr.status, rr.body_len, req_id);
+        px_access_log_rec((long long)time(NULL), lr, method, pstr, rr.status, rr.body_len, req_id, NULL);
     }
 }
 
@@ -447,10 +447,9 @@ int px_route_try_dispatch(PxHttpOut* out, LXValue req, const char* method, int h
             if (g_px_alt_svc[0]) el += snprintf(extra + el, sizeof(extra) - (size_t)el, "Alt-Svc: %s\r\n", g_px_alt_svc);
             route_send(out, 429, "text/plain; charset=utf-8", "429 Too Many Requests", 21,
                        head_only, keep_alive, extra);
-            // M33：per-route 429 也记访问日志（格式同解释器）
-            px_access_log("[px-access] %lld %s %s %s %d %d 0ms req=%s\n",
-                    (long long)time(NULL), ipbuf, method,
-                    path_v.as.obj->as.str.data, 429, 21, req_id);
+            // M33：per-route 429 也记访问日志（格式同解释器）；M509（D1200）结构化转义
+            px_access_log_rec((long long)time(NULL), ipbuf, method,
+                              path_v.as.obj->as.str.data, 429, 21, req_id, NULL);
             px_root_pop();   // M213（缺陷 298）：与入口前移的登记配对
             return 1;
         }

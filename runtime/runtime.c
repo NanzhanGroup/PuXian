@@ -10321,6 +10321,14 @@ static LXValue bi_read_file(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_STR) px_error("R1002: read_file 需要一个路径参数");
     const char* path = px_req_path(args[0], "read_file");
+    // M509（D1196）：目录必须**响亮失败** —— fopen("rb") 在 Linux 上对目录会成功、读时才 EISDIR，
+    //   修前静默返回 ""（Go os.ReadFile 返回 "is a directory"）。read_file_opt 早有此守卫，
+    //   throwing 版没有 ⇒ 两面语义分叉。只加守卫，不改其它路径的返回值与文案格式。
+    struct stat st_dir;
+    if (stat(path, &st_dir) == 0 && S_ISDIR(st_dir.st_mode)) {
+        errno = EISDIR;
+        io_raise_errno("读取文件", path);
+    }
     FILE* f = fopen(path, "rb");
     if (!f) io_raise_errno("读取文件", path);
     // M117（qg-issue 72 F1）：st_size==0 的**伪文件**（/proc、/sys）此前读出**空串** ——
@@ -30700,32 +30708,66 @@ static LXValue bi_basic_auth(LXValue* args, int nargs, void* ctx) {
 
 // M33：结构化访问日志落盘——stderr 输出 + 写文件（px_serve opts{access_log}）+ 大小轮转
 #define PX_ACCESS_LOG_MAX (10 * 1024 * 1024)
-// M36：普通行 → JSON 行（[px-access] ts remote method path status bytes ms req=id）
-static void px_access_log_jsonify(const char* line, char* out, size_t n) {
-    long long ts = 0, status = 0, bytes = 0;
-    char remote[128] = "", method[32] = "", path[512] = "", ms[32] = "", req[128] = "";
-    sscanf(line, "[px-access] %lld %127s %31s %511s %lld %lld %31s req=%127s",
-           &ts, remote, method, path, &status, &bytes, ms, req);
-    snprintf(out, n,
-             "{\"ts\":%lld,\"remote\":\"%s\",\"method\":\"%s\",\"path\":\"%s\","
-             "\"status\":%lld,\"bytes\":%lld,\"ms\":%s,\"req\":\"%s\"}\n",
-             ts, remote, method, path, status, bytes, ms, req);
+// M509（D1200）：访问日志的两种转义 —— 客户端可控字段（path/req/remote/method）不得直接拼接：
+//   · 普通行：嵌入式 '\n' 可伪造出整条日志（审计污染），空格会让空白分隔的字段整体错位
+//     （修前实测 /a%20b.txt 被解析成 path="/a"、status=0）。
+//     ⇒ 控制字符与空格/制表一律转成可见转义 \xHH；其余字节原样（UTF-8 多字节不影响）。
+//   · JSON 行：按 RFC 8259 转义 " \ \n \r \t \b \f，其余 <0x20 写 \u00XX；UTF-8 原样保留。
+// 两套分开：JSON 里空格是合法的（必须保留，门 F2 要求 path 精确等于 "/a b.txt"）。
+static void px_json_escape_into(const char* in, char* out, size_t n) {
+    size_t o = 0;
+    if (!in) in = "";
+    for (const unsigned char* p = (const unsigned char*)in; *p; p++) {
+        const char* rep = NULL;
+        char tmp[8];
+        switch (*p) {
+            case '"':  rep = "\\\""; break;
+            case '\\': rep = "\\\\"; break;
+            case '\n': rep = "\\n";  break;
+            case '\r': rep = "\\r";  break;
+            case '\t': rep = "\\t";  break;
+            case '\b': rep = "\\b";  break;
+            case '\f': rep = "\\f";  break;
+            default:
+                if (*p < 0x20) { snprintf(tmp, sizeof(tmp), "\\u%04x", (unsigned)*p); rep = tmp; }
+                break;
+        }
+        size_t len = rep ? strlen(rep) : 1;
+        if (o + len + 1 > n) break;
+        if (rep) memcpy(out + o, rep, len); else out[o] = (char)*p;
+        o += len;
+    }
+    out[o] = 0;
 }
 
-void px_access_log(const char* fmt, ...) {
-    char line[2048];
-    char out_line[2048];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(line, sizeof(line), fmt, ap);
-    va_end(ap);
-    // M36：JSON 行格式（从普通行转 JSON，供 log_json:true 使用）
-    if (g_px_log_json && strncmp(line, "[px-access]", 11) == 0) {
-        px_access_log_jsonify(line, out_line, sizeof(out_line));
-        fputs(out_line, stderr);
-    } else {
-        fputs(line, stderr);
+static void px_log_escape_into(const char* in, char* out, size_t n) {
+    size_t o = 0;
+    if (!in) in = "";
+    for (const unsigned char* p = (const unsigned char*)in; *p; p++) {
+        const char* rep = NULL;
+        char tmp[8];
+        switch (*p) {
+            case '\n': rep = "\\n"; break;
+            case '\r': rep = "\\r"; break;
+            case '\t': rep = "\\t"; break;
+            default:
+                // 普通行是空白分隔的：空格/控制字符必须可见化，否则字段错位或伪造新行
+                if (*p < 0x21 || *p == 0x7f) { snprintf(tmp, sizeof(tmp), "\\x%02x", (unsigned)*p); rep = tmp; }
+                break;
+        }
+        size_t len = rep ? strlen(rep) : 1;
+        if (o + len + 1 > n) break;
+        if (rep) memcpy(out + o, rep, len); else out[o] = (char)*p;
+        o += len;
     }
+    out[o] = 0;
+}
+
+// M509：落盘 + 轮转（stderr 与文件同一份文本；log_json 且给了 json_line 时优先）。
+//   旧实现里「log_json 为真但行不以 [px-access] 开头」会写未初始化的 out_line —— 这里一并收口。
+static void px_access_log_emit(const char* line, const char* json_line) {
+    const char* w = (g_px_log_json && json_line) ? json_line : line;
+    fputs(w, stderr);
     if (!g_px_access_log[0]) return;
     // M36：按天轮转——文件名带日期后缀（YYYYMMDD）
     char logpath[1100];
@@ -30754,10 +30796,65 @@ void px_access_log(const char* fmt, ...) {
     }
     int fd = open(logpath, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd >= 0) {
-        const char* w = g_px_log_json ? out_line : line;
         (void)write(fd, w, strlen(w));
         close(fd);
     }
+}
+
+// M36：普通行 → JSON 行（保留给未结构化的调用点；新调用点一律用 px_access_log_rec）
+static void px_access_log_jsonify(const char* line, char* out, size_t n) {
+    long long ts = 0, status = 0, bytes = 0;
+    char remote[128] = "", method[32] = "", path[512] = "", ms[32] = "", req[128] = "";
+    sscanf(line, "[px-access] %lld %127s %31s %511s %lld %lld %31s req=%127s",
+           &ts, remote, method, path, &status, &bytes, ms, req);
+    snprintf(out, n,
+             "{\"ts\":%lld,\"remote\":\"%s\",\"method\":\"%s\",\"path\":\"%s\","
+             "\"status\":%lld,\"bytes\":%lld,\"ms\":%s,\"req\":\"%s\"}\n",
+             ts, remote, method, path, status, bytes, ms, req);
+}
+
+void px_access_log(const char* fmt, ...) {
+    char line[2048];
+    char out_line[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    if (g_px_log_json && strncmp(line, "[px-access]", 11) == 0) {
+        px_access_log_jsonify(line, out_line, sizeof(out_line));
+        px_access_log_emit(line, out_line);
+    } else {
+        px_access_log_emit(line, NULL);
+    }
+}
+
+// M509（D1200）：结构化记录 —— 字段由调用方直传，不再从普通行 sscanf 反解（空格/引号安全）。
+//   格式与旧行逐字兼容：[px-access] ts remote method path status bytes 0ms req=id[suffix]
+//   JSON 行：ms 写成字符串 "0ms"（旧实现写裸 0ms ⇒ 每行都不是合法 JSON）。
+void px_access_log_rec(long long ts, const char* remote, const char* method, const char* path,
+                       int status, long long bytes, const char* req, const char* suffix) {
+    char er[512], em[128], ep[4096], eq[512];
+    px_log_escape_into(remote, er, sizeof(er));
+    px_log_escape_into(method, em, sizeof(em));
+    px_log_escape_into(path, ep, sizeof(ep));
+    px_log_escape_into(req, eq, sizeof(eq));
+    char line[8192];
+    snprintf(line, sizeof(line), "[px-access] %lld %s %s %s %d %lld 0ms req=%s%s\n",
+             ts, er, em, ep, status, bytes, eq, suffix ? suffix : "");
+    char jline[16384];
+    jline[0] = 0;
+    if (g_px_log_json) {
+        char jr[1024], jm[256], jp[8192], jq[1024];
+        px_json_escape_into(remote, jr, sizeof(jr));
+        px_json_escape_into(method, jm, sizeof(jm));
+        px_json_escape_into(path, jp, sizeof(jp));
+        px_json_escape_into(req, jq, sizeof(jq));
+        snprintf(jline, sizeof(jline),
+                 "{\"ts\":%lld,\"remote\":\"%s\",\"method\":\"%s\",\"path\":\"%s\","
+                 "\"status\":%d,\"bytes\":%lld,\"ms\":\"0ms\",\"req\":\"%s\"}\n",
+                 ts, jr, jm, jp, status, bytes, jq);
+    }
+    px_access_log_emit(line, g_px_log_json ? jline : NULL);
 }
 
 // ==================== M53-S2：PxHttpOut HTTP/1.1 实现 ====================
@@ -31299,8 +31396,8 @@ static int px_pre_hook_run(PxHttpOut* pout, LXValue req, const char* method, con
                       head_only, keep_alive, extra);
         char ipb[64];
         px_client_ip_of(&req, ipb, sizeof(ipb));
-        px_access_log("[px-access] %lld %s %s %s %d %d 0ms req=%s (pre_handler:auth)\n",
-                      (long long)time(NULL), ipb, method, path, 401, (int)sizeof(body) - 1, req_id);
+        px_access_log_rec((long long)time(NULL), ipb, method, path, 401,
+                          (int)sizeof(body) - 1, req_id, " (pre_handler:auth)");
         return 1;
     }
     if (g_px_pre_handler_set) {
@@ -31396,8 +31493,7 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
                 snprintf(extra, sizeof(extra), "X-Request-Id: %s\r\n", req_id);
                 pout->respond(pout, 429, "text/plain; charset=utf-8", "429 Too Many Requests",
                               21, strcmp(method, "HEAD") == 0, client_keep_alive, extra);
-                px_access_log("[px-access] %lld %s %s %s %d %d 0ms req=%s\n",
-                        (long long)time(NULL), ipbuf, method, path, 429, 21, req_id);
+                px_access_log_rec((long long)time(NULL), ipbuf, method, path, 429, 21, req_id, NULL);
                 return 0;
             }
         }
@@ -31484,8 +31580,7 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
         char extra[256];
         snprintf(extra, sizeof(extra), "X-Request-Id: %s\r\n", req_id);
         pout->respond(pout, 403, "text/plain; charset=utf-8", "403 Forbidden: 路径穿越被拒绝", 30, head_only, client_keep_alive, extra);
-        px_access_log("[px-access] %lld %s %s %s %d %d 0ms req=%s\n",
-                (long long)time(NULL), log_remote, method, path, 403, 30, req_id);
+        px_access_log_rec((long long)time(NULL), log_remote, method, path, 403, 30, req_id, NULL);
         return 0;
     }
     char full[4096];
@@ -31496,8 +31591,7 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
         char extra[256];
         snprintf(extra, sizeof(extra), "X-Request-Id: %s\r\n", req_id);
         pout->respond(pout, 404, "text/plain; charset=utf-8", "404 Not Found", 13, head_only, client_keep_alive, extra);
-        px_access_log("[px-access] %lld %s %s %s %d %d 0ms req=%s\n",
-                (long long)time(NULL), log_remote, method, path, 404, 13, req_id);
+        px_access_log_rec((long long)time(NULL), log_remote, method, path, 404, 13, req_id, NULL);
         return 0;
     }
     char fpath[4096];
@@ -31509,8 +31603,7 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
                 char extra[256];
                 snprintf(extra, sizeof(extra), "X-Request-Id: %s\r\n", req_id);
                 pout->respond(pout, 404, "text/plain; charset=utf-8", "404 Not Found", 13, head_only, client_keep_alive, extra);
-                px_access_log("[px-access] %lld %s %s %s %d %d 0ms req=%s\n",
-                        (long long)time(NULL), log_remote, method, path, 404, 13, req_id);
+                px_access_log_rec((long long)time(NULL), log_remote, method, path, 404, 13, req_id, NULL);
                 return 0;
             }
         }
@@ -31561,14 +31654,15 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
             snprintf(ex2, sizeof(ex2), "X-Request-Id: %s\r\n", req_id);
             free(env_json);
             pout->respond(pout, 413, "text/plain; charset=utf-8", msg, ml, head_only, client_keep_alive, ex2);
-            px_access_log("[px-access] %lld %s %s %s %d %d 0ms req=%s\n",
-                          (long long)time(NULL), log_remote, method, path, 413, ml, req_id);
+            px_access_log_rec((long long)time(NULL), log_remote, method, path, 413, ml, req_id, NULL);
             px_root_pop();
             return 0;
         }
 
         char* out = NULL;
         int out_len = 0, exit_code = 0;
+        int log_status = 200;      // M509（D1197）：日志记真实响应状态/字节数，不再恒写 200,0
+        long long log_bytes = 0;
         int rc = px_pool_run(fpath, env_json, 1, timeout_ms, &out, &out_len, &exit_code);
         if (env_json) free(env_json);
         char extra[256];
@@ -31577,10 +31671,12 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
             char msg[128];
             int ml = snprintf(msg, sizeof(msg), "504 Gateway Timeout: 脚本执行超时（>%dms）", timeout_ms);
             pout->respond(pout, 504, "text/plain; charset=utf-8", msg, ml, head_only, client_keep_alive, extra);
+            log_status = 504; log_bytes = ml;
         } else if (exit_code != 0) {
             char msg[70000];
             int ml = snprintf(msg, sizeof(msg), "500 Internal Server Error\n\n%.60000s", out ? out : "");
             pout->respond(pout, 500, "text/plain; charset=utf-8", msg, ml, head_only, client_keep_alive, extra);
+            log_status = 500; log_bytes = ml;
         } else {
             int status = 200;
             const char* ct2 = "text/html; charset=utf-8";
@@ -31634,17 +31730,19 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
                     hdr_off = px_append_fmt(gz_extra, (int)sizeof(gz_extra), hdr_off,
                                         "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n");
                     pout->respond(pout, status, ct2, gz, gzlen, head_only, client_keep_alive, gz_extra);
+                    log_status = status; log_bytes = gzlen;
                     xfree(gz);
                     goto script_done;
                 }
             }
             pout->respond(pout, status, ct2, body ? body : "", blen, head_only, client_keep_alive, gz_extra);
+            log_status = status; log_bytes = blen;
         script_done:
             if (out) xfree(out);
         }
         // M29c：结构化访问日志（M33：落盘 + 轮转；格式同解释器：时间 remote method path status bytes ms req=id）
-        px_access_log("[px-access] %lld %s %s %s %d %d 0ms req=%s\n",
-                (long long)time(NULL), log_remote, method, path, 200, 0, req_id);
+        // M509（D1197）：状态与字节数取自真实响应（超时 504 / 脚本失败 500 / 脚本 status / gzip 后长度）
+        px_access_log_rec((long long)time(NULL), log_remote, method, path, log_status, log_bytes, req_id, NULL);
         px_root_pop();   // M207（缺陷 261）：与块首 px_root_push() 成对
     } else {
         // ---- 静态文件：ETag / Last-Modified / 304 / Range + 流式（M29b） ----
@@ -31653,8 +31751,7 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
             char extra[256];
             snprintf(extra, sizeof(extra), "X-Request-Id: %s\r\n", req_id);
             pout->respond(pout, 404, "text/plain; charset=utf-8", "404 Not Found", 13, head_only, client_keep_alive, extra);
-            px_access_log("[px-access] %lld %s %s %s %d %d 0ms req=%s\n",
-                    (long long)time(NULL), log_remote, method, path, 404, 13, req_id);
+            px_access_log_rec((long long)time(NULL), log_remote, method, path, 404, 13, req_id, NULL);
             return 0;
         }
         long long fsz = (long long)fst.st_size;
@@ -31759,8 +31856,7 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
         pout->end(pout);
         // M29c：结构化访问日志（M33：落盘 + 轮转）
         // M29c：结构化访问日志（M33：落盘 + 轮转；格式同解释器）
-        px_access_log("[px-access] %lld %s %s %s %d %lld 0ms req=%s\n",
-                (long long)time(NULL), log_remote, method, path, status, seg_len, req_id);
+        px_access_log_rec((long long)time(NULL), log_remote, method, path, status, seg_len, req_id, NULL);
     }
     return 0;   // M98-S2a：同步完成（函数末尾兜底）
 }
