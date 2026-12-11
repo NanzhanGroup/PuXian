@@ -104,6 +104,14 @@ command -v cc >/dev/null 2>&1       || { echo "环境不成立：没有 cc" >&2;
 [ -f "$RT" ]                        || { echo "环境不成立：$RT 不存在" >&2; exit 3; }
 
 GIT0="$(cd "$ROOT" && git status --porcelain 2>/dev/null | wc -l)"
+# M509（门缺陷修复）：N1 负控直接改仓库 $RT（桩版本）。门被中断（超时/杀进程）时
+#   桩会留在工作树，下一次跑门把它当「原始状态」备份并回滚 ⇒ G2 假绿。
+#   开工前先拒绝污染树（前提自证：桩在就不跑，叫作者恢复源文件）。
+if grep -q "故意摘除（负控自证）" "$RT" 2>/dev/null; then
+    echo "GATE-ENV-FAIL: $RT 已含负控桩（上次运行被中断的残留）—— 先恢复源文件再跑" >&2
+    exit 3
+fi
+RT_SHA0="$(sha256sum "$RT" 2>/dev/null | awk '{print $1}')"
 
 pick_port() {
     python3 - <<'EOF'
@@ -292,8 +300,12 @@ cp -p "$RT_BAK" "$RT"; RT_PATCHED=0
 
 # ── G2 零污染 ───────────────────────────────────────────
 GIT1="$(cd "$ROOT" && git status --porcelain 2>/dev/null | wc -l)"
-if [ "$GIT0" = "$GIT1" ]; then ok "G2 仓库零污染（git status $GIT0 → $GIT1）"
-else bad "G2 仓库被改动（git status $GIT0 → $GIT1）"; fi
+RT_SHA1="$(sha256sum "$RT" 2>/dev/null | awk '{print $1}')"
+SHA0_12="$(printf '%s' "$RT_SHA0" | cut -c1-12)"
+SHA1_12="$(printf '%s' "$RT_SHA1" | cut -c1-12)"
+# M509：行数相同 ≠ 内容相同（桩回滚失败时行数也不变）⇒ 判据必须比内容
+if [ "$GIT0" = "$GIT1" ] && [ "$RT_SHA0" = "$RT_SHA1" ]; then ok "G2 仓库零污染（git status $GIT0 → $GIT1 · runtime.c sha $SHA0_12 不变）"
+else bad "G2 仓库被改动（git status $GIT0 → $GIT1 · runtime.c sha $SHA0_12 → $SHA1_12）"; fi
 
 # ── G3 本门不留监听 ────────────────────────────────────
 LEFT=0
