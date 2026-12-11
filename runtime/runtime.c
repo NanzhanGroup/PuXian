@@ -10375,7 +10375,8 @@ static LXValue bi_read_file_opt(LXValue* args, int nargs, void* ctx) {
 // 修前实测（g1_nul_path 的 C1–C10 全红）：
 //   `read_file(p + chr(0) + ".png")` 静默读 p；`remove(p + chr(0)+...)` 静默删 p；
 //   `os_capture(cmd, ["hi", "there"+chr(0)+"INJ"])` 静默丢尾巴；`sqlite_exec` 只执行前缀 SQL。
-// ⇒ 这类「静默按前缀执行」是本项目一贯拒绝的静默错（同族 M155 / 缺陷 92·150·152、M508 的 1148）。
+// ⇒ 这类「静默按前缀执行」是本项目一贯拒绝的静默错（同族 M155 的 148·150·152、M508 的 1148；
+//   更早的第 16 轮 str 截断即同型，编号见 CHANGELOG 该轮）。
 // 修法：**执行之前**响亮拒绝（R1002），不截到 NUL、也不静默忽略。
 //   内容面（write_file 的第二个参数）不走本守卫 —— 那里 NUL 是数据，不是边界。
 const char* px_req_path(LXValue v, const char* who) {
