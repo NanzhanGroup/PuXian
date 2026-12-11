@@ -23754,11 +23754,26 @@ static char* px_mime_boundary(const char* ct) {
 
 // 从 Content-Disposition 行提取 name="..." / filename="..."（xmalloc，调用者 xfree）
 static char* px_mime_attr(const char* line, const char* key) {
-    char needle[64];
-    snprintf(needle, sizeof(needle), "%s\"", key);
-    char* p = strstr(line, needle);
+    // M509（D1187）：参数名**精确匹配**（修前 strstr 子串搜索：filename="x" 里的
+    //   `name="` 会被当成 name 参数 ⇒ 字段名取成文件名）。RFC 7578/2045 不规定参数顺序，
+    //   Go 的 mime.ParseMediaType 按参数名精确匹配。
+    size_t klen = strlen(key);
+    const char* p = line;
+    while ((p = strstr(p, key)) != NULL) {
+        int at_boundary = (p == line);
+        if (!at_boundary) {
+            const char* q = p - 1;
+            while (q > line && (*q == ' ' || *q == '\t')) q--;
+            if (*q == ';' || *q == ',') at_boundary = 1;
+        }
+        if (at_boundary) break;
+        p += klen;
+    }
     if (!p) return NULL;
-    p += strlen(needle);
+    p += klen;
+    // 值必须引号包裹（与原实现 needle = key + 引号 同口径）
+    if (*p != '"') return NULL;
+    p++;
     char* e = strchr(p, '"');
     if (!e) return NULL;
     int len = (int)(e - p);
@@ -23818,7 +23833,10 @@ static void px_parse_multipart(LXValue req, const char* body, int body_len, cons
             if (s[0] == '\r' && s[1] == '\n' && memcmp(s + 2, delim, (size_t)dlen) == 0) { ce = s; break; }
         }
         if (ce == cs) ce = end;
-        char name[256] = {0}, filename[512] = {0};
+        // M509（D1188）：name/filename 改堆缓冲（修前 256/512 定长静默截 ⇒ 两个 600 字节、
+        //   前 511 字节相同的文件名变成同一个键，后到者覆盖前者 = 丢件且无报错）。
+        char* name = NULL;
+        char* filename = NULL;
         char* head = xmalloc((size_t)(sep - hs) + 1);
         memcpy(head, hs, (size_t)(sep - hs));
         head[sep - hs] = 0;
@@ -23827,9 +23845,9 @@ static void px_parse_multipart(LXValue req, const char* body, int body_len, cons
         while (line) {
             if (strncasecmp(line, "Content-Disposition:", 20) == 0) {
                 char* n = px_mime_attr(line, "name=");
-                if (n) { snprintf(name, sizeof(name), "%s", n); xfree(n); }
+                if (n) { if (name) xfree(name); name = n; }
                 char* f = px_mime_attr(line, "filename=");
-                if (f) { snprintf(filename, sizeof(filename), "%s", f); xfree(f); }
+                if (f) { if (filename) xfree(filename); filename = f; }
             }
             line = strtok_r(NULL, "\r\n", &save);
         }
@@ -23841,14 +23859,16 @@ static void px_parse_multipart(LXValue req, const char* body, int body_len, cons
         //   原先这里多削一次 `\n`/`\r`，会把**文件自身的结尾换行吃掉**
         //   （实测：上传 18 字节文本，服务端保存成 17 字节；ws-center 文件接口
         //     /v1/files/upload 的 size 与 Go 侧对不上，一眼可见）。
-        if (filename[0]) {
+        if (filename && filename[0]) {
             px_dict_set(files, filename, px_str_len(cs, clen));
             px_dict_set(file_bytes, filename, px_bytes_len((const unsigned char*)cs, clen));
-            if (name[0]) px_dict_set(file_fields, filename, px_str_len(name, (int)strlen(name)));
+            if (name && name[0]) px_dict_set(file_fields, filename, px_str_len(name, (int)strlen(name)));
             else px_dict_set(file_fields, filename, px_str(""));
-        } else if (name[0]) {
+        } else if (name && name[0]) {
             px_dict_set(form, name, px_str_len(cs, clen));
         }
+        if (name) xfree(name);
+        if (filename) xfree(filename);
         p = ce;
     }
     px_dict_set(req, "form", form);
