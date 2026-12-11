@@ -2230,13 +2230,14 @@ cmd_run() {
     #   就打穿（修前 SIGSEGV，用户拿不到任何报错）。此处只给 pxi 子进程抬栈上限到 256 MiB
     #   （配合解释器 PX_MAX_CALL_DEPTH=30000：正常深递归能跑完，超限走 R2003 干净报错）。
     #   PX_RUN_STACK_KB 可覆盖；设 0 = 保持系统默认（回滚开关）。
-    (
-        if [ "${PX_RUN_STACK_KB:-262144}" != "0" ]; then
-            ulimit -s "${PX_RUN_STACK_KB:-262144}" 2>/dev/null || :
-        fi
-        exec "$PXI_BIN" "$@" "$file"
-    ) 0<&0 &
+    local _stack_old=""
+    if [ "${PX_RUN_STACK_KB:-262144}" != "0" ]; then
+        _stack_old="$(ulimit -s)"
+        ulimit -s "${PX_RUN_STACK_KB:-262144}" 2>/dev/null || _stack_old=""
+    fi
+    "$PXI_BIN" "$@" "$file" 0<&0 &
     _child=$!
+    if [ -n "$_stack_old" ]; then ulimit -s "$_stack_old" 2>/dev/null || :; fi
     while :; do
         wait "$_child"; _rc=$?
         kill -0 "$_child" 2>/dev/null || break

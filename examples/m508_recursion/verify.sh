@@ -38,7 +38,7 @@ bad() { FAIL=$((FAIL+1)); printf '  FAIL  %s  (%s)\n' "$1" "$2"; }
 run() { local f=$1; shift; ( ulimit -v 4000000; ulimit -c 0; timeout 120 "$PX" run "$@" "$f" ) 2>&1; }
 noSignal() { # name rc out
   if [ "$2" -ge 128 ]; then bad "$1" "信号退出 rc=$2（契约要求 R2003 或成功）"; return; fi
-  if [ "$2" -eq 0 ] || printf '%s' "$3" | grep -q "R2003"; then ok "$1"; else bad "$1" "rc=$2 且无 R2003: $3"; fi; }
+  if [ "$2" -eq 0 ] || grep -q "R2003" <<<"$3"; then ok "$1"; else bad "$1" "rc=$2 且无 R2003: $3"; fi; }
 
 printf '  [前提自证] R2003 在全仓实现中的出现次数 = '
 printf '%s\n' "$(cd "$REPO" && grep -rn "R2003" --include=*.c --include=*.h --include=*.px runtime/ selfhost/ tools/ 2>/dev/null | wc -l)"
@@ -107,7 +107,7 @@ def g(n: int, acc: int) -> int:
 print(str(g(100000, 0)))
 P
 o=$(run "$T/c5.px"); rc=$?
-if printf '%s' "$o" | grep -q "E1001"; then bad "C5 spec §6.4 的 @tailrec 必须可用（现为词法错误）" "$(printf '%s' "$o" | head -1)";
+if grep -q "E1001" <<<"$o"; then bad "C5 spec §6.4 的 @tailrec 必须可用（现为词法错误）" "$(printf '%s' "$o" | head -1)";
 elif [ $rc -ge 128 ]; then bad "C5 @tailrec 深递归 100000 栈安全" "信号退出 rc=$rc";
 elif [ $rc -eq 0 ] && [ "$(printf '%s' "$o" | head -1)" = "100000" ]; then ok "C5 @tailrec 深递归 100000 栈安全";
 else bad "C5 @tailrec 深递归 100000 栈安全" "rc=$rc $o"; fi
