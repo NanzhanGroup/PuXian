@@ -22438,11 +22438,12 @@ static void px_sigv4(const char* method, const char* host, const char* path, con
                      const char* payload_hash, const char* ak, const char* sk,
                      char* out, int outsz) {
     // canonical headers: host + x-amz-content-sha256 + x-amz-date（排序）
-    char ch[1024];
+    char ch[2048];   // M509（D1209）：host 上限 255，旧 1024 足够但随 path 放宽一并镜像
     snprintf(ch, sizeof(ch), "host:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n",
              host, payload_hash, amz_date);
     const char* signed_h = "host;x-amz-content-sha256;x-amz-date";
-    char canonical[2048];
+    // M509（D1209）：canonical 随 path(8191)/query(4095) 放宽 —— 修前 2048 会静默截断签名串
+    char canonical[16384];
     snprintf(canonical, sizeof(canonical), "%s\n%s\n%s\n%s\n%s\n%s",
              method, path, query, ch, signed_h, payload_hash);
     char chash[65];
@@ -22470,7 +22471,7 @@ static void px_sigv4(const char* method, const char* host, const char* path, con
 
 // 构造并发送 S3 请求 → 返回 (status, body)
 static int px_s3_exec(const char* endpoint, const char* method, const char* bucket, const char* key,
-                      const char* query, const char* body, const char* ak, const char* sk,
+                      const char* query, const char* body, int body_len, const char* ak, const char* sk,
                       char* body_out, int body_out_sz, char* errbuf, int errcap) {
     // URL 解析
     int is_https = 0;
@@ -22482,14 +22483,31 @@ static int px_s3_exec(const char* endpoint, const char* method, const char* buck
     else { px_net_fail(errbuf, errcap, "net: 不支持的协议: %s", endpoint); return 0; }
     const char* slash = strchr(ep, '/');
     int hl = slash ? (int)(slash - ep) : (int)strlen(ep);
-    if (hl > 255) hl = 255;
+    // M509（D1209）：主机名超限**拒绝**（修前 `if (hl > 255) hl = 255` 静默截 ⇒
+    //   SigV4 按截断后的 host 签名，服务端正常接受、调用方连到另一个主机）。
+    if (hl >= (int)sizeof(host)) {
+        px_net_fail(errbuf, errcap, "net: S3 endpoint 主机名超过 255 字节上限（拒绝截断）");
+        return 0;
+    }
     memcpy(host, ep, (size_t)hl); host[hl] = 0;
     char* colon = strchr(host, ':');
     if (colon) { port = atoi(colon + 1); *colon = 0; }
-    char path[1024];
-    snprintf(path, sizeof(path), "/%s/%s", bucket, key ? key : "");
+    // M509（D1209）：path 按 8191 上限显式检查（修前 char path[1024] + snprintf 静默截；
+    //   桶+键 >1021 时 SigV4 对截断 path 签名 ⇒ 调用方拿到的是**另一个对象**）。
+    char path[8192];
+    int pn = snprintf(path, sizeof(path), "/%s/%s", bucket, key ? key : "");
+    if (pn < 0 || pn >= (int)sizeof(path)) {
+        px_net_fail(errbuf, errcap, "net: S3 对象路径超过 8191 字节上限（拒绝截断）");
+        return 0;
+    }
+    if (query && strlen(query) > 4095) {
+        px_net_fail(errbuf, errcap, "net: S3 查询串超过 4095 字节上限（拒绝截断）");
+        return 0;
+    }
     // M144（缺陷 122）：体不再进 pbody[4096]（>4KB 的体贴着溢出 ⇒ 段错误），改堆缓冲。
-    int blen = body ? (int)strlen(body) : 0;
+    // M509（D1209）：长度由调用方按**全部字节**给（body_len<0 回退 strlen）——
+    //   修前 strlen(body) 在第一个 NUL 处截断：CL=1、体只发 1 字节，其余静默丢弃。
+    int blen = body ? (body_len >= 0 ? body_len : (int)strlen(body)) : 0;
     char* pbody = xmalloc((size_t)blen + 1);
     if (blen > 0) memcpy(pbody, body, (size_t)blen);
     pbody[blen] = 0;
@@ -22506,8 +22524,8 @@ static int px_s3_exec(const char* endpoint, const char* method, const char* buck
     px_sha256_hex(pbody, blen, phash);
     char auth[1024];
     px_sigv4(method, host, path, query, amz_date, date_stamp, phash, ak, sk, auth, sizeof(auth));
-    // HTTP 请求
-    char req[8192];
+    // HTTP 请求（M509/D1209：path 上限 8191 ⇒ req 镜像放宽，并显式检查溢出）
+    char req[16384];
     int rlen = snprintf(req, sizeof(req),
         "%s %s%s%s HTTP/1.1\r\nHost: %s\r\nUser-Agent: PuXian/0.1\r\nConnection: close\r\n"
         "Content-Type: application/octet-stream\r\n"
@@ -22515,6 +22533,11 @@ static int px_s3_exec(const char* endpoint, const char* method, const char* buck
         "Content-Length: %d\r\n\r\n",
         method, path, query[0] ? "?" : "", query,
         host, amz_date, phash, auth, blen);
+    if (rlen < 0 || rlen >= (int)sizeof(req)) {
+        xfree(pbody);
+        px_net_fail(errbuf, errcap, "net: S3 请求头超过 16383 字节上限（拒绝截断）");
+        return 0;
+    }
     // M144：体由 h_exchange 独立发送（修前是 memcpy 进 req[8192] 且**只在放得下时**才拷 ⇒
     //   放不下时静默丢弃体、Content-Length 却照报 blen，请求体与长度自相矛盾）。
     HPoolSlot slot;
@@ -22568,12 +22591,15 @@ static LXValue bi_s3_put(LXValue* args, int nargs, void* ctx) {
     const char* s3_bucket = px_arg_str(args[1], "s3_put", "bucket");
     const char* s3_key = px_arg_str(args[2], "s3_put", "key");
     const char* s3_data = px_arg_str(args[3], "s3_put", "data");
+    // M509（D1209）：上传体按 LXValue 的**全部字节**长度传 —— 修前只给 C 串（strlen），
+    //   数据含 NUL 时 CL 与体都停在第一个 NUL（"A\0B" ⇒ CL=1、体 1 字节）。
+    int s3_data_len = (int)args[3].as.obj->as.str.len;
     const char* s3_ak = px_arg_str(args[4], "s3_put", "ak");
     const char* s3_sk = px_arg_str(args[5], "s3_put", "sk");
     char out[8] = {0};
     char err[256] = {0};
     int st = px_s3_exec(s3_endpoint, "PUT", s3_bucket, s3_key,
-                        "", s3_data, s3_ak, s3_sk,
+                        "", s3_data, s3_data_len, s3_ak, s3_sk,
                         out, sizeof(out), err, (int)sizeof(err));
     if (st == 0) return px_net_err("%s", err[0] ? err : "net: S3 请求失败");
     return px_bool(st == 200 || st == 204);
@@ -22590,7 +22616,7 @@ static LXValue bi_s3_get(LXValue* args, int nargs, void* ctx) {
     char* body = malloc(1048576);
     char err[256] = {0};
     int st = px_s3_exec(s3_endpoint, "GET", s3_bucket, s3_key,
-                        "", "", s3_ak, s3_sk,
+                        "", "", 0, s3_ak, s3_sk,
                         body, 1048576, err, (int)sizeof(err));
     if (st == 0) { free(body); return px_net_err("%s", err[0] ? err : "net: S3 请求失败"); }
     LXValue r = (st == 200) ? px_str(body) : px_null();
@@ -22609,7 +22635,7 @@ static LXValue bi_s3_delete(LXValue* args, int nargs, void* ctx) {
     char out[8] = {0};
     char err[256] = {0};
     int st = px_s3_exec(s3_endpoint, "DELETE", s3_bucket, s3_key,
-                        "", "", s3_ak, s3_sk,
+                        "", "", 0, s3_ak, s3_sk,
                         out, sizeof(out), err, (int)sizeof(err));
     if (st == 0) return px_net_err("%s", err[0] ? err : "net: S3 请求失败");
     return px_bool(st == 204 || st == 200 || st == 404);
@@ -22623,12 +22649,15 @@ static LXValue bi_s3_list(LXValue* args, int nargs, void* ctx) {
     const char* s3_prefix = px_arg_str(args[2], "s3_list", "prefix");
     const char* s3_ak = px_arg_str(args[3], "s3_list", "ak");
     const char* s3_sk = px_arg_str(args[4], "s3_list", "sk");
-    char query[512];
-    snprintf(query, sizeof(query), "list-type=2&prefix=%s", s3_prefix);
+    char query[8192];
+    // M509（D1209）：prefix 超限**拒绝**（修前 char query[512] + snprintf 静默截 ⇒ list 返回的是
+    //   另一个前缀的结果集）。未做 URL 编码（含 & / = 的 prefix 语义错）留作后续单独对拍。
+    int qn = snprintf(query, sizeof(query), "list-type=2&prefix=%s", s3_prefix);
+    if (qn < 0 || qn >= (int)sizeof(query)) return px_net_err("net: s3_list 前缀超过 8191 字节上限（拒绝截断）");
     char* body = malloc(1048576);
     char err[256] = {0};
     int st = px_s3_exec(s3_endpoint, "GET", s3_bucket, "",
-                        query, "", s3_ak, s3_sk,
+                        query, "", 0, s3_ak, s3_sk,
                         body, 1048576, err, (int)sizeof(err));
     if (st == 0) { free(body); return px_net_err("%s", err[0] ? err : "net: S3 请求失败"); }
     LXValue l = px_list(0);
@@ -23473,6 +23502,12 @@ static char* px_http_once(const char* url, const char* method, const char* body,
 // 统一 HTTP 请求：自动跟随重定向（最多 5 次），返回 malloc 响应体
 static char* px_http_request(const char* url, const char* method, const char* body, int* out_len, char* errbuf, int errcap) {
     char cur[2048];
+    // M509（D1170）：URL 超缓冲就**响亮拒绝**。修前 snprintf 静默截到 2047 后照常连接 ⇒
+    //   调用方拿到**另一个资源**的响应体（S3 预签名 URL / 带长 query 的 API 常 >2047）。
+    if (strlen(url) >= sizeof(cur)) {
+        px_net_fail(errbuf, errcap, "net: URL 超过 2047 字节上限（拒绝截断）");
+        return NULL;
+    }
     snprintf(cur, sizeof(cur), "%s", url);
     for (int i = 0; i < 5; i++) {
         char loc[1024];
@@ -23482,15 +23517,16 @@ static char* px_http_request(const char* url, const char* method, const char* bo
         if (!resp) return NULL;  // 网络失败：errbuf 已填，上层 bi_http_get/post 包装 Err
         if (status >= 300 && status < 400 && loc[0]) {
             char next[2048];
+            int nlen = 0;
             if (strncmp(loc, "http://", 7) == 0 || strncmp(loc, "https://", 8) == 0) {
-                snprintf(next, sizeof(next), "%s", loc);
+                nlen = snprintf(next, sizeof(next), "%s", loc);
             } else if (loc[0] == '/') {
                 const char* s = strstr(cur, "://");
                 if (!s) { xfree(resp); px_net_fail(errbuf, errcap, "net: 非法 URL"); return NULL; }
                 const char* hp = s + 3;
                 const char* hp_end = strchr(hp, '/');
                 int hplen = hp_end ? (int)(hp_end - hp) : (int)strlen(hp);
-                snprintf(next, sizeof(next), "%.*s://%.*s%s", (int)(s - cur), cur, hplen, hp, loc);
+                nlen = snprintf(next, sizeof(next), "%.*s://%.*s%s", (int)(s - cur), cur, hplen, hp, loc);
             } else {
                 const char* s = strstr(cur, "://");
                 const char* hp = s + 3;
@@ -23499,7 +23535,13 @@ static char* px_http_request(const char* url, const char* method, const char* bo
                 const char* dir = hp_end ? hp_end : "/";
                 const char* dslash = strrchr(dir, '/');
                 int dirlen = dslash ? (int)(dslash - dir + 1) : (int)strlen(dir);
-                snprintf(next, sizeof(next), "%.*s://%.*s%.*s%s", (int)(s - cur), cur, hplen, hp, dirlen, dir, loc);
+                nlen = snprintf(next, sizeof(next), "%.*s://%.*s%.*s%s", (int)(s - cur), cur, hplen, hp, dirlen, dir, loc);
+            }
+            // M509（D1170）：重定向目标同样拒绝静默截断（Location 最长 1023，拼接后仍可能超限）
+            if (nlen < 0 || nlen >= (int)sizeof(next)) {
+                xfree(resp);
+                px_net_fail(errbuf, errcap, "net: 重定向目标超过 2047 字节上限（拒绝截断）");
+                return NULL;
             }
             xfree(resp);
             snprintf(cur, sizeof(cur), "%s", next);
@@ -23665,6 +23707,21 @@ static void px_url_decode_into(const char* src, char* dst, size_t dn, int* bad, 
     if (bad && px_url_dec_has_nul(dec, dl)) *bad = 1;
     snprintf(dst, dn, "%s", dec);
     xfree(dec);
+}
+
+// M509（D1182）：解码 + 容量检查 —— 装不下返回 0 且不写入（调用方回 414）。
+//   修前统一用 snprintf ⇒ path/query 超 2047 被静默截断：路由按截断后的 path 匹配
+//   （可能落到另一个 handler）、验签/鉴权看到的是被截过的 query。
+static int px_url_decode_fit(const char* src, char* dst, size_t dn, int* bad, int plus_as_space) {
+    int dl = 0;
+    char* dec = px_url_decode_len(src, &dl, plus_as_space);
+    if (!dec) return 0;
+    if (bad && px_url_dec_has_nul(dec, dl)) *bad = 1;
+    int fit = ((size_t)dl + 1 <= dn);
+    if (fit) memcpy(dst, dec, (size_t)dl + 1);
+    else dst[0] = 0;
+    xfree(dec);
+    return fit;
 }
 
 LXValue px_dict_get_ci(LXValue d, const char* key) {
@@ -24968,6 +25025,7 @@ static LXValue http_conn_worker(LXValue* args, int nargs, void* ctx) {
         // D1202（M506）：解码后含 NUL（%00）⇒ 本请求必须拒绝（400），
         //   否则路由/静态/日志看到的是「截断后的另一个资源」。判据按显式长度，不靠 strlen。
         int nul_path = 0;
+        int too_long = 0;   // M509（D1182）：path/query/raw_query 超 2047 ⇒ 414，不静默截断
         if (q) {
             *q = 0;
             // M136（qg-issue 87 缺陷 90）：**原始查询串**（未解码）单列一份 ——
@@ -24975,11 +25033,12 @@ static LXValue http_conn_worker(LXValue* args, int nargs, void* ctx) {
             //   再逐项百分号解码」；此前只给整体解码后的 query（key=a%26b 变成 key=a&b），
             //   调用方再按 & 切分必然切错（值里的 %26 / %3D 被当成分隔符）。
             //   实证：/get?key=a%26b 时 Go 取到 a&b，修前本实现取到 a。
+            if (strlen(q + 1) >= sizeof(raw_query)) too_long = 1;
             snprintf(raw_query, sizeof(raw_query), "%s", q + 1);
-            px_url_decode_into(target, path, sizeof(path), &nul_path, 0);      // M508/1175：路径保留 '+'
-            px_url_decode_into(q + 1, query, sizeof(query), &nul_path, 1);     // query: '+' → 空格
+            if (!px_url_decode_fit(target, path, sizeof(path), &nul_path, 0)) too_long = 1;      // M508/1175：路径保留 '+'
+            if (!px_url_decode_fit(q + 1, query, sizeof(query), &nul_path, 1)) too_long = 1;     // query: '+' → 空格
         } else {
-            px_url_decode_into(target, path, sizeof(path), &nul_path, 0);      // M508/1175
+            if (!px_url_decode_fit(target, path, sizeof(path), &nul_path, 0)) too_long = 1;      // M508/1175
         }
 
         // 3. 头部 + Content-Length + Connection
@@ -24992,6 +25051,7 @@ static LXValue http_conn_worker(LXValue* args, int nargs, void* ctx) {
         px_framing_reset(&fr);
         int fr_reject = 0;    // 首个致命项（400/413/501）—— 头读完统一回绝
         if (nul_path) fr_reject = 400;   // D1202（M506）：请求目标解码后含 NUL（%00）⇒ 拒绝
+        if (too_long && !fr_reject) fr_reject = 414;   // M509（D1182）：target 超 2047 ⇒ 414 URI Too Long
         int host_n = 0;       // M434（缺陷 897）：Host 字段行计数（>1 ⇒ 400 · RFC 9112 §3.2）
         char* hline = sp2 ? sp2 + 1 : target + strlen(target);
         char* nl0 = strchr(hline, '\n');
@@ -25049,6 +25109,7 @@ static LXValue http_conn_worker(LXValue* args, int nargs, void* ctx) {
             const char* msg;
             if (fr_reject == 501)      msg = "HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             else if (fr_reject == 413) msg = "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            else if (fr_reject == 414) msg = "HTTP/1.1 414 URI Too Long\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             else                       msg = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             px_send_all(fd, msg, strlen(msg));
             px_reject_drain(fd);   // M432：先吸干未读体再关，否则 RST 会吞掉这条拒绝响应
@@ -27133,18 +27194,23 @@ static LXValue sse_conn_worker(LXValue* args, int nargs, void* ctx) {
     char* q = strchr(target, '?');
     // D1202（M506）：解码后含 NUL（%00）⇒ 400 并关连接，不进 SSE 会话注册。
     int nul_path = 0;
+    int too_long = 0;   // M509（D1182）：超 2047 ⇒ 414，不静默截断
     if (q) {
         *q = 0;
+        if (strlen(q + 1) >= sizeof(raw_query)) too_long = 1;
         snprintf(raw_query, sizeof(raw_query), "%s", q + 1);   // M136 缺陷 90：原始查询串
-        px_url_decode_into(target, path, sizeof(path), &nul_path, 0);
-        px_url_decode_into(q + 1, query, sizeof(query), &nul_path, 1);
+        if (!px_url_decode_fit(target, path, sizeof(path), &nul_path, 0)) too_long = 1;
+        if (!px_url_decode_fit(q + 1, query, sizeof(query), &nul_path, 1)) too_long = 1;
     } else {
-        px_url_decode_into(target, path, sizeof(path), &nul_path, 0);
+        if (!px_url_decode_fit(target, path, sizeof(path), &nul_path, 0)) too_long = 1;
     }
-    if (nul_path) {
-        const char* m400 = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\n"
-                           "Content-Length: 0\r\nConnection: close\r\n\r\n";
-        px_conn_write(c, m400, strlen(m400));
+    if (nul_path || too_long) {
+        const char* m = nul_path
+            ? "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\n"
+              "Content-Length: 0\r\nConnection: close\r\n\r\n"
+            : "HTTP/1.1 414 URI Too Long\r\nContent-Type: text/plain; charset=utf-8\r\n"
+              "Content-Length: 0\r\nConnection: close\r\n\r\n";
+        px_conn_write(c, m, strlen(m));
         px_conn_close(c);
         __sync_fetch_and_sub(&g_px_inflight, 1);
         g_cur_conn = NULL;
@@ -31873,22 +31939,31 @@ void px_http_dispatch_h3(PxHttpOut* pout, LXValue req, int client_keep_alive) {
     const char* method = (mv.type == PX_STR) ? mv.as.obj->as.str.data : "GET";
     const char* target = (pv.type == PX_STR) ? pv.as.obj->as.str.data : "/";
     char tbuf[4096];
-    snprintf(tbuf, sizeof(tbuf), "%s", target);
+    // M509（D1182）：target 超 tbuf 就拒绝 —— 修前 snprintf 静默截断后照常分发。
+    int too_long = (strlen(target) >= sizeof(tbuf));
+    if (!too_long) snprintf(tbuf, sizeof(tbuf), "%s", target);
+    else tbuf[0] = 0;
     char path[2048] = {0}, query[2048] = {0}, raw_query[2048] = {0};
-    char* q = strchr(tbuf, '?');
+    char* q = too_long ? NULL : strchr(tbuf, '?');
     // D1202（M506）：解码后含 NUL（%00）⇒ 400（不得带截断路径进入 vhost/路由/静态/日志）
     int nul_path = 0;
     if (q) {
         *q = 0;
+        if (strlen(q + 1) >= sizeof(raw_query)) too_long = 1;
         snprintf(raw_query, sizeof(raw_query), "%s", q + 1);   // M136 缺陷 90：原始查询串
-        px_url_decode_into(tbuf, path, sizeof(path), &nul_path, 0);
-        px_url_decode_into(q + 1, query, sizeof(query), &nul_path, 1);
-    } else {
-        px_url_decode_into(tbuf, path, sizeof(path), &nul_path, 0);
+        if (!px_url_decode_fit(tbuf, path, sizeof(path), &nul_path, 0)) too_long = 1;
+        if (!px_url_decode_fit(q + 1, query, sizeof(query), &nul_path, 1)) too_long = 1;
+    } else if (!too_long) {
+        if (!px_url_decode_fit(tbuf, path, sizeof(path), &nul_path, 0)) too_long = 1;
     }
-    if (nul_path) {
-        const char* m400 = "400 Bad Request：请求目标解码后含 NUL（%00）";
-        pout->respond(pout, 400, "text/plain; charset=utf-8", m400, (int)strlen(m400), 0, 0, "");
+    if (nul_path || too_long) {
+        if (nul_path) {
+            const char* m400 = "400 Bad Request：请求目标解码后含 NUL（%00）";
+            pout->respond(pout, 400, "text/plain; charset=utf-8", m400, (int)strlen(m400), 0, 0, "");
+        } else {
+            const char* m414 = "414 URI Too Long：请求目标超过 2047 字节上限（拒绝截断）";
+            pout->respond(pout, 414, "text/plain; charset=utf-8", m414, (int)strlen(m414), 0, 0, "");
+        }
         return;
     }
     char req_id[64];
@@ -32834,13 +32909,15 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
         char* q = strchr(target, '?');
         // D1202（M506）：解码后含 NUL（%00）⇒ 本请求拒绝（400），不带截断路径继续分发。
         int nul_path = 0;
+        int too_long = 0;   // M509（D1182）：超 2047 ⇒ 414，不静默截断
         if (q) {
             *q = 0;
+            if (strlen(q + 1) >= sizeof(raw_query)) too_long = 1;
             snprintf(raw_query, sizeof(raw_query), "%s", q + 1);   // M136 缺陷 90：原始查询串
-            px_url_decode_into(target, path, sizeof(path), &nul_path, 0);
-            px_url_decode_into(q + 1, query, sizeof(query), &nul_path, 1);
+            if (!px_url_decode_fit(target, path, sizeof(path), &nul_path, 0)) too_long = 1;
+            if (!px_url_decode_fit(q + 1, query, sizeof(query), &nul_path, 1)) too_long = 1;
         } else {
-            px_url_decode_into(target, path, sizeof(path), &nul_path, 0);
+            if (!px_url_decode_fit(target, path, sizeof(path), &nul_path, 0)) too_long = 1;
         }
 
         // 3. 头部 + Content-Length + keep-alive 判定
@@ -32856,6 +32933,7 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
         px_framing_reset(&fr);
         int fr_reject = 0;    // 首个致命项（400/413/501）—— 头读完统一回绝
         if (nul_path) fr_reject = 400;   // D1202（M506）：请求目标解码后含 NUL（%00）⇒ 拒绝
+        if (too_long && !fr_reject) fr_reject = 414;   // M509（D1182）：target 超 2047 ⇒ 414 URI Too Long
         int host_n = 0;       // M434（缺陷 897）：Host 字段行计数（>1 ⇒ 400 · RFC 9112 §3.2）
         while (hline && *hline && *hline != '\r' && *hline != '\n') {
             char* eol = strstr(hline, "\r\n");
@@ -32935,6 +33013,7 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
             const char* msg;
             if (fr_reject == 501)      msg = "501 Not Implemented：Transfer-Encoding 只接受唯一编码 chunked";
             else if (fr_reject == 413) msg = "413 Payload Too Large：Content-Length 超出可接受范围";
+            else if (fr_reject == 414) msg = "414 URI Too Long：请求目标超过 2047 字节上限（拒绝截断）";
             else                       msg = "400 Bad Request：Content-Length 非法 / 重复冲突 / 与 Transfer-Encoding 同时出现 / 头部字段语法非法（M434）";
             snprintf(extra, sizeof(extra), "X-Request-Id: %s\r\n", req_id);
             out.respond(&out, fr_reject, "text/plain; charset=utf-8", msg, (int)strlen(msg), 0, 0, extra);
