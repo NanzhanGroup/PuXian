@@ -265,12 +265,18 @@ static int ws_read_exact(PxConn* c, unsigned char* buf, size_t n) {
 }
 
 // 读一帧：返回 opcode（<0 错误）；fin/payload 由出参给出。payload malloc，调用者 free。
-static int ws_read_frame(PxConn* c, int* fin, unsigned char** payload, size_t* plen) {
+static int ws_read_frame(PxConn* c, int expect_masked, int* fin, unsigned char** payload, size_t* plen) {
     unsigned char h[2];
     if (ws_read_exact(c, h, 2) < 0) return -1;
     *fin = (h[0] & 0x80) ? 1 : 0;
     int opcode = h[0] & 0x0F;
     int masked = (h[1] & 0x80) ? 1 : 0;
+    // M509（D1204）：RFC 6455 §5.1 —— 客户端→服务端帧 **MUST 掩码**，服务端→客户端 **MUST 不掩码**。
+    //   修前只把 masked 用于解掩码、不做校验 ⇒ 未掩码帧照常交付（实现不能作为安全边界）。
+    //   expect_masked：1=读客户端（必须掩码）/ 0=读服务端（必须不掩码）/ -1=不校验。
+    //   违约直接返回 -1（调用方走错误路径关闭连接；门允许「1002 或直接断开」）。
+    if (expect_masked == 1 && !masked) return -1;
+    if (expect_masked == 0 && masked) return -1;
     uint64_t len = h[1] & 0x7F;
     if (len == 126) {
         unsigned char ext[2];
@@ -641,7 +647,7 @@ LXValue ws_conn_worker(LXValue* args, int nargs, void* ctx) {
         int fin = 0;
         unsigned char* payload = NULL;
         size_t plen = 0;
-        int opcode = ws_read_frame(c, &fin, &payload, &plen);
+        int opcode = ws_read_frame(c, 1, &fin, &payload, &plen);
         // 心跳：读到任何帧（含 pong）即更新最近活动时间
         {
             pthread_mutex_lock(&g_ws_mu);
@@ -945,7 +951,10 @@ LXValue bi_ws_send(LXValue* args, int nargs, void* ctx) {
     PxConn* c = ws_get_conn(conn, &is_client);
     if (!c) { LXValue _lr = (px_bool(false)); px_conn_release(c); return _lr; }
     const char* data = px_val_cstr(args[1]);
-    int ok = (ws_send_frame(c, WS_OP_TEXT, (const unsigned char*)data, strlen(data), is_client) == 0);
+    // M509（D1207）：按 LXValue 的**字节长**发帧（修前 strlen ⇒ 在第一个 NUL 处截断，
+    //   而 ws_recv 返回的是 px_str_len 字节安全串 ⇒ 收发两侧长度语义不对称）。
+    int ok = (ws_send_frame(c, WS_OP_TEXT, (const unsigned char*)data,
+                            (size_t)args[1].as.obj->as.str.len, is_client) == 0);
     if (!ok) {        // 写失败：标记关闭 + 清理
         pthread_mutex_lock(&g_ws_mu);
         int idx = ws_find(conn);
@@ -1025,7 +1034,8 @@ LXValue bi_ws_broadcast(LXValue* args, int nargs, void* ctx) {
     if (nargs != 1) px_error("R1002: ws_broadcast 需要 (data) 参数");
     // M195（缺陷 225）：与 M193 修过的 `ws_send` 的 data 同口径（同为**发送体**语义）
     const char* data = px_arg_str(args[0], "ws_broadcast", "data");
-    size_t dlen = strlen(data);
+    // M509（D1207）：与 ws_send 同口径 —— 按全部字节发，不按 strlen（NUL 处截断）
+    size_t dlen = (size_t)args[0].as.obj->as.str.len;
     int ok = 0;
     pthread_mutex_lock(&g_ws_mu);
     for (int i = 0; i < MAX_WS_CONNS; i++) {
@@ -1173,7 +1183,10 @@ LXValue bi_ws_recv(LXValue* args, int nargs, void* ctx) {
         int fin = 0;
         unsigned char* payload = NULL;
         size_t plen = 0;
-        int opcode = ws_read_frame(c, &fin, &payload, &plen);
+        // M509（D1204）：角色决定掩码期望 —— 客户端读服务端帧（必须不掩码=0），
+        //   服务端 handler 里的 ws_recv 读客户端帧（必须掩码=1）。修前固定按「客户端」会让
+        //   服务端 handler 接受未掩码帧、同时把正常带掩码帧拒掉。
+        int opcode = ws_read_frame(c, is_client ? 0 : 1, &fin, &payload, &plen);
         // 心跳：读到任何帧（含 pong）即更新最近活动时间
         {
             pthread_mutex_lock(&g_ws_mu);
@@ -1673,7 +1686,7 @@ int px_ws_takeover_http_conn(PxConn* c, LXValue req, const char* path, int route
         int fin = 0;
         unsigned char* payload = NULL;
         size_t plen = 0;
-        int opcode = ws_read_frame(c, &fin, &payload, &plen);
+        int opcode = ws_read_frame(c, 1, &fin, &payload, &plen);
         {
             pthread_mutex_lock(&g_ws_mu);
             int a_idx = ws_find(conn);
