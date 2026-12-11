@@ -6,47 +6,9 @@
 # 刷新：不用手跑 —— packaging/chain/release_postupgrade.sh 判绿后自动调 selfhost/refresh_gate_baseline.sh。
 #
 # 本次输入：
-#   - chain-20261210-213925 = /data/gatevm/shard-20261210-213925/quiet-lane1.times.tsv（371 行）
-#   - chain-20261210-213925 = /data/gatevm/shard-20261210-213925/quiet-lane2.times.tsv（371 行）
-#   - chain-20261210-213925 = /data/gatevm/shard-20261210-213925/quiet-lane3.times.tsv（371 行）
-#   - chain-20261210-213925 = /data/gatevm/shard-20261210-213925/quiet.times.tsv（17 行）
-#   - chain-20261210-213925 = /data/gatevm/shard-20261210-213925/shard1.times.tsv（371 行）
-#   - chain-20261210-213925 = /data/gatevm/shard-20261210-213925/shard2.times.tsv（371 行）
-#   - chain-20261210-213925 = /data/gatevm/shard-20261210-213925/shard3.times.tsv（371 行）
-#   - chain-20261210-213925 = /data/gatevm/shard-20261210-213925/shard4.times.tsv（371 行）
-#   - chain-20261210-213925 = /data/gatevm/shard-20261210-213925/shard5.times.tsv（371 行）
-#   - chain-20261210-213925 = /data/gatevm/shard-20261210-213925/shard6.times.tsv（371 行）
-#   - chain-20261210-213925 = /data/gatevm/shard-20261210-213925/shard7.times.tsv（371 行）
-#   - chain-20261210-213925 = /data/gatevm/shard-20261210-213925/shard8.times.tsv（371 行）
-#   - chain-20261210-235827 = /data/gatevm/shard-20261210-235827/quiet-lane1.times.tsv（371 行）
-#   - chain-20261210-235827 = /data/gatevm/shard-20261210-235827/quiet-lane2.times.tsv（371 行）
-#   - chain-20261210-235827 = /data/gatevm/shard-20261210-235827/quiet-lane3.times.tsv（371 行）
-#   - chain-20261210-235827 = /data/gatevm/shard-20261210-235827/quiet.times.tsv（17 行）
-#   - chain-20261210-235827 = /data/gatevm/shard-20261210-235827/shard1.times.tsv（371 行）
-#   - chain-20261210-235827 = /data/gatevm/shard-20261210-235827/shard2.times.tsv（371 行）
-#   - chain-20261210-235827 = /data/gatevm/shard-20261210-235827/shard3.times.tsv（371 行）
-#   - chain-20261210-235827 = /data/gatevm/shard-20261210-235827/shard4.times.tsv（371 行）
-#   - chain-20261210-235827 = /data/gatevm/shard-20261210-235827/shard5.times.tsv（371 行）
-#   - chain-20261210-235827 = /data/gatevm/shard-20261210-235827/shard6.times.tsv（371 行）
-#   - chain-20261210-235827 = /data/gatevm/shard-20261210-235827/shard7.times.tsv（371 行）
-#   - chain-20261210-235827 = /data/gatevm/shard-20261210-235827/shard8.times.tsv（371 行）
-#   - chain-20261211-073046 = /data/gatevm/shard-20261211-073046/quiet-lane1.times.tsv（371 行）
-#   - chain-20261211-073046 = /data/gatevm/shard-20261211-073046/quiet-lane2.times.tsv（371 行）
-#   - chain-20261211-073046 = /data/gatevm/shard-20261211-073046/quiet-lane3.times.tsv（371 行）
-#   - chain-20261211-073046 = /data/gatevm/shard-20261211-073046/quiet.times.tsv（17 行）
-#   - chain-20261211-073046 = /data/gatevm/shard-20261211-073046/shard1.times.tsv（371 行）
-#   - chain-20261211-073046 = /data/gatevm/shard-20261211-073046/shard2.times.tsv（371 行）
-#   - chain-20261211-073046 = /data/gatevm/shard-20261211-073046/shard3.times.tsv（371 行）
-#   - chain-20261211-073046 = /data/gatevm/shard-20261211-073046/shard4.times.tsv（371 行）
-#   - chain-20261211-073046 = /data/gatevm/shard-20261211-073046/shard5.times.tsv（371 行）
-#   - chain-20261211-073046 = /data/gatevm/shard-20261211-073046/shard6.times.tsv（371 行）
-#   - chain-20261211-073046 = /data/gatevm/shard-20261211-073046/shard7.times.tsv（371 行）
-#   - chain-20261211-073046 = /data/gatevm/shard-20261211-073046/shard8.times.tsv（371 行）
-#   - preflight-20261211-020708 = /data/gatevm/preflight-20261211-020708.times.tsv（371 行）
-#   - preflight-20261211-030841 = /data/gatevm/preflight-20261211-030841.times.tsv（371 行）
-#   - preflight-20261211-063739 = /data/gatevm/preflight-20261211-063739.times.tsv（371 行）
-#   - retain（只补缺）= /data/code/puxian/selfhost/gate_time_baseline.tsv
-# 生成时间：2026-12-11 09:40:45 +0800
+#   - m508-rec-20261211 = /data/autodrive/m508-work/m508rec.times.tsv（372 行）
+#   - retain（只补缺）= /tmp/baseline-old.tsv
+# 生成时间：2026-12-11 20:25:55 +0800
 #
 # 门名	秒	状态	来源
 bootstrap_prove	30	OK	chain-20261211-073046
@@ -375,6 +337,7 @@ m473_str_repeat	1	OK	chain-20261210-235827
 m475_bytes_silent	2	OK	chain-20261210-213925
 m475_num_silent	2	OK	chain-20261210-213925
 m505_mem_safety	36	OK	chain-20261210-213925
+m508_recursion	53	OK	m508-rec-20261211
 m63_langfix	6	OK	chain-20261210-213925
 m64_fmt	1	OK	chain-20261210-213925
 m64_lint	0	OK	chain-20261210-213925
