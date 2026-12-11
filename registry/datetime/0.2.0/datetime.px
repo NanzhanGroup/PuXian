@@ -60,6 +60,11 @@ def dt_weekday(y, m, d):
 def dt_iso_parse(s):
     var t = s
     var off_sec = 0
+    # M508 连带（缺陷 1142/1206）：time_parse 改成「必须完整消费输入」后，尾部 `Z`
+    #   （UTC 标记）不再被静默吞掉 ⇒ 这里显式剥离。剥离前 `…23Z` 会整串判 null，
+    #   上游用例 datetime_test / datetime2_test 的 `ISO Z 解析` 当场红（CI 实测）。
+    if len(t) > 0 and t[len(t) - 1] == "Z":
+        t = t[0:len(t) - 1]
     var tidx = t.find("T")
     if tidx < 0:
         t = t + " 00:00:00"

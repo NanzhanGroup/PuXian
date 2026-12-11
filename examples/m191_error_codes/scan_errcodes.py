@@ -12,6 +12,10 @@ for i, a in enumerate(sys.argv):
 # ── §3 域前缀闭集（库·环境族）—— **新增域必须在这里登记**，否则判红 ──
 DOMAIN = [
     r"io:", r"fs:", r"net:", r"json:", r"regex:",
+    # M508/缺陷 1205：`json_path(` / `json_path_set(` 的「输入未被完整消费」（尾随内容）
+    #   与 json: 同族（E4 数据/解析，失败取决于**输入数据**）⇒ 登记为独立域前缀，
+    #   不并入 json:（与 udp_open:/udp_serve: 同理：同族不同 API 面各自成域）。
+    r"json_path:",
     r"tcp_listen:", r"udp_open:", r"udp_serve:", r"udp_send", r"udp_recv",
     r"tls_connect:", r"tls_upgrade:", r"tls_server\(?[^)]*\)?:",
     r"http_serve:", r"http_serve_unix:", r"sse_serve:", r"px_serve:", r"vhost:",

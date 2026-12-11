@@ -402,7 +402,7 @@ C 判据自伤 ⇒ 归零。
 | **E1 文件 / I/O** | `io:` `fs:` | `io: 打开文件失败 /tmp/x: ...`、`fs: 读取目录失败 ...` |
 | **E2 网络 / 传输** | `net:` `tcp_listen:` `udp_open:` `udp_serve:` `udp_send:` `tls_connect:` `tls_upgrade:` `tls_server:` `tls_server(...):` **`ws_serve:`**（M193） | `net: 监听端口 8080 失败`、`ws_serve: 绑定端口 9000 失败` |
 | **E3 HTTP / SSE / 站点** | `http_serve:` `http_serve_unix:` `sse_serve:` `px_serve:` `vhost:` | `px_serve: 绑定端口 80 失败：Permission denied` |
-| **E4 数据 / 解析** | `json:` `regex:` `zip ` **`XML 解析错误`**（M193） | `json: 期望对象键`、`XML 解析错误：缺少根元素` |
+| **E4 数据 / 解析** | `json:` `json_path:` `regex:` `zip ` **`XML 解析错误`**（M193） | `json: 期望对象键`、`XML 解析错误：缺少根元素`、`json_path: 输入在顶层值之后存在尾随内容（位置 7）` |
 > ✅ **M193 起的闭环**：语言层**不许**借域前缀逃码（§3 末段）—— 反过来，**误用域前缀的语言层站点也要收回来**（M192 的 `zlib:` 2 处即此例）。解析失败取决于**输入数据**（不取决于用户代码）⇒ 与 `json:` 同族，属本族。 |
 | **E5 资源 / 上限** | `spawn:` `定时器` `定时器:` `cron:` `cron …` `bus_subscribe:` `bus_publish:` `ctx_set:` `事件总线数量超出上限` `虚拟主机数量超出上限` `SNI 证书数量超出上限` `全局表溢出` `句柄表已满` `创建线程失败` `并发线程数超出上限` `内存不足` **`路由数量超出上限` `中间件数量超出上限`**（M193） | `spawn: 并发线程数超出上限 64` |
 | **E6 进程 / 策略** | `os_exec …` `沙箱：` `%s: SO_REUSEPORT …` | `沙箱：函数 os_exec 已被禁用` |

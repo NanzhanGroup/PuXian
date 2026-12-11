@@ -95,6 +95,22 @@ istmt / icall / it_util / bc_emit / cg_stmt / lunar 等）· `tools/px` · 入�
   **未批量入册**（本轮只入册 m508_recursion 一门）—— 入册需连带 gate_lock / 耗时基线 /
   门输入声明，逐门验绿，单列下一步。
 
+### 连带修复（2026-12-11 21:2x · 远端 CI「工具自测」8 红 + 本地 preflight 3 红的根因，三处一次收口）
+
+> 现象：CI @ bdfca78 的「工具自测」step 红 8 门（m186 / m187 / m191 / m192 / m193 / m194 / m195 /
+> upstream_tests），本地 `release_preflight --gates` 也红 m191/m192/m193 —— **不是产物回归，
+> 而是本轮三处「收紧口径」的消费方欠账**（同一族病：改判据/改原语前只扫了语法形态，没扫全部消费方）。
+
+| # | 根因（谁引入） | 修法 | 证据 |
+|---|---|---|---|
+| 1 | `json_path:` 域前缀不在 §3 闭集（缺陷 1205 引入的两处「尾随内容」站点）⇒ m191/m192/m193/m194/m195 五门共用扫描器同红 | §3 E4 族登记 `json_path:`（`docs/ERROR_CODES.md` + `scan_errcodes.py` DOMAIN）；**未收口站点数不变**，闭集只是多了一个**同族不同 API 面**的域（与 `udp_open:`/`udp_serve:` 同理）。负控：临时造 `jsonpath: 未登记的近邻域` ⇒ 扫描器仍判红（rc=1），证明登记是窄的、不是总开关 | `scan_errcodes.py --root .` rc=0（修前 rc=1，「未收口 2 > 基线 0」） |
+| 2 | m186 的 F5 护栏写成 `bytes_to_int(bytes(0x0102))`（缺陷 1213 把 `bytes()` 收紧成「只接受 str/bytes」） | 改成同族合法形态 `bytes_to_int(hex_to_bytes("0102"))`（值仍 258、行数仍 29、F1..F6 仍 6 条） | 修前：`运行时错误 [main 行65]: R1002: bytes 需要 str 或 bytes，实际是 int`（三轨同红）；修后 rc=0 / 29 行 |
+| 3 | `registry/datetime` 的 `dt_iso_parse` 依赖 `time_parse` 静默吞掉尾部 `Z`（缺陷 1142/1206 收紧「必须完整消费」）⇒ 上游 `datetime_test` / `datetime2_test` 的「ISO Z 解析」红（4 例） | 0.1.0 与 0.2.0 都在解析前**显式剥离**尾部 `Z`（UTC，等价 offset 0）；`registry/THIRD_PARTY.md` 两行 sha 同步 | 修前：`R1004: unwrap 失败: Err(datetime: 无法解析 ISO 时间: 2026-09-24T06:22:23Z)`；修后 upstream-tests 两例 `datetime: PASS` / `datetime 0.2.0: PASS` |
+
+**方法论（写入纪律）**：`bytes()`、`time_parse()` 这类**共享原语收紧入参口径**时，
+必须同时扫「语法形态」与「全部消费方」（stdlib / registry 包 / 门自带语料）——
+本轮 1 与本轮 2、3 都是这条纪律的反面教材。
+
 ## M507（2026-12-11）：资源上限第 3 期 —— 外部字节数不得直接变成分配量（16 条）
 
 > **一句话**：这十六条的共同形状是「**外部可控的长度，被当成可信的分配量**」——

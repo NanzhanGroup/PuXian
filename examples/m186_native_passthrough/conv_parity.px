@@ -58,9 +58,12 @@ def main():
     p("E5", bytes_to_hex(int_to_bytes(-32768, 2, "big", true)))
 
     # ---- ⑥ 相邻族回归护栏（本轮不动，防顺手改坏）----
+    # M508 连带（缺陷 1213）：`bytes(x)` 已收紧为「只接受 str / bytes」⇒ 原 F5
+    #   `bytes_to_int(bytes(0x0102))` 现在三轨一律 R1002（门当场红，属**消费方欠账**，
+    #   不是产物回归）。改成同族合法形态：hex→bytes→int。
     p("F1", int_to_hex(255, 4))
     p("F2", hex_to_int("ff"))
     p("F3", bytes_to_hex(bytes_slice(hex_to_bytes("00112233"), 1, 3)))
     p("F4", bytes_find(hex_to_bytes("00112233"), hex_to_bytes("22")))
-    p("F5", bytes_to_int(bytes(0x0102)))
+    p("F5", bytes_to_int(hex_to_bytes("0102")))
     p("F6", bytes_len(int_to_bytes(7, 3)))
