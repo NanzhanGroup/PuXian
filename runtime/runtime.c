@@ -14113,8 +14113,10 @@ static LXValue bi_regex_find(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 2) px_error("R1002: regex_find 需要 2 个参数: (pattern, text)");
     const char* pat = val_cstr(args[0]);
-    const char* text = val_cstr(args[1]);
-    int tlen = (int)strlen(text);
+    // M508（缺陷 1152）：text 按**长度**取值 —— 修前 val_cstr + strlen 在首个 NUL 处截断，
+    //   而 str_index_of / contains / ends_with 等同族函数一律 NUL-safe（两种口径）。
+    const char* text = bdata(args[1]);
+    int tlen = blen(args[1]);
     char err[160];
     err[0] = 0;
     RNode* root = rcompile(pat, err, sizeof(err));
@@ -14149,13 +14151,15 @@ static LXValue bi_regex_match(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 2) px_error("R1002: regex_match 需要 2 个参数: (pattern, text)");
     const char* pat = val_cstr(args[0]);
-    const char* text = val_cstr(args[1]);
+    // M508（缺陷 1152）：text 按长度取值（修前 strlen 在首个 NUL 处截断）
+    const char* text = bdata(args[1]);
+    int tlen = blen(args[1]);
     char err[160];
     err[0] = 0;
     RNode* root = rcompile(pat, err, sizeof(err));
     if (!root) px_error("regex: %s", err);
     int64_t g[RG_N];
-    int found = rfullmatch(root, (const unsigned char*)text, (int)strlen(text), g);
+    int found = rfullmatch(root, (const unsigned char*)text, tlen, g);
     rp_free(root);
     return px_bool(found != 0);
 }
@@ -14164,8 +14168,10 @@ static LXValue bi_regex_search(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 2) px_error("R1002: regex_search 需要 2 个参数: (pattern, text)");
     const char* pat = val_cstr(args[0]);
-    const char* text = val_cstr(args[1]);
-    int tlen = (int)strlen(text);
+    // M508（缺陷 1152）：text 按**长度**取值 —— 修前 val_cstr + strlen 在首个 NUL 处截断，
+    //   而 str_index_of / contains / ends_with 等同族函数一律 NUL-safe（两种口径）。
+    const char* text = bdata(args[1]);
+    int tlen = blen(args[1]);
     char err[160];
     err[0] = 0;
     RNode* root = rcompile(pat, err, sizeof(err));
@@ -14199,8 +14205,10 @@ static LXValue bi_regex_find_all(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 2) px_error("R1002: regex_find_all 需要 2 个参数: (pattern, text)");
     const char* pat = val_cstr(args[0]);
-    const char* text = val_cstr(args[1]);
-    int tlen = (int)strlen(text);
+    // M508（缺陷 1152）：text 按**长度**取值 —— 修前 val_cstr + strlen 在首个 NUL 处截断，
+    //   而 str_index_of / contains / ends_with 等同族函数一律 NUL-safe（两种口径）。
+    const char* text = bdata(args[1]);
+    int tlen = blen(args[1]);
     char err[160];
     err[0] = 0;
     RNode* root = rcompile(pat, err, sizeof(err));
@@ -14233,9 +14241,10 @@ static LXValue bi_regex_replace(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 3) px_error("R1002: regex_replace 需要 3 个参数: (pattern, text, repl)");
     const char* pat = val_cstr(args[0]);
-    const char* text = val_cstr(args[1]);
+    // M508（缺陷 1152）：text 按长度取值（修前 strlen 在首个 NUL 处截断）
+    const char* text = bdata(args[1]);
     const char* repl = val_cstr(args[2]);
-    int tlen = (int)strlen(text);
+    int tlen = blen(args[1]);
     char err[160];
     err[0] = 0;
     RNode* root = rcompile(pat, err, sizeof(err));
@@ -14252,8 +14261,10 @@ static LXValue bi_regex_split(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 2) px_error("R1002: regex_split 需要 2 个参数: (pattern, text)");
     const char* pat = val_cstr(args[0]);
-    const char* text = val_cstr(args[1]);
-    int tlen = (int)strlen(text);
+    // M508（缺陷 1152）：text 按**长度**取值 —— 修前 val_cstr + strlen 在首个 NUL 处截断，
+    //   而 str_index_of / contains / ends_with 等同族函数一律 NUL-safe（两种口径）。
+    const char* text = bdata(args[1]);
+    int tlen = blen(args[1]);
     char err[160];
     err[0] = 0;
     RNode* root = rcompile(pat, err, sizeof(err));
