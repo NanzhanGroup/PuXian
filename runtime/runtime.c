@@ -11698,7 +11698,10 @@ static LXValue bi_hex_to_int(LXValue* args, int nargs, void* ctx) {
     if (*s == '\0') return px_null();
     char* end = NULL;
     errno = 0;
-    long long v = strtoll(s, &end, 16);
+    // M508（缺陷 1144）：**strtoull**（同域口径）—— 修前 strtoll 对 0x8000000000000000 /
+    //   ffffffffffffffff 报 ERANGE ⇒ null，而 bytes_to_int 对同一 8 字节位模式给 -1
+    //   （runtime 注释明写「8 字节 unsigned 且最高位为 1 不报错」是既有口径）。
+    unsigned long long v = strtoull(s, &end, 16);
     while (end && (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r')) end++;
     if (errno != 0 || end == s || (end && *end != '\0')) return px_null();
     return px_int((int64_t)v);
@@ -17958,6 +17961,11 @@ static int blen(LXValue v) {
 static LXValue bi_bytes(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1) px_error("R1002: bytes 需要一个参数");
+    // M508（缺陷 1213）：**非 str/bytes 必须响亮拒绝** —— 修前 bdata/val_cstr 把任意值
+    //   渲染成文本再转字节（`bytes(123)` 得到 "123" 的字节、`bytes(1.5)` 得到 "1.5"），
+    //   结果与 str(x) 逐字节相同（bytes() 成了「改了类型的 str()」），调用方以为拿到了原值。
+    if (args[0].type != PX_STR && args[0].type != PX_BYTES)
+        px_error("R1002: bytes 需要 str 或 bytes，实际是 %s", px_type_name(args[0]));
     return px_bytes_len(bdata(args[0]), blen(args[0]));
 }
 
@@ -23439,12 +23447,12 @@ static int px_http_hexv(char c) {
 //     实际执行 x.px、访问日志记成 /x.px、query 后的 `&y=2` 整段消失）。
 //   ⇒ 解码本体带出长度（px_url_decode_len），请求分派点用 px_url_decode_into 判「含 NUL」，
 //     含则拒绝该请求（400），绝不带着截断后的路径继续路由/静态/日志。
-static char* px_url_decode_len(const char* s, int* olen) {
+static char* px_url_decode_len(const char* s, int* olen, int plus_as_space) {
     int n = (int)strlen(s);
     char* out = xmalloc((size_t)n + 1);
     int oi = 0;
     for (int i = 0; i < n; i++) {
-        if (s[i] == '+') {
+        if (s[i] == '+' && plus_as_space) {
             out[oi++] = ' ';
         } else if (s[i] == '%' && i + 2 < n) {
             int h = px_http_hexv(s[i + 1]), l = px_http_hexv(s[i + 2]);
@@ -23462,7 +23470,10 @@ static char* px_url_decode_len(const char* s, int* olen) {
     if (olen) *olen = oi;
     return out;
 }
-static char* px_url_decode(const char* s) { return px_url_decode_len(s, NULL); }
+// M508（缺陷 1175）：'+' → 空格是 **query 语义**（application/x-www-form-urlencoded），
+//   路径（application/x-www-form-urlencoded 之外）必须保留 '+'。修前 path 也走这条解码
+//   ⇒ 含 '+' 的文件/目录不可达（/a+b.txt 被解成 /a b.txt）。
+static char* px_url_decode(const char* s) { return px_url_decode_len(s, NULL, 1); }
 
 // D1202：解码缓冲里是否含内嵌 NUL —— 必须按**显式长度**判（strlen 到第一个 NUL 就停，
 //   正是缺陷本身）。返回 1 = 含 NUL。
@@ -23474,9 +23485,9 @@ static int px_url_dec_has_nul(const char* buf, int len) {
 
 // D1202：解码 → 拷进定长缓冲；解码结果含 NUL 时置 *bad=1（调用方必须拒该请求）。
 //   拷贝仍用 "%s"（缓冲本身必须 NUL 结尾），但「是否被截断」由显式长度判定，不再静默。
-static void px_url_decode_into(const char* src, char* dst, size_t dn, int* bad) {
+static void px_url_decode_into(const char* src, char* dst, size_t dn, int* bad, int plus_as_space) {
     int dl = 0;
-    char* dec = px_url_decode_len(src, &dl);
+    char* dec = px_url_decode_len(src, &dl, plus_as_space);
     if (bad && px_url_dec_has_nul(dec, dl)) *bad = 1;
     snprintf(dst, dn, "%s", dec);
     xfree(dec);
@@ -24780,10 +24791,10 @@ static LXValue http_conn_worker(LXValue* args, int nargs, void* ctx) {
             //   调用方再按 & 切分必然切错（值里的 %26 / %3D 被当成分隔符）。
             //   实证：/get?key=a%26b 时 Go 取到 a&b，修前本实现取到 a。
             snprintf(raw_query, sizeof(raw_query), "%s", q + 1);
-            px_url_decode_into(target, path, sizeof(path), &nul_path);
-            px_url_decode_into(q + 1, query, sizeof(query), &nul_path);
+            px_url_decode_into(target, path, sizeof(path), &nul_path, 0);      // M508/1175：路径保留 '+'
+            px_url_decode_into(q + 1, query, sizeof(query), &nul_path, 1);     // query: '+' → 空格
         } else {
-            px_url_decode_into(target, path, sizeof(path), &nul_path);
+            px_url_decode_into(target, path, sizeof(path), &nul_path, 0);      // M508/1175
         }
 
         // 3. 头部 + Content-Length + Connection
@@ -26940,10 +26951,10 @@ static LXValue sse_conn_worker(LXValue* args, int nargs, void* ctx) {
     if (q) {
         *q = 0;
         snprintf(raw_query, sizeof(raw_query), "%s", q + 1);   // M136 缺陷 90：原始查询串
-        px_url_decode_into(target, path, sizeof(path), &nul_path);
-        px_url_decode_into(q + 1, query, sizeof(query), &nul_path);
+        px_url_decode_into(target, path, sizeof(path), &nul_path, 0);
+        px_url_decode_into(q + 1, query, sizeof(query), &nul_path, 1);
     } else {
-        px_url_decode_into(target, path, sizeof(path), &nul_path);
+        px_url_decode_into(target, path, sizeof(path), &nul_path, 0);
     }
     if (nul_path) {
         const char* m400 = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\n"
@@ -31597,10 +31608,10 @@ void px_http_dispatch_h3(PxHttpOut* pout, LXValue req, int client_keep_alive) {
     if (q) {
         *q = 0;
         snprintf(raw_query, sizeof(raw_query), "%s", q + 1);   // M136 缺陷 90：原始查询串
-        px_url_decode_into(tbuf, path, sizeof(path), &nul_path);
-        px_url_decode_into(q + 1, query, sizeof(query), &nul_path);
+        px_url_decode_into(tbuf, path, sizeof(path), &nul_path, 0);
+        px_url_decode_into(q + 1, query, sizeof(query), &nul_path, 1);
     } else {
-        px_url_decode_into(tbuf, path, sizeof(path), &nul_path);
+        px_url_decode_into(tbuf, path, sizeof(path), &nul_path, 0);
     }
     if (nul_path) {
         const char* m400 = "400 Bad Request：请求目标解码后含 NUL（%00）";
@@ -32553,10 +32564,10 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
         if (q) {
             *q = 0;
             snprintf(raw_query, sizeof(raw_query), "%s", q + 1);   // M136 缺陷 90：原始查询串
-            px_url_decode_into(target, path, sizeof(path), &nul_path);
-            px_url_decode_into(q + 1, query, sizeof(query), &nul_path);
+            px_url_decode_into(target, path, sizeof(path), &nul_path, 0);
+            px_url_decode_into(q + 1, query, sizeof(query), &nul_path, 1);
         } else {
-            px_url_decode_into(target, path, sizeof(path), &nul_path);
+            px_url_decode_into(target, path, sizeof(path), &nul_path, 0);
         }
 
         // 3. 头部 + Content-Length + keep-alive 判定
