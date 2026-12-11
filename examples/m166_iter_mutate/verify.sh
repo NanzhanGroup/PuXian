@@ -28,8 +28,11 @@
 #   ④ 严格性：**6 类**修改用例 × 三轨，每轨必须 rc≠0 + 含 R1003 + 含**统一词条**；
 #   ⑤ **负控 3 道**（默认跑，`--neg-skip` 跳过）—— 每道必须判红（该轨不再报 R1003）+ 还原：
 #      A VM 轨 `bc_emit` 去掉 ITERLEN 发射（= 缺陷原样：快照长度 ⇒ list_append 静默少迭代）
+#        —— M508 1143 之后必须**连末轮复核那道 ITERLEN 一起去掉**，否则缺陷形态仍被兜住
 #      B C 轨 `cg_stmt` 去掉 `px_iter_ck`（= 缺陷原样：活长度 ⇒ list_append 静默多迭代）
+#        —— 同上：循环体首 + 末轮两道一并去掉；锚点带 `for (int …` 前缀以限定到 for 段
 #      C 解释轨 `i_iter_ck` 直接放行（= 缺陷原样：活长度 ⇒ list_append 静默多迭代）
+#        —— 函数体整体替换，天然覆盖 1143 新增的末轮复核（同一函数），无需第二锚点
 # 用法：./examples/m166_iter_mutate/verify.sh            （完整门：正判据 + 严格性 + 负控）
 #       ./examples/m166_iter_mutate/verify.sh --neg-skip （只跑正判据，CI 用）
 # 退出码：0 = 绿，1 = 红。
@@ -163,12 +166,22 @@ restore_all() {
 
 # 负控跑法：改源 → 重建 dev 件 → 用该轨跑 mut_list_append → **应不再报 R1003**（rc=0）→ 还原
 run_neg() {              # $1=标签 $2=文件 $3=旧 $4=新 $5=devbuild 参数 $6=轨 $7=说明
+                         #   [$8=文件2 $9=旧2 ${10}=新2] —— M508 1143 之后，**单一锚点已不再等于缺陷原样**：
+                         #   1143 在三条轨各补了一次「末轮之后」复核，只去掉循环体首那道，缺陷形态照样被兜住
+                         #   ⇒ 负控必须连末轮复核一起去掉，才等于缺陷 176 的原始形态（否则负控不红 = 判据不成立）。
     local tag=$1 file=$2 old=$3 new=$4 devargs=$5 eng=$6 what=$7
+    local file2="${8:-}" old2="${9:-}" new2="${10:-}"
     echo "── 负控 $tag：$what"
     restore_all                      # 每道负控都从**干净源码**出发（各自独立）
     snapshot "$file"
+    if [ -n "$file2" ] && [ "$file2" != "$file" ]; then snapshot "$file2"; fi
     if ! patch_one "$file" "$old" "$new"; then
         bad "负控 $tag 锚点失效（与源码不同步）"; restore_all; return
+    fi
+    if [ -n "$file2" ]; then
+        if ! patch_one "$file2" "$old2" "$new2"; then
+            bad "负控 $tag 第二锚点失效（与源码不同步）"; restore_all; return
+        fi
     fi
     if ! ./selfhost/devbuild.sh $devargs > "$WORK/neg_$tag.dev.log" 2>&1; then
         bad "负控 $tag devbuild 失败"; tail -5 "$WORK/neg_$tag.dev.log" | sed 's/^/      /'; restore_all; return
@@ -219,14 +232,28 @@ else
 ' \
 '    # 循环变量 = its[ctr]
 ' \
-        "pxc --vm" vm "VM 轨去掉 ITERLEN 发射（缺陷 176 原样：快照长度静默少迭代）"
+        "pxc --vm" vm "VM 轨去掉 ITERLEN 发射（缺陷 176 原样：快照长度静默少迭代）" \
+        selfhost/bc_emit.px \
+'    # M508（缺陷 1143）：**末轮之后**复核 —— 修前 ITERLEN 只在循环体开头，
+    #   单元素容器 / 末轮修改长度时静默通过（三轨同一条真相）。
+    bc_emit_inst(func, "ITERLEN", its, nslot, 0)
+' \
+''
 
     # B：C 轨 cg_stmt 去掉 px_iter_ck（= 缺陷原样：活长度 ⇒ list_append 静默多迭代）
     run_neg B selfhost/cg_stmt.px \
-'        s += pad + "    px_iter_ck(" + it_var + ", " + len_var + ");\n"
+'        s += pad + "for (int " + idx_var + " = 0; " + idx_var + " < " + len_var + "; " + idx_var + "++) {\n"
+        s += pad + "    px_iter_ck(" + it_var + ", " + len_var + ");\n"
 ' \
-'' \
-        "pxc" c "C 轨去掉 px_iter_ck 复核（缺陷 176 原样：活长度静默多迭代）"
+'        s += pad + "for (int " + idx_var + " = 0; " + idx_var + " < " + len_var + "; " + idx_var + "++) {\n"
+' \
+        "pxc" c "C 轨去掉循环体首 px_iter_ck 复核（缺陷 176 原样：活长度静默多迭代）" \
+        selfhost/cg_stmt.px \
+'        # M508（缺陷 1143）：**末轮之后**复核 —— 修前只在循环体开头校验，
+        #   单元素容器 / 末轮修改长度的情形静默通过（与解释轨/VM 轨同一条真相）。
+        s += pad + "    px_iter_ck(" + it_var + ", " + len_var + ");\n"
+' \
+''
 
     # C：解释轨 i_iter_ck 直接放行（= 缺陷原样：活长度 ⇒ list_append 静默多迭代）
     run_neg C selfhost/istmt.px \

@@ -200,6 +200,19 @@ def skip_comment():
             _parts.append(advance())
     return join("", _parts)
 # ---------- 标识符 / 关键字 ----------
+# M508（缺陷 1153）：注解 token —— `@name` ⇒ ["注解", "name", 行, 列]
+def scan_annotation():
+    let pos_line = g_line
+    let pos_col = g_col
+    advance()          # '@'
+    var _parts = []
+    while is_ident_continue(peek()):
+        _parts.append(advance())
+    let s = join("", _parts)
+    if len(s) == 0:
+        err_at("E1001", "注解缺少名字（'@' 后应为标识符，当前用法见 spec §6.4 @tailrec）", pos_line, pos_col)
+    emit_at("注解", s, pos_line, pos_col)
+    return true
 def scan_ident_token():
     let pos_line = g_line
     let pos_col = g_col
@@ -852,6 +865,12 @@ def next_token():
     if is_ident_start(c):
         emit_token(scan_ident_token())
         return true
+    # M508（缺陷 1153）：注解前缀 `@`（spec §6.4 的 `@tailrec`）。
+    #   修前 `@` 直接落到 scan_operator_token 的兜底 err ⇒ `E1001 非法字符: '@'`，
+    #   于是 spec 承诺的 @tailrec 连词法都过不去（文档与实现分裂）。
+    #   词法层只负责**识别**注解名，语义（哪些注解有效、能贴在哪）在 parser 判。
+    if c == "@":
+        return scan_annotation()
     emit_token(scan_operator_token())
     return true
 # ---------- M41.1：edition 版本化（spec §14） ----------

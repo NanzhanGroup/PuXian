@@ -93,7 +93,7 @@ RT_DIR="$PXC_HOME/runtime"
 # 0=非 Windows；1=Windows（cc 名含 mingw/windows）。rt_src_files / rt_key /
 # rt_cache_compile / 链接分支都读它，避免在多处重复判 cc 名。
 PX_TARGET_WIN=0
-SELFHOST_VER="0.2.507"
+SELFHOST_VER="0.2.508"
 SELFHOST_MILESTONE="M-B9a"   # 自举内核血统标识（M87 起用户可见版本=RELEASE_VER，此标识留内部诊断用）
 
 # 用户可见版本号（M87：对齐 go/python 单版本号心智，一行、无括号长文案）。
@@ -2226,7 +2226,16 @@ cmd_run() {
     #   修法：`0<&0` 显式把当前 stdin 复制给子进程。不改任何开关，也不影响 M429 的
     #   「kill px ⇒ pxi 一起消失」（那条由 trap + wait 循环负责，已复验）。
     #   门：`m436_pxrun_stdin`（三轨对拍 + /dev/null 不阻塞 + 负控撤 0<&0 必红）。
-    "$PXI_BIN" "$@" "$file" 0<&0 &
+    # M508（缺陷 1153）：解释轨的递归深度吃的是**真实 C 栈** —— 默认 8 MiB 在约 2400 帧
+    #   就打穿（修前 SIGSEGV，用户拿不到任何报错）。此处只给 pxi 子进程抬栈上限到 256 MiB
+    #   （配合解释器 PX_MAX_CALL_DEPTH=30000：正常深递归能跑完，超限走 R2003 干净报错）。
+    #   PX_RUN_STACK_KB 可覆盖；设 0 = 保持系统默认（回滚开关）。
+    (
+        if [ "${PX_RUN_STACK_KB:-262144}" != "0" ]; then
+            ulimit -s "${PX_RUN_STACK_KB:-262144}" 2>/dev/null || :
+        fi
+        exec "$PXI_BIN" "$@" "$file"
+    ) 0<&0 &
     _child=$!
     while :; do
         wait "$_child"; _rc=$?

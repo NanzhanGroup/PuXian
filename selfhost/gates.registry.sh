@@ -3130,3 +3130,17 @@ run m475_bytes_silent bash examples/m475_bytes_silent/verify.sh
 #     C1–C17 缺陷面（崩溃一律红；响亮拒绝或正确返回皆可）· S1 判据自证（同判据对浅层必绿）。
 gate_timeout m505_mem_safety 900
 run m505_mem_safety bash examples/m505_mem_safety/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M508（第 3 期 · 缺陷 1153）：解释轨深递归 + `@tailrec`
+#   修前（0.2.507 实测）：用户递归 ~2400 帧 SIGSEGV（rc=139）；docs/ERROR_CODES.md §2.2
+#     登记的 `R2003 栈溢出` 在实现里 0 次出现；spec §6.4 承诺的 `@tailrec` 是词法错误 E1001。
+#   修法：① 解释器调用深度守卫（超 PX_MAX_CALL_DEPTH=30000 ⇒ R2003，可读/可捕获）
+#         ② `px run` 给解释器子进程栈 256MiB（PX_RUN_STACK_KB 可覆盖，0=系统默认）
+#         ③ `@tailrec`：词法认注解 → parser 记 FuncDef 第 8 位 → 解释器 Return 处识别
+#            **直接自递归尾调用** ⇒ tailcall 流，i_call_function 换参重跑（trampoline）
+#   判据：P1–P3 正控（浅递归/编译轨 100000/累加器）· C1–C4 深递归·互递归·try 包住
+#     一律不得信号退出（R2003 或成功皆可）· C5 @tailrec 100000 必须跑出 100000
+#   前提自证：全仓实现里 R2003 出现次数（修前 0）
+gate_timeout m508_recursion 900
+run m508_recursion bash examples/m508_recursion/verify.sh

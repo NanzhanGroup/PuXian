@@ -99,8 +99,13 @@ def rust_unescape(s):
 # ---------- 值包装构造 ----------
 # 用户函数包装：{"__ufn__": {"name","params","ret","body","closure","implicit"}}
 #   body：list（stmts）或表达式节点；闭包 fn 表达式用 [ExprStmt]
-def it_ufn(name, params, ret, body, closure, implicit):
-    return {"__ufn__": {"name": name, "params": params, "ret": ret, "body": body, "closure": closure, "implicit": implicit}}
+def it_ufn(name, params, ret, body, closure, implicit, tailrec = null):
+    # M508（缺陷 1153）：`tailrec` 只在 @tailrec 函数上出现 ⇒ 未加注解的函数字典**逐键不变**
+    #   （既有等值比较/闭包判定/快照测试都不受影响）。
+    let d = {"name": name, "params": params, "ret": ret, "body": body, "closure": closure, "implicit": implicit}
+    if tailrec != null:
+        d["tailrec"] = tailrec
+    return {"__ufn__": d}
 # 内置函数包装
 def it_builtin(name):
     return {"__builtin__": name}

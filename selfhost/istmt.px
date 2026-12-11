@@ -189,6 +189,15 @@ def i_exec_stmt(stmt, env):
     if ty == "Return":
         var v = null
         if stmt[1] != null:
+            # M508（缺陷 1153）：`@tailrec` 函数里的 `return <本函数>(...)` ⇒ **不进递归**，
+            #   返回 tailcall 流，由 i_call_function 换实参重跑函数体（栈深度恒为 1）。
+            #   只认直接自递归（同名 Var 调用、无命名实参）；其余形态走正常求值。
+            if g_i_cur_fd != null and g_i_cur_fd.has("tailrec"):
+                let tc = i_tail_self_args(stmt[1], g_i_cur_fd["name"], env)
+                if tc != null:
+                    if tc.is_err():
+                        return Err(tc.err())
+                    return Ok({"__flow__": "tailcall", "args": tc.unwrap()})
             let r = i_eval_expr(stmt[1], env)
             if r.is_err():
                 return Err(r.err())
@@ -203,9 +212,15 @@ def i_exec_stmt(stmt, env):
             return Err(i_r1005("continue 出现在循环外", stmt[1]))
         return Ok({"__flow__": "continue"})
     if ty == "FuncDef":
-        # ["FuncDef", name, params, ret_ty, body, pos]
+        # ["FuncDef", name, params, ret_ty, body, pos, type_params, (tailrec)]
+        #   M508（缺陷 1153）：第 8 位是 @tailrec 标记（parser 追加；未加注解时不存在）。
         let name = rust_unescape(stmt[1])
-        env_define(env, name, it_ufn(name, stmt[2], stmt[3], stmt[4], env, false))
+        #   ⚠️ 变量名不用 tr：本函数 try 分支已有 `let tr`（不可变）—— C 轨 cg_vars 是
+        #   **函数级**作用域，同名再 var 会被判「对不可变变量赋值」E3002（M392 同款坑）。
+        var trf = null
+        if len(stmt) > 7:
+            trf = stmt[7]
+        env_define(env, name, it_ufn(name, stmt[2], stmt[3], stmt[4], env, false, trf))
         return Ok(null)
     if ty == "ExternDef":
         # M42：extern def → FFI 声明（name → params），调用走 ffi_call C 桥

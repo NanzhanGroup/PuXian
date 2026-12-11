@@ -65,12 +65,62 @@ def i_call_value(cv, args, pos):
 #   与编译两轨逐字节同形。压/弹包住 inner 的**全部** return 路径（inner 有 15+ 处 return），
 #   故用 wrapper 而非在每个 return 前手插 i_fn_pop（漏一处 = 错误归因漂到上一个函数）。
 def i_call_function(fd, args, selfv, pos):
+    # M508（缺陷 1153）：**深度守卫** —— 修前用户深递归把 C 栈打穿（实测 ~2400 帧 SIGSEGV，
+    #   进程被信号收走，用户拿不到任何错误信息）。docs/ERROR_CODES.md §2.2 早登记
+    #   「R2003 栈溢出」，实现里却 0 次出现 ⇒ 文档承诺的干净退出从未落地。
+    #   现在：到上限返回 R2003（普通运行时错误，可被 try/catch 接住、可读、有位置）。
+    if g_fn_depth >= PX_MAX_CALL_DEPTH:
+        return Err(i_err("R2003", "调用深度超过上限 " + str(PX_MAX_CALL_DEPTH) + "（递归过深）", pos))
     i_fn_push(fd["name"])
     g_fn_depth += 1
-    let r = i_call_function_inner(fd, args, selfv, pos)
+    let prev_fd = g_i_cur_fd
+    g_i_cur_fd = fd
+    var cargs = args
+    var r = i_call_function_inner(fd, cargs, selfv, pos)
+    # M508（缺陷 1153）：`@tailrec` 的**直接自递归**走 trampoline —— Return 处不再递归求值，
+    #   而是返回 {"__flow__":"tailcall", args}，本处换参数重跑函数体 ⇒ 栈深度恒为 1。
+    #   只对**带注解**的函数生效；未注解的递归行为与修前完全一致（除超限报 R2003）。
+    if fd.has("tailrec") and r.is_ok():
+        while true:
+            let fl = r.unwrap()
+            if type(fl) != "dict":
+                break
+            if not fl.has("__flow__"):
+                break
+            if fl["__flow__"] != "tailcall":
+                break
+            cargs = fl["args"]
+            r = i_call_function_inner(fd, cargs, selfv, pos)
+            if r.is_err():
+                break
+    g_i_cur_fd = prev_fd
     g_fn_depth -= 1
     i_fn_pop()
     return r
+# M508（缺陷 1153）：Return 处的「直接自递归尾调用」识别 —— 是则只**求值实参**并返回
+#   {"__flow__":"tailcall", "args":[...]}，把控制权交回 i_call_function 的循环。
+#   返回 null 表示「不是」（交给正常求值路径）；否则返回 Result（实参求值可能出错）。
+#   只认 `return <同名函数>(...)` 这一种形态（直接自递归）；互递归/@tailrec 之外的调用不变。
+def i_tail_self_args(node, fname, env):
+    if node[0] != "Call":
+        return null
+    let callee = node[1]
+    if callee[0] != "Var":
+        return null
+    if rust_unescape(callee[1]) != fname:
+        return null
+    let args = node[2]
+    if argmap_has_named(args):
+        return null
+    let out = []
+    var i = 0
+    while i < len(args):
+        let ar = i_eval_expr(args[i], env)
+        if ar.is_err():
+            return Err(ar.err())
+        out.append(ar.unwrap())
+        i += 1
+    return Ok(out)
 def i_call_function_inner(fd, args, selfv, pos):
     let call_env = env_new(fd["closure"])
     # M181（缺陷 193）：帧入口先登记**本帧声明式绑定**为「已声明、尚未执行」——
@@ -133,6 +183,10 @@ def i_call_function_inner(fd, args, selfv, pos):
     if type(fl) == "dict" and fl.has("__flow__"):
         if fl["__flow__"] == "return":
             return Ok(fl["value"])
+        # M508（缺陷 1153）：@tailrec 的尾调用流 —— 原样上抛给 i_call_function 的循环
+        #   （不能当「非法控制流」；否则注解一用就报 R1005）。
+        if fl["__flow__"] == "tailcall":
+            return Ok(fl)
         return Err(i_r1005("函数 " + fd["name"] + " 内出现非法控制流", pos))
     return Ok(null)
 # ---------- 方法分派（对齐 call_method） ----------

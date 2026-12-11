@@ -61,6 +61,14 @@ var g_traits = it_new_dict()
 var g_impls = it_new_dict()
 var g_loop_depth = 0
 var g_fn_depth = 0  # 缺陷 1096：用户函数调用深度（顶层 = 0）⇒ `?` 的顶层判据在 `?` 处落地
+# M508（缺陷 1153）：**当前正在执行的用户函数**（i_call_function 入口置、出口还原）。
+#   用途：Return 处判定「这是不是对**本函数**的直接自递归尾调用」（@tailrec 的循环化前提）。
+var g_i_cur_fd = null
+# M508（缺陷 1153）：解释轨调用深度上限 —— 修前深递归直接 SIGSEGV（实测 ~2400 帧），
+#   现在超限返回**可读的 R2003**（docs/ERROR_CODES.md §2.2 早已登记「R2003 栈溢出」，
+#   修前实现里 0 次出现）。上限取得足够高（30000），配合 px run 的解释器栈 256MiB，
+#   正常业务递归（数百到数千层）不受影响；100 万层非尾递归也能**干净报错**而不是崩。
+var PX_MAX_CALL_DEPTH = 30000
 var g_exit_code = 0
 var i_ffi = it_new_dict()
 var g_const_enums = it_new_dict()  # M44：type X const 简化枚举（name → {variant: 值}）
@@ -328,7 +336,7 @@ def i_run_program(prog):
 # ---------- 入口 ----------
 # 版本：与 tools/pxc（SELFHOST_VER/SELFHOST_MILESTONE）保持一致。
 # 发布包版本号由 tools/make_release.sh 按 tag 派生（见其"版本来源"段）。
-let PXI_VER = "0.2.507"
+let PXI_VER = "0.2.508"
 let PXI_MS = "M-B9a"
 def main():
     let a = args()

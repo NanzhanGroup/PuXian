@@ -324,6 +324,9 @@ def parse_stmt():
         return parse_try()
     if k == "def":
         return parse_func_def()
+    # M508（缺陷 1153）：注解语句 —— `@tailrec` + 下一行 def（spec §6.4）
+    if k == "注解":
+        return parse_annotated_def()
     if k == "extern":
         return parse_extern_def()
     if k == "struct":
@@ -597,6 +600,23 @@ def parse_type_params():
         break
     expect("]", "']'")
     return tps
+# M508（缺陷 1153）：注解声明 —— `@tailrec` 换行 `def f(...)`
+#   词法已把 `@tailrec` 变成 ["注解","tailrec",行,列]；本处判注解名合法性 + 贴放位置，
+#   并把 tailrec 标记追加到 FuncDef 节点第 8 位（前 7 位布局不变：VM/C 两轨按既有下标
+#   取值，不会看到也不会误解这一位）。未知注解**响亮拒绝**，不静默忽略。
+def parse_annotated_def():
+    let apos = ppos()
+    let an = pv()
+    adv()
+    while chk("换行"):
+        adv()
+    if an != "tailrec":
+        perr("E1001", "不支持的注解: '@" + an + "'（当前仅支持 @tailrec）")
+    if not chk("def"):
+        perr("E2001", "注解 '@" + an + "' 只能贴在 def 声明上")
+    let fd = parse_func_def()
+    fd.append(true)
+    return fd
 def parse_func_def():
     let pos = ppos()
     adv()
