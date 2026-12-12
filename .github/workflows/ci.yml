@@ -3567,3 +3567,17 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m508_recursion rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m508_recursion PASS"
+      - name: m510_lang_generics（泛型 / impl / 泛型约束 / spec · M510 · 缺陷 1163/1164/1165/1166）
+        #   病史：Box[int](42) 编译通过、运行期才失败且两轨错误码不一致；impl Shape:（缺 for）
+        #         静默接受；spec 声明 E3007 而实现 0 处；impl Trait for Type 在 spec §3.9 未记载。
+        #   判据：P1–P6 正控 · D1163/63c 显式类型参数 + 三轨同码 · D1164/64b impl 校验 ·
+        #         D1165b E3007 契约自洽（三种合法终局）+ 两条负控（删「保留码」标注 ⇒ 红 /
+        #         抹 §3.6 说明 ⇒ 红）· D1165a/c 约束不满足在解释轨与 VM 轨都运行期响亮 R1007 ·
+        #         D1166 §3.9 含示例。
+        if: always()
+        run: |
+          set +e
+          bash examples/m510_lang_generics/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m510_lang_generics rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m510_lang_generics PASS"
