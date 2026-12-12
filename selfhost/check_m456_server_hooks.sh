@@ -92,7 +92,13 @@ ck "C3 per-route 旧手剥已清零" "$(grep -c 'char\* colon = strrchr(ipbuf' "
 for k in pre_handler auth trusted_proxies; do
   ck "C4 opts 键表含 $k" "$(grep -c "\"$k\"," "$RT_C" || true)" 1
 done
-ck "C4 ver 截断为 char[16]" "$(grep -c 'char ver\[16\] = "HTTP/1.1";' "$RT_C" || true)" 1
+# M509-E（D1216，2026-12-12）后 ver 的**初值**从 "HTTP/1.1" 改成 ""：缺版本 400 / 非
+#   1.0|1.1 → 505 由严格校验接管（http_serve 轨早已同口径）。判据真要守的是「截断到 token」，
+#   不是初值字面 ⇒ 锚点换成「char[16] 缓冲 + 截断上界 sizeof(ver)-1 + 截断后置 0」三件，
+#   宽度（16）与截断语义都在；负控：删掉上界那一行 ⇒ 本条必红（已实测，见交接单 §5）。
+ck "C4 ver 缓冲仍为 char[16]" "$(grep -c 'char ver\[16\] = "";' "$RT_C" || true)" 1
+ck "C4 ver 截断上界 sizeof(ver)-1" "$(grep -c 'vlen < (int)sizeof(ver) - 1' "$RT_C" || true)" 1
+ck "C4 ver 截断后置 0 收尾" "$(grep -c 'ver\[vlen\] = 0;' "$RT_C" || true)" 1
 ck "C4 旧的全长 ver 指针已清零" "$(grep -c 'const char\* ver = sp2 ? sp2 + 1' "$RT_C" || true)" 0
 
 # ── C5 负控：auth + pre_handler 同时给 ⇒ R1002 ──

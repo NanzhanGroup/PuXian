@@ -221,9 +221,13 @@ run_case() {
     #      故每 0.5s 读一次 /diag，连续 3 次（1.5s）不变即视为收敛；上限 10s（超时按最后读数判）。
     #      关档不跑 GC ⇒ 读数天然不变，取到的仍是末态。
     #   判据（2×）与两条负控一条未动；[3.4]/[4.2] 把「样本来自流量后」显式判出来。
+    # M509（2026-12-12 全量门实测）：旧「连续 3 次 0.5s 不变即收敛」在负载下会被**停顿平台**骗到
+    #   —— 分片并发时开档停在 13868KB（比同二进制空载 860KB 高 16×），判据读到的不是末态 ⇒ [4.1] 伪红；
+    #   空载复跑 860KB、比值 18 全绿。修法：**固定 10s 窗口 + 取窗口内最小值**（无流量时 slab 单调不增，
+    #   最小值就是末态；不依赖「停顿多久才算收敛」）。判据（2×）与两条负控一字未改。
     local sample_src="dump" live="" slab="" settle_ms=0 dump_lines=0
-    local cur="" stable=0 dsb dli dbody
-    while [ "$settle_ms" -lt 10000 ]; do
+    local cur="" stable=0 dsb dli dbody smin="" series="" last="" limit_ms=10000
+    while [ "$settle_ms" -lt "$limit_ms" ]; do
         dbody=$(curl -s --noproxy '*' --max-time 2 "http://127.0.0.1:$pp/diag" 2>/dev/null)
         dsb=$(printf '%s\n' "$dbody" | grep -oE '^slab_bytes=[0-9]+' | cut -d= -f2)
         dli=$(printf '%s\n' "$dbody" | grep -oE '^live_bytes=[0-9]+' | cut -d= -f2)
@@ -232,9 +236,17 @@ run_case() {
         if [ -n "$cur" ] && [ "$dsb" = "$cur" ]; then stable=$((stable + 1)); else stable=0; fi
         cur="$dsb"
         slab=$((dsb / 1024)); live=$((dli / 1024))
-        [ "$stable" -ge 3 ] && break
-        sleep 0.5; settle_ms=$((settle_ms + 500))
+        if [ -z "$smin" ] || [ "$slab" -lt "$smin" ]; then smin=$slab; fi
+        last=$slab
+        series="$series $slab"
+        sleep 0.25; settle_ms=$((settle_ms + 250))
+        # 窗口到点仍在下降（最后一个样本就是最小值）⇒ 说明页归还还没走完，按 5s 续，封顶 20s。
+        #   负载下归还更慢；上界 20s 保证不把「半途」当末态，也不无限拖门。
+        if [ "$settle_ms" -ge "$limit_ms" ] && [ "$limit_ms" -lt 20000 ] && [ "$last" = "$smin" ]; then
+            limit_ms=$((limit_ms + 5000))
+        fi
     done
+    [ -n "${smin:-}" ] && slab=$smin
     if [ "$sample_src" != "diag" ]; then
         # 兜底：等 dump「收敛」（同一读数连续 1.5s 不变；上限 10s），且要求 dump **≥2 行**——
         #   只有 1 行说明它早于流量结束 ⇒ 样本不新鲜，slab 按 0 报（后续判据必红，不放宽）。
@@ -265,6 +277,7 @@ run_case() {
         echo "ANON_END_KB=$anon_end"
         echo "SLAB_SETTLE_MS=$settle_ms"
         echo "SAMPLE_SRC=$sample_src"
+        echo "SLAB_SERIES=\"$(printf '%s' "$series" | tr ' ' ',')\""
         echo "DUMP_LINES=$dump_lines"
         echo "DRIVE_BAD=$bad"
         echo "PROXY_DIED=0"
@@ -425,7 +438,7 @@ cat <<'EOF'
   · `gc_obj_size` 对 dict/struct **不计键内容**（避免 sweep 从 O(对象数) 变成 O(总键数)）⇒
     live_bytes 对大键集场景是**下界**（实测偏差在 10% 内，本门不依赖该精度）。
   · 第 ③ 层「非 GC 内存」本门只**间接**度量（RSS 增量 − slab），不逐项拆解线程栈 / arena。
-  · 第②层采样点 = 「slab 连续 2.0s 不变（≤10s）」而非固定 1.3s：页归还要走
+  · 第②层采样点 = 「/diag 固定 10s 窗口内取**最小** slab（窗口末尾仍在下降则续到 20s）」：页归还要走
     `SLAB_FREE_STREAK` 轮次，固定采样会读到「已全空但未归还」的中间态（M465 实测：
     +0.5s 12000KB/fully_empty=708 → +1.5s 784KB）。两档同协议，比值判据不受影响。
   · **读数的时刻也是判据的一部分**（M508-fix）：[3]/[4] 的 slab/live 取自 proxy `/diag`

@@ -25185,6 +25185,7 @@ static LXValue http_conn_worker(LXValue* args, int nargs, void* ctx) {
             if (fr_reject == 501)      msg = "HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             else if (fr_reject == 413) msg = "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             else if (fr_reject == 414) msg = "HTTP/1.1 414 URI Too Long\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            else if (fr_reject == 505) msg = "HTTP/1.1 505 HTTP Version Not Supported\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             else                       msg = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             px_send_all(fd, msg, strlen(msg));
             px_reject_drain(fd);   // M432：先吸干未读体再关，否则 RST 会吞掉这条拒绝响应
@@ -33148,6 +33149,9 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
             if (fr_reject == 501)      msg = "501 Not Implemented：Transfer-Encoding 只接受唯一编码 chunked";
             else if (fr_reject == 413) msg = "413 Payload Too Large：Content-Length 超出可接受范围";
             else if (fr_reject == 414) msg = "414 URI Too Long：请求目标超过 2047 字节上限（拒绝截断）";
+            // M509（2026-12-12 全量门实测）：505 落到 `else` 分支 ⇒ 状态行 505 而正文写「400 Bad Request」
+            //   （m180 [2] 红：prior-knowledge 的 505 说明变成 400 文案，自相矛盾）。按状态码给对应说明。
+            else if (fr_reject == 505) msg = "505 HTTP Version Not Supported：仅支持 HTTP/1.0 / HTTP/1.1；HTTP/2 未支持（PuXian 口径：不做 h2，见 docs/HTTP2_DECISION.md）";
             else                       msg = "400 Bad Request：Content-Length 非法 / 重复冲突 / 与 Transfer-Encoding 同时出现 / 头部字段语法非法（M434）";
             snprintf(extra, sizeof(extra), "X-Request-Id: %s\r\n", req_id);
             out.respond(&out, fr_reject, "text/plain; charset=utf-8", msg, (int)strlen(msg), 0, 0, extra);
