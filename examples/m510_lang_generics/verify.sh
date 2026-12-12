@@ -21,7 +21,7 @@
 #   D1163 显式类型参数应用（t_box / t_fn_bad）：编译期拒绝 或 正确执行
 #   D1163c 三轨同码同文
 #   D1164 impl 缺 for / trait 名不存在 / struct 当 trait（t_impl / t3 / t2）
-#   D1165 E3007 声明↔实现一致 + 约束不满足必须响亮
+#   D1165 E3007 契约自洽（定案 C：保留码 + §3.6 指向 R1007）+ 约束不满足运行期响亮（含两负控）
 #   D1166 spec §3.9 必须记载 impl Trait for Type
 #
 # 依赖：tools/px（自举 CLI）。缺 ⇒ rc=3 ENV。
@@ -132,23 +132,66 @@ for f in t3_impl_unknown.px t2_impl_struct_for.px; do
   n=$(lint_rejects "$f"); [ "$n" = "1" ] && ok "D1164b $f lint 拒绝（未知/非 trait 名）" || bad "D1164b $f lint 0 错误（未知/非 trait 名被静默接受）"
 done
 
-# ---------- D1165：E3007 声明了但实现 0 处 ----------
+# ---------- D1165：泛型约束（定案 C = 文档说真话 + 运行期响亮，用户 2026-12-12 20:36 拍板） ----------
+# C 方案契约：spec 的 E3007 标为**保留码**（当前不产生），并写明「约束不满足时运行期报 R1007」；
+#            约束不满足必须**运行期响亮失败（R1007）**，绝不静默给出错值。
+# 契约自洽的三种合法终局：① 无此契约 ② 真实现（spec 声明 + 实现含之）③ 保留码（标注 + §3.6 指向 R1007）
+# 返回 0 = 自洽；1 = 不自洽（声明了、实现 0 处、又没标保留码）
+judge_e3007_contract() { # $1 = spec 文件  $2 = 仓根（搜 runtime/selfhost/tools）
+  _spec=$1; _root=$2
+  _e=$(grep -nE '^E3007[[:space:]]' "$_spec" 2>/dev/null | head -1)   # 只认 §11.1 错误码表行；正文提及不算声明
+  [ -z "$_e" ] && return 0                                  # ① 无契约
+  # 「真实现」只认代码里的错误码字面量（"E3007" / 'E3007'）：注释、文档、脚本、注册表
+  # 里提到 E3007 不算实现 —— 否则我在 gates.registry.sh 的注释里写一句就会把判据永久判绿。
+  _cnt=$(grep -rlE "[\"']E3007[\"']" "$_root/runtime" "$_root/selfhost" "$_root/tools" 2>/dev/null \
+         | grep -vE '\.(sh|md|json|yaml|yml|txt)$' | wc -l)
+  [ "$_cnt" -gt 0 ] && return 0                             # ② 真实现
+  echo "$_e" | grep -q '保留码' && echo "$_e" | grep -q 'R1007' || return 1
+  _seg=$(awk '/^### 3\.6 /{f=1} /^### 3\.7 /{f=0} f' "$_spec" 2>/dev/null)
+  echo "$_seg" | grep -q '不做编译期' && echo "$_seg" | grep -q 'R1007' || return 1
+  return 0                                                  # ③ 保留码终局
+}
+
 if [ -d "$REPO" ]; then
-  if grep -q "E3007" "$REPO/docs/spec.md" 2>/dev/null; then
-    cnt=$(grep -rl "E3007" "$REPO/runtime" "$REPO/selfhost" "$REPO/tools" 2>/dev/null | wc -l)
-    [ "$cnt" -gt 0 ] && ok "D1165b spec 声明 E3007 且实现含之（$cnt 个文件）" || bad "D1165b spec 声明 E3007，但 runtime/selfhost/tools 中出现 0 次（声明未实现）"
+  if judge_e3007_contract "$REPO/docs/spec.md" "$REPO"; then
+    ok "D1165b E3007 契约自洽（无契约 / 真实现 / 保留码+§3.6 指向 R1007 三者之一）"
   else
-    ok "D1165b spec 未声明 E3007（无此契约）"
+    bad "D1165b spec 声明 E3007，实现 0 处，且未标为保留码、§3.6 未写明以 R1007 报出（声明未实现）"
+  fi
+  # 负控①：去掉保留码标注 ⇒ 判据必须红（证明判据不是恒绿）
+  awk '{ if ($0 ~ /E3007/) sub(/ *# 【保留码.*$/, ""); print }' "$REPO/docs/spec.md" > "$WORK/nc1.md" 2>/dev/null
+  if judge_e3007_contract "$WORK/nc1.md" "$REPO"; then
+    bad "D1165b-NC1 负控失效：删掉「保留码」标注后判据仍判绿"
+  else
+    ok "D1165b-NC1 负控成立：删掉「保留码」标注 ⇒ 判据红"
+  fi
+  # 负控②：保留码标注在、但 §3.6 的说明被抹掉 ⇒ 判据必须红
+  awk '/^### 3\.6 /{f=1; print; next} /^### 3\.7 /{f=0} f && /不做编译期|R1007|泛型约束/{next} {print}' \
+      "$REPO/docs/spec.md" > "$WORK/nc2.md" 2>/dev/null
+  if judge_e3007_contract "$WORK/nc2.md" "$REPO"; then
+    bad "D1165b-NC2 负控失效：删掉 §3.6 的「不做编译期检查 / R1007」说明后判据仍判绿"
+  else
+    ok "D1165b-NC2 负控成立：§3.6 说明缺失 ⇒ 判据红"
   fi
 else
   echo "  SKIP  D1165b 找不到仓 $REPO"
 fi
-n=$(lint_rejects t1_constraint.px)
-if [ "$n" = "1" ]; then
-  ok "D1165a 约束不满足在编译期拒绝（lint rc!=0）"
+
+# D1165a：约束不满足必须**运行期响亮**（R1007）——静默给错值是红
+o=$(run_out t1_constraint.px)
+if have "$o" "R1007"; then
+  ok "D1165a 约束不满足运行期响亮（R1007）：$(echo "$o" | head -1)"
+elif have "$o" "E3007"; then
+  ok "D1165a 约束不满足编译期报 E3007（真实现终局）"
 else
-  o=$(run_out t1_constraint.px)
-  have "$o" "E3007" && ok "D1165a 约束不满足报 E3007" || bad "D1165a 约束不满足静默编译，运行期才失败：$o"
+  bad "D1165a 约束不满足未响亮失败（疑似静默给错值）：$o"
+fi
+# D1165c：VM 轨同样必须运行期 R1007（不能只有解释轨响亮）
+if timeout 200 "$PX" build t1_constraint.px >"$WORK/d1165.build.log" 2>&1; then
+  o2=$(./build/t1_constraint 2>&1)
+  have "$o2" "R1007" && ok "D1165c VM 轨约束不满足运行期 R1007" || bad "D1165c VM 轨未报 R1007（静默）：$o2"
+else
+  ok "D1165c VM 轨编译期拒绝（build rc!=0）"
 fi
 
 # ---------- D1166：spec §3.9 未记载 impl Trait for Type ----------

@@ -3144,3 +3144,18 @@ run m505_mem_safety bash examples/m505_mem_safety/verify.sh
 #   前提自证：全仓实现里 R2003 出现次数（修前 0）
 gate_timeout m508_recursion 900
 run m508_recursion bash examples/m508_recursion/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M510（第 6 期 · 语言层）：泛型 / impl / 泛型约束 / spec（D1163 · D1164 · D1165 · D1166）
+#   修前（晨曦 0.2.475 基线，跨 34 版本复现）：`Box[int](42)` 编译通过、运行期才失败
+#     且两轨错误码不一致（编译轨 R1001 / 解释轨 R1002）；`impl Shape:`（缺 for）静默接受，
+#     方法挂到虚构类型、运行期才报 R1007；spec 声明 `E3007` 而实现 0 处；
+#     trait 实现的唯一正确形式 `impl Trait for Type:` 在 spec §3.9 根本没写。
+#   修后：编译期响亮拒绝（E2001 / E3005）· `E3007` 定案 C = 保留码 + §3.6 指向 R1007 ·
+#     spec §3.9 补完整示例与三种非法写法。
+#   判据（20 断言）：P1–P6 正控 · D1163/63c 显式类型参数 + 三轨同码 · D1164/64b impl 校验 ·
+#     D1165b 契约自洽（三种合法终局）+ **两条负控**（删「保留码」标注 ⇒ 红 / 抹 §3.6 说明 ⇒ 红）·
+#     D1165a/c 约束不满足在解释轨与 VM 轨都运行期响亮 R1007 · D1166 §3.9 含示例。
+#   零误伤：新旧 pxlint 扫 selfhost/ 全目录错误集 117 行完全一致。
+gate_timeout m510_lang_generics 900
+run m510_lang_generics bash examples/m510_lang_generics/verify.sh
