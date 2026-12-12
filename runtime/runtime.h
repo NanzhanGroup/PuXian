@@ -617,6 +617,10 @@ int64_t px_arg_dur_ms(LXValue v, const char* fn, const char* pname);
 int64_t px_opt_dur_ms(LXValue opts, const char* key, const char* fn, int* has);
 const char* px_arg_str(LXValue v, const char* fn, const char* pname);
 const char* px_arg_strbytes(LXValue v, const char* fn, const char* pname);
+// M509 补（m191/m192 静态判据 §6）：需要「指针 + 全部字节长度」的 STR 实参统一走这里，
+//   避免在 builtin 体内直接读 `args[i].as.obj->as.str.len`（扫描器按 CONT 使用判「缺类型检查」，
+//   而实际检查在 px_arg_str 里 —— 拿 helper 让检查与读取同处，判据与实现都不再分家）。
+const char* px_arg_str_len(LXValue v, const char* fn, const char* pname, int* out_len);
 LXObject* px_arg_dict(LXValue v, const char* fn, const char* pname);
 
 // ==================== 输出 ====================

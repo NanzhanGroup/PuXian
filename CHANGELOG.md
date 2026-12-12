@@ -41,6 +41,18 @@ G2「零污染」只比 `git status` 行数 ⇒ 假绿。本轮现场踩中（�
 之后所有构建产物 framing 全放行（P1/P3/P4/P5 全 200），一度误判为产品回归。
 修法：判据比 **runtime.c sha256**；开工前发现桩直接 `GATE-ENV-FAIL`（带负控与正控验证）。
 
+### 收口补修（preflight 抓到的 3 门，已修）
+
+preflight 43 门跑出 3 红（`m191_error_codes` / `m192_encfamily` / `m193_errcodes2`），
+唯一失败项都是第 [1] 组静态判据：批 B 的 `bi_s3_put` 为取上传体全字节长度，
+在 builtin 体内直接读了 `args[3].as.obj->as.str.len`，而这三门的 §6 判据要求
+**CONT 使用必须与类型检查同处**（检查在 `px_arg_str` 里、读取在 builtin 里 ⇒ 判「缺类型检查」）。
+
+修法：新增 `px_arg_str_len(v, fn, pname, &len)`（`runtime/runtime.c` + `runtime.h`），
+把「类型检查 + 取全字节长度」收进同一个 helper，`bi_s3_put` 改走它 —— 判据与实现不再分家，
+行为零变化（`A\0B` ⇒ CL=3 仍成立）。复跑：m191 20/0 · m192 24/0 · m193 38/0。
+因动 `runtime.c`，入库件重烘 14 件。
+
 ### 遗留（如实）
 
 - `s3_list` 的 prefix 未做 URL 编码（含 `&`/`=` 时语义错），需单独与 S3 契约对拍。

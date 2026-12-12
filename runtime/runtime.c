@@ -6798,6 +6798,15 @@ const char* px_arg_strbytes(LXValue v, const char* fn, const char* pname) {
     return v.as.obj->as.str.data;
 }
 
+// M509：STR 实参的「指针 + 全部字节长度」。M509 前 s3_put 只取 C 串（strlen）⇒ 含 NUL 的上传体被截断；
+//   补长度时必须带类型检查同处（m191/m192 的 §6 判据要求 CONT 使用前显式检查），故收成 helper。
+const char* px_arg_str_len(LXValue v, const char* fn, const char* pname, int* out_len) {
+    if (v.type != PX_STR)
+        px_error("R1002: %s 的 %s 需要字符串，实际是 %s", fn, pname, px_type_name(v));
+    *out_len = (int)v.as.obj->as.str.len;
+    return v.as.obj->as.str.data;
+}
+
 LXObject* px_arg_dict(LXValue v, const char* fn, const char* pname) {
     if (v.type != PX_DICT)
         px_error("R1002: %s 的 %s 需要字典，实际是 %s", fn, pname, px_type_name(v));
@@ -22610,10 +22619,11 @@ static LXValue bi_s3_put(LXValue* args, int nargs, void* ctx) {
     const char* s3_endpoint = px_arg_str(args[0], "s3_put", "endpoint");
     const char* s3_bucket = px_arg_str(args[1], "s3_put", "bucket");
     const char* s3_key = px_arg_str(args[2], "s3_put", "key");
-    const char* s3_data = px_arg_str(args[3], "s3_put", "data");
+    int s3_data_len = 0;
+    const char* s3_data = px_arg_str_len(args[3], "s3_put", "data", &s3_data_len);
     // M509（D1209）：上传体按 LXValue 的**全部字节**长度传 —— 修前只给 C 串（strlen），
     //   数据含 NUL 时 CL 与体都停在第一个 NUL（"A\0B" ⇒ CL=1、体 1 字节）。
-    int s3_data_len = (int)args[3].as.obj->as.str.len;
+    //   m191/m192 §6 判据：CONT 使用（.as.obj->as.str.len）必须在同处显式检查 ⇒ 走 px_arg_str_len。
     const char* s3_ak = px_arg_str(args[4], "s3_put", "ak");
     const char* s3_sk = px_arg_str(args[5], "s3_put", "sk");
     char out[8] = {0};
