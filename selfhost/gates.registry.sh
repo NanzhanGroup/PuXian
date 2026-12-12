@@ -805,12 +805,19 @@ step "M216 · 浮点→int 转换族（缺陷 308）：平台相关 UB + 三轨�
 #     ⇒ R1002）· `int_val` 不再静默截断 float。
 #   ⇒ 判据 = 22 例（合法 9 拒绝 13）× 三轨逐字节一致 **且** 合法侧与 Python 独立真值一致；
 #     第 ③ 层另做**指令级平台举证**（两架构 objdump：旧形态 cvttsd2si⇄fcvtzs、新形态两侧都有守卫）。
+# ⚠️ 2026-12-12（CI 对账 · dy-ops-ci-parity-gap）：基线回灌到 chain-20261212-170441 后，本门在
+#   8 分片并行档连续四轮实测 750/743/774/769s ⇒ 触 P2「≥80% × 默认 900s」判红（CI 因此红）。
+#   按 M330 口径 ceil(1.5 × 774 / 60) × 60 = 1200 ⇒ 声明（并行档固有 1.3–1.6× 慢化，串行权威档同读此值）。
+gate_timeout m216_float_to_int 1200
 run m216_float_to_int bash examples/m216_float_to_int/verify.sh
 # M217（第 96 轮 · 缺陷 309）：移位计数越界 UB 收口（同一份 C 在 -O0/-O2 给两个答案）。
 # M218（第 97 轮 · 缺陷 310）：`and`/`or` 的**返回值**语义三轨统一（解释轨给 true）。
 #   ⚠️ **缺陷 313（M219 修）**：这两个门在 M217/M218 交付时**漏注册** —— CHANGELOG 写了
 #   「门 7 层」，但 `grep -rn 'm217_shift_count|m218_logic_value'` 在本文件与 ci.yml 里
 #   **零命中** ⇒ 只在提交时手工跑过一次，此后再无回归防线（与 M216 的门进了 ⇒ 反差更明显）。
+# ⚠️ 2026-12-12（CI 对账 · 同批）：本轮基线 700s/900s = 77%，紧挨 80% 阈值（上一轮 673s）⇒
+#   按 M330 口径提前声明 ceil(1.5 × 700 / 60) × 60 = 1080（1.54×），避免下一轮回灌后重演同一条红。
+gate_timeout m217_shift_count 1080
 run m217_shift_count bash examples/m217_shift_count/verify.sh
 run m218_logic_value bash examples/m218_logic_value/verify.sh
 # M219（第 98 轮 · 缺陷 311/312/313）：**链接 flag 卫生** —— 缺 `-static` 的链接会在
@@ -830,6 +837,9 @@ run m219_link_flags bash examples/m219_link_flags/verify.sh
 #   的上下文差别上，驱动器会把每个用例塞进函数体 ⇒ **恰好把要测的差别测没了**（假绿）。
 #   ⇒ 判据 = 26 例三轨对拍（合法 22 逐字节一致 + 严格 4 同 R 码同核心文案）+ 文档对拍
 #     + 负控 4 道（撤 319 / 撤 320 / 撤 VM 顶层标记 / 判据自伤，各自独立判红）。
+# ⚠️ 2026-12-12（CI 对账 · dy-ops-ci-parity-gap）：同上 — 连续四轮实测 727/726/747/750s，
+#   750/900 = 83% ⇒ P2 判红。口径同 M330：ceil(1.5 × 750 / 60) × 60 = 1140，取 1200（1.60×，留一次抖动余量）。
+gate_timeout m220_result_ops 1200
 run m220_result_ops bash examples/m220_result_ops/verify.sh
 # M221（第 100 轮 · step8 时长真因）：`devbuild.sh` **产物指纹短路**。
 #   全量门里 **23 门**各自 `devbuild.sh pxc pxi --vm`（实测单次暖缓存 ≈45s）⇒ ≈17 分钟

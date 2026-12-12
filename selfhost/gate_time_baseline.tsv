@@ -377,6 +377,7 @@ m475_bytes_silent	2	OK	chain-20261212-021221
 m475_num_silent	2	OK	chain-20261212-021221
 m505_mem_safety	36	OK	chain-20261212-021221
 m508_recursion	55	OK	chain-20261212-021221
+m510_lang_generics	4	OK	bootstrap-m510
 m63_langfix	6	OK	chain-20261212-021221
 m64_fmt	1	OK	chain-20261212-170441
 m64_lint	1	OK	chain-20261212-021221
