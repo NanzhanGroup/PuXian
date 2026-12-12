@@ -49,7 +49,7 @@ cp "$CASES"/*.px "$WORK"/ 2>/dev/null || { echo "❌ [M510] ENV：cases 复制�
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "  PASS  $*"; }
 bad() { FAIL=$((FAIL+1)); echo "  FAIL  $*"; }
-have() { echo "$1" | grep -q -- "$2"; }
+have() { grep -q -- "$2" <<< "$1"; }
 
 lint_errors() { # 返回 lint 报的错误条数（解析 "N 错误"）
   out=$("$PX" lint "$1" 2>&1)
@@ -146,9 +146,9 @@ judge_e3007_contract() { # $1 = spec 文件  $2 = 仓根（搜 runtime/selfhost/
   _cnt=$(grep -rlE "[\"']E3007[\"']" "$_root/runtime" "$_root/selfhost" "$_root/tools" 2>/dev/null \
          | grep -vE '\.(sh|md|json|yaml|yml|txt)$' | wc -l)
   [ "$_cnt" -gt 0 ] && return 0                             # ② 真实现
-  echo "$_e" | grep -q '保留码' && echo "$_e" | grep -q 'R1007' || return 1
+  grep -q '保留码' <<< "$_e" && grep -q 'R1007' <<< "$_e" || return 1
   _seg=$(awk '/^### 3\.6 /{f=1} /^### 3\.7 /{f=0} f' "$_spec" 2>/dev/null)
-  echo "$_seg" | grep -q '不做编译期' && echo "$_seg" | grep -q 'R1007' || return 1
+  grep -q '不做编译期' <<< "$_seg" && grep -q 'R1007' <<< "$_seg" || return 1
   return 0                                                  # ③ 保留码终局
 }
 
@@ -197,7 +197,7 @@ fi
 # ---------- D1166：spec §3.9 未记载 impl Trait for Type ----------
 if [ -d "$REPO" ]; then
   seg=$(awk '/^### 3\.9 /{f=1} /^### 3\.10 /{f=0} f' "$REPO/docs/spec.md" 2>/dev/null)
-  if echo "$seg" | grep -q "impl .* for "; then
+  if grep -q "impl .* for " <<< "$seg"; then
     ok "D1166 spec §3.9 含 impl Trait for Type 示例"
   else
     bad "D1166 spec §3.9 无 impl Trait for Type 示例（trait 实现唯一形式未记载）"
