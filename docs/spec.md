@@ -216,6 +216,13 @@ def max_of[T: Comparable](a: T, b: T) -> T:
     ...
 ```
 
+> ⚠️ **M510（D1163）：显式类型参数应用尚未支持，编译期拒绝。**
+> `Box[int](42)` / `ident[int](8)` 这种在调用点写类型实参的写法，修前三轨都只在**运行期**失败
+> —— 编译轨 `R1001 未定义变量`、解释轨 `R1002 此类型不支持索引`，且两轨错误码不一致。
+> 现由 parser 在「`Ident[类型](...)`、且 `Ident` 是本文件已声明的泛型 struct / def」形态直接报 `E2001`。
+> 正确写法是省略类型实参、交给推断：`Box(42)` / `ident(8)`。
+> （`chan[int](n)` 是编译器内置构造器，不在此列；`fs[0]()` 这种「变量取下标后调闭包」也不在此列。）
+
 ### 3.7 结构体
 ```python
 struct Point:
@@ -316,6 +323,30 @@ type Code const (A = 1, B = 2, OK = true)
 ### 3.9 trait（接口）
 - 只支持方法签名（v0.1 不做关联类型、默认方法）
 - 用于泛型约束与鸭子类型收拢
+
+**trait 实现的唯一正确形式**：`impl Trait for Type:`
+
+```python
+trait Shape:
+    def area(self) -> float
+
+struct Circle:
+    r: float
+
+impl Shape for Circle:          # ✅ trait 在前，类型在后
+    def area(self) -> float:
+        return 3.14159 * self.r * self.r
+```
+
+> **M510（D1164）：以下写法编译期拒绝**（parser 在全部顶层声明可见后统一校验）：
+> - `impl Shape:` —— 缺 `for`。`Shape` 是 trait 不是类型；修前方法会被挂到 `"Shape"` 名下，
+>   运行期才报 `R1007 类型 Circle 没有方法 area`。现报 `E2001`。
+> - `impl NoSuchTrait for Circle:` —— `for` 前的名字必须是**已声明的 trait**。现报 `E3005`。
+> - `impl Point for Circle:` —— `Point` 是 struct 不是 trait。现报 `E3005`。
+>
+> 结构体的**固有方法**仍写 `impl Type:`（无 `for`），例如 `impl Point:`，这是合法的两条路径之一：
+> - `impl Type:` ⟵ 固有方法（Type 必须是 struct / enum）
+> - `impl Trait for Type:` ⟵ trait 实现（Trait 必须是 trait，Type 必须是 struct / enum）
 
 ### 3.10 类型别名
 ```python

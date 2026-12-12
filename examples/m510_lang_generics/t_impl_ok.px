@@ -1,0 +1,13 @@
+trait Shape:
+    def area(self) -> float:
+
+struct Circle:
+    r: float
+
+impl Shape for Circle:
+    def area(self) -> float:
+        return 3.14159 * self.r * self.r
+
+def main():
+    c = Circle(r: 2.0)
+    print("area = " + str(c.area()))

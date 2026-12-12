@@ -1,0 +1,6 @@
+struct Box[T]:
+    value: T
+
+def main():
+    b = Box[int](42)
+    print("ok " + str(b.value))

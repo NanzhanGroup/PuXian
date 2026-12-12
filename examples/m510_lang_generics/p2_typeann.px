@@ -1,0 +1,6 @@
+struct Box[T]:
+    value: T
+
+def main():
+    let b: Box[int] = Box(42)
+    print("ok " + str(b.value))

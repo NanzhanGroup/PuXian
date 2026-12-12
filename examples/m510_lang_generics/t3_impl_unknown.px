@@ -1,0 +1,10 @@
+struct Circle:
+    r: float
+
+impl NoSuchTrait for Circle:
+    def area(self) -> float:
+        return 1.0
+
+def main():
+    c = Circle(r: 2.0)
+    print(str(c.area()))

@@ -1,0 +1,12 @@
+trait Shape:
+    def area(self) -> float:
+
+struct Square:
+    a: float
+
+def describe[T: Shape](x: T) -> float:
+    return x.area()
+
+def main():
+    s = Square(a: 2.0)
+    print(str(describe(s)))

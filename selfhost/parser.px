@@ -112,6 +112,12 @@ var p_paren_ctxt = 0
 #     解释轨静默 no-op（rc=0）· 编译轨生成 `/* import 忽略（MVP） */` 也 rc=0 · lint 全盲
 #     ⇒ 没有一个告诉用户「import 只能写顶层」。>0 时 parse_import* 直接 E2016。
 var p_block_depth = 0
+# M510（D1163）：已声明的泛型名集合（struct/def 的类型参数列表非空时登记）。
+#   用途：拒绝「显式类型参数应用」`Box[int](42)` —— 修前三轨都只在**运行期**失败
+#   （编译轨 R1001 未定义变量 / 解释轨 R1002 不支持索引），且两轨错误码不一致。
+#   当前实现是类型擦除 + 推断，显式应用应响亮拒绝。`chan[int](n)` 是内置构造器
+#   （不在本集合），不受影响；`box[0]()`（变量取下标后调用闭包）也不受影响。
+var p_gt_names = {}
 # ---------- 工具 ----------
 def pk():
     return p_toks[p_pos][0]
@@ -299,12 +305,57 @@ def qstr(s):
     return rust_str_debug(s)
 # ---------- 程序 ----------
 def parse_program():
+    p_gt_names = {}
     let items = []
     skip_newlines()
     while not chk("EOF"):
         items.append(parse_stmt())
         skip_newlines()
+    pchk_impl_decls(items)
     return ["Program", items]
+# M510（D1164）：impl 声明校验 —— 解析完成、全部顶层声明可见后统一查。
+#   修前：`impl Shape:`（缺 for，trait 当类型）被静默接受，方法挂到 "Shape" 上
+#        ⇒ 运行期 R1007「类型 Circle 没有方法 area」；
+#        `impl NoSuchTrait for Circle:` / `impl Point for Circle:`（Point 是 struct）
+#        对 X 完全不校验 ⇒ 静默挂载到 Circle 上。
+#   判据（M510 门）：非法 impl 必须在编译期响亮拒绝。
+#   合法：`impl Point:`（Point 是 struct/enum 的固有方法）· `impl Shape for Circle:`。
+def pchk_impl_decls(items):
+    let declared_traits = {}
+    let declared_types = {}
+    var i = 0
+    while i < len(items):
+        let it = items[i]
+        let ty = it[0]
+        if ty == "TraitDef":
+            declared_traits[it[1]] = 1
+        elif ty == "StructDef" or ty == "EnumDef":
+            declared_types[it[1]] = 1
+        i += 1
+    i = 0
+    while i < len(items):
+        let it = items[i]
+        if it[0] == "ImplDef":
+            let tn = it[1]
+            let trn = it[2]
+            if trn == null:
+                if declared_traits.has(tn):
+                    perr_at(it[4], "E2001", "impl 缺 for：'" + p_unq(tn) + "' 是 trait，trait 实现必须写 impl " + p_unq(tn) + " for Type")
+            else:
+                if not declared_traits.has(trn):
+                    perr_at(it[4], "E3005", "impl 的 trait 名 '" + p_unq(trn) + "' 未定义或不是 trait")
+                if not declared_types.has(tn):
+                    perr_at(it[4], "E3005", "impl 的类型名 '" + p_unq(tn) + "' 未定义")
+        i += 1
+def perr_at(pos, code, msg):
+    print_err(str(pos[0]) + ":" + str(pos[1]) + ": " + code + ": " + msg)
+    exit(1)
+def p_unq(s):
+    # AST 里的名字是 rust_str_debug 形式（带引号）；标识符名无转义，去首尾引号即可
+    let n = len(s)
+    if n >= 2 and s[0] == "\"" and s[n - 1] == "\"":
+        return s[1:n - 1]
+    return s
 # ---------- 语句 ----------
 def parse_stmt():
     let k = pk()
@@ -630,6 +681,8 @@ def parse_func_def():
     expect(":", "':'")
     expect("换行", "换行")
     var body = parse_block()
+    if len(tps) > 0:
+        p_gt_names[qstr(name)] = 1
     return ["FuncDef", qstr(name), params, ret_ty, body, pos, tps]
 # M42：extern def —— C 函数声明（FFI，无 body，单行）
 #   extern def name(a: int, b: str) : int
@@ -676,6 +729,8 @@ def parse_struct_def():
     if chk("EOF"):
         perr("E2001", "结构体定义未正确结束")
     expect("去缩进", "去缩进")
+    if len(tps) > 0:
+        p_gt_names[qstr(name)] = 1
     return ["StructDef", qstr(name), fields, pos, tps]
 def parse_enum_def():
     let pos = ppos()
@@ -1165,6 +1220,10 @@ def parse_postfix():
         let k = pk()
         if k == "(":
             let pos = ppos()
+            # M510（D1163）：显式类型参数应用 —— `Ident[类型](...)` 且 Ident 是已声明的
+            #   泛型 struct/def ⇒ 编译期拒绝（修前三轨运行期才失败且错误码不一致）。
+            if expr[0] == "Index" and expr[1][0] == "Var" and p_gt_names.has(expr[1][1]):
+                perr_at(pos, "E2001", "显式类型参数应用 '" + p_unq(expr[1][1]) + "[...](...)' 尚未支持：当前实现是类型擦除 + 推断，请写 " + p_unq(expr[1][1]) + "(...)")
             let args = parse_call_args()
             expr = ["Call", expr, args, pos]
         elif k == "[":

@@ -1,0 +1,11 @@
+struct Point:
+    x: int
+    y: int
+
+impl Point:
+    def dist(self) -> float:
+        return (self.x * self.x + self.y * self.y) ** 0.5
+
+def main():
+    p = Point(x: 3, y: 4)
+    print("dist = " + str(p.dist()))
