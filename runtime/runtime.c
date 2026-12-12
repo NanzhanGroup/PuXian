@@ -23530,7 +23530,7 @@ static char* px_http_request(const char* url, const char* method, const char* bo
     }
     snprintf(cur, sizeof(cur), "%s", url);
     for (int i = 0; i < 5; i++) {
-        char loc[1024];
+        char loc[4096];   // M509（D1218）：修前 1024 把长 Location 静默截断，跟随到另一个资源
         int status = 0;
         int len = 0;
         char* resp = px_http_once(cur, method, body, &len, &status, loc, sizeof(loc), errbuf, errcap);
@@ -23565,6 +23565,12 @@ static char* px_http_request(const char* url, const char* method, const char* bo
             }
             xfree(resp);
             snprintf(cur, sizeof(cur), "%s", next);
+            // M509（D1218）：301/302/303 ⇒ 降级为 GET 且不带体（Go net/http 口径；307/308 保留方法与体）。
+            //   修前 303 之后仍重发 POST 体——与 RFC 9110 §15.4.4 及 Go 客户端行为不符。
+            if (status == 301 || status == 302 || status == 303) {
+                method = "GET";
+                body = NULL;
+            }
             continue;
         }
         // 分离响应体
@@ -30456,20 +30462,29 @@ static LXValue px_parse_cookie(const char* header) {
     const char* p = header;
     while (*p) {
         while (*p == ' ' || *p == ';') p++;
+        if (!*p) break;
+        const char* semi0 = strchr(p, ';');
         const char* eq = strchr(p, '=');
-        if (!eq) break;
-        char k[256]; int kl = (int)(eq - p);
-        if (kl > 255) kl = 255;
-        memcpy(k, p, (size_t)kl); k[kl] = 0;
+        if (!eq || (semi0 && eq > semi0)) {
+            // M509（D1220）：本段没有 '=' ⇒ **只跳过该段**。修前 strchr 搜整串会命中下一段的
+            //   '='，把下一段的名字并进本段键名（`a; b=2` 解析出键 "a b"）。
+            if (!semi0) break;
+            p = semi0 + 1;
+            continue;
+        }
+        int kl = (int)(eq - p);
+        // M509（D1220）：名字/值都不截断（修前 k[256] / vbuf[1024] 静默截）
+        char* k = xmalloc((size_t)kl + 1);
+        memcpy(k, p, (size_t)kl);
+        k[kl] = 0;
         const char* v = eq + 1;
         while (*v == ' ') v++;
         const char* semi = strchr(v, ';');
         int vl = semi ? (int)(semi - v) : (int)strlen(v);
-        while (vl > 0 && (v[vl-1] == ' ' || v[vl-1] == '\r')) vl--;
-        if (vl > 0 && v[0] == '"' && v[vl-1] == '"') { v++; vl -= 2; }
-        char vbuf[1024]; if (vl > 1023) vl = 1023;
-        memcpy(vbuf, v, (size_t)vl); vbuf[vl] = 0;
-        px_dict_set(d, k, px_str(vbuf));
+        while (vl > 0 && (v[vl - 1] == ' ' || v[vl - 1] == '\r')) vl--;
+        if (vl >= 2 && v[0] == '"' && v[vl - 1] == '"') { v++; vl -= 2; }
+        px_dict_set(d, k, px_str_len(v, vl));
+        xfree(k);
         p = semi ? semi + 1 : v + strlen(v);
     }
     px_root_pop();
@@ -31896,8 +31911,27 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
         px_http_date(mt, last_mod, sizeof(last_mod));
 
         LXValue inm = px_header_get(&headers, "If-None-Match");
-        if ((inm.type == PX_STR && (strcmp(inm.as.obj->as.str.data, etag) == 0 ||
-                                    strcmp(inm.as.obj->as.str.data, "*") == 0))) {
+        // M509（D1217）：If-None-Match 按 RFC 9110 §13.1.2 —— 逗号分隔列表 + **弱比较**（忽略 W/）。
+        //   修前只做整串 strcmp ⇒ `W/<etag>` 与 `"zzz", <etag>` 都漏判 304（条件请求失效）。
+        int inm_hit = 0;
+        if (inm.type == PX_STR) {
+            const char* ip = inm.as.obj->as.str.data;
+            char tok[256];
+            while (*ip && !inm_hit) {
+                while (*ip == ' ' || *ip == '\t' || *ip == ',') ip++;
+                if (!*ip) break;
+                int tn = 0;
+                while (*ip && *ip != ',' && tn < (int)sizeof(tok) - 1) tok[tn++] = *ip++;
+                tok[tn] = 0;
+                while (tn > 0 && (tok[tn - 1] == ' ' || tok[tn - 1] == '\t')) tok[--tn] = 0;
+                const char* t = tok;
+                if (t[0] == 'W' && t[1] == '/') t += 2;
+                const char* e = etag;
+                if (e[0] == 'W' && e[1] == '/') e += 2;
+                if (strcmp(t, e) == 0 || strcmp(t, "*") == 0) inm_hit = 1;
+            }
+        }
+        if (inm_hit) {
             char extra[512];
             snprintf(extra, sizeof(extra), "ETag: %s\r\nLast-Modified: %s\r\nX-Request-Id: %s\r\n",
                      etag, last_mod, req_id);
