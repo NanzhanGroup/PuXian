@@ -25041,7 +25041,16 @@ static LXValue http_conn_worker(LXValue* args, int nargs, void* ctx) {
             char* sep = strstr(buf, "\r\n\r\n");
             if (sep) { header_end = (int)(sep - buf); break; }
         }
-        if (header_end < 0 || len == 0) { px_evc_close(fd); return px_null(); }
+        if (header_end < 0 || len == 0) {
+            // M509（D1215）：头填满 64KB 仍无 \r\n\r\n ⇒ **431**（修前静默断连：客户端收到 0 字节，
+            //   无法区分「服务端拒绝 / 网络抖动 / 服务挂了」）。
+            if (len >= (int)sizeof(buf) - 1) {
+                const char* m431 = "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                px_send_all(fd, m431, strlen(m431));
+            }
+            px_evc_close(fd);
+            return px_null();
+        }
 
         // 2. 解析请求行：METHOD SP target SP version
         char* head = buf;
@@ -25051,14 +25060,23 @@ static LXValue http_conn_worker(LXValue* args, int nargs, void* ctx) {
         char* method = head;
         char* target = sp1 + 1;
         char* sp2 = strchr(target, ' ');
-        char version[16] = "HTTP/1.1";
-        if (sp2) {
+        // M509（D1216）：请求行三段必须合法 —— 缺版本 ⇒ 400；版本不是 HTTP/1.0|1.1 ⇒ 505；
+        //   版本 token 后还有垃圾（HTTP/1.1junk）⇒ 400。修前缺省即 HTTP/1.1、
+        //   且只截 15 字节不校验（缺版本时 target 会把头部字节一并吃进去）。
+        int ver_bad = 0;   // M509（D1216）：请求行非法（声明在使用之前）
+        char version[16] = "";
+        if (!sp2) {
+            ver_bad = 400;
+        } else {
             *sp2 = 0;
             const char* ver = sp2 + 1;
             int vlen = 0;
             while (ver[vlen] && ver[vlen] != '\r' && ver[vlen] != '\n' && vlen < 15) vlen++;
             memcpy(version, ver, (size_t)vlen);
             version[vlen] = 0;
+            const char* after = ver + vlen;
+            if (*after != '\r' && *after != '\n' && *after != 0) ver_bad = 400;
+            else if (strcmp(version, "HTTP/1.1") != 0 && strcmp(version, "HTTP/1.0") != 0) ver_bad = 505;
         }
         char path[2048] = {0}, query[2048] = {0}, raw_query[2048] = {0};
         char* q = strchr(target, '?');
@@ -25092,6 +25110,7 @@ static LXValue http_conn_worker(LXValue* args, int nargs, void* ctx) {
         int fr_reject = 0;    // 首个致命项（400/413/501）—— 头读完统一回绝
         if (nul_path) fr_reject = 400;   // D1202（M506）：请求目标解码后含 NUL（%00）⇒ 拒绝
         if (too_long && !fr_reject) fr_reject = 414;   // M509（D1182）：target 超 2047 ⇒ 414 URI Too Long
+        if (ver_bad && !fr_reject) fr_reject = ver_bad;   // M509（D1216）：请求行非法 ⇒ 400/505
         int host_n = 0;       // M434（缺陷 897）：Host 字段行计数（>1 ⇒ 400 · RFC 9112 §3.2）
         char* hline = sp2 ? sp2 + 1 : target + strlen(target);
         char* nl0 = strchr(hline, '\n');
@@ -25191,8 +25210,18 @@ static LXValue http_conn_worker(LXValue* args, int nargs, void* ctx) {
             }
             while (body_len < content_length) {
                 ssize_t n = px_recv_wait(fd, body_buf + body_len, (size_t)(content_length - body_len), 15000);
-                if (n <= 0) break;   // 超时/对端关闭 → 按已收 body 处理（原 SO_RCVTIMEO 语义一致）
+                if (n <= 0) break;
                 body_len += (int)n;
+            }
+            // M509（D1214）：短读**不静默当完整体**（px_serve 轨 M221 已如此）。
+            //   修前对端提前关闭 ⇒ handler 收到 200 + 残缺体（数据完整性缺陷）。
+            if (body_len != content_length) {
+                const char* r400 = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                px_send_all(fd, r400, strlen(r400));
+                if (body_buf) xfree(body_buf);
+                px_evc_close(fd);
+                px_root_pop();
+                return px_null();
             }
             if (body_len > content_length) body_len = content_length;
             body_buf[body_len] = 0;
@@ -32934,7 +32963,14 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
             if (sep) { header_end = (int)(sep - buf); break; }
         }
         px_ka_diag(header_end >= 0 ? "hdr_ok" : "hdr_eof", fd, len);
-        if (header_end < 0 || len == 0) { break; }  // 客户端关闭 / 空闲超时
+        if (header_end < 0 || len == 0) {
+            // M509（D1215）：头填满 64KB 仍无结束标记 ⇒ 431（与 http_serve 轨同口径）
+            if (len >= (int)sizeof(buf) - 1) {
+                const char* m431 = "431 Request Header Fields Too Large：请求头超过 64KB";
+                out.respond(&out, 431, "text/plain; charset=utf-8", m431, (int)strlen(m431), 0, 0, "");
+            }
+            break;   // 客户端关闭 / 空闲超时
+        }
 
         // 2. 请求行
         char* head = buf;
@@ -32944,6 +32980,13 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
         char* method = head;
         char* target = sp1 + 1;
         char* sp2 = strchr(target, ' ');
+        // M509（D1216）：请求行以 CR/LF 结束 —— 第二个空格若出现在行尾之后，它属于头部（缺版本）。
+        //   修前缺版本时 sp2 会命中 "Host: h" 的空格 ⇒ target 吃进头部字节、版本被解析成垃圾。
+        {
+            char* eol_line = strchr(target, '\r');
+            if (!eol_line) eol_line = strchr(target, '\n');
+            if (sp2 && eol_line && sp2 > eol_line) sp2 = NULL;
+        }
         if (sp2) *sp2 = 0;
         char path[2048] = {0}, query[2048] = {0}, raw_query[2048] = {0};
         char* q = strchr(target, '?');
@@ -32972,8 +33015,10 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
         PxReqFraming fr;      // M432（缺陷 891）：长度声明的单一判定状态
         px_framing_reset(&fr);
         int fr_reject = 0;    // 首个致命项（400/413/501）—— 头读完统一回绝
+        int ver_bad = 0;      // M509（D1216）：请求行非法（400 缺版本/垃圾，505 版本不支持）
         if (nul_path) fr_reject = 400;   // D1202（M506）：请求目标解码后含 NUL（%00）⇒ 拒绝
         if (too_long && !fr_reject) fr_reject = 414;   // M509（D1182）：target 超 2047 ⇒ 414 URI Too Long
+        if (ver_bad && !fr_reject) fr_reject = ver_bad;   // M509（D1216）：请求行非法 ⇒ 400/505
         int host_n = 0;       // M434（缺陷 897）：Host 字段行计数（>1 ⇒ 400 · RFC 9112 §3.2）
         while (hline && *hline && *hline != '\r' && *hline != '\n') {
             char* eol = strstr(hline, "\r\n");
@@ -33015,16 +33060,18 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
             }
             hline = eol ? eol + 2 : hline + strlen(hline);
         }
-        // HTTP/1.0 默认关闭（除非 keep-alive）；HTTP/1.1 默认 keep
-        if (strncmp(target - 5, "HTTP/1.0", 8) == 0 && strncasecmp(target - 5, "HTTP/1.0", 8) == 0) {
-            // 版本号在 sp2 之后；简单判断：请求行末尾含 HTTP/1.0
-        }
+        // M509（D1216）：删除原「target - 5 判断 HTTP/1.0」的死代码 —— 方法名短于 5 字节时
+        //   target-5 落到 buf 之前（栈越界读），且语句体为空（版本判定早已由上方严格校验接管）。
         // M456（GA-2）：版本串**必须截断到 token**。修前 `ver` 直接指向 sp2+1 并一直延伸到
         //   整个头块末尾（buf[len]=0 在报文尾）⇒ req.version 得到
         //   "HTTP/1.1\r\nHost: ...\r\nUser-Agent: ..."（整段原始头）。http_serve 轨一直是
         //   16 字节精确截取 —— 同一个字段两个含义（缺口 GA-2）。
-        char ver[16] = "HTTP/1.1";
-        if (sp2) {
+        // M509（D1216）：同 http_serve 轨口径 —— 缺版本 400 / 非 1.0|1.1 505 / 尾部垃圾 400。
+        //   修前缺省即 HTTP/1.1 且 vlen==0 时回填 1.1（缺版本被当成合法请求）。
+        char ver[16] = "";
+        if (!sp2) {
+            ver_bad = 400;
+        } else {
             const char* vs = sp2 + 1;
             int vlen = 0;
             while (vs[vlen] && vs[vlen] != ' ' && vs[vlen] != '\r' && vs[vlen] != '\n' &&
@@ -33033,8 +33080,11 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
                 vlen++;
             }
             ver[vlen] = 0;
-            if (vlen == 0) snprintf(ver, sizeof(ver), "HTTP/1.1");
+            const char* after = vs + vlen;
+            if (*after != '\r' && *after != '\n' && *after != 0) ver_bad = 400;
+            else if (strcmp(ver, "HTTP/1.1") != 0 && strcmp(ver, "HTTP/1.0") != 0) ver_bad = 505;
         }
+        if (ver_bad && !fr_reject) fr_reject = ver_bad;
         if (strncmp(ver, "HTTP/1.0", 8) == 0) client_keep_alive = 0;
 
         // M29c：请求 ID（X-Request-Id 链路追踪）
