@@ -78,7 +78,7 @@ selftest() {
 
     # S4（M417 变严 · 缺陷 836）：只有 `- [ ]` 未开工项、无人接 ⇒ STALE-OPEN
     #   旧版这里判 OK —— 那正是 M415 之后 2h46m 空转的判据口径。
-    printf '# 队列\n- [ ] M413 候选\n' > "$ad/NEXT-QUEUE.md"
+    printf '# 队列\n## 当前待办（机器读）\n\n- [ ] M413 候选\n' > "$ad/NEXT-QUEUE.md"
     touch -d "@$((ECHO_NOW-18000))" "$ad/NEXT-QUEUE.md"   # 未在宽限期内动过
     out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" --busy 0 2>&1)"; rc=$?
     nscan=$((nscan + 1))
@@ -86,14 +86,14 @@ selftest() {
         && ok "S4 负控：有未开工项但无人接 ⇒ STALE-OPEN rc=1" || bad "S4 rc=$rc（应 1）out=$out"
 
     # S4b 正控：已标 '- [~]' 且文件在宽限期内动过 ⇒ taking=1 ⇒ OK
-    printf '# 队列\n- [~] M417 进行中\n' > "$ad/NEXT-QUEUE.md"
+    printf '# 队列\n## 当前待办（机器读）\n\n- [~] M417 进行中\n' > "$ad/NEXT-QUEUE.md"
     touch -d "@$((ECHO_NOW-60))" "$ad/NEXT-QUEUE.md"
     out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" --busy 0 2>&1)"; rc=$?
     nscan=$((nscan + 1))
     [ "$rc" = 0 ] && grep -q 'taking=1' <<<"$out" && ok "S4b 正控：60s 内标过 '- [~]' ⇒ taking=1 ⇒ OK" || bad "S4b rc=$rc out=$out"
 
     # S4c 负控：文件刚动过，但全是 '- [ ]'（连标签都没改）⇒ 不算接棒 ⇒ STALE-OPEN
-    printf '# 队列\n- [ ] M417 没标进行中\n' > "$ad/NEXT-QUEUE.md"
+    printf '# 队列\n## 当前待办（机器读）\n\n- [ ] M417 没标进行中\n' > "$ad/NEXT-QUEUE.md"
     touch -d "@$((ECHO_NOW-60))" "$ad/NEXT-QUEUE.md"
     out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" --busy 0 2>&1)"; rc=$?
     nscan=$((nscan + 1))
@@ -101,7 +101,7 @@ selftest() {
         && ok "S4c 负控：只动文件不标 '- [~]' ⇒ 不算接棒（taking=0 · 仍 STALE-OPEN）" || bad "S4c rc=$rc out=$out"
 
     # S4d 负控：标了 '- [~]' 但宽限期（1800s）已过、仍无提交 ⇒ 仍 STALE-OPEN
-    printf '# 队列\n- [~] M417 标了但没干\n' > "$ad/NEXT-QUEUE.md"
+    printf '# 队列\n## 当前待办（机器读）\n\n- [~] M417 标了但没干\n' > "$ad/NEXT-QUEUE.md"
     touch -d "@$((ECHO_NOW-3600))" "$ad/NEXT-QUEUE.md"
     out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" --busy 0 2>&1)"; rc=$?
     nscan=$((nscan + 1))
@@ -116,7 +116,7 @@ selftest() {
     local BASE4; BASE4="$(git -C "$R4" rev-parse HEAD 2>/dev/null)"
     echo b >> "$R4/f"; git -C "$R4" commit -qam next >/dev/null 2>&1
     local NAFTER; NAFTER="$(git -C "$R4" rev-list --count "$BASE4..HEAD" 2>/dev/null)"
-    printf '# 队列\n- [ ] M417 已开干\n' > "$ad/NEXT-QUEUE.md"
+    printf '# 队列\n## 当前待办（机器读）\n\n- [ ] M417 已开干\n' > "$ad/NEXT-QUEUE.md"
     touch -d "@$((ECHO_NOW-18000))" "$ad/NEXT-QUEUE.md"
     printf 'M900-RELEASE-DONE commit=%s\n' "$BASE4" > "$ad/M900-RELEASE.done"
     touch -d "@$((ECHO_NOW-18000))" "$ad/M900-RELEASE.done"
@@ -140,7 +140,7 @@ selftest() {
     local R4W="$T/repo4-wt"
     git -C "$R4" commit -qm next2 --allow-empty >/dev/null 2>&1
     git -C "$R4" worktree add -q "$R4W" HEAD >/dev/null 2>&1
-    printf '# 队列\n- [~] M417 进行中\n' > "$ad/NEXT-QUEUE.md"
+    printf '# 队列\n## 当前待办（机器读）\n\n- [~] M417 进行中\n' > "$ad/NEXT-QUEUE.md"
     touch -d "@$((ECHO_NOW-3600))" "$ad/NEXT-QUEUE.md"
     printf 'M900-RELEASE-DONE commit=%s\n' "$BASE4" > "$ad/M900-RELEASE.done"
     touch -d "@$((ECHO_NOW-18000))" "$ad/M900-RELEASE.done"
@@ -155,7 +155,7 @@ selftest() {
     #   ⇒ 链尾判据静音 10.5 天。本用例与 S4e 成对：同样的仓库、只改提交标题前缀。
     git -C "$R4" reset -q --hard "$BASE4" >/dev/null 2>&1
     echo c >> "$R4/f"; git -C "$R4" commit -qam 'chore(基线)：回灌门耗时实测' >/dev/null 2>&1
-    printf '# 队列\n- [ ] M417 已开干\n' > "$ad/NEXT-QUEUE.md"
+    printf '# 队列\n## 当前待办（机器读）\n\n- [ ] M417 已开干\n' > "$ad/NEXT-QUEUE.md"
     touch -d "@$((ECHO_NOW-18000))" "$ad/NEXT-QUEUE.md"
     printf 'M900-RELEASE-DONE commit=%s\n' "$BASE4" > "$ad/M900-RELEASE.done"
     touch -d "@$((ECHO_NOW-18000))" "$ad/M900-RELEASE.done"
@@ -172,7 +172,7 @@ selftest() {
     git -C "$R4" reset -q --hard "$BASE4" >/dev/null 2>&1
     git -C "$R4" update-ref refs/remotes/origin/main "$BASE4" >/dev/null 2>&1
     echo d >> "$R4/f"; git -C "$R4" commit -qam 'fix(M459)：只在本地的新提交' >/dev/null 2>&1
-    printf '# 队列\n- [ ] M459 已开干\n' > "$ad/NEXT-QUEUE.md"
+    printf '# 队列\n## 当前待办（机器读）\n\n- [ ] M459 已开干\n' > "$ad/NEXT-QUEUE.md"
     touch -d "@$((ECHO_NOW-18000))" "$ad/NEXT-QUEUE.md"
     printf 'M900-RELEASE-DONE commit=%s\n' "$BASE4" > "$ad/M900-RELEASE.done"
     touch -d "@$((ECHO_NOW-18000))" "$ad/M900-RELEASE.done"
@@ -213,7 +213,7 @@ selftest() {
     rm -f "$ad/NEXT-QUEUE.md"
 
     # S5 负控：只有已完成项（- [x]）⇒ 不算接力 ⇒ STALE
-    printf '# 队列\n- [x] M411 已办\n' > "$ad/NEXT-QUEUE.md"
+    printf '# 队列\n## 当前待办（机器读）\n\n- [x] M411 已办\n' > "$ad/NEXT-QUEUE.md"
     out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" --busy 0 2>&1)"; rc=$?
     nscan=$((nscan + 1))
     [ "$rc" = 1 ] && grep -q 'open=0' <<<"$out" && ok "S5 负控：已完成项不算接力 ⇒ STALE" || bad "S5 rc=$rc（应 1）out=$out"
@@ -307,7 +307,54 @@ SCTL
     nscan=$((nscan + 1))
     [ "$rc" = 1 ] && grep -q 'busy=0' <<<"$out" && ok "S15 负控：run-*.scope 描述是 sleep ⇒ 不算接力（busy=0）⇒ 仍 STALE" || bad "S15 rc=$rc out=$out"
 
-    echo "── 自测：$((n-FAIL))/$n 通过 · 断言 $n（要求 ≥12）· 负控 12（S4/S4c/S4d/S4f/S4h/S4i/S4l/S5/S9/S10/S13/S15；S6/S7/S4k 载体对照）──"
+    # ── D1222（M512）：「排队项」口径 —— 只数「机器读」节，与宿主 queue_open() 同构 ──
+    #   病史：12-05 把口径定为「只数机器读节」只落到看门狗侧，链尾仍全文件 grep ⇒ 同一份文件
+    #   两份判据给出 60 vs 0（2026-12-10 12:1x 实测）。以下 5 例钉死新口径。
+    # S16 负控：节外 2 条 + 节内空 ⇒ open=0（节外不计）；无载体 ⇒ STALE（不是 STALE-OPEN）
+    printf '# 队列\n- [ ] 节外候选一\n- [ ] 节外候选二\n\n## 当前待办（机器读）\n\n- [x] 已完成\n\n## 台账卷\n- [ ] 节外候选三\n' > "$ad/NEXT-QUEUE.md"
+    touch -d "@$((ECHO_NOW-18000))" "$ad/NEXT-QUEUE.md"
+    local nall; nall="$(grep -c '^[[:space:]]*- \[ \]' "$ad/NEXT-QUEUE.md" 2>/dev/null || true)"
+    out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" --busy 0 2>&1)"; rc=$?
+    nscan=$((nscan + 2))
+    [ "$nall" = 3 ] && ok "S16 前提自证：全文件 grep 数到 3 条 '- [ ]'（节内应为 0）" || bad "S16 前提：全文件=$nall（应 3）"
+    [ "$rc" = 1 ] && grep -q 'open=0 open_do=0' <<<"$out" && grep -q 'CHAIN-TAIL=STALE ' <<<"$out" \
+        && ok "S16 负控：节外 '- [ ]' 不算排队（open=0）⇒ STALE 而非 STALE-OPEN" || bad "S16 rc=$rc out=$out"
+
+    # S17 正控：节内 1 条 ⇒ open=1 ⇒ STALE-OPEN
+    printf '# 队列\n- [ ] 节外候选一\n\n## 当前待办（机器读）\n\n- [ ] 节内真待办\n\n## 台账卷\n- [ ] 节外候选二\n' > "$ad/NEXT-QUEUE.md"
+    touch -d "@$((ECHO_NOW-18000))" "$ad/NEXT-QUEUE.md"
+    out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" --busy 0 2>&1)"; rc=$?
+    nscan=$((nscan + 1))
+    [ "$rc" = 1 ] && grep -q 'open=1 open_do=0' <<<"$out" && grep -q 'CHAIN-TAIL=STALE-OPEN ' <<<"$out" \
+        && ok "S17 正控：节内 1 条 '- [ ]' ⇒ open=1 ⇒ STALE-OPEN" || bad "S17 rc=$rc out=$out"
+
+    # S18 负控：节内只有 '- [!]'（阻塞待批）⇒ 不算排队 ⇒ open=0
+    printf '# 队列\n## 当前待办（机器读）\n\n- [!] 阻塞待批\n' > "$ad/NEXT-QUEUE.md"
+    touch -d "@$((ECHO_NOW-18000))" "$ad/NEXT-QUEUE.md"
+    out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" --busy 0 2>&1)"; rc=$?
+    nscan=$((nscan + 1))
+    [ "$rc" = 1 ] && grep -q 'open=0' <<<"$out" && grep -q 'CHAIN-TAIL=STALE ' <<<"$out" \
+        && ok "S18 负控：'- [!]' 阻塞项不算排队（open=0）" || bad "S18 rc=$rc out=$out"
+
+    # S19 正控：节内 '- [~]' 算 open_do；节外不算（前提自证：全文件 2、新口径 1）
+    printf '# 队列\n- [~] 节外在办\n\n## 当前待办（机器读）\n\n- [~] 节内在办\n' > "$ad/NEXT-QUEUE.md"
+    touch -d "@$((ECHO_NOW-3600))" "$ad/NEXT-QUEUE.md"
+    local ndo; ndo="$(grep -c '^[[:space:]]*- \[~\]' "$ad/NEXT-QUEUE.md" 2>/dev/null || true)"
+    out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" --busy 0 2>&1)"; rc=$?
+    nscan=$((nscan + 2))
+    [ "$ndo" = 2 ] && ok "S19 前提自证：全文件 grep 数到 2 条 '- [~]'（节内应为 1）" || bad "S19 前提：全文件=$ndo（应 2）"
+    [ "$rc" = 1 ] && grep -q 'open=0 open_do=1' <<<"$out" && grep -q 'CHAIN-TAIL=STALE-OPEN ' <<<"$out" \
+        && ok "S19 正控：节内 '- [~]' 算在办（open_do=1）、节外不算 ⇒ STALE-OPEN" || bad "S19 rc=$rc out=$out"
+
+    # S20 负控：完全没有「机器读」节 ⇒ 计 0（不回退全文件）+ stderr 响亮提示
+    printf '# 队列\n- [ ] 节外候选一\n- [ ] 节外候选二\n' > "$ad/NEXT-QUEUE.md"
+    touch -d "@$((ECHO_NOW-18000))" "$ad/NEXT-QUEUE.md"
+    out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$NGR" --busy 0 2>&1)"; rc=$?
+    nscan=$((nscan + 1))
+    [ "$rc" = 1 ] && grep -q 'open=0 open_do=0' <<<"$out" && grep -q '无「机器读」节' <<<"$out" \
+        && ok "S20 负控：无「机器读」节 ⇒ 计 0 且响亮提示（不回退全文件）" || bad "S20 rc=$rc out=$out"
+
+    echo "── 自测：$((n-FAIL))/$n 通过 · 断言 $n（要求 ≥16）· 负控 15（S4/S4c/S4d/S4f/S4h/S4i/S4l/S5/S9/S10/S13/S15/S16/S18/S20；S6/S7/S4k 载体对照 · S17/S19 正控）──"
     [ "$n" -ge 12 ] || { echo "❌ 断言数 $n < 12（自测被削弱）" >&2; return 2; }
     [ "$FAIL" = 0 ] || return 1
     return 0

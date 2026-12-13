@@ -41,6 +41,14 @@
 #     另：存活 park 载体（复用缺陷 1019 的量具，宿主注入）算「已排程接棒」，
 #     但**排除本判据自身的唤醒任务**（chain-tail / idle-unpushed），否则报警会把自己判绿。
 #
+# 病史四（M512 复核 · 2026-12-13 · D1222）：
+#   12-05 缺陷 1059 已把「排队项」口径定为「只数『机器读』节」，但只落到看门狗侧；
+#   本脚本仍全文件 grep ⇒ 同一份 NEXT-QUEUE.md 两份判据给出 60 vs 0（12-10 12:1x 实测）。
+#   后果：报告误导（「60 项待办」）· taken=0 时必然误报 STALE-OPEN · 节外 `- [~]` 让
+#   open_do 恒 >0，写一次台账就被判成「有人接棒」静音 30 分钟。
+#   ⇒ 计数改为与 queue_open() 逐字同构（本文件 :126 段）；无「机器读」节计 0 且响亮提示。
+#     门 examples/m412_chain_tail S16–S20 守这五条（3 条在修前必须红）。
+#
 # 用法：
 #   chain_tail.sh [--ad DIR] [--pending DIR] [--max-age SEC] [--now TS]
 #                 [--repo DIR] [--grace SEC] [--busy N | --busy-scan] [--park N] [--quiet]
@@ -123,14 +131,26 @@ age=$(( NOW - done_mtime ))
 [ "$age" -ge 0 ] || age=0
 
 # ② 接力载体一：NEXT-QUEUE 未开工项 / 进行中项 / 文件动过的时刻
+#   口径（D1222 · M512 · 2026-12-13）：只数「机器读」节，与宿主
+#   dy-ops-watch-lib-idle.sh:queue_open() 逐字同构。修前这里是全文件 grep ⇒ 同一份
+#   NEXT-QUEUE.md 链尾读 60、看门狗读 0（12-10 12:1x 实测）；且节外 `- [~]` 让
+#   open_do 恒 >0 ⇒ 任何一次改台账（含写告警）都刷新 mtime，被判成「有人接棒」静音 30 分钟。
+#   无「机器读」节 ⇒ 计 0 并响亮提示，**不做全文件回退**（回退就是分叉本身）。
 open_n=0
 open_do=0
 qfile_mtime=0
 if [ -f "$AD/NEXT-QUEUE.md" ]; then
-    open_n="$(grep -c '^[[:space:]]*- \[ \]' "$AD/NEXT-QUEUE.md" 2>/dev/null || true)"
+    q_counts="$(awk '
+        /^## / { insec = ($0 ~ /机器读/) ? 1 : 0; if (insec) has = 1; next }
+        insec && /^- \[ \]/  { open++ }
+        insec && /^- \[~\]/ { doing++ }
+        END { printf "%d %d %d\n", open+0, doing+0, has+0 }
+    ' "$AD/NEXT-QUEUE.md" 2>/dev/null || true)"
+    read -r open_n open_do q_has_sec <<< "$q_counts" || true
+    open_n="${open_n:-0}"; open_do="${open_do:-0}"; q_has_sec="${q_has_sec:-0}"
     case "$open_n" in ''|*[!0-9]*) open_n=0 ;; esac
-    open_do="$(grep -c '^[[:space:]]*- \[~\]' "$AD/NEXT-QUEUE.md" 2>/dev/null || true)"
     case "$open_do" in ''|*[!0-9]*) open_do=0 ;; esac
+    [ "$q_has_sec" = "1" ] || echo "⚠️ NEXT-QUEUE 无「机器读」节：open 计 0（open_do 同口径 · D1222）" >&2
     qfile_mtime="$(stat -c %Y "$AD/NEXT-QUEUE.md" 2>/dev/null || echo 0)"
     case "$qfile_mtime" in ''|*[!0-9]*) qfile_mtime=0 ;; esac
 fi
@@ -328,7 +348,7 @@ fi
 if [ "$verdict" = STALE ]; then
     echo "   ❌ 链尾断了：$(basename "$done_file") 已 $((age/60)) 分钟，且没有任何接力载体" >&2
     echo "      （NEXT-QUEUE 未开工项 0 · pending 台账 0 · 里程碑单元 0 · 无合规 CAMPAIGN-IDLE）" >&2
-    echo "      修法：① 立项下一轮并写 $AD/NEXT-QUEUE.md（至少一条 '- [ ]'）" >&2
+    echo "      修法：① 立项下一轮并写 $AD/NEXT-QUEUE.md 的『当前待办（机器读）』节（至少一条 '- [ ]'）" >&2
     echo "            ② 或写 $AD/CAMPAIGN-IDLE，必须含 UNTIL=… 与 REASON=… 两行" >&2
     exit 1
 fi
