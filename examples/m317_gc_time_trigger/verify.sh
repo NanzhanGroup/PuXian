@@ -309,7 +309,13 @@ if [ "$BUILD_OK" = 1 ] && run_case open "PX_GC_MAX_INTERVAL_MS=1000 PX_GC_TIME_F
     #   病：CI runner 上同一提交的 RssAnon 斜率 3260 B/请求（本机 404），
     #   增量来自线程栈/arena，与 GC 无关 ⇒ 「唯一红」是量具混淆，不是回归。
     #   [4.1] 阈值不动：换成 map_bytes 后它仍必须 ≤ 2048（判据只换量具，不放松）。
-    chkle "[4.1] 开启档后半程分配器斜率 ≤ 2048 B/请求" "${s:--1}" 2048
+    # M511 r8 红门修正（2026-12-13）：原用 ${s:--1} 兜底 ⇒ 读数缺失时 -1 ≤ 2048 **假绿**。
+    #   slope_of 取不到回空串（grep 无命中），故先判「读得到」再比数值；阈值仍 2048。
+    if m317_slope_readable "$s"; then
+        chkle "[4.1] 开启档后半程分配器斜率 ≤ 2048 B/请求" "$s" 2048
+    else
+        bad "[4.1] 开启档后半程分配器斜率读不到（slope2_mbpr 缺失 ⇒ 不判绿）"
+    fi
     # 缺陷 1016 续（2026-12-09）：同 [3] 的理由 —— 开启档原始读数也要能被 CI 日志取到。
     echo "     ℹ️ [4] 开启档证据：$(cat "$W/open.res" 2>/dev/null)"
     tr=$(statv "$W/pxy_open.snap" 'time_runs')
@@ -327,7 +333,11 @@ if [ "$BUILD_OK" = 1 ] && run_case open "PX_GC_MAX_INTERVAL_MS=1000 PX_GC_TIME_F
     #   [4.3] 只要求「开启 ≤ 50% 关闭」，[4.4] 把倍数收到 4×（= 开启 ≤ 25%）⇒ 补偿 [3.1] 绝对阈的下调。
     #   开启档正常时 map_bytes 平台化（12-10 实测本机 0.0：map1_kb=800 map2_kb=800）
     #   ⇒ 判据退化为 1024 下限，不会把噪声当增长。
-    if [ -n "$sc" ] && [ -n "$so" ] && [ "${sc:--1}" -ge 0 ] 2>/dev/null && [ "${so:--1}" -ge 0 ] 2>/dev/null; then
+    # M511 r8 红门修正（2026-12-13）：原守卫要求两个斜率都 -ge 0，把「真·负斜率」当成
+    #   「取不到的哨兵」⇒ **假红**。实测：closed=6597 open=-21 被判「无法计算相对判据」。
+    #   slope_of 取不到时是空串而非 -1 ⇒ 用 m317_slope_readable 区分可达性；
+    #   数值判定仍交给 m317_rel_ok（本体已对 open 取 max(·,0)），阈值一个不动。
+    if m317_slope_readable "$sc" && m317_slope_readable "$so"; then
         need4=$(m317_need "$so")
         if m317_rel_ok "$sc" "$so"; then
             ok "[4.4] closed ≥ max(1024, 4×open)（closed=$sc open=$so ⇒ need=$need4）"
@@ -507,7 +517,12 @@ else
     # 还原后：重建 + 关键判据必须回绿（证明还原保真、不是「一红到底」）
     if rebuild_dev && run_case back "PX_GC_MAX_INTERVAL_MS=1000 PX_GC_TIME_FLOOR_BYTES=65536" 3000 0; then
         s=$(slope_of back)
-        chkle "[7.C1] 还原后开启档分配器斜率回归 ≤ 1024 B/请求（还原保真）" "${s:--1}" 1024
+        # M511 r8：同 [4.1] —— 空串兜底 -1 会假绿；先判可达性，阈值仍 1024
+        if m317_slope_readable "$s"; then
+            chkle "[7.C1] 还原后开启档分配器斜率回归 ≤ 1024 B/请求（还原保真）" "$s" 1024
+        else
+            bad "[7.C1] 还原档斜率读不到（slope2_mbpr 缺失 ⇒ 不判绿）"
+        fi
     else
         bad "[7.C] 还原档运行失败"
     fi
