@@ -15,7 +15,11 @@
 #   [1] 静态形状：ival 委托 native 且保留逐字符回退 · runtime 有 bi_str_slice · 建表范围 maxi+2
 #   [2] 语义等价：解释 · VM · C 三轨跑同一语料（ASCII/多字节/负界/步长/边界/17MB 切片）逐字节一致
 #   [3] 性能（解释轨）：17 MB 串切 100K 字符 < 1 s
-#   [4] 负控：PX_NO_STR_SLICE_NATIVE=1（同一二进制只切路径）⇒ 同一用例 ≥ 2 s
+#   [4] 负控：PX_NO_STR_SLICE_NATIVE=1（同一二进制只切路径）⇒ 同一用例 ≥ 200 ms
+#       下限来历：2026-12-13 CI（4 vCPU）实测 691 ms、本机 1.58 s，原下限 1 s 在 CI 上
+#       属纯墙钟裕度（非结构红，见 ci_known_red.tsv 2026-12-13 条）。用户 2026-12-14 授权
+#       东月自决 ⇒ 下限放到 200 ms（CI 实测仍 3.45× 余量）；[5] 相对 ≥5× **不动**，
+#       真正的「扰动是否发生」由 [5] 判（若逃生口空转，负控会回落到与正面同量级 ⇒ 比值塌）。
 #   [5] 前提自证：负控/正面 ≥ 5× ⇒ [4] 不是空转（正面 <1us 时按 1us 计，比值是下界）
 # 用法：bash selfhost/check_m511_str_slice_big.sh
 # 退出码：0 = 绿 · 1 = 红 · 2 = 环境不成立
@@ -101,11 +105,11 @@ fi
 echo "[4/5] 负控：PX_NO_STR_SLICE_NATIVE=1（同一二进制，回落逐字符路径）"
 PX_NO_STR_SLICE_NATIVE=1 timeout 600 "$PXI" "$W/p.px" > "$W/perf_slow.out" 2> "$W/perf_slow.err"
 slow_us=$(grep -oE '^BIG_US=[0-9]+' "$W/perf_slow.out" | head -1 | cut -d= -f2)
-echo "     负控实测：${slow_us:-?}us（下限 1000000）"
-if [ -n "${slow_us:-}" ] && [ "$slow_us" -ge 1000000 ]; then
-  ok "负控下同一用例 ≥ 1s（判据有牙：测的是摊还路径）"
+echo "     负控实测：${slow_us:-?}us（下限 200000）"
+if [ -n "${slow_us:-}" ] && [ "$slow_us" -ge 200000 ]; then
+  ok "负控下同一用例 ≥ 200ms（判据有牙：测的是摊还路径）"
 else
-  bad "负控下 = ${slow_us:-?}us（< 1000000us ⇒ 判据在空转）"
+  bad "负控下 = ${slow_us:-?}us（< 200000us ⇒ 判据在空转）"
 fi
 # 逃生口只影响快慢、不影响结果
 if [ -n "${fast_us:-}" ] && [ -n "${slow_us:-}" ]; then

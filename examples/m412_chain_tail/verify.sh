@@ -208,6 +208,37 @@ selftest() {
     [ "$rc" = 1 ] && grep -q 'park=0' <<<"$out" && grep -q 'CHAIN-TAIL=STALE-OPEN ' <<<"$out" \
         && ok "S4l 负控：park=0 ⇒ 仍 STALE-OPEN（S4k 的绿确实来自载体）" || bad "S4l rc=$rc out=$out"
 
+    # S21 正控（D1226 · 用户 2026-12-14 授权东月自决）：**队列空**但交付面有新提交 ⇒ taken=1 ⇒ OK。
+    #   病史：M511 done（12-13 22:50）之后 ce52884a / 61bb6bac 已 push，而「机器读」节因编排
+    #   延迟还没写 '- [ ]' ⇒ 旧代码 1h 后判 STALE「棒丢了」，实际棒一直在手上。
+    git -C "$R4" reset -q --hard "$BASE4" >/dev/null 2>&1
+    echo e >> "$R4/f"; git -C "$R4" commit -qam 'fix(D1226)：交付面新提交' >/dev/null 2>&1
+    git -C "$R4" update-ref refs/remotes/origin/main HEAD >/dev/null 2>&1
+    printf '# 队列\n## 当前待办（机器读）\n\n- [x] 上一项已完成（无未开工项）\n' > "$ad/NEXT-QUEUE.md"
+    touch -d "@$((ECHO_NOW-18000))" "$ad/NEXT-QUEUE.md"
+    printf 'M900-RELEASE-DONE commit=%s\n' "$BASE4" > "$ad/M900-RELEASE.done"
+    touch -d "@$((ECHO_NOW-18000))" "$ad/M900-RELEASE.done"
+    nscan=$((nscan + 2))
+    [ "$(git -C "$R4" rev-list --count "$BASE4..refs/remotes/origin/main" 2>/dev/null)" = 1 ] \
+        && ok "S21 前提自证：origin/main 上恰有 1 个 done 之后的非 chore 提交" \
+        || bad "S21 前提：rev-list 数不符（应 1）"
+    out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$R4" --busy 0 2>&1)"; rc=$?
+    [ "$rc" = 0 ] && grep -q 'open=0' <<<"$out" && grep -q 'taken=1' <<<"$out" \
+        && grep -q 'CHAIN-TAIL=OK ' <<<"$out" \
+        && ok "S21 正控：队列空 + 交付面有新提交 ⇒ taken=1 ⇒ OK（D1226）" || bad "S21 rc=$rc out=$out"
+
+    # S22 负控：同一形状，但交付面**只有 chore** ⇒ taken=0（only-chore）⇒ 仍 STALE
+    #   （证明 S21 的绿来自「非 chore 的真实工作」，不是「有提交就放过」）
+    git -C "$R4" reset -q --hard "$BASE4" >/dev/null 2>&1
+    echo f >> "$R4/f"; git -C "$R4" commit -qam 'chore(基线)：回灌门耗时实测' >/dev/null 2>&1
+    git -C "$R4" update-ref refs/remotes/origin/main HEAD >/dev/null 2>&1
+    nscan=$((nscan + 1))
+    [ "$(git -C "$R4" rev-list --count "$BASE4..refs/remotes/origin/main" 2>/dev/null)" = 1 ] \
+        && ok "S22 前提自证：origin/main 上恰有 1 个 chore 提交" || bad "S22 前提：rev-list 数不符（应 1）"
+    out="$(bash "$CT" --ad "$ad" --pending "$pen" --now "$ECHO_NOW" --repo "$R4" --busy 0 2>&1)"; rc=$?
+    [ "$rc" = 1 ] && grep -q 'only-chore' <<<"$out" && grep -q 'CHAIN-TAIL=STALE ' <<<"$out" \
+        && ok "S22 负控：队列空 + 只有 chore 提交 ⇒ taken=0 ⇒ STALE（D1226 不放过空转）" || bad "S22 rc=$rc out=$out"
+
     printf 'M900-RELEASE-DONE tag=v0.2.900\n' > "$ad/M900-RELEASE.done"
     touch -d "@$((ECHO_NOW-18000))" "$ad/M900-RELEASE.done"
     rm -f "$ad/NEXT-QUEUE.md"
@@ -354,7 +385,7 @@ SCTL
     [ "$rc" = 1 ] && grep -q 'open=0 open_do=0' <<<"$out" && grep -q '无「机器读」节' <<<"$out" \
         && ok "S20 负控：无「机器读」节 ⇒ 计 0 且响亮提示（不回退全文件）" || bad "S20 rc=$rc out=$out"
 
-    echo "── 自测：$((n-FAIL))/$n 通过 · 断言 $n（要求 ≥16）· 负控 15（S4/S4c/S4d/S4f/S4h/S4i/S4l/S5/S9/S10/S13/S15/S16/S18/S20；S6/S7/S4k 载体对照 · S17/S19 正控）──"
+    echo "── 自测：$((n-FAIL))/$n 通过 · 断言 $n（要求 ≥16）· 负控 16（S4/S4c/S4d/S4f/S4h/S4i/S4l/S5/S9/S10/S13/S15/S16/S18/S20/S22；S6/S7/S4k 载体对照 · S17/S19/S21 正控）──"
     [ "$n" -ge 12 ] || { echo "❌ 断言数 $n < 12（自测被削弱）" >&2; return 2; }
     [ "$FAIL" = 0 ] || return 1
     return 0

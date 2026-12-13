@@ -49,6 +49,15 @@
 #   ⇒ 计数改为与 queue_open() 逐字同构（本文件 :126 段）；无「机器读」节计 0 且响亮提示。
 #     门 examples/m412_chain_tail S16–S20 守这五条（3 条在修前必须红）。
 #
+# 病史五（M512 复核 · 2026-12-14 · D1226 · 用户「自行决策」授权）：
+#   M511 done（12-13 22:50）之后 ce52884a / 61bb6bac 两个提交已 push，但 NEXT-QUEUE 的
+#   「机器读」节因编排延迟还没写 '- [ ]' ⇒ 旧口径 1h 后判 STALE「棒丢了」——实际棒一直在手上。
+#   病因：STALE 分支只看「排队项 / 台账 / 单元 / CAMPAIGN-IDLE」，**不看 taken**；
+#   而 STALE-OPEN 分支早就把 taken（已交付面非 chore 新提交）当接棒载体。
+#   ⇒ 无未开工项时 taken=1 也算接棒（同一份 taken：已排除 only-chore 与 local-only）。
+#     门 examples/m412_chain_tail S21 正控 / S22 负控守这两侧（S21 在修前必红）。
+#   残留（已知，另立编号，不暗改）：taken 无时间窗 ⇒ 交付面一旦有非 chore 提交即不再报停摆。
+#
 # 用法：
 #   chain_tail.sh [--ad DIR] [--pending DIR] [--max-age SEC] [--now TS]
 #                 [--repo DIR] [--grace SEC] [--busy N | --busy-scan] [--park N] [--quiet]
@@ -338,7 +347,14 @@ if [ "$verdict" = OK ]; then
             verdict=STALE-OPEN
         fi
     else
-        verdict=STALE
+        # D1226（用户 2026-12-14 授权东月自决）：**交付面的新提交**也算接棒。
+        #   与 STALE-OPEN 分支用同一份 taken：已排除「只有 chore」（缺陷 973）与
+        #   「只在本地没交付」（缺陷 1020）；taken=-1（无法判定）时**不**据此判绿。
+        if [ "$taken" = 1 ]; then
+            verdict=OK
+        else
+            verdict=STALE
+        fi
     fi
 fi
 
@@ -347,7 +363,8 @@ fi
 
 if [ "$verdict" = STALE ]; then
     echo "   ❌ 链尾断了：$(basename "$done_file") 已 $((age/60)) 分钟，且没有任何接力载体" >&2
-    echo "      （NEXT-QUEUE 未开工项 0 · pending 台账 0 · 里程碑单元 0 · 无合规 CAMPAIGN-IDLE）" >&2
+    echo "      （NEXT-QUEUE 未开工项 0 · pending 台账 0 · 里程碑单元 0 · 无合规 CAMPAIGN-IDLE" >&2
+    echo "        · 交付面无 done 之后的非 chore 新提交：taken=$taken，why=$why）" >&2
     echo "      修法：① 立项下一轮并写 $AD/NEXT-QUEUE.md 的『当前待办（机器读）』节（至少一条 '- [ ]'）" >&2
     echo "            ② 或写 $AD/CAMPAIGN-IDLE，必须含 UNTIL=… 与 REASON=… 两行" >&2
     exit 1
