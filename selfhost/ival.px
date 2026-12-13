@@ -642,9 +642,19 @@ def i_slice(v, start, end, step, pos):
     if t == "string":
         # M111-S2：不再物化 n 元字符表；输出侧改「按索引取字符 → join 一次成串」，
         # 同时消除 `out += …` 的二次方拼接。等价性：取到的字符序列与索引表逐项相同。
+        # M511（缺陷 1227）：**成功路径改为委托 C 轨 `px_slice`**（native `__str_slice`），
+        #   一次 O(len)/O(end) 成型。修前逐字符 `v[idxs[ii]]`，而 px_index 对 >16 MiB 的串
+        #   无偏移表（护栏）⇒ 每次取索引 O(i)，切 cut 个字符 ≈ O(cut×start)，从 0 起切近平方
+        #   （实测 2^24+1 字节串切 100K = 4.2 s、200K = 15.7 s；stdlib/io.px 的 write_all
+        #   首轮 data[0:n] 同路径 ⇒ 解释轨写 17 MB 挂死）。
+        #   错误路径（非 int / step=0）仍由上方 i_slice_indices 判定，文案与 pos 逐字节不变；
+        #   成功路径与 VM/C 轨**同一构造**（px_slice）⇒ 负界/夹取语义天然一致（三轨同源）。
+        #   逃生口 PX_NO_STR_SLICE_NATIVE=1 ⇒ 回落原逐字符路径（供门 m511 负控）。
         let r = i_slice_indices(start, end, step, len(v))
         if not r["ok"]:
             return Err(i_r1006(r["err"], pos))
+        if not __str_slice_off():
+            return Ok(__str_slice(v, start, end, step))
         let idxs = r["idxs"]
         let parts = []
         var ii = 0

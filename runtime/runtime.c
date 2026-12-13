@@ -6356,6 +6356,43 @@ LXValue bi_fmt_depth_guard(LXValue* args, int nargs, void* ctx) {
         px_error("R1006: 渲染嵌套超过 %d 层（深嵌套值不适合一次性渲染）", PX_FMT_MAX_DEPTH);
     return px_null();
 }
+
+// ==================== M511（缺陷 1227）：解释轨字符串切片的 native 桥 ====================
+// 病（晨曦报告 · 本机复现）：解释轨 `i_slice` 的 string 分支是**逐字符取索引**
+//   （selfhost/ival.px：`parts.append(v[idxs[ii]])`），而 `px_index` 对字节长度 >
+//   PX_STR_OFFS_MAX（16 MiB）的串**不建**偏移表（M106-S3 内存护栏）⇒ 每次取索引回落
+//   线性走查 O(i) ⇒ 切 cut 个字符 ≈ O(cut×start)，从 0 起切 ≈ O(cut²)。
+//   实测：2^24+1 字节串切 100K 字符 ≈ 4.2 s、切 200K ≈ 15.7 s（近平方）；
+//   `stdlib/io.px` 的 `write_all(fd, str)` 首轮 `data[0:n]`（整串切片）同路径 ⇒ 解释轨写 17 MB 挂死。
+// 修：把 C 轨 `px_slice` 暴露成内部 native，string 分支一次 O(len)/O(end) 完成 ——
+//   **三轨同源**（错误文案、负界/夹取语义由同一个构造保证，不再两套 .px 循环互相对齐）。
+// 调用前提（由 .px 侧保证，本函数不再重复自检）：start/end/step 均为 int 或 null、step≠0、
+//   args[0] 是 str ⇒ px_slice 在本函数内不会走到 px_error。
+// 逃生口 PX_NO_STR_SLICE_NATIVE=1（供门 m511 的负控）：.px 侧回落原逐字符路径，
+//   **同一二进制只切一条路径**，这样「性能判据有没有牙」才可验证（同 m438 的 PX_NO_STR_OFFS_SLICE 口径）。
+static int px_str_slice_native_off(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char* v = getenv("PX_NO_STR_SLICE_NATIVE");
+        cached = (v && *v && strcmp(v, "0") != 0) ? 1 : 0;
+    }
+    return cached;
+}
+
+// __str_slice_off() → bool：逃生口是否打开（.px 侧据此选路径）
+LXValue bi_str_slice_off(LXValue* args, int nargs, void* ctx) {
+    (void)args; (void)ctx;
+    if (nargs != 0) px_error("R1002: __str_slice_off 不需要参数");
+    return px_bool(px_str_slice_native_off());
+}
+
+// __str_slice(str, start, end, step) → str：直接委托 px_slice（str 分支），一次成型
+LXValue bi_str_slice(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 4) px_error("R1002: __str_slice 需要 (str, start, end, step)");
+    if (args[0].type != PX_STR) px_error("R1002: __str_slice 第一个参数必须是字符串");
+    return px_slice(args[0], args[1], args[2], args[3]);
+}
 static char* px_fmt_value(LXValue v) { int n; return px_fmt_value_n(v, &n); }
 
 // ==================== M239（第 116 轮）：match 非穷尽 + 元组模式 ====================
@@ -7383,12 +7420,21 @@ LXValue px_slice(LXValue obj, LXValue start, LXValue end, LXValue step) {
         if (cached && maxi64 < (int64_t)ocnt) {
             offs = cached;                      // 摊还 O(1)：建表只发生一次
         } else {
-            offs = xmalloc(sizeof(int) * (size_t)(len + 1));
+            // M511（缺陷 1227）：只建到本次选中下标的**最大值 +1 的起始偏移**（need 项，
+            //   末项 = 第 maxi+1 个 rune 的起始字节），不再「切个小片就建整串全表」。
+            //   修前：need = len+1，18 MB 串切前 100 KB ⇒ O(len) 步走查 + 72 MB 临时内存；
+            //   修后：O(maxi) 步 + 4×(maxi+2) 字节（100 KB 切片 ⇒ 约 400 KB）。
+            //   末字符仍由「i+1 ≥ ocnt ⇒ 用 blen」兜底 ⇒ maxi 是串尾字符时 need = len+1（全表），
+            //   与缓存表路径（ocnt = rune 数）口径一致。
+            int need = (int)maxi64 + 2;
+            if (need > len + 1) need = len + 1;
+            if (need < 2) need = 2;
+            offs = xmalloc(sizeof(int) * (size_t)need);
             offs_owned = 1;
-            ocnt = len + 1;
+            ocnt = need;
             int boff = 0;
             offs[0] = 0;
-            for (int c = 0; c < len; c++) {
+            for (int c = 0; c < need - 1; c++) {
                 boff += px_utf8_step((const unsigned char*)data + boff, blen - boff);
                 offs[c + 1] = boff;
             }
@@ -15776,6 +15822,9 @@ void px_register_builtins(void) {
     px_set_global("str", px_native("str", bi_str));
     // M505（缺陷 1131）：解释轨渲染深度守卫（i_to_str 是 .px，需从 native 侧抛错）
     px_set_global("__fmt_depth_guard", px_native("__fmt_depth_guard", bi_fmt_depth_guard));
+    // M511（缺陷 1227）：解释轨字符串切片走 C 轨 px_slice（内部名，不进公开名册/索引）
+    px_set_global("__str_slice", px_native("__str_slice", bi_str_slice));
+    px_set_global("__str_slice_off", px_native("__str_slice_off", bi_str_slice_off));
     px_set_global("int", px_native("int", bi_int));
     px_set_global("float", px_native("float", bi_float));
     // M185（第 63 轮）：严格解析的判定器（与 int()/float() 同一谓词；第三方 PX-DEF-002 的配套）

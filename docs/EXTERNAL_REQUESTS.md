@@ -246,3 +246,50 @@
 ---
 
 *收录：东月 · 2026-11-26 22:5x · 基线 0.2.446 / bbcb0eb*
+
+---
+
+## 2026-12-13 · 清歌 PX-001–034 残余裁定（M511 批 A · 5 条）
+
+> 来源：清歌 PX 台账（M511-PLAN §三）。本机核实基线：px **0.2.510** · `/data/code/puxian`。
+> 裁定词统一两种：**不修（契约冻结）** / **已修（见里程碑）**。按编号即可 grep 到结论。
+> 原始核实记录（0.2.458 实测）：`/data/autodrive/20261202-pxfd-gaps/00-README.md`。
+
+### PX-002 · `read_file_opt` 缺失返回 `Err(...)` 而非 `null`
+
+- 实测（E1，2026-12-13 本机 0.2.510）：
+  `read_file_opt("/nonexistent_xyz")` ⇒ `type=result`，
+  `Err(io: 读取文件失败 …: No such file or directory (os error 2))` —— **不是 null**。
+- **裁定：不修（契约冻结）**。两族并存且各有用处，不是遗漏：
+  - **IO 读取面**（`read_file_opt` / `write_file_opt` / `json_parse_opt`）⇒ `Result`：
+    能区分「打不开」与「内容为空」，供 `?` / try 消费；
+  - **查询面**（`file_stat` / `file_size_opt` / `list_dir_opt`）⇒ `null`：
+    供「存不存在」的一次性判断，不需要错误文本。
+- 替代写法：要 null 语义用 `if exists(p) { read_file(p) }`；要区分错误用 try/`?`。
+- 顺带修正一处文档漂移（**D1228**）：M386 段写 `file_size_opt` 「对齐 `read_file_opt`」不成立 ——
+  `read_file_opt` 返回 Result、`file_size_opt` 返回 null，它实际对齐的是 `file_stat`。
+
+### PX-003 · 不支持单行 `if cond: stmt`
+
+- 实测（E1）：`if true: print("colon")` ⇒ `E2001: 期望 换行，实际得到 标识符 print`；
+  `if true { … }` 同样不支持（`E2001: 期望 ':'`）。
+- **裁定：不修（语法限制，刻意）**。语句边界由「换行 + 缩进」定义，不引入分号或大括号块；
+  单行形与「冒号后接其它表达式构造」存在前瞻歧义，收益不抵解析器复杂度。
+- 替代写法：`if` 行后换行缩进写体；要一行内联用提前 `return` 或布尔变量。
+
+### PX-012 · `args()` 含 argv[0]
+
+- **裁定：不修（契约冻结）**。详见 `docs/STRING_SEMANTICS.md` §4：
+  与 Go `os.Args` 同形，仓内 10+ 工具已按 `args()[1:]` 写；改语义属破坏性变更，留待大版本。
+
+### PX-016 · 解释轨慢 50–240×
+
+- **裁定：不修本体（提示类）**。详见 `docs/STRING_SEMANTICS.md` §5：
+  `px run` 用来看功能，判性能/上生产用 `px build`（X25519 标量乘实测 30 s 解释 vs 0.3 s 编译 ≈ 100×）。
+
+### PX-031 · `file_size` 失败抛错
+
+- **已修（M386 · 缺陷 693）**：新增 `file_size_opt(path) -> int|null`（失败 null），
+  旧 `file_size` 契约冻结（缺失仍抛错）。负控在 `m386_px_semantics`。
+
+*收录：东月 · 2026-12-13 10:3x · 基线 0.2.510 / 51e8b4fb*

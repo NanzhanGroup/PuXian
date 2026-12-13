@@ -3169,3 +3169,16 @@ run m508_recursion bash examples/m508_recursion/verify.sh
 #   零误伤：新旧 pxlint 扫 selfhost/ 全目录错误集 117 行完全一致。
 gate_timeout m510_lang_generics 900
 run m510_lang_generics bash examples/m510_lang_generics/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M511（第 7 期 · 外部转来）：解释轨字符串切片 > 16 MiB 逐字符取索引（缺陷 1227）
+#   修前：i_slice 的 string 分支逐字符 v[idxs[ii]]，而 px_index 对 > PX_STR_OFFS_MAX
+#     （16 MiB，M106-S3 内存护栏）的串不建偏移表 ⇒ 每次 O(i) ⇒ 切 cut 个字符
+#     ≈ O(cut×start)，从 0 起切近平方（实测 2^24+1 字节串切 100K = 4.2 s、200K = 15.7 s；
+#     stdlib/io.px 的 write_all 首轮 data[0:n] 同路径 ⇒ 解释轨写 17 MB 挂死）。
+#   修后：string 分支成功路径委托 C 轨 px_slice（native __str_slice）⇒ 三轨同源、一次成型；
+#     配套 px_slice 无表回退只建到 maxi+2（不再每次建整串全表：O(len)+4×len 临时内存）。
+#   判据（5 组）：静态形状 · 三轨语义逐字节一致（ASCII/多字节/负界/步长/17 MB）·
+#     解释轨 17 MB 切 100K < 1 s · **负控** PX_NO_STR_SLICE_NATIVE=1 ⇒ ≥ 2 s · 前提自证 ≥5×。
+gate_timeout m511_str_slice_big 900
+run m511_str_slice_big bash selfhost/check_m511_str_slice_big.sh

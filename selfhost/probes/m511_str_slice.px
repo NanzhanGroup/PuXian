@@ -1,0 +1,49 @@
+# M511（缺陷 1227）：字符串切片语义语料 —— 三轨共用，逐字节对拍
+#   覆盖：ASCII / 多字节 UTF-8 / 缺省界 / 负界 / 正反步长 / 越界 clamp / 空选择 / 17 MB 大串
+var bad_n = 0
+def chk(name, got, want):
+    if str(got) == str(want):
+        print("OK   " + name + " => " + str(got))
+    else:
+        print("FAIL " + name + " got=" + str(got) + " want=" + str(want))
+
+var s = "0123456789"
+chk("s[2:5]", s[2:5], "234")
+chk("s[:3]", s[:3], "012")
+chk("s[7:]", s[7:], "789")
+chk("s[::2]", s[::2], "02468")
+chk("s[::-1]", s[::-1], "9876543210")
+chk("s[-3:]", s[-3:], "789")
+chk("s[3:-2]", s[3:-2], "34567")
+chk("s[-100:100]", s[-100:100], "0123456789")
+chk("s[5:2]", s[5:2], "")
+chk("s[8:2:-2]", s[8:2:-2], "864")
+chk("s[1:4:3]", s[1:4:3], "1")
+chk("s[100:]", s[100:], "")
+chk("s[:-100]", s[:-100], "")
+
+# 多字节 UTF-8：每个中文字符 3 字节（按字符切，不是按字节）
+var u = "你好世界平安喜乐"
+chk("u[1:3]", u[1:3], "好世")
+chk("u[::-1]", u[::-1], "乐喜安平界世好你")
+chk("u[::2]", u[::2], "你世平喜")
+chk("len(u[1:3])", len(u[1:3]), 2)
+
+# 17 MB（= 2^24+1 字节，刚越过 PX_STR_OFFS_MAX 护栏）—— 修前逐字符取索引 → 近平方
+#   倍增到 2^24 再拼 1 字节（不用 `out[0:n]` 收尾：全长切片在逐字符回退下本身是 O(n²)）
+def mk():
+    var out = "0123456789abcdef"
+    while len(out) < 16777216:
+        out = out + out
+    return out + "x"
+
+var big = mk()
+chk("len(big)", len(big), 16777217)
+var t0 = now_ms()
+var cut = big[0:100000]
+var t1 = now_ms()
+chk("len(big[0:100000])", len(cut), 100000)
+chk("big[0:5]", big[0:5], "01234")
+chk("big[16777210:16777217]", big[16777210:16777217], "abcdefx")
+chk("len(big[1000000:1000100])", len(big[1000000:1000100]), 100)
+print("BIG_SLICE_MS=" + str(t1 - t0))
