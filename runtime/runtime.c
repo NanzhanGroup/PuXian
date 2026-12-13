@@ -7415,7 +7415,8 @@ LXValue px_slice(LXValue obj, LXValue start, LXValue end, LXValue step) {
         // 选中下标的**最大**值：k_in>0 时 = s+(n-1)*k_in（不能写 s+n-1：step>1 时低估，
         //   会误用覆盖不足的表）；k_in<0 时起点 s 即最大。
         int64_t maxi64 = (k_in > 0) ? (s + (int64_t)(n - 1) * k_in) : s;
-        int* cached = px_slice_no_offs() ? NULL : px_str_offs_get(obj.as.obj);
+        int no_offs = px_slice_no_offs();
+        int* cached = no_offs ? NULL : px_str_offs_get(obj.as.obj);
         if (cached) ocnt = __atomic_load_n(&obj.as.obj->as.str.offs_cnt, __ATOMIC_RELAXED);
         if (cached && maxi64 < (int64_t)ocnt) {
             offs = cached;                      // 摊还 O(1)：建表只发生一次
@@ -7426,8 +7427,13 @@ LXValue px_slice(LXValue obj, LXValue start, LXValue end, LXValue step) {
             //   修后：O(maxi) 步 + 4×(maxi+2) 字节（100 KB 切片 ⇒ 约 400 KB）。
             //   末字符仍由「i+1 ≥ ocnt ⇒ 用 blen」兜底 ⇒ maxi 是串尾字符时 need = len+1（全表），
             //   与缓存表路径（ocnt = rune 数）口径一致。
+            // M511-r7（门 m438 复红 · 2026-12-13）：按需建表**只用于真实无表情形**。
+            //   逃生口 PX_NO_STR_OFFS_SLICE=1 的契约（见 px_slice_no_offs 注释）是「回到
+            //   M438 前的行为：每次重建整串全表」—— 若逃生口也走按需表，负控就不慢了
+            //   （90K 串 2000 次从 ≈300ms 掉到 ≈6ms），m438 的 [4]/[5] 成为永远绿的摆设。
             int need = (int)maxi64 + 2;
-            if (need > len + 1) need = len + 1;
+            if (no_offs) need = len + 1;        // 逃生口：回到 M438 前的整串全表（每次重建）
+            else if (need > len + 1) need = len + 1;
             if (need < 2) need = 2;
             offs = xmalloc(sizeof(int) * (size_t)need);
             offs_owned = 1;
