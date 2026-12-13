@@ -51,6 +51,7 @@
 # 生成时间：2026-12-13 22:51:00 +0800
 #
 # 门名	秒	状态	来源
+bootstrap_fnsha	14	OK	manual-20261214
 bootstrap_prove	32	OK	chain-20261213-161807
 check_all	3	OK	chain-20261213-065602
 check_c	68	OK	chain-20261213-161807

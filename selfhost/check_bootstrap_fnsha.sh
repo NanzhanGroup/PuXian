@@ -102,10 +102,17 @@ ndiff="$(printf '%s\n' "$dout" | grep -c '^DIFF ')"
     || bad "P2 真负控：DIFF=$ndiff（应 1）输出=$(printf '%s\n' "$dout" | head -3 | tr '\n' ' ')"
 if [ "$ndiff" = 1 ]; then
     nm="$(printf '%s\n' "$dout" | awk '{print $2}')"
-    fn_block "$GOLDEN" "$nm" "$T2/g.fn" && fn_block "$T2/mut.c" "$nm" "$T2/m.fn" \
-        && { diff "$T2/g.fn" "$T2/m.fn" 2>/dev/null || true; } | grep -q 'args\[7\]' \
-        && ok "P2 定位可读：fn_block 抽出的函数 diff 命中扰动（$nm）" \
-        || bad "P2 fn_block 抽取/diff 未命中扰动"
+    if fn_block "$GOLDEN" "$nm" "$T2/g.fn" && fn_block "$T2/mut.c" "$nm" "$T2/m.fn"; then
+        # 文件输入形式（不用 `cmd | grep -q`：pipefail 下 diff 的 rc=1 会撞 SIGPIPE 误判，门 pkg_pipe_grep 禁此形态）
+        diff "$T2/g.fn" "$T2/m.fn" > "$T2/fn.diff" 2>/dev/null || true
+        if [ -s "$T2/fn.diff" ] && grep -q 'args\[7\]' "$T2/fn.diff"; then
+            ok "P2 定位可读：fn_block 抽出的函数 diff 命中扰动（$nm）"
+        else
+            bad "P2 fn_block 的 diff 未命中扰动（$nm）"
+        fi
+    else
+        bad "P2 fn_block 抽取失败（$nm）"
+    fi
 fi
 
 # P3 接线：bootstrap_prove.sh 必须真调用
