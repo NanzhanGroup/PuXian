@@ -539,6 +539,20 @@ jobs:
           if [ $rc -eq 2 ]; then echo "⚠ m511_str_slice_big ENV（环境不成立 rc=2）"; exit 0; fi
           if [ $rc -ne 0 ]; then echo "❌ m511_str_slice_big rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m511_str_slice_big PASS"
+      - name: bootstrap_fnsha（自举对拍函数级定位 · M512 · D1225）
+        #   selfhost/golden/compiler.c 是自举逐字节对拍的度量尺（23916 行 / 352 函数）。
+        #   旧对拍只报「整份不相等 + unified diff」⇒ 万行噪声里定位函数要 30–60 分钟
+        #   （M507/M508 各撞一次）。本索引按函数算 sha16，失败时一行报出「哪个函数变了」。
+        #   判据：切块自洽（函数数 == 顶格 } 数 == 索引行数）· golden 自身 352/352 全等 ·
+        #   真负控（改一字节 ⇒ 恰 1 条 DIFF 且 fn_block 的 diff 命中扰动）· 接线（prove 真调用）·
+        #   生成物 golden/compiler.fnsha 与 golden 一致。
+        if: always()
+        run: |
+          set +e
+          bash selfhost/check_bootstrap_fnsha.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ bootstrap_fnsha rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ bootstrap_fnsha PASS"
       - name: m439_runtime（缺陷 919 sqlite_exec 契约 / 920 json_parse 代理对 · M439）
         #   919：两参 sqlite_exec 成功恒 0（历史契约，不改）+ 新增 sqlite_changes(db) 取行数；
         #        文件头注释由「返回受影响行数」改为实话（判失败只判 null）。

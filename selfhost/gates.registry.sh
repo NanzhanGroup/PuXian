@@ -3182,3 +3182,5 @@ run m510_lang_generics bash examples/m510_lang_generics/verify.sh
 #     解释轨 17 MB 切 100K < 1 s · **负控** PX_NO_STR_SLICE_NATIVE=1 ⇒ ≥ 2 s · 前提自证 ≥5×。
 gate_timeout m511_str_slice_big 900
 run m511_str_slice_big bash selfhost/check_m511_str_slice_big.sh
+gate_timeout bootstrap_fnsha 600
+run bootstrap_fnsha bash selfhost/check_bootstrap_fnsha.sh

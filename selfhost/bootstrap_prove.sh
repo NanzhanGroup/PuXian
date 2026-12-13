@@ -16,6 +16,7 @@
 # ============================================================
 set -u
 cd "$(dirname "$0")"
+. ./lib_fnsha.sh   # D1225：函数级分区哈希（对拍失败时定位到函数；终审仍是逐字节）
 PXC="../bootstrap/pxc"
 GOLDEN="golden/compiler.c"
 WORK=/tmp/px_bootstrap
@@ -60,6 +61,9 @@ if [ "$UPDATE_GOLDEN" = "1" ]; then
         exit 1
     fi
     echo "    新基准 $(wc -l < "$GOLDEN") 行 / 旧 $(wc -l < "$WORK/compiler.c.bak") 行，差异 $(diff "$WORK/compiler.c.bak" "$GOLDEN" | grep -c '^[<>]') 行"
+    # D1225：与 golden 同批刷新函数级索引（漏刷 ⇒ 将来对拍定位会指错函数，门 bootstrap_fnsha P4 守）
+    fn_sha_index "$GOLDEN" > golden/compiler.fnsha
+    echo "    函数级索引：golden/compiler.fnsha（$(wc -l < golden/compiler.fnsha) 个函数）"
     # 自证（不靠“应该一致”）：优先与既有 B.c 缓存对拍（同一源码链）；
     # 无缓存或对不上 → 清缓存，让步骤 1 现算、步骤 2 复核。
     if [ -s "$WORK/B.c" ]; then
@@ -109,6 +113,17 @@ if diff -q "$WORK/A.n.c" "$WORK/B.n.c" >/dev/null 2>&1; then
     exit 0
 else
     echo "    ❌ B.c 与基准有差异："
+    # D1225：先按函数分区定位 —— 万行 diff 里人工找函数要 30–60 分钟（M507/M508 各撞一次）
+    fn_compare "$WORK/A.n.c" "$WORK/B.n.c" > "$WORK/fn_diff.txt" 2>/dev/null || true
+    if [ -s "$WORK/fn_diff.txt" ]; then
+        fn_total="$(fn_count "$WORK/A.n.c")"
+        fn_bad="$(grep -cE '^(DIFF|ONLY-)' "$WORK/fn_diff.txt" 2>/dev/null || echo 0)"
+        echo "    ❌ 不相等函数 $fn_bad/$fn_total（DIFF=函数体变 · ONLY-*=函数增删）："
+        sed 's/^/       /' "$WORK/fn_diff.txt" | head -20
+        echo "    逐字节 diff（前 20 行）："
+    else
+        echo "    ⚠️ 函数级索引未发现差异（差异可能在函数外的模块体 / 头部区）"
+    fi
     diff "$WORK/A.n.c" "$WORK/B.n.c" | head -20
     echo ""
     echo "提示：若刚改了编译器源码，需先确认改动是有意的；"
