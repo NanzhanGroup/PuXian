@@ -7,6 +7,11 @@
 # M422（缺陷 856）修订：本文件原先用 `http_serve(port, fn(req) { ... if p == "/x": return ... })`
 #   —— 花括号块体里写**冒号式 if 语句**，解析器从 M231 起就不接受（E2001 期望缩进块）。
 #   该写法从未被任何门跑到，所以一直躺在这里。现改为具名 handler（与 m23c/m24 一致）。
+#
+# M512（缺陷 1229）端口：原写 39091/39092，落在 Linux 临时端口区间（默认 32768-60999）里
+#   —— 该区间归内核动态分配，同机任何一条**出站连接**都可能拿到 39092 当源端口，
+#   于是 sse_serve 的 bind 偶发 EADDRINUSE（CI @61bb6ba 实测：「绑定端口 39092 失败」；
+#   本机连跑 5 次全绿 ⇒ 只在忙机/CI 上炸）。现统一挪到 19xxx（与本目录其它示例一致）。
 
 def http_handler(req):
     let p = req["path"]
@@ -26,10 +31,10 @@ def sse_handler(req):
     sse_close(conn)
 
 def start_http_server():
-    http_serve(39091, http_handler)
+    http_serve(19091, http_handler)
 
 def start_sse_server():
-    sse_serve(39092, sse_handler)
+    sse_serve(19092, sse_handler)
 
 def main():
     spawn start_http_server()
@@ -37,23 +42,23 @@ def main():
     sleep(300)
 
     # ---------- gzip 自动解压 ----------
-    let r1 = http_get("http://127.0.0.1:39091/gzip")
+    let r1 = http_get("http://127.0.0.1:19091/gzip")
     assert(r1 == "hello gzip world", "gzip 响应自动解压")
 
     # ---------- chunked 自动解码 ----------
-    let r2 = http_get("http://127.0.0.1:39091/chunked")
+    let r2 = http_get("http://127.0.0.1:19091/chunked")
     assert(r2 == "hello chunked world", "chunked 响应自动解码")
 
     # ---------- gzip + chunked 组合 ----------
-    let r3 = http_get("http://127.0.0.1:39091/both")
+    let r3 = http_get("http://127.0.0.1:19091/both")
     assert(r3 == "hello both world", "gzip+chunked 组合")
 
     # ---------- 404 未变 ----------
-    let r4 = http_get("http://127.0.0.1:39091/nope")
+    let r4 = http_get("http://127.0.0.1:19091/nope")
     assert(r4 == "not found", "404 body 正常")
 
     # ---------- SSE 流式推送 ----------
-    let sse_txt = http_get("http://127.0.0.1:39092/stream")
+    let sse_txt = http_get("http://127.0.0.1:19092/stream")
     assert(contains(sse_txt, "data: 第一条"), "SSE 帧1")
     assert(contains(sse_txt, "event: msg"), "SSE 事件名")
     assert(contains(sse_txt, "id: 1"), "SSE id")

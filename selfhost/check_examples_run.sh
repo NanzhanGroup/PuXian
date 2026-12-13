@@ -24,6 +24,8 @@
 #          （network/port/pair 类**永远不能独立跑通**，不判 STALE，否则网速抖动就假红）
 #   C4 豁免集合规模 ≤ EXEMPT_MAX（写死常量，只许缩小）
 #   C5 前提自证：真跑 ≥ MIN 条、至少 1 条非豁免 ⇒ 否则 rc=3
+#   C6 端口区间：示例里 serve 类调用的字面量端口必须落在 ip_local_port_range 之外
+#      （落在里面 ⇒ 与同机出站连接的源端口抢号，bind 偶发 EADDRINUSE；缺陷 1229）
 #   N1 负控：注入「编译过但跑挂」的示例 ⇒ 必红并**指名**
 #   N2 正控：同一夹具去掉坏示例 ⇒ 必绿（证明 N1 的红来自「跑挂」而不是夹具本身）
 #   N3 负控：豁免项不存在 ⇒ STALE 红
@@ -127,6 +129,35 @@ EOF
   mkfix "$T/r9"; rm -f "$T/r9/tools/px"
   MIN_RUN=1 bash "${BASH_SOURCE[0]}" --root "$T/r9" > "$T/o9" 2>&1; r9=$?
   [ "$r9" = 3 ] && ok "T9 环境守卫：px 缺失 ⇒ rc=3" || bad "T9 期望 rc=3 实得 $r9"
+  # ── C6 端口区间（缺陷 1229）：一条必红、一条必绿，用本机真实区间构造 ──
+  _pl=$(awk '{print $1}' /proc/sys/net/ipv4/ip_local_port_range 2>/dev/null)
+  if [ -n "${_pl:-}" ] && [ "$_pl" -gt 1025 ] 2>/dev/null; then
+    _bad=$((_pl+1)); _okp=$((_pl-1))
+    mkport_fix(){ # $1=根 $2=端口
+      mkfix "$1"; rm -f "$1/examples/runbad.px"
+      cat > "$1/examples/port_probe.px" <<EOF
+def dead_handler(req):
+    return {"body": "x"}
+
+def main():
+    print("PORT-FIXTURE-OK")
+    if 1 == 2:
+        http_serve($2, dead_handler)
+main()
+EOF
+    }
+    mkport_fix "$T/r10" "$_bad"
+    MIN_RUN=1 bash "${BASH_SOURCE[0]}" --root "$T/r10" > "$T/o10" 2>&1; r10=$?
+    if [ "$r10" = 1 ] && grep -q 'EPHEMERAL-PORT.*port_probe.px' "$T/o10"; then
+      ok "T10 负控：serve 端口落在临时区间($_bad) ⇒ 红并点名"
+    else bad "T10 期望 rc=1 且点名 EPHEMERAL-PORT port_probe.px，实得 rc=$r10"; cat "$T/o10"; fi
+    mkport_fix "$T/r11" "$_okp"
+    MIN_RUN=1 bash "${BASH_SOURCE[0]}" --root "$T/r11" > "$T/o11" 2>&1; r11=$?
+    [ "$r11" = 0 ] && ok "T11 正控：同一夹具端口挪到区间外($_okp) ⇒ 绿" \
+      || { bad "T11 期望 rc=0 实得 $r11"; cat "$T/o11"; }
+  else
+    ok "T10/T11 跳过：读不到 ip_local_port_range（非 Linux）"
+  fi
   echo "---- self-test: PASS=$P FAIL=$F ----"
   [ "$F" -eq 0 ] || exit 2
   echo "EXAMPLES-RUN-SELFTEST=OK"
@@ -275,6 +306,31 @@ for f in "${!EX_CAT[@]}"; do
        echo "REASON-TOO-SHORT  $f（category 非法：${EX_CAT[$f]}）" >> "$TMP/viol.txt" ;;
   esac
 done
+
+# ── C6 端口区间（M512 · 缺陷 1229）─────────────────────────────────────
+#   病灶（2026-12-14 CI @61bb6ba 实测）：examples/p9_http_adv.px 把服务端端口写成
+#   39091/39092，而 Linux 的 ip_local_port_range 默认 32768-60999 —— 该区间归内核
+#   动态分配：同机**任何一条出站连接**都可能拿到 39092 当源端口（CI runner 频繁上传
+#   日志），于是 sse_serve 的 bind 偶发 EADDRINUSE ⇒ 示例真跑红「绑定端口 39092 失败」，
+#   而本机连跑 5 次全绿（空跑机撞不上）⇒ 这条红只在忙机/CI 上出现，靠重跑永远抓不住。
+#   判据：示例里 serve 类调用的**字面量端口**必须落在 ip_local_port_range 之外；
+#   0（内核自选）不算；非字面量（变量表达式）不在本判据扫描面内。
+PLO=$(awk '{print $1}' /proc/sys/net/ipv4/ip_local_port_range 2>/dev/null)
+PHI=$(awk '{print $2}' /proc/sys/net/ipv4/ip_local_port_range 2>/dev/null)
+n_port=0
+if [ -n "${PLO:-}" ] && [ -n "${PHI:-}" ] && [ "$PLO" -gt 1024 ] 2>/dev/null; then
+  while IFS=: read -r fn ln rest; do
+    [ -n "${rest:-}" ] || continue
+    port="${rest//[!0-9]/}"
+    [ -n "$port" ] && [ "$port" != 0 ] || continue
+    if [ "$port" -ge "$PLO" ] && [ "$port" -le "$PHI" ]; then
+      fail=$((fail+1)); n_port=$((n_port+1))
+      echo "EPHEMERAL-PORT  $(basename "$fn"):$ln 端口 $port 落在临时端口区间 $PLO-$PHI（bind 会与同机出站连接抢号 ⇒ 偶发 EADDRINUSE）" >> "$TMP/viol.txt"
+    fi
+  done <<EOF
+$(grep -HnoE '(http_serve|sse_serve|ws_serve|px_serve|tcp_listen|udp_serve|tls_serve|http_serve_unix)[[:space:]]*\([[:space:]]*[0-9]+[[:space:]]*[,)]' "$EX"/*.px 2>/dev/null | sed -E 's/[[:space:]]*[,)]$//')
+EOF
+fi
 
 if [ "$n_skip" -gt "$EXEMPT_MAX" ]; then
   fail=$((fail+1))
