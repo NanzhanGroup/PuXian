@@ -192,7 +192,13 @@ jobs:
     #       m128 因 `|| { …; exit 1; }` 把「被 kill」误记成 failure（本机复跑 90/0 全绿）。
     #     · 521e69c2（M302）：60.2 min ⇒ cancelled；27346604（M303）：50.6 min ⇒ 侥幸通过。
     #   ⇒ 抬到 120 给足余量（GitHub-hosted 上限 360）。「工具自测」步的 45 min step 级上限不变。
-    timeout-minutes: 120
+    # M512 补（2026-12-14 · dy-ops-ci-parity-gap · 缺陷 1229 续）：**120 → 180**。实测余量已再次为负：
+    #   · run 49167761657 @ b2bd44d8：227 step 口径整轮 **122m35s**，撞 120 ⇒ job 151251169670 cancelled，
+    #     step 217–219 / 223–227 全 skip（超时取消会把「配置不足」伪装成红门，对账器据此报 GAP）。
+    #   · 同 job 历史：12-11 三连 96.0 / 107.8 / 108.8 min；大头是「工具自测」步 40.4 min（历史 33.4）。
+    #   ⇒ 180 覆盖「工具自测 45 min step 上限 + 其余 ~80 min」的最坏叠加（GitHub-hosted 上限 360）。
+    #     这是**配置容量**，不改任何门的判据。
+    timeout-minutes: 180
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
