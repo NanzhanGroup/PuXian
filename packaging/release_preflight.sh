@@ -208,10 +208,12 @@ gate_check() {  # gate_check <root> → 0 全绿 / 4 有红 / 2 环境错
     done
     [ "$missing" = 0 ] || return 2
 
-    # ② 树必须干净：门跑期间源码不可变，否则「绿」对应的是另一份代码
-    if [ -n "$(git -C "$r" status --porcelain 2>/dev/null)" ]; then
-        echo "❌ 工作树不干净 ⇒ --gates 拒绝跑（先 commit，再跑本档；这也是 publish 的树净锁）" >&2
-        return 2
+    # ② 树脏只警告不拒（2026-12-15 用户令撤销树净闸：门在 worktree@HEAD 里跑，主树 WIP 进不了测试面）；
+    #   但**跑门期间**被测物不能变 ⇒ 先记下跑前 status（_st0），跑完必须与它一致（见 ④）。
+    local _st0
+    _st0="$(git -C "$r" status --porcelain 2>/dev/null)"
+    if [ -n "$_st0" ]; then
+        echo "⚠️ 工作树有未提交改动（$(printf '%s\n' "$_st0" | grep -c .) 项）—— 照常跑；门跑期间不得再变" >&2
     fi
 
     local runner="${PREFLIGHT_RUN_GATES:-$r/selfhost/run_gates.sh}"
@@ -283,13 +285,15 @@ gate_check() {  # gate_check <root> → 0 全绿 / 4 有红 / 2 环境错
         rm -f "$log" "$tsv"
         return 2
     fi
-    # ④ 结束前**再判一次**树净（M391 实测补上）：
-    #   2026-11-11 15:29 首跑时我在门跑的过程中改了 selfhost/*.px（开发三元表达式），
-    #   开始时的树净自证已经过了 ⇒ 这次「绿」对应的是**半路被换掉的代码**，结论作废。
-    #   判据：跑完时工作树必须仍与开始时一致（有改动 ⇒ 测量期间被测物变了 ⇒ rc=2 无效测量）。
-    if [ -n "$(git -C "$r" status --porcelain 2>/dev/null)" ]; then
+    # ④ 结束前**再判一次**（M391 实测补上）：
+    #   2026-11-11 15:29 首跑时我在门跑的过程中改了 selfhost/*.px ⇒ 「绿」对应的是**半路被换掉的代码**。
+    #   2026-12-15 起起始树可以脏（见 ②）；判据改成「与跑前快照 _st0 一致」：
+    #   变了 ⇒ 测量期间被测物变了 ⇒ rc=2 无效测量；一致 ⇒ 有效（哪怕本来就脏）。
+    local _st1
+    _st1="$(git -C "$r" status --porcelain 2>/dev/null)"
+    if [ "$_st1" != "$_st0" ]; then
         echo "❌ 门跑期间工作树被改动 ⇒ 本次结果**无效**（不是红、也不是绿）：" >&2
-        git -C "$r" status --porcelain 2>/dev/null | head -10 | sed 's/^/     /' >&2
+        printf '%s\n' "$_st1" | head -10 | sed 's/^/     /' >&2
         rm -f "$log" "$tsv"
         return 2
     fi
@@ -438,7 +442,23 @@ STUB
     [ -n "$(git -C "$T/g4" status --porcelain 2>/dev/null)" ] && ok "G-N3 前提自证：假 repo 确实是脏的" \
                                                               || bad "G-N3 前提缺失：假 repo 不脏"
     rc="$(ga "$T/g4" 0 "$NG" "$T/g4.out")"
-    [ "$rc" = 2 ] && ok "G-N3 负控：树脏 ⇒ rc=2（门全绿也不许过）" || bad "G-N3 rc=$rc（应 2）"
+    [ "$rc" = 0 ] && ok "G-N3 新口径（2026-12-15 撤销树净闸）：树脏且跑门期间未变 ⇒ rc=0" \
+                  || bad "G-N3 rc=$rc（应 0）"
+
+    # G-N3b 负控（同一条快照判据的牙）：起始就脏 + 门跑期间又变 ⇒ 必须 rc=2
+    gmkrepo "$T/g4b"
+    cat > "$T/g4b/selfhost/run_gates.sh" <<'STUB2'
+#!/usr/bin/env bash
+echo "late-edit" > "$STUB_REPO/late.txt"
+for i in $(seq 1 "${STUB_ROWS:-8}"); do printf 'g%s\tPASS\t1\t0\n' "$i" >> "${GATE_TSV:-/dev/null}"; done
+exit 0
+STUB2
+    chmod +x "$T/g4b/selfhost/run_gates.sh"
+    ( cd "$T/g4b" && git add -A 2>/dev/null && git -c user.email=a@b -c user.name=t commit -qm runner2 2>/dev/null )
+    echo "pre-dirty" > "$T/g4b/junk.txt"
+    rc="$(STUB_REPO="$T/g4b" STUB_ROWS="$NG" PREFLIGHT_RUN_GATES="$T/g4b/selfhost/run_gates.sh" \
+          gate_check "$T/g4b" >"$T/g4b.out" 2>&1; echo $?)"
+    [ "$rc" = 2 ] && ok "G-N3b 负控：起始脏 + 跑期间又变 ⇒ rc=2（快照比对有牙）" || bad "G-N3b rc=$rc（应 2）"
 
     # 实测 run_gates.sh 对不存在的门名回 rc=0 + 「跳过 267 门」⇒ rc=0 不足以证明跑过。
     # 这一条负控就是钉住那个前提：stub 回 0 但台账 0 行，必须判环境错而不是绿。

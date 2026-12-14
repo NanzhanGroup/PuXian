@@ -84,8 +84,12 @@ red() {  # red <reason> <键> <标题>
     chain_red "$1" "$2" "$3"
 }
 
-# ① 前置自证（都是 O(秒)：树净 / 版本位 / 14 件重烘一致）
-[ -z "$(git status --porcelain)" ] || { red dirty-tree "m${MS}-dirty" "M${MS} 树脏 ⇒ 不起门"; exit 2; }
+# ① 前置自证（都是 O(秒)：版本位 / 14 件重烘一致）
+# ★2026-12-15 用户令撤销树净闸：树脏只警告不拦（门在 worktree@HEAD 里跑，主树 WIP 进不了测试面；
+#   tools/px 的 WIP 由 publish_scope_check.sh 的 wip-version-source 拦，不靠这道闸）。
+if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+    say "WARN 工作树有未提交改动（$(git status --porcelain | wc -l) 项）—— 不拦起链（测试面=worktree@HEAD）"
+fi
 rm -f "$DONE"
 if [ "$DRY" = "1" ]; then
     say "DRY-RUN 前置检查后停止（不起门、不发布）"

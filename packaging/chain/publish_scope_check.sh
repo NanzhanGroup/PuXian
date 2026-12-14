@@ -21,8 +21,10 @@
 #   tools/px，版本闸看到的是 WIP 的值，tag 与源码版本号可能错配 ⇒ 这一类必须拦。
 #
 # 判据（唯一实现；publish_on_green 与门 m433_publish_scope 共用）：
-#   SCOPE-OK       head 一致；WIP 计数并落盘（不阻断）
-#   SCOPE-REJECT   stamp-head-missing / head-mismatch / wip-version-source
+#   SCOPE-OK       WIP 计数并落盘（不阻断）；回显 tested/head 供人看
+#   SCOPE-REJECT   wip-version-source（唯一阻断口径）
+#   ★2026-12-15 用户令：撤销 stamp-head-missing / head-mismatch 两条「证据绑 sha」判据
+#     （全量门是验产品的，不是自我设限）。
 #
 # 用法：
 #   publish_scope_check.sh --repo DIR --stamp FILE [--wip-out FILE]
@@ -76,14 +78,10 @@ scope_check() {
         } > "$wipout" 2>/dev/null || true
     fi
 
-    if [ -z "$tested" ]; then
-        echo "SCOPE-REJECT reason=stamp-head-missing head=${head:-无} wip=$wip_n detail=stamp 里没有 head=<sha>，不知道测的是哪个 commit"
-        return 2
-    fi
-    if [ "${head#"$tested"}" = "$head" ]; then
-        echo "SCOPE-REJECT reason=head-mismatch tested=$tested head=${head:-无} wip=$wip_n detail=被门测的提交与当前 HEAD 不一致"
-        return 2
-    fi
+    # ★2026-12-15 用户令：撤销「证据绑 sha」的 head 一致判据（stamp-head-missing / head-mismatch）。
+    #   理由：全量门是验产品的；被测 commit 与当前 HEAD 不一致时不再拒发布，只在 SCOPE-OK 里回显
+    #   tested=<stamp 里的 head> head=<当前 HEAD> 供人看。
+    #   仍然阻断的只剩 wip-version-source（make_tag 版本闸读工作树，是真会让 tag 与源码错配的风险）。
     # ── 唯一阻断口径（缺陷 896 修法）：只拦「会让发布判定本身失真」的 WIP ──
     #   负控（门 N1）把这一行的条件注回 `[ "${wip_n:-0}" -gt 0 ]` ⇒ 立刻退回老口径（任何 WIP 都拒）
     if [ -n "$wip_ver" ]; then
@@ -126,15 +124,15 @@ if [ "$SELFTEST" = "1" ]; then
     [ $rc -eq 2 ] && grep -q 'reason=wip-version-source' <<< "$out" && ok "S3 tools/px 被改 ⇒ REJECT（版本闸失真）" || bad "S3 版本源 WIP 没拦：$rc $out"
     git -C "$T/r1" checkout -q -- tools/px
 
-    # S4 head 不一致 ⇒ REJECT head-mismatch
+    # S4 head 不一致 ⇒ 不再拦（2026-12-15 用户令撤销 head 一致判据；SCOPE-OK 只回显 tested）
     printf 'CHAIN-VERDICT=GREEN head=deadbee\n' > "$T/s2"
     out="$(run "$T/r1" "$T/s2")"; rc=$?
-    [ $rc -eq 2 ] && grep -q 'reason=head-mismatch' <<< "$out" && ok "S4 被测提交≠HEAD ⇒ REJECT" || bad "S4 head 不一致没拦：$rc $out"
+    [ $rc -eq 0 ] && grep -q 'SCOPE-OK .*tested=deadbee' <<< "$out" && ok "S4 head 不一致不再拦（SCOPE-OK，回显 tested=deadbee）" || bad "S4 head 不一致仍被判 $rc：$out"
 
-    # S5 stamp 没有 head= ⇒ REJECT stamp-head-missing（不许默认放行）
+    # S5 stamp 没有 head= ⇒ 也不再拦（同上撤销；只是 tested 为空）
     printf 'CHAIN-VERDICT=GREEN green=307\n' > "$T/s3"
     out="$(run "$T/r1" "$T/s3")"; rc=$?
-    [ $rc -eq 2 ] && grep -q 'reason=stamp-head-missing' <<< "$out" && ok "S5 无 head 字段 ⇒ REJECT（不放行）" || bad "S5 无 head 仍放行：$rc $out"
+    [ $rc -eq 0 ] && grep -q 'SCOPE-OK' <<< "$out" && ok "S5 无 head 字段不再拦（SCOPE-OK）" || bad "S5 无 head 被拦：$rc $out"
 
     # S6 环境不成立 ⇒ rc=3（绝不降级成 OK）
     out="$(run "$T/nope" "$T/s1")"; rc=$?

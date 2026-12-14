@@ -68,33 +68,32 @@ launch() {
     REPO="${REPO:-$(cd "$SELF_DIR/../.." && pwd)}"
     [ -f "$REPO/selfhost/gates.registry.sh" ] || { echo "❌ 不是 PuXian 仓库：$REPO" >&2; return 2; }
 
-    # ① 前置自证：树必须干净（门会跑 2h，跑的是脏树的话结果无意义）
+    # ① 前置自证：树脏只警告不拒（2026-12-15 用户令撤销树净闸）
+    #   门是在 git worktree@HEAD 里跑的（shard_run.sh：HEAD_SHA=$(git rev-parse HEAD)），
+    #   主树 WIP 进不了测试面 ⇒ 树脏不是「结果无意义」的理由。
+    #   唯一与 WIP 有关的真风险（tools/px 被改 ⇒ make_tag 版本闸读工作树）
+    #   由 publish_scope_check.sh 的 wip-version-source 拦着，不靠这道闸。
     if [ "${SR_DIRTY:-0}" = "1" ] || [ -n "$(git -C "$REPO" status --porcelain 2>/dev/null)" ]; then
-        echo "❌ 工作树不干净 ⇒ 拒绝起链（先 commit；门跑的是提交后的那棵树）" >&2
-        return 2
+        say "WARN 工作树有未提交改动（不拦起链：门跑 worktree@HEAD）"
+        echo "⚠️ 工作树有未提交改动 —— 不拦起链（测试面=worktree@HEAD；tools/px 的 WIP 由 publish_scope_check 拦）" >&2
     fi
     HEAD_SHA="${HEAD_SHA:-$(git -C "$REPO" rev-parse --short=7 HEAD)}"
 
-    # ①c ★前置通行证（M451 · 缺陷 974）：本 HEAD 必须有一条 release_preflight.sh --gates 通过记录
-    #   病史：M451 16:13 提交 7cd832bf（新增门 m451_img5_smoke）→ 16:21 直接起链，
-    #   **跳过前置档**（最后一次前置记录停在 11:56 的旧 HEAD）。结果 332 门跑 2 小时，
-    #   在 shard 阶段红 5 门：m400_baseline_feedback / gate_timeouts / m276_gate_lock /
-    #   gate_lock_guard / pkg_pipe_grep —— 五门**全在前置清单里**，6 分钟即可抓全。
-    #   ⇒ 「跑过前置」从习惯变成起链的前置条件：戳里必须含本 HEAD。
-    #   豁免：SR_SKIP_PREFLIGHT=1（只有人工应急/自测用，会响亮提示）。
+    # ①c 前置通行证：**可选快检**（2026-12-15 用户令撤销强制）
+    #   历史：M451 曾跳过 release_preflight.sh --gates 直接起链，2h 后 shard 阶段红 5 门，
+    #   而这五门**全在前置 43 门清单里**（缺陷 974），所以「先跑前置」是有效建议。
+    #   但 2026-12-15 用户令：全量门是验产品的，不是自我设限 ⇒ 缺戳不再拒起链，只记一行日志。
+    #   要恢复强制：SR_REQUIRE_PREFLIGHT=1（显式 opt-in）。
     local PF="${AD:-/data/autodrive}/M${MS}-PREFLIGHT-PASS"
-    if [ "${SR_SKIP_PREFLIGHT:-0}" = "1" ]; then
-        say "WARN SR_SKIP_PREFLIGHT=1 跳过前置通行证（head=$HEAD_SHA）"
-        echo "⚠️ SR_SKIP_PREFLIGHT=1：跳过前置通行证 —— 本 HEAD 未经 --gates 验证，红风险自负"
-    elif grep -q "head=$HEAD_SHA" "$PF" 2>/dev/null; then
+    if grep -q "head=$HEAD_SHA" "$PF" 2>/dev/null; then
         say "preflight PASS $(head -1 "$PF" 2>/dev/null)"
-    else
-        echo "❌ 缺本 HEAD 的前置通行证：$PF（需含 head=$HEAD_SHA）" >&2
-        [ -f "$PF" ] && echo "   现有戳：$(head -1 "$PF")（对不上本 HEAD）" >&2
-        echo "   ⇒ 先跑：packaging/release_preflight.sh --gates（全绿后自动盖章，约 6–10 分钟）" >&2
-        echo "   为什么必须：M451 跳过它起了 2 小时链，五门红全是它 6 分钟抓得到的（缺陷 974）" >&2
+    elif [ "${SR_REQUIRE_PREFLIGHT:-0}" = "1" ]; then
+        echo "❌ 缺本 HEAD 的前置通行证：$PF（需含 head=$HEAD_SHA；SR_REQUIRE_PREFLIGHT=1）" >&2
         return 2
+    else
+        say "preflight 未跑或不是本 HEAD（可选快检，不拦起链）head=$HEAD_SHA"
     fi
+
 
     local U_MAIN="m${MS}-chain" U_RED="m${MS}-red-guard" U_PU="m${MS}-postupgrade"
     local STAMP="${AD:-/data/autodrive}/M${MS}-GATE-DONE"
@@ -222,21 +221,22 @@ STUB
       "$(grep -n '^start m991-chain' "$STUB_CALLS" | head -1 | cut -d: -f1)" ] \
         && ok "N6a 主链 start 在 red-guard prestop 之后" || bad "N6a 顺序不对"
 
-    # N7 负控（M451 · 缺陷 974）：本 HEAD 没有前置通行证 ⇒ 拒绝起链
-    #   病史：M451 16:13 提交新增门 → 16:21 直接起链、跳过 --gates ⇒ 332 门跑 2h，
-    #   shard 阶段红 5 门（全在 --gates 清单里）。这条判据让「跳过前置」直接起不了链。
+    # N7 新口径（2026-12-15 用户令撤销前置通行证强制）：戳对不上本 HEAD 也照常起链
+    #   旧规（M451 · 缺陷 974）：缺本 HEAD 的戳 ⇒ rc=2 拒起链。用户令：全量门是验产品的，
+    #   不是自我设限 ⇒ 默认不拦；要强跑用 SR_REQUIRE_PREFLIGHT=1。
     : > "$STUB_CALLS"
     printf 'head=0000000 ms=993 gates=1 ver=0.2.993 ts=fixture\n' > "$AD/M993-PREFLIGHT-PASS"
-    out="$(bash "$0" --ms 993 --repo "$T/repo" 2>&1)"; rc=$?
-    [ "$rc" = 2 ] && ok "N7 负控：戳的 head 对不上本 HEAD ⇒ rc=2" || bad "N7 rc=$rc（应 2）"
-    grep -q 'PREFLIGHT-PASS' <<<"$out" && ok "N7 报错点名了通行证文件" || bad "N7 没点名通行证"
-    [ "$(grep -c '^start ' "$STUB_CALLS")" = 0 ] && ok "N7 前提自证：一个单元都没起（真拒绝，不是先起再报）" \
-        || bad "N7 仍起了 $(grep -c '^start ' "$STUB_CALLS") 个单元"
-    # N7b 正控：同一夹具补上本 HEAD 的戳 ⇒ 必须回到 rc=0（证明 N7 的红来自「戳对不上」本身）
-    printf 'head=%s ms=993 gates=1 ver=0.2.993 ts=fixture\n' "$HSHA" > "$AD/M993-PREFLIGHT-PASS"
     FAKE_ACTIVE="m993-chain m993-red-guard m993-postupgrade" bash "$0" --ms 993 --repo "$T/repo" >/dev/null 2>&1
     rc=$?
-    [ "$rc" = 0 ] && ok "N7b 正控：补上本 HEAD 的戳 ⇒ rc=0（红确实来自缺戳）" || bad "N7b rc=$rc（应 0）"
+    [ "$rc" = 0 ] && ok "N7 新口径：戳对不上 HEAD ⇒ 不再拒起链（rc=0）" || bad "N7 rc=$rc（应 0）"
+    [ "$(grep -c '^start ' "$STUB_CALLS")" = 3 ] && ok "N7 前提自证：照常起了 3 个单元" \
+        || bad "N7 只起了 $(grep -c '^start ' "$STUB_CALLS") 个单元（应 3）"
+    # N7b 可选强跑：SR_REQUIRE_PREFLIGHT=1 ⇒ 恢复旧闸（证明强制口还在，只是默认关闭）
+    : > "$STUB_CALLS"
+    out="$(SR_REQUIRE_PREFLIGHT=1 bash "$0" --ms 993 --repo "$T/repo" 2>&1)"; rc=$?
+    [ "$rc" = 2 ] && ok "N7b 可选强跑：SR_REQUIRE_PREFLIGHT=1 且戳对不上 ⇒ rc=2" || bad "N7b rc=$rc（应 2）"
+    [ "$(grep -c '^start ' "$STUB_CALLS")" = 0 ] && ok "N7b 前提自证：一个单元都没起" \
+        || bad "N7b 仍起了 $(grep -c '^start ' "$STUB_CALLS") 个单元"
     rm -f "$AD/M993-PREFLIGHT-PASS"
 
     # N1 负控：postupgrade 没起来 ⇒ rc=3 + 点名 + p1（这正是 M390/M392 的事故）
@@ -255,12 +255,15 @@ STUB
     FAKE_ACTIVE="m993-red-guard m993-postupgrade" bash "$0" --ms 993 --repo "$T/repo" >/dev/null 2>&1
     [ "$?" = 3 ] && ok "N2 负控：缺主链 ⇒ rc=3" || bad "N2 没判缺主链"
 
-    # N3 负控：树脏 ⇒ rc=2（且不许起任何单元）
+    # N3 新口径（2026-12-15 用户令撤销树净闸）：树脏 ⇒ 警告不拒，照常起链
     : > "$STUB_CALLS"
-    SR_DIRTY=1 bash "$0" --ms 994 --repo "$T/repo" >/dev/null 2>&1
+    FAKE_ACTIVE="m994-chain m994-red-guard m994-postupgrade" SR_DIRTY=1 \
+        bash "$0" --ms 994 --repo "$T/repo" >/dev/null 2>"$T/n3.err"
     rc=$?
-    [ "$rc" = 2 ] && ok "N3 负控：树脏 ⇒ rc=2" || bad "N3 rc=$rc（应 2）"
-    [ ! -s "$STUB_CALLS" ] && ok "N3 树脏时一个单元都没起（真拒绝，不是先起再报）" || bad "N3 脏树仍起了单元"
+    [ "$rc" = 0 ] && ok "N3 新口径：树脏只警告不拒起链（rc=0）" || bad "N3 rc=$rc（应 0）"
+    grep -q '不拦起链' "$T/n3.err" 2>/dev/null && ok "N3 警告文案已给出" || bad "N3 没给警告"
+    [ "$(grep -c '^start ' "$STUB_CALLS")" = 3 ] && ok "N3 前提自证：照常起了 3 个单元" \
+        || bad "N3 起单元数=$(grep -c '^start ' "$STUB_CALLS")（应 3）"
 
     # N4 负控：缺 --ms ⇒ rc=2
     bash "$0" --repo "$T/repo" >/dev/null 2>&1; [ "$?" = 2 ] && ok "N4 负控：缺 --ms ⇒ rc=2" || bad "N4 没报错"

@@ -102,24 +102,27 @@ else
     bad "A7 install_hooks.sh 行为不符（$rc1/$rc2/$rc3 · hooksPath='$got'）"
 fi
 
-# A9 冻树闸（缺陷 848）：链在跑 ⇒ 连无关文件也拦
+# A9 冻树提示（2026-12-15 用户令去僵化）：链在跑 ⇒ 只提示不拦（rc=0）且留痕
 git reset -q; echo 'b' > README.md; git add README.md
 printf 'milestone=M421\nhead=0123456\nstarted=2026-11-19T18:40:00+08:00\n' > .git/chain-freeze
 rc=$( ( cd "$W" && bash "$HOOK" >"$T/a9.txt" 2>&1 ); echo $? )
-if [ "$rc" -ne 0 ] && grep -q '工作树被冻结' "$T/a9.txt"; then
-    ok "A9 冻树标记在 ⇒ 无关文件也拦（rc=$rc）"
+if [ "$rc" -eq 0 ] && grep -q 'chain-freeze' "$T/a9.txt" && grep -q 'staged=' .git/px-freeze-warn.log 2>/dev/null; then
+    ok "A9 冻树标记在 ⇒ 只提示不拦（rc=0）且留痕"
 else
-    bad "A9 冻树标记在却未拦（rc=$rc）"; sed 's/^/     /' "$T/a9.txt" | head -5
+    bad "A9 冻树提示不正常（rc=$rc）"; sed 's/^/     /' "$T/a9.txt" | head -5
 fi
 
-# A10 冻树显式放行：必须放行 + 必须留痕
-rc=$( ( cd "$W" && PX_UNFREEZE=1 bash "$HOOK" >"$T/a10.txt" 2>&1 ); echo $? )
-if [ "$rc" -eq 0 ] && [ -s .git/px-freeze-skip.log ] && grep -q 'staged=' .git/px-freeze-skip.log; then
-    ok "A10 PX_UNFREEZE=1 ⇒ rc=0 且留痕（$(wc -l < .git/px-freeze-skip.log) 行）"
+# A10 无冻树标记 ⇒ 不得给冻树提示、不得写留痕（防「永远在提示」）
+rm -f .git/chain-freeze
+WARN_BEFORE=$(grep -c . .git/px-freeze-warn.log 2>/dev/null || true); WARN_BEFORE=${WARN_BEFORE:-0}
+rc=$( ( cd "$W" && bash "$HOOK" >"$T/a10.txt" 2>&1 ); echo $? )
+WARN_AFTER=$(grep -c . .git/px-freeze-warn.log 2>/dev/null || true); WARN_AFTER=${WARN_AFTER:-0}
+if [ "$rc" -eq 0 ] && [ "$WARN_BEFORE" = "$WARN_AFTER" ] && ! grep -q 'chain-freeze' "$T/a10.txt"; then
+    ok "A10 无冻树标记 ⇒ 无提示、留痕不增（n=$WARN_AFTER）"
 else
-    bad "A10 冻树放行出口不正常（rc=$rc · 留痕=$( [ -s .git/px-freeze-skip.log ] && echo 有 || echo 无 )）"
+    bad "A10 无冻树标记仍给提示（rc=$rc · 留痕 $WARN_BEFORE→$WARN_AFTER）"
 fi
-rm -f .git/chain-freeze; git reset -q
+git reset -q
 
 echo "── 结果：通过 $PASS · 失败 $FAIL"
 [ "$FAIL" -eq 0 ] && { echo "HOOK-VERIFY-OK"; exit 0; }

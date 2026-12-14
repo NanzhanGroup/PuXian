@@ -15,7 +15,7 @@
 #      且**不再**有「树脏即 ABORT」这种把工作副本卫生当证据完整性的老实现。
 #
 # 判据：
-#   P1  helper 自测（--self-test 7 例：净树/脏树/版本源/head 不一致/无 head/环境）
+#   P1  helper 自测（--self-test 7 例：净树/脏树/版本源/环境；head 不一致/无 head 2026-12-15 起不再拒）
 #   P2  真仓净树只读实测：SCOPE-OK 且 wip=0（不碰真仓、不写文件）
 #   A1  worktree@commit 读到提交内容；主树读到 WIP（**前提自证**：主树确实脏）
 #   A2  shard_run.sh 锚点齐全；负控：把建树行换成 `cp -a "$SRC" "$WT"`（=复制主树含 WIP）必须被判红
@@ -85,7 +85,7 @@ fi
 
 # ── P1 helper 自测 ────────────────────────────────────────────────────────
 if bash "$HELPER" --self-test 2>&1 | grep -q 'PUBLISH-SCOPE-SELFTEST pass=7 fail=0'; then
-    ok "P1 helper 自测 7/7（净树/脏树/版本源/head 不一致/无 head/环境守卫）"
+    ok "P1 helper 自测 7/7（净树/脏树/版本源/环境守卫；head 一致判据已撤）"
 else
     bad "P1 helper 自测未通过"
 fi
