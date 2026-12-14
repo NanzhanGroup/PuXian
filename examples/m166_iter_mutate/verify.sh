@@ -225,7 +225,7 @@ else
     hdr "[3/3] 负控 3 道（每道必须判红 + 逐字节还原）"
 
     # A：VM 轨 bc_emit 去掉 ITERLEN 发射（= 缺陷原样：快照长度 ⇒ list_append 静默少迭代）
-    run_neg A selfhost/bc_emit.px \
+    run_neg A selfhost/bc_emit_ctrl.px \
 '    # 循环变量 = its[ctr]
     # M166（缺陷 176）：迭代期间被迭代容器长度变化 ⇒ R1003（nslot = 进入循环时的 len 快照）
     bc_emit_inst(func, "ITERLEN", its, nslot, 0)
@@ -233,7 +233,7 @@ else
 '    # 循环变量 = its[ctr]
 ' \
         "pxc --vm" vm "VM 轨去掉 ITERLEN 发射（缺陷 176 原样：快照长度静默少迭代）" \
-        selfhost/bc_emit.px \
+        selfhost/bc_emit_ctrl.px \
 '    # M508（缺陷 1143）：**末轮之后**复核 —— 修前 ITERLEN 只在循环体开头，
     #   单元素容器 / 末轮修改长度时静默通过（三轨同一条真相）。
     bc_emit_inst(func, "ITERLEN", its, nslot, 0)

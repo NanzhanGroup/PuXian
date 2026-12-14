@@ -43,10 +43,15 @@ for a in "$@"; do [ "$a" = "--neg-skip" ] && NEG_SKIP=1; done
 
 W="${M210_W:-$(mktemp -d /tmp/m210_gate.XXXXXX)}"
 mkdir -p "$W"
-SNAP="$W/snap"; SRC="selfhost/parser.px"
+SNAP="$W/snap"
+# M513：parser.px 拆成 7 件 → 负控要改的锚点分散在 parser_core / parse_decl 两处，
+#       快照/还原与多文件计数都按整个 parser 族算。
+SRC="selfhost/parser_core.px"
+SRCALL="selfhost/parser.px $SRC selfhost/parse_stmt.px selfhost/parse_decl.px selfhost/parse_expr.px selfhost/parse_atom.px selfhost/parse_type.px"
+DECL="selfhost/parse_decl.px"
 
-snapshot() { mkdir -p "$SNAP/selfhost"; cp "$SRC" "$SNAP/$SRC"; }
-restore_all() { [ -f "$SNAP/$SRC" ] && cp "$SNAP/$SRC" "$SRC"; }
+snapshot() { mkdir -p "$SNAP/selfhost"; for f in $SRCALL; do cp "$f" "$SNAP/$f"; done; }
+restore_all() { for f in $SRCALL; do [ -f "$SNAP/$f" ] && cp "$SNAP/$f" "$f"; done; }
 trap 'restore_all; rm -rf "$W"' EXIT
 snapshot
 
@@ -75,11 +80,11 @@ echo "══ M210 门：保留字形参名漏拦截（缺陷 283）══"
 # ---------- ① 静态判据 ----------
 echo "── [1] 静态判据（源码在位 + 反向断言）"
 if grep -q 'def expect_name(what, allow_kw):' "$SRC"; then ok "[1] expect_name 已带 allow_kw 形参"; else bad "[1] expect_name 签名未收紧"; fi
-n_p_false=$(grep -c 'expect_name("参数名", false)' "$SRC")
-n_m_true=$(grep -c 'expect_name("成员名", true)' "$SRC")
+n_p_false=$(cat $SRCALL | grep -c 'expect_name("参数名", false)')
+n_m_true=$(cat $SRCALL | grep -c 'expect_name("成员名", true)')
 [ "$n_p_false" = "1" ] && ok "[1] 形参面 1 处传 false" || bad "[1] 形参面 false 调用点数=$n_p_false（应为 1）"
 [ "$n_m_true" = "3" ] && ok "[1] 成员名面 3 处传 true" || bad "[1] 成员名面 true 调用点数=$n_m_true（应为 3）"
-if grep -q 'expect_name("参数名", true)' "$SRC" || grep -q 'expect_name("成员名", false)' "$SRC"; then
+if cat $SRCALL | grep -q 'expect_name("参数名", true)' || cat $SRCALL | grep -q 'expect_name("成员名", false)'; then
     bad "[1] 反向断言：出现了「参数名→true」或「成员名→false」"
 else
     ok "[1] 反向断言通过（两面未串用）"
@@ -205,7 +210,7 @@ else
         ./selfhost/devbuild.sh > "$W/devbuild.log" 2>&1 || return 1
         [ -x /tmp/pxcdev ] || return 1
         # 防「跑的还是旧件」导致负控假绿（实测踩过：带额外参数调用时 pxcdev 不会被重建）
-        [ /tmp/pxcdev -nt "$SRC" ] || return 1
+        [ /tmp/pxcdev -nt "$(ls -t $SRCALL | head -1)" ] || return 1
         return 0
     }
     neg_A() {   # 退回共用放行路径
@@ -217,8 +222,8 @@ else
         return 0                        # rc=0 ⇒ 缺陷复现 ⇒ 判红成立
     }
     neg_B() {   # 形参面改传 true
-        sed -i 's/expect_name("参数名", false)/expect_name("参数名", true)/' "$SRC"
-        grep -q 'expect_name("参数名", true)' "$SRC" || return 1
+        sed -i 's/expect_name("参数名", false)/expect_name("参数名", true)/' "$DECL"
+        grep -q 'expect_name("参数名", true)' "$DECL" || return 1
         neg_dev || return 1
         rc=$(/tmp/pxcdev "$W/b_p2.px" 2>&1 >/dev/null; echo $?)
         [ "$rc" = "0" ] && return 0 || return 1
@@ -239,8 +244,9 @@ fi
 
 # ---------- ⑦ 源还原 ----------
 echo "── [7] 源逐字节还原"
-if cmp -s "$SRC" "$SNAP/$SRC"; then ok "[7] parser.px 逐字节还原"; else bad "[7] parser.px 未还原"; fi
-if [ -z "$(git status --porcelain -- "$SRC")" ] || grep -q 'allow_kw' "$SRC"; then ok "[7] 工作区源码形态正常"; else bad "[7] 工作区源码异常"; fi
+okall=1; for f in $SRCALL; do cmp -s "$f" "$SNAP/$f" || okall=0; done
+if [ "$okall" = "1" ]; then ok "[7] parser 族逐字节还原"; else bad "[7] parser 族未还原"; fi
+if [ -z "$(git status --porcelain -- $SRCALL)" ] || cat $SRCALL | grep -q 'allow_kw'; then ok "[7] 工作区源码形态正常"; else bad "[7] 工作区源码异常"; fi
 
 echo
 echo "M210 门结果：PASS=$PASS FAIL=$FAIL"

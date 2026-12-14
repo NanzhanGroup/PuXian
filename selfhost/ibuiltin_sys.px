@@ -1,0 +1,403 @@
+# ============================================================
+# ibuiltin_sys.px —— 内置分发 · 系统/IO/进程族（print/读写字面、env/args/time、文件/目录、fd/mmap/spawn 等）
+# ------------------------------------------------------------
+# M513 · D1230：从 selfhost/ibuiltin.px（1657 行）按内建分组拆出。
+# 分发约定：命中返回 Ok(...)/Err(...)；不是本族名字返回 null（= 未处理，
+#           由 i_call_builtin 依次问下一个族）。
+# ============================================================
+def i_builtin_sys_disp(name, args, pos):
+    if name == "print":
+        let parts = []
+        var i = 0
+        while i < len(args):
+            parts.append(i_to_str(args[i]))
+            i += 1
+        print(join(" ", parts))
+        return Ok(null)
+    if name == "flush":
+        # M72-S1（Issue 9）：flush() —— 显式刷 stdout/stderr（宿主 runtime native）
+        if len(args) != 0:
+            return Err(i_r1002("flush 不接受参数", pos))
+        flush()
+        return Ok(null)
+    if name == "print_err":
+        # M72-S1（Issue 9/10）：print_err(...) —— 渲染对齐 print，输出到 stderr
+        let parts = []
+        var i = 0
+        while i < len(args):
+            parts.append(i_to_str(args[i]))
+            i += 1
+        print_err(join(" ", parts))
+        return Ok(null)
+    if name == "assert":
+        if len(args) < 1 or len(args) > 2:
+            return Err(i_r1002("assert 需要 1-2 个参数", pos))
+        if not i_truthy(args[0]):
+            var msg = "断言失败"
+            if len(args) > 1:
+                msg = "断言失败: " + i_to_str(args[1])
+            return Err(i_r2001(msg, pos))
+        return Ok(null)
+    if name == "read_file":
+        if len(args) != 1:
+            return Err(i_r1002("read_file 需要一个路径参数", pos))
+        # D1109：删掉 `if not exists(args[0])` 前置。
+        #   它把**一切** stat 失败（ENOTDIR / ENAMETOOLONG / EACCES / ELOOP）都改写成
+        #   硬编码的 "No such file or directory (os error 2)" ⇒ 与同轨 read_file_opt
+        #   （报真因）自相矛盾，也与 M471 起补齐 errno 的 native 分裂。
+        #   现在一律交给 native：真因（含 errno）由 io_raise_errno 给出。
+        return Ok(read_file(args[0]))
+    if name == "write_file":
+        # M114 尾修（qg-issue 69）：第 3 参 mode **必须透传**。
+        #   此前静默丢弃 ⇒ 解释器内 write_file(p, secret, 0o600) 落成 0644
+        #   （与 C 轨行为不一致，且把「密钥文件」这类用法悄悄放宽权限）。
+        if len(args) < 2 or len(args) > 3:
+            return Err(i_r1002("write_file 需要 (路径, 内容[, mode])", pos))
+        if len(args) == 3:
+            return Ok(write_file(args[0], args[1], args[2]))
+        return Ok(write_file(args[0], args[1]))
+    if name == "append_file":
+        # 同上：mode 透传（同一缺陷类）
+        if len(args) < 2 or len(args) > 3:
+            return Err(i_r1002("append_file 需要 (路径, 内容[, mode])", pos))
+        if len(args) == 3:
+            return Ok(append_file(args[0], args[1], args[2]))
+        return Ok(append_file(args[0], args[1]))
+    if name == "exists":
+        if len(args) != 1:
+            return Err(i_r1002("exists 需要一个路径参数", pos))
+        return Ok(exists(args[0]))
+    # M129（qg-issue 87 缺陷 44）：is_dir —— 「路径存在且是目录」（Go fi.IsDir() 等价物）
+    if name == "is_dir":
+        if len(args) != 1:
+            return Err(i_r1002("is_dir 需要一个路径参数", pos))
+        return Ok(is_dir(args[0]))
+    if name == "remove":
+        if len(args) != 1:
+            return Err(i_r1002("remove 需要一个路径参数", pos))
+        return Ok(remove(args[0]))
+    if name == "mkdir":
+        # M116（qg-issue 71 D6）：mode 透传（同 write_file/append_file 缺陷类：
+        #   手写转发层漏列尾参 = 解释器轨静默丢弃，而解释器不校验实参个数）
+        if len(args) < 1 or len(args) > 2:
+            return Err(i_r1002("mkdir 需要 (path[, mode]) 参数", pos))
+        if len(args) == 2:
+            return Ok(mkdir(args[0], args[1]))
+        return Ok(mkdir(args[0]))
+    if name == "list_dir":
+        if len(args) != 1:
+            return Err(i_r1002("list_dir 需要一个路径参数", pos))
+        return Ok(list_dir(args[0]))
+    if name == "list_dir_opt":
+        # M184（PX-DEF-014）：安全变体 —— 不存在/非目录 ⇒ Err（不再是进程终止）
+        if len(args) != 1:
+            return Err(i_r1002("list_dir_opt 需要一个路径参数", pos))
+        return Ok(list_dir_opt(args[0]))
+    if name == "file_size":
+        if len(args) != 1:
+            return Err(i_r1002("file_size 需要一个路径参数", pos))
+        return Ok(file_size(args[0]))
+    if name == "read_bytes":
+        if len(args) != 1:
+            return Err(i_r1002("read_bytes 需要一个路径参数", pos))
+        return Ok(read_bytes(args[0]))
+    if name == "write_bytes":
+        if len(args) != 2:
+            return Err(i_r1002("write_bytes 需要 (路径, bytes) 参数", pos))
+        return Ok(write_bytes(args[0], args[1]))
+    if name == "os_spawn":
+        # M114 尾修（qg-issue 69）：第 3 参 group **必须透传**。
+        #   此前静默丢弃 ⇒ 解释器内 os_spawn(cmd, argv, true) 不成进程组，
+        #   随后 os_kill(pid, sig, true) / kill(-pgid) 语义失效（与 C 轨不一致）。
+        # M197（缺陷 232）：修前**没有 arity 守卫** —— `os_spawn()` 直接索引 args[1]
+        #   ⇒ 撞 `R1003 索引越界`（解释轨自己的越界错），而原生给 `R1002: os_spawn 需要
+        #   (cmd, args[, group|opts]) 参数` ⇒ **同操作两码两文**。守卫**必须在取实参之前**。
+        if len(args) < 2 or len(args) > 3:
+            return Err(i_r1002("os_spawn 需要 (cmd, args[, group|opts]) 参数", pos))
+        if len(args) == 3:
+            return Ok(os_spawn(args[0], args[1], args[2]))
+        return Ok(os_spawn(args[0], args[1]))
+    if name == "os_spawn_capture":
+        # M65：子进程输出捕获（LSP 诊断器 / MCP run/test/bench 编排，双模式对齐）
+        if len(args) < 2 or len(args) > 3:
+            return Err(i_r1002("os_spawn_capture 需要 (cmd, args[, opts]) 参数", pos))
+        if len(args) == 2:
+            return Ok(os_spawn_capture(args[0], args[1]))
+        return Ok(os_spawn_capture(args[0], args[1], args[2]))
+    if name == "ffi_call":
+        # M42：FFI C 桥 —— ffi_call(name, args_list) 调 runtime 注册的 C 绑定
+        return i_builtin_ffi_call(args, pos)
+    if name == "os_wait":
+        if len(args) != 1:
+            return Err(i_r1002("os_wait 需要 (pid) 参数", pos))
+        return Ok(os_wait(args[0]))
+    if name == "os_kill":
+        # M66：支持 (pid, sig[, group])；pxi 传宿主同名函数（解释器自身是编译产物，宿主已注册）
+        # M197（缺陷 232）：修前 1 参/0 参都落到 `os_kill(args[0])` —— 0 参撞 `R1003 索引越界`，
+        #   而原生给 `R1002: os_kill 需要 (pid, sig[, group]) 参数`。
+        if len(args) < 2 or len(args) > 3:
+            return Err(i_r1002("os_kill 需要 (pid, sig[, group]) 参数", pos))
+        if len(args) == 2:
+            return Ok(os_kill(args[0], args[1]))
+        return Ok(os_kill(args[0], args[1], args[2]))
+    if name == "os_exec":
+        # M66：进程替换（launcher 语义；解释器内执行将替换解释器自身，语义与编译模式一致）
+        # M197（缺陷 232）：修前无 arity 守卫 ⇒ 0 参撞 `R1003 索引越界`
+        #   （原生给 `R1002: os_exec 需要 (cmd, args?) 参数，cmd 为字符串`）。
+        if len(args) < 1 or len(args) > 2:
+            return Err(i_r1002("os_exec 需要 (cmd, args?) 参数，cmd 为字符串", pos))
+        if len(args) == 1:
+            return Ok(os_exec(args[0]))
+        return Ok(os_exec(args[0], args[1]))
+    if name == "os_rename":
+        if len(args) != 2:
+            return Err(i_r1002("os_rename 需要 (old_path, new_path) 参数", pos))
+        return Ok(os_rename(args[0], args[1]))
+    if name == "os_remove_all":
+        if len(args) != 1:
+            return Err(i_r1002("os_remove_all 需要 (path) 参数", pos))
+        return Ok(os_remove_all(args[0]))
+    if name == "os_capture":
+        # M66：子进程 stdout/stderr 分离捕获 → {rc, stdout, stderr}
+        if len(args) < 2 or len(args) > 3:
+            return Err(i_r1002("os_capture 需要 (cmd, args[, opts]) 参数", pos))
+        if len(args) == 2:
+            return Ok(os_capture(args[0], args[1]))
+        return Ok(os_capture(args[0], args[1], args[2]))
+    if name == "os_popen":
+        # M66：双向管道 → {pid, stdin_fd, stdout_fd}
+        # M175（缺陷 14）：第 3 参 opts{"stderr":"inherit"|"pipe"|"null"} 透传（解释轨与
+        #   编译轨同口径；不传时行为逐字节不变）。**不要**在这里自己判 opts 取值 —— 取值
+        #   校验与报错文案由 runtime 单点负责（否则就是「同一份事实两处实现」的老病）。
+        if len(args) != 2 and len(args) != 3:
+            return Err(i_r1002("os_popen 需要 (cmd, args[, opts]) 参数", pos))
+        if len(args) == 3:
+            return Ok(os_popen(args[0], args[1], args[2]))
+        return Ok(os_popen(args[0], args[1]))
+    if name == "env":
+        if len(args) != 1:
+            return Err(i_r1002("env 需要一个变量名", pos))
+        return Ok(env(args[0]))
+    # M115：服务进程/环境原语（ws-center / ws-ddns PuXian 化实测缺口）
+    # ⚠️ env_set 必须走 ffi_call 显式按名调用宿主 native：
+    #   本文件与 selfhost/env.px（编译器内部**变量环境**）一起编译，env.px 里有同名
+    #   PuXian 函数 `def env_set(env, name, value)` ⇒ 直接写 `env_set(a, b)` 会**静默**
+    #   绑到内部辅助函数上（实参类型不符，报错还指向无关行列：实测
+    #   `运行时错误 [env_set 行40]: 期望整数，实际是 string`）。ffi_call 是 M42 起的
+    #   按名调用逃生舱，正是为这种"宿主名被同编译单元遮蔽"的情形准备的。
+    if name == "env_set":
+        if len(args) != 2:
+            return Err(i_r1002("env_set 需要 (name, value) 两个字符串参数", pos))
+        return Ok(ffi_call("env_set", [args[0], args[1]]))
+    if name == "env_unset":
+        if len(args) != 1:
+            return Err(i_r1002("env_unset 需要一个变量名", pos))
+        return Ok(env_unset(args[0]))
+    if name == "os_self_path":
+        if len(args) != 0:
+            return Err(i_r1002("os_self_path 不需要参数", pos))
+        return Ok(os_self_path())
+    if name == "hostname":
+        # M129（qg-issue 87 缺陷 18）：本机主机名（对齐 Go os.Hostname）
+        if len(args) != 0:
+            return Err(i_r1002("hostname 不需要参数", pos))
+        return Ok(hostname())
+    if name == "read_file_opt":
+        # M129（qg-issue 87 缺陷 19）：Result 版读文件（对齐 Go os.ReadFile 的 err 通道）
+        if len(args) != 1:
+            return Err(i_r1002("read_file_opt 需要一个路径参数", pos))
+        return Ok(read_file_opt(args[0]))
+    if name == "write_file_opt":
+        # M129-3（qg-issue 87 缺陷 25）：Result 版写文件（对齐 Go os.WriteFile 的 err 通道）
+        if len(args) < 2 or len(args) > 3:
+            return Err(i_r1002("write_file_opt 需要 (路径, 内容[, mode])", pos))
+        if len(args) == 3:
+            return Ok(write_file_opt(args[0], args[1], args[2]))
+        return Ok(write_file_opt(args[0], args[1]))
+    if name == "append_file_opt":
+        # M143（第 24 轮 · 缺陷 115）：Result 版追加写 —— 对齐 Go `os.OpenFile(..., O_APPEND)`
+        #   的 err 通道（token-cache LogWriter：写失败只记日志、不阻塞主流程）。
+        if len(args) < 2 or len(args) > 3:
+            return Err(i_r1002("append_file_opt 需要 (路径, 内容[, mode])", pos))
+        if len(args) == 3:
+            return Ok(append_file_opt(args[0], args[1], args[2]))
+        return Ok(append_file_opt(args[0], args[1]))
+    if name == "isatty":
+        if len(args) != 1:
+            return Err(i_r1002("isatty 需要一个 fd（int）", pos))
+        return Ok(isatty(args[0]))
+    if name == "now_sec":
+        if len(args) != 0:
+            return Err(i_r1002("now_sec 不需要参数", pos))
+        return Ok(now_sec())
+    if name == "tz_local":
+        if len(args) != 0:
+            return Err(i_r1002("tz_local 不需要参数", pos))
+        return Ok(tz_local())
+    if name == "args":
+        # M198（缺陷 234）：args() 是 **0 参** —— 与 native 侧同文（修前两轨都静默忽略多余实参）。
+        if len(args) != 0:
+            return Err(i_r1002("args 不需要参数", pos))
+        # M115：被解释程序实参 —— 规范化后与**编译产物**同形（argv[0]=程序，其后用户实参）。
+        #   修复前解释轨根本没注册 `args`（`px run` 下报 R1001 未定义变量），
+        #   而编译产物可用；且两轨形状不同（详见 interp.px main() 注释）。
+        return Ok(g_script_args)
+    if name == "now":
+        if len(args) != 0:
+            return Err(i_r1002("now 不需要参数", pos))
+        return Ok(now())
+    if name == "sleep":
+        if len(args) != 1:
+            return Err(i_r1002("sleep 需要 1 个参数", pos))
+        return Ok(sleep(args[0]))
+    if name == "exit":
+        if len(args) > 1:
+            return Err(i_r1002("exit 需要 0-1 个参数", pos))
+        if len(args) == 0:
+            return Ok(exit())
+        return Ok(exit(args[0]))
+    if name == "native_symbols":
+        # M201（PX-DEF-035）：能力查询原语（0 参）—— 返回本构建可作为全局调用的 native 名
+        if len(args) != 0:
+            return Err(i_r1002("native_symbols 不接受参数", pos))
+        return Ok(native_symbols())
+    # ---- M62-L7：bytes 族白名单补齐（pxi 双模式对齐编译模式；C runtime 已注册，pxi 直调） ----
+    # 语义：参数个数/类型错误由 C 层 px_error 终止（编程契约，与编译模式一致——与
+    # read_file 等 io 可恢复错误走 Err 不同，bytes 族参数错属编程契约）。
+    if name == "open":
+        # open(path[, mode]) / open(path, flags[, perm]) → fd
+        # ⚠️ M133（qg-issue 87 缺陷 78）：M130 给 **C 轨**加了「原始 flags」三参形态
+        #    （Go `os.OpenFile` 的等价物），**解释轨漏跟** —— 实测 `px run main.px`
+        #    在 PID 锁处直接 `R1002: open 需要 (path[, mode])` 起不来。
+        #    两轨必须同形：这里放行第三个参数（perm），继续透传宿主 native。
+        if len(args) < 1 or len(args) > 3:
+            return Err(i_r1002("open 需要 (path[, mode]) 或 (path, flags[, perm]) 参数", pos))
+        if len(args) == 3:
+            return Ok(open(args[0], args[1], args[2]))
+        if len(args) == 2:
+            return Ok(open(args[0], args[1]))
+        return Ok(open(args[0]))
+    if name == "close":
+        # close(fd) → bool
+        if len(args) != 1:
+            return Err(i_r1002("close 需要 (fd) 参数", pos))
+        return Ok(close(args[0]))
+    if name == "ioctl":
+        # ioctl(fd, request[, arg]) → int（arg: 缺省→NULL / int 直传 / bytes 就地）
+        if len(args) < 2 or len(args) > 3:
+            return Err(i_r1002("ioctl 需要 (fd, request[, arg]) 参数", pos))
+        if len(args) == 3:
+            return Ok(ioctl(args[0], args[1], args[2]))
+        return Ok(ioctl(args[0], args[1]))
+    if name == "os_errno":
+        # os_errno() → int（线程局部 errno 查询）
+        if len(args) != 0:
+            return Err(i_r1002("os_errno 不需要参数", pos))
+        return Ok(os_errno())
+    if name == "read":
+        # read(fd, maxlen) → bytes
+        if len(args) != 2:
+            return Err(i_r1002("read 需要 (fd, maxlen) 参数", pos))
+        return Ok(read(args[0], args[1]))
+    if name == "write":
+        # write(fd, data) → int
+        if len(args) != 2:
+            return Err(i_r1002("write 需要 (fd, data) 参数", pos))
+        return Ok(write(args[0], args[1]))
+    if name == "mmap":
+        # mmap(fd, length[, offset]) → bytes
+        if len(args) < 2 or len(args) > 3:
+            return Err(i_r1002("mmap 需要 (fd, length[, offset]) 参数", pos))
+        if len(args) == 3:
+            return Ok(mmap(args[0], args[1], args[2]))
+        return Ok(mmap(args[0], args[1]))
+    if name == "munmap":
+        # munmap(bytes) → bool（显式解除映射）
+        if len(args) != 1:
+            return Err(i_r1002("munmap 需要 (bytes) 参数", pos))
+        return Ok(munmap(args[0]))
+    if name == "mem_write":
+        # mem_write(mmap_bytes, offset, data) → int（就地写映射区）
+        if len(args) != 3:
+            return Err(i_r1002("mem_write 需要 (mmap_bytes, offset, data) 参数", pos))
+        return Ok(mem_write(args[0], args[1], args[2]))
+    if name == "sleep_us":
+        # sleep_us(us) → null（us 级睡眠，<=0 不睡）
+        if len(args) != 1:
+            return Err(i_r1002("sleep_us 需要 1 个参数（微秒）", pos))
+        sleep_us(args[0])
+        return Ok(null)
+    if name == "now_us":
+        # now_us() → int（CLOCK_MONOTONIC 微秒，测量语义）
+        if len(args) != 0:
+            return Err(i_r1002("now_us 不需要参数", pos))
+        return Ok(now_us())
+    if name == "now_ns":
+        # now_ns() → int（**墙钟** Unix 纳秒）
+        #   M141（第 22 轮 · 缺陷 109）：now_us()/now_ms() 是 CLOCK_MONOTONIC（自 boot 起算，
+        #   测量语义）、now_sec() 只到秒 ⇒ 解释轨对 Go 的 `time.Now().UnixNano()` 与
+        #   纳秒时间戳格式（"20060102-150405.000000000"）**没有来源**；拿单调钟冒充时
+        #   值与数量级都完全不同（~1.8e18 vs ~1.2e11）。此处与编译轨同轴（CLOCK_REALTIME）。
+        if len(args) != 0:
+            return Err(i_r1002("now_ns 不需要参数", pos))
+        return Ok(now_ns())
+    if name == "fcntl":
+        # fcntl(fd, cmd[, arg]) → int（标准 fcntl；失败 -1 + os_errno）
+        if len(args) < 2 or len(args) > 3:
+            return Err(i_r1002("fcntl 需要 (fd, cmd[, arg]) 参数", pos))
+        if len(args) == 3:
+            return Ok(fcntl(args[0], args[1], args[2]))
+        return Ok(fcntl(args[0], args[1]))
+    if name == "dup2":
+        # dup2(oldfd, newfd) → int（M437 缺陷 860）：fd 重定向 / 保存恢复。
+        #   失败 -1 + os_errno()，与 fcntl/flock 同口径；文案与 runtime bi_dup2 逐字对齐
+        #   （M197 [S8] arity + M199 [S10] 逐位置错类型都要三轨同文）。
+        if len(args) != 2:
+            return Err(i_r1002("dup2 需要 (oldfd, newfd) 参数", pos))
+        if type(args[0]) != "int":
+            return Err(i_r1002("dup2 的 oldfd 需要 int，实际是 " + type(args[0]), pos))
+        if type(args[1]) != "int":
+            return Err(i_r1002("dup2 的 newfd 需要 int，实际是 " + type(args[1]), pos))
+        return Ok(dup2(args[0], args[1]))
+    if name == "flock":
+        # flock(fd, op) → int（BSD 文件锁；成功 0，失败 -1 + os_errno）
+        if len(args) != 2:
+            return Err(i_r1002("flock 需要 (fd, op) 参数", pos))
+        return Ok(flock(args[0], args[1]))
+    if name == "chmod":
+        # chmod(path, mode) → bool（Go os.Chmod 等价物；失败 false + os_errno）
+        if len(args) != 2:
+            return Err(i_r1002("chmod 需要 (path, mode) 参数", pos))
+        return Ok(chmod(args[0], args[1]))
+    if name == "file_stat":
+        # file_stat(path) → dict | null（M133：Go os.Stat 的等价物；失败 null 不杀进程）
+        #   键：size/mtime/mtime_ns/is_dir/mode（对齐 Go FileInfo 的常用面）
+        if len(args) != 1:
+            return Err(i_r1002("file_stat 需要一个路径参数", pos))
+        return Ok(file_stat(args[0]))
+    if name == "go_errno_string":
+        # go_errno_string(errno) → str（M133：**Go** syscall.Errno.Error() 的文案；
+        #   对齐 Go *PathError.Error() 的文案段。不用 libc strerror —— 大小写/实现均不同）
+        if len(args) != 1:
+            return Err(i_r1002("go_errno_string 需要 (errno) 参数", pos))
+        return Ok(go_errno_string(args[0]))
+    if name == "tty_config":
+        # tty_config(fd, baud, raw) → bool（串口 termios 波特率/raw）
+        if len(args) != 3:
+            return Err(i_r1002("tty_config 需要 (fd, baud, raw) 参数", pos))
+        return Ok(tty_config(args[0], args[1], args[2]))
+    if name == "fd_wait":
+        # fd_wait(fds, timeout_ms) → list<就绪 fd>（空=超时）| int -1（poll 错误）
+        if len(args) != 2:
+            return Err(i_r1002("fd_wait 需要 (fds, timeout_ms) 参数", pos))
+        return Ok(fd_wait(args[0], args[1]))
+def i_builtin_ffi_call(args, pos):
+    if len(args) != 2:
+        return Err(i_r1002("ffi_call 需要 (name, args_list) 参数", pos))
+    if type(args[0]) != "string":
+        return Err(i_r1002("ffi_call 的 name 需要字符串", pos))
+    if type(args[1]) != "list":
+        return Err(i_r1002("ffi_call 的 args 需要列表", pos))
+    return Ok(ffi_call(args[0], args[1]))
+# ---------- len（对齐 builtin.rs Len） ----------
+    return null

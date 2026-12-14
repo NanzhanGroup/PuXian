@@ -30,7 +30,9 @@ norm_c() {
 cache_valid() {
     [ -s "$WORK/B.c" ] || return 1
     local newest_src=0
-    for f in compiler.px codegen.px parser.px pxlexer.px cg_stmt.px cg_expr.px cg_module.px; do
+    for f in compiler.px codegen.px parser.px pxlexer.px cg_stmt.px cg_expr.px cg_module.px \
+             parser_core.px parse_stmt.px parse_decl.px parse_expr.px parse_atom.px parse_type.px \
+             bc_emit.px bc_emit_core.px bc_emit_expr.px bc_emit_call.px bc_emit_stmt.px bc_emit_ctrl.px bc_emit_module.px; do
         [ -f "$f" ] || continue
         local m; m=$(stat -c %Y "$f")
         [ "$m" -gt "$newest_src" ] && newest_src=$m

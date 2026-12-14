@@ -1,0 +1,430 @@
+# ============================================================
+# parse_stmt.px —— parser 拆分件（M513 · D1230：语句层：parse_stmt / var_decl / if / for / while / try / block / 各类 def 前的语句面）
+# ------------------------------------------------------------
+# 来源：selfhost/parser.px（1807 行）按语法层拆出，只搬家不改语义。
+# 聚合入口：parser.px（import 顺序 = 原文件定义顺序）。
+# ============================================================
+# ---------- 语句 ----------
+def parse_stmt():
+    let k = pk()
+    if k == "let":
+        return parse_var_decl("Let")
+    if k == "var":
+        return parse_var_decl("Var")
+    if k == "const":
+        return parse_var_decl("Const")
+    if k == "if":
+        return parse_if()
+    if k == "for":
+        return parse_for()
+    if k == "while":
+        return parse_while()
+    if k == "try":
+        return parse_try()
+    if k == "def":
+        return parse_func_def()
+    # M508（缺陷 1153）：注解语句 —— `@tailrec` + 下一行 def（spec §6.4）
+    if k == "注解":
+        return parse_annotated_def()
+    if k == "extern":
+        return parse_extern_def()
+    if k == "struct":
+        return parse_struct_def()
+    if k == "enum":
+        return parse_enum_def()
+    if k == "标识符" and pv() == "type":
+        # M44：简化枚举 `type X const (A = v, B = v)` 一行式
+        # type 是普通标识符（type() 内置函数在用），前瞻 3 token 确认是枚举声明
+        if chk2("标识符") and chk3("const"):
+            return parse_type_const()
+        return parse_assign_or_expr()
+    if k == "trait":
+        return parse_trait_def()
+    if k == "impl":
+        return parse_impl_def()
+    if k == "import":
+        return parse_import()
+    if k == "from":
+        return parse_import_from()
+    if k == "return":
+        let pos = ppos()
+        adv()
+        if chk("换行") or chk("去缩进") or chk("EOF"):
+            return ["Return", null, pos]
+        var value = parse_expr()
+        return ["Return", value, pos]
+    if k == "break":
+        let pos = ppos()
+        adv()
+        return ["Break", pos]
+    if k == "continue":
+        let pos = ppos()
+        adv()
+        return ["Continue", pos]
+    if k == "spawn":
+        let pos = ppos()
+        adv()
+        var expr = parse_expr()
+        return ["Spawn", expr, pos]
+    if k == "select":
+        return parse_select()
+    if k == "fn":
+        var expr = parse_expr()
+        let pos = node_pos(expr)
+        return ["ExprStmt", expr, pos]
+    return parse_assign_or_expr()
+def parse_var_decl(kind):
+    let pos = ppos()
+    adv()
+    # M41.2: let mut 支持（let 默认不可变，let mut/var 可变）
+    if kind == "Let" and chk("标识符") and pv() == "mut":
+        adv()
+        kind = "Mut"
+    if chk("("):
+        perr("E2001", "解构声明 let (a, b) = ... 尚未支持（v0.1 后续版本）")
+    let name = expect_ident("变量名")
+    var ty = null
+    if chk(":"):
+        adv()
+        ty = parse_type()
+    var value = null
+    if chk("="):
+        adv()
+        value = parse_expr()
+    return ["VarDecl", kind, qstr(name), ty, value, pos]
+def parse_assign_or_expr():
+    # M138：记下「以标识符开头」的名字 —— 若整条语句恰为该标识符（表达式节点 = Var），
+    #   这个名字就是它自己（parse_expr 只吃掉了这一个 token），用于错误信息（免去去引号）。
+    var lead_name = null
+    if pk() == "标识符":
+        lead_name = pv()
+    var expr = parse_expr()
+    let pos = node_pos(expr)
+    var op = null
+    let k = pk()
+    if k == "=":
+        op = "Assign"
+    elif k == "<-":
+        # M44：列表追加简写 `a <- 4` ≡ a.append(4)（语句级，非表达式运算符）
+        op = "Append"
+    elif k == "+=":
+        op = "Plus"
+    elif k == "-=":
+        op = "Minus"
+    elif k == "*=":
+        op = "Star"
+    elif k == "/=":
+        op = "Slash"
+    elif k == "//=":
+        op = "IntDiv"
+    elif k == "%=":
+        op = "Mod"
+    elif k == "**=":
+        op = "Pow"
+    elif k == "&=":
+        op = "BitAnd"
+    elif k == "|=":
+        op = "BitOr"
+    elif k == "^=":
+        op = "BitXor"
+    elif k == "<<=":
+        op = "Shl"
+    elif k == ">>=":
+        op = "Shr"
+    elif k == ">>>=":
+        op = "ShrU"
+    if op != null:
+        adv()
+        var value = parse_expr()
+        return ["Assign", expr, op, value, pos]
+    # M138（qg-issue 87 缺陷 101）：**裸标识符语句**在语句位置上永远没有效果
+    #   （调用必须带括号、赋值必须带 `=`，没有第二种解释；cg_stmt 对 ExprStmt 直接
+    #   `(void)(...)` 丢弃值，istmt 同样返回 null ⇒ 值也不会被隐式返回）。
+    #   此前它**能过编译**：名字未定义 ⇒ 运行时 R1001 打挂进程；名字已定义 ⇒ **静默什么都不做**。
+    #   两种都是最坏的形态（编译通过、运行才炸 / 静默错）。
+    #   现场（第 17 轮实撞）：token-cache 的 llm_resp.px / llm_msgs.px 共 8 处「字段为 null 就
+    #     什么都不做」的分支被写成 `pass` ⇒ 上游 JSON 里出现任何 `null` 就**打挂整个服务进程**
+    #     （负控实测：换回 `pass` ⇒ 连接被拒；换成 `0` ⇒ 5/5 对齐）。第 17 轮只改了那 8 处，
+    #     没有堵住这条路 —— 本处才是根治。
+    #   ⚠️ `pass` **不能**改成关键字：本仓库确有 `var pass = 0`（pass=通过计数）作变量名
+    #     （examples/m66_proc/*.px），关键字化会静默改变这些程序的含义。
+    #     故统一按「裸标识符」处理，只给恰好叫 `pass` 的加一句"空语句请写 0"的提示。
+    if expr[0] == "Var":
+        var nm = null
+        if lead_name != null:
+            nm = lead_name
+        else:
+            nm = expr[1]
+        if nm == "pass":
+            perr("E2012", "`pass` 不是 PuXian 关键字（它是普通标识符，`var pass = 0` 合法）：空语句请写 `0`，或直接删掉这一行")
+        perr("E2012", "裸标识符语句没有效果：" + nm + "（调用需要括号 `()`；若想要空语句请写 `0`）")
+    return ["ExprStmt", expr, pos]
+def parse_if():
+    let pos = ppos()
+    let hcol = pcol()
+    adv()
+    let cond = parse_expr()
+    expect(":", "':'")
+    expect("换行", "换行")
+    var body = parse_block_ctxt(hcol)
+    let branches = [[cond, body]]
+    var else_branch = null
+    while true:
+        if chk("elif"):
+            adv()
+            let c = parse_expr()
+            expect(":", "':'")
+            expect("换行", "换行")
+            let b = parse_block_ctxt(hcol)
+            branches.append([c, b])
+        elif chk("else"):
+            adv()
+            expect(":", "':'")
+            expect("换行", "换行")
+            else_branch = parse_block_ctxt(hcol)
+            break
+        else:
+            break
+    return ["If", branches, else_branch, pos]
+def parse_for():
+    let pos = ppos()
+    let hcol = pcol()
+    adv()
+    # M167（第 53 轮）：**多变量解包** —— `for a, b[, c…] in xs:`（与推导式同语义：逐元素解包）。
+    #   AST 表示：单变量仍是**字符串**（`cases/*.ast` golden 逐字节不变）；多变量是**名字列表**。
+    #   为什么要这个特性：Go 的 `for k, v := range m` 是最常用迭代形式，而本语言此前
+    #   只有**推导式**支持解包（M30），语句形式 parser 直接 E2001 ⇒ 语句/推导式不对等。
+    let lv = expect_ident("循环变量")
+    var varf = qstr(lv)
+    if chk(","):
+        let names = [varf]
+        while chk(","):
+            adv()
+            names.append(qstr(expect_ident("循环变量")))
+        varf = names
+    expect("in", "'in'")
+    let iterable = parse_expr()
+    expect(":", "':'")
+    expect("换行", "换行")
+    var body = parse_block_ctxt(hcol)
+    return ["For", varf, iterable, body, pos]
+def parse_while():
+    let pos = ppos()
+    let hcol = pcol()
+    adv()
+    let cond = parse_expr()
+    expect(":", "':'")
+    expect("换行", "换行")
+    var body = parse_block_ctxt(hcol)
+    return ["While", cond, body, pos]
+# M392（PX-025）：try/catch —— `try:` 块 + `catch [e]:` 块（catch 必须紧跟，且同列）。
+#   AST：["TryCatch", body, name, handler, pos]（name 为 rust 字符串或 null = 不绑定错误值）
+#   三轨语义：body 内**运行时错误**转 handler；正常走完不进 handler；
+#   body 内的 return/break/continue 仍按原语义**向外传播**（不被 try 截获，见 cg_stmt / istmt / bc_emit）。
+def parse_try():
+    let pos = ppos()
+    let hcol = pcol()
+    adv()
+    expect(":", "':'")
+    expect("换行", "换行")
+    let body = parse_block_ctxt(hcol)
+    if not chk("catch"):
+        perr("E2001", "try 之后必须紧跟 catch（第 " + str(pos[0]) + " 行的 try 块）")
+    adv()
+    var name = null
+    if chk("标识符"):
+        name = qstr(pv())
+        adv()
+    expect(":", "':'")
+    expect("换行", "换行")
+    let handler = parse_block_ctxt(hcol)
+    return ["TryCatch", body, name, handler, pos]
+# M129（qg-issue 87 缺陷 3）：块解析的**上下文感知**版本。
+#   缩进令牌存在 ⇒ 与 parse_block 完全等价（零行为变化）。
+#   缩进令牌缺失且处于**括号内匿名函数体** ⇒ 按**列**定块界：
+#     列 > 头部列 ⇒ 仍属本块；列 ≤ 头部列 或 闭合括号/逗号 ⇒ 块结束（不消费该 token）。
+#   其余情形维持原报错文案（不静默降级）。
+def parse_block_ctxt(header_col):
+    if chk("缩进"):
+        return parse_block()
+    if p_paren_ctxt <= 0:
+        expect("缩进", "缩进块")
+        return []
+    let stmts = []
+    # M467（缺陷 1065）：括号内匿名函数体同样是「块」—— 单点出口（循环内只有 break）
+    p_block_depth = p_block_depth + 1
+    while true:
+        skip_newlines_in_block()
+        let k = pk()
+        if k == "去缩进" or k == "EOF" or k == ")" or k == "]" or k == "}" or k == ",":
+            break
+        if pcol() <= header_col:
+            break
+        stmts.append(parse_stmt())
+    p_block_depth = p_block_depth - 1
+    return stmts
+def parse_block():
+    expect("缩进", "缩进块")
+    let stmts = []
+    # M467（缺陷 1065）：进出块各有一次 depth 变更，单点出口（循环内只有 break）
+    p_block_depth = p_block_depth + 1
+    while true:
+        skip_newlines_in_block()
+        if chk("去缩进") or chk("EOF"):
+            break
+        stmts.append(parse_stmt())
+    p_block_depth = p_block_depth - 1
+    if chk("EOF"):
+        perr("E2001", "代码块未正确结束（缺少去缩进）")
+    expect("去缩进", "去缩进")
+    return stmts
+def parse_type_params():
+    # 泛型参数列表（可选，M41.4）：def first[T](...) / struct Box[T]:
+    # 元素存 rust 字符串：无约束 "T"，有约束 "T: Trait"（约束仅记录，类型擦除渐进不检查）
+    let tps = []
+    if not chk("["):
+        return tps
+    adv()
+    while true:
+        let tp = expect_ident("泛型参数名")
+        var item = tp
+        if chk(":"):
+            adv()
+            let tr = expect_ident("泛型约束名")
+            item = tp + ": " + tr
+        tps.append(qstr(item))
+        if chk(","):
+            adv()
+            continue
+        break
+    expect("]", "']'")
+    return tps
+# M508（缺陷 1153）：注解声明 —— `@tailrec` 换行 `def f(...)`
+#   词法已把 `@tailrec` 变成 ["注解","tailrec",行,列]；本处判注解名合法性 + 贴放位置，
+#   并把 tailrec 标记追加到 FuncDef 节点第 8 位（前 7 位布局不变：VM/C 两轨按既有下标
+#   取值，不会看到也不会误解这一位）。未知注解**响亮拒绝**，不静默忽略。
+def parse_annotated_def():
+    let apos = ppos()
+    let an = pv()
+    adv()
+    while chk("换行"):
+        adv()
+    if an != "tailrec":
+        perr("E1001", "不支持的注解: '@" + an + "'（当前仅支持 @tailrec）")
+    if not chk("def"):
+        perr("E2001", "注解 '@" + an + "' 只能贴在 def 声明上")
+    let fd = parse_func_def()
+    fd.append(true)
+    return fd
+def parse_func_def():
+    let pos = ppos()
+    adv()
+    let name = expect_ident("函数名")
+    let tps = parse_type_params()
+    let params = parse_params()
+    var ret_ty = null
+    if chk("->"):
+        adv()
+        ret_ty = parse_type()
+    expect(":", "':'")
+    expect("换行", "换行")
+    var body = parse_block()
+    if len(tps) > 0:
+        p_gt_names[qstr(name)] = 1
+    return ["FuncDef", qstr(name), params, ret_ty, body, pos, tps]
+# M42：extern def —— C 函数声明（FFI，无 body，单行）
+#   extern def name(a: int, b: str) : int
+def parse_extern_def():
+    let pos = ppos()
+    adv()
+    expect("def", "'def'")
+    let name = expect_ident("函数名")
+    let params = parse_params()
+    var ret_ty = null
+    if chk("->"):
+        adv()
+        ret_ty = parse_type()
+    return ["ExternDef", qstr(name), params, ret_ty, pos]
+def parse_struct_def():
+    let pos = ppos()
+    adv()
+    let name = expect_ident("结构体名")
+    let tps = parse_type_params()
+    expect(":", "':'")
+    expect("换行", "换行")
+    expect("缩进", "缩进块")
+    let fields = []
+    while true:
+        skip_newlines_in_block()
+        if chk("去缩进") or chk("EOF"):
+            break
+        let fpos = ppos()
+        let fname = expect_ident("字段名")
+        expect(":", "':'")
+        let fty = parse_type()
+        # M406：字段默认值 `timeout: int = 30`（spec §3.7 承诺、M365 起一直拒绝）。
+        #   AST 第 4 元素 = 默认表达式节点 / null。求值语义见 docs/spec.md §3.7：
+        #   ① 求值环境 = **模块顶层**（看不到其他字段、看不到 self、看不到调用点局部）
+        #   ② 求值时机 = 构造时、实参全部求值之后，按字段声明顺序
+        #   ③ 缺字段解析顺序：位置参 → 命名参 → 默认值 → 仍缺 ⇒ 原 R2001（报文不变）
+        var fdef = null
+        if chk("="):
+            adv()
+            fdef = parse_expr()
+        fields.append(["StructField", qstr(fname), fty, fdef, fpos])
+        if not chk("换行") and not chk("去缩进"):
+            perr("E2001", "结构体字段后期望换行")
+    if chk("EOF"):
+        perr("E2001", "结构体定义未正确结束")
+    expect("去缩进", "去缩进")
+    if len(tps) > 0:
+        p_gt_names[qstr(name)] = 1
+    return ["StructDef", qstr(name), fields, pos, tps]
+def parse_enum_def():
+    let pos = ppos()
+    adv()
+    let name = expect_ident("枚举名")
+    expect(":", "':'")
+    expect("换行", "换行")
+    expect("缩进", "缩进块")
+    let variants = []
+    while true:
+        skip_newlines_in_block()
+        if chk("去缩进") or chk("EOF"):
+            break
+        let vpos = ppos()
+        let vname = expect_ident("变体名")
+        let fields = []
+        if chk("("):
+            adv()
+            if not chk(")"):
+                while true:
+                    # M237（缺陷 364）登记：spec §3.8/§16.3 承诺 data enum（`Circle(radius: float)`），
+                    #   而本处当时只吃**类型**、不吃「字段名: 类型」⇒ 用户照文档写会得到
+                    #   `E2001 期望 ')'，实际得到 :`（指不到真因）。M237 先改成可执行指引，
+                    #   M367-S1 起**真收下**：`名: 类型` 落成 `EnumField` 节点进 AST。
+                    # ⚠️ 两条口径必须同时成立：
+                    #   ① 旧写法 `Circle(float)`（只有类型）继续接受 —— 早已在册，不许回归；
+                    #   ② 判据看**下一个 token**：`chk("标识符") and chk2(":")`。
+                    #      先 `parse_type()` 再判 `:` 的老写法（M237）会先把 `radius` 当类型名吃掉，
+                    #      只剩 `:` 可判 —— 能判出「有冒号」但**丢了字段名**，故不能复用。
+                    let fpos = ppos()
+                    if chk("标识符") and chk2(":"):
+                        let fname = expect_ident("字段名")
+                        expect(":", "':'")
+                        let fty = parse_type()
+                        fields.append(["EnumField", qstr(fname), fty, fpos])
+                    else:
+                        fields.append(parse_type())
+                    if chk(","):
+                        adv()
+                        continue
+                    break
+            expect(")", "')'")
+        variants.append(["EnumVariant", qstr(vname), fields, vpos])
+        if not chk("换行") and not chk("去缩进"):
+            perr("E2001", "枚举变体后期望换行")
+    if chk("EOF"):
+        perr("E2001", "枚举定义未正确结束")
+    expect("去缩进", "去缩进")
+    return ["EnumDef", qstr(name), variants, pos]

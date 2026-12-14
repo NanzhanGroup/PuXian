@@ -1,0 +1,477 @@
+# ============================================================
+# bc_emit_module.px —— bc_emit 拆分件（M513 · D1230 · 第 6/6 件：函数发射/模块级入口/dump/emit-c）
+# ------------------------------------------------------------
+# 来源：selfhost/bc_emit.px（2946 行单文件）按指令族拆出。
+# 口径：只搬家、不改语义 —— 函数体逐字节来自原文件（行号为主文件内相对位置）。
+# 聚合入口：bc_emit.px 依次 import 本族 6 件（core→expr→call→stmt→ctrl→module，
+#          与原文件的定义顺序一致）。
+# ============================================================
+# ---------- 函数发射 ----------
+# 顶层 FuncDef → PxVMFunc（body 语句发射 + 尾 RET0 对齐 codegen return px_null()）
+def bc_emit_func_def(f):
+    let name = rust_unescape(f[1])
+    return bc_emit_func_body(f, name)
+# B2：impl 方法 → 注册名 "Type.method"（self=首参，与普通函数同构发射）
+def bc_emit_impl_def(m, tname):
+    let mname = rust_unescape(m[1])
+    return bc_emit_func_body(m, tname + "." + mname)
+# 统一函数体发射（顶层 FuncDef / impl 方法同构；name=注册名）
+def bc_emit_func_body(f, name):
+    # M112-S0（Issue 47）：复刻 C 轨 cg_gen_func_named 的作用域协议 ——
+    #   cg_immutables 在函数入口以「全局不可变集」为起点，退出时还原。
+    #   实测教训：VM 轨只把「检查」接到共享层，没接「作用域协议」⇒
+    #   bc_emit.px 的 let ty = stmt[0] 会污染 parser.px 的 var ty 赋值检查，
+    #   compiler.px 自身被默认轨判 E3002（误报）。⇒ 作用域协议与检查本身
+    #   同等重要，缺一即两轨分叉。这是 Issue 46 的必要组成部分，不是可选项。
+    let saved_imm = cg_dict_copy(cg_immutables)
+    cg_immutables = cg_dict_copy(saved_imm)
+    let params = f[2]
+    # M90-S1/F1：默认参数 —— arity=必需参数数（首个带默认参数下标之前；无默认=全参），
+    #   ndefault=带默认参数的参数个数。对齐 codegen 宽松尾部语义：CALL 对 argc<arity
+    #   报错（必需缺失），argc≥arity 进函数后由入口填充序列补齐缺失默认槽（含经别名/
+    #   闭包/px_call 间接调用路径 —— callee 侧兜底，语义与 C 轨逐参三元一致）。
+    var arity = len(params)
+    var ndefault = 0
+    var pi = 0
+    while pi < len(params):
+        if params[pi][3] != null:
+            if ndefault == 0:
+                arity = pi
+            ndefault += 1
+        pi += 1
+    let func = bc_new_func(name, arity)
+    func["ndefault"] = ndefault
+    # 参数槽 0..len(params)-1（smap 登记全部形参名；默认参数槽同样占槽）
+    pi = 0
+    while pi < len(params):
+        func["smap"][rust_unescape(params[pi][1])] = pi
+        # M181（缺陷 193）：形参**永远已初始化**（由调用方传入）⇒ 入初始化集，读不检查
+        func["inited"][rust_unescape(params[pi][1])] = 1
+        pi += 1
+    if func["next_slot"] < len(params):
+        func["next_slot"] = len(params)
+    # hoist 局部预占（跳过已登记名；A1 不处理嵌套 def/For）
+    let hoist = []
+    bc_collect_hoist(f[4], hoist)
+    # M169（缺陷 181）：本帧**声明式**绑定集 —— 与「赋值式」区分（见下）
+    let decl_names = []
+    bc_collect_decl_vars(f[4], decl_names)
+    var hi = 0
+    while hi < len(hoist):
+        let nm = hoist[hi]
+        if func["smap"].has(nm):
+            hi += 1
+            continue
+        # M169（缺陷 181）：跳过判据改用**确定性**的模块绑定集 g_topnames
+        #   （`bc_is_global` 惰性登记、顺序敏感；见 bc_lambda_hoist 处说明），
+        #   且**只对「赋值式」绑定生效** —— 声明式绑定（var/let/嵌套 def/for 变量）
+        #   一律占帧槽（遮蔽同名模块全局；否则闭包捕获时会拿到未装箱的槽 ⇒ m167 回归）。
+        if not contains(decl_names, nm) and contains(g_topnames, nm):
+            hi += 1
+            continue
+        bc_slot(func, nm)
+        func["hoist_slots"].push(func["smap"][nm])
+        hi += 1
+    # M181（第 59 轮 · 缺陷 193）：帧入口把**每个 hoist 局部槽**置为未初始化哨兵
+    #   （参数槽不在列表里 —— 参数永远已初始化）。**必须在 bc_box_frame 之前**：
+    #   装箱走 CELLNEW，它包住的是**当前槽值**，晚于本步就会把 cell 内层留成 null。
+    var us = 0
+    while us < len(func["hoist_slots"]):
+        bc_emit_inst(func, "UNINIT", func["hoist_slots"][us], 0, 0)
+        us += 1
+    # M160（缺陷 159）：本帧**装箱集** = 帧内闭包/函数体内 def 的自由变量 ∩ 本帧绑定
+    #   （参数 ∪ hoist 局部）。装箱必须在**任何指令发射之前**定下来（与 C 轨同一条纪律：
+    #   否则先生成的读取点按普通值生成、而槽改存 cell ⇒ 语义全错）。
+    #   入口对每个装箱槽发一条 CELLNEW 原地装箱（参数=装箱实参值；局部=装箱 null）。
+    bc_box_frame(func, f[4])
+    # 默认参数缺失补填序列（body 前；对齐 codegen 入口逐参 (nargs>i)?args[i]:default）
+    if ndefault > 0:
+        bc_emit_default_fill(func, params, arity)
+    bc_emit_stmts(f[4], func)
+    cg_immutables = saved_imm
+    bc_emit_inst(func, "RET0", 0, 0, 0)
+    func["nslots"] = func["next_slot"]
+    return func
+# M90-S1/F1：函数入口默认参数缺失补填。
+# 每默认参数槽 i：本帧实参缺失（NARGS 读 nargs ≤ i）→ 求默认表达式入槽 i；
+# 已提供（nargs > i）→ JMPT 跳过（显式传值优先）。默认表达式在函数入口求值，
+# 可引用前面形参/全局 —— 对齐 codegen 生成的 (nargs > i) ? args[i] : default_c。
+def bc_emit_default_fill(func, params, arity):
+    let nt = bc_tmp(func)
+    bc_emit_inst(func, "NARGS", nt, 0, 0)
+    var pi = arity
+    while pi < len(params):
+        if params[pi][3] != null:
+            let ci = bc_tmp(func)
+            bc_emit_int(func, ci, pi)
+            let cond = bc_tmp(func)
+            bc_emit_inst(func, "LT", cond, ci, nt)  # cond = (pi < nargs)
+            let jt = len(func["bc"])
+            bc_emit_inst(func, "JMPT", cond, 0, 0)  # 已提供 → 跳过填充
+            # M160：装箱参数 ⇒ 值入临时槽再 CELLSET（**不得**直写槽 pi —— 那会把
+            #   入口 CELLNEW 建的 cell 冲掉，闭包随即读到裸值）
+            if func["cell"].has(rust_unescape(params[pi][1])):
+                let td = bc_tmp(func)
+                bc_emit_expr(params[pi][3], td, func)
+                bc_emit_inst(func, "CELLSET", td, pi, 0)
+            else:
+                bc_emit_expr(params[pi][3], pi, func)  # 默认表达式 → 槽 pi
+            bc_patch_off(func, jt, len(func["bc"]))
+        pi += 1
+# 合成 top 函数（顶层可执行语句；末尾 HALT 或 main 调用约定 RET）
+# A4：has_main=1 → 末尾 GETG main→CALL(argc=0)→RET（返回 main 结果给 run_module，
+# driver 按 codegen 语义转退出码）；has_main=0 → HALT（顶层跑完 return 0）。
+def bc_emit_func_top(stmts, topname, has_main):
+    let func = bc_new_func(topname, 0)
+    func["is_top"] = true
+    bc_emit_stmts(stmts, func)
+    if has_main:
+        let cs = bc_tmp(func)
+        let gmain = bc_g_add(g_bcm["globals"], "main")
+        bc_emit_inst(func, "GETG", cs, gmain, 0)
+        let rs = bc_tmp(func)
+        bc_emit_inst(func, "CALL", rs, cs, 0)
+        bc_emit_inst(func, "RET", rs, 0, 0)
+    else:
+        bc_emit_inst(func, "HALT", 0, 0, 0)
+    func["nslots"] = func["next_slot"]
+    return func
+# ---------- 模块级入口（对齐 cg_generate 顶层流程） ----------
+# prog = 解析+import 合并后的 Program（与现 codegen 同输入同粒度）
+def bc_emit_program(prog):
+    let items = prog[1]
+    let m = bc_new_module("<module>")
+    g_bcm = m
+    # B2：收集类型元数据 —— structs/enums（顶层 StructDef/EnumDef）+ consts（递归
+    #   含函数体内 TypeConst）+ impl 方法列表（对齐 cg_collect_types/cg_collect_consts）
+    var i = 0
+    while i < len(items):
+        let st = items[i]
+        let ty = st[0]
+        if ty == "StructDef":
+            let sd = bc_new_dict()
+            sd["name"] = rust_unescape(st[1])
+            let fnames = []
+            # M406：字段默认值（AST 第 4 元素）—— 收集成与 fnames 等长的两张表
+            let dflts = []
+            let hasd = []
+            var fi = 0
+            while fi < len(st[2]):
+                let fnode = st[2][fi]
+                fnames.append(rust_unescape(fnode[1]))
+                dflts.append(fnode[3])
+                hasd.append(fnode[3] != null)
+                fi += 1
+            sd["fnames"] = fnames
+            sd["defaults"] = dflts
+            sd["has_default"] = hasd
+            m["structs"].push(sd)
+        elif ty == "EnumDef":
+            let vnames = []
+            let vf = bc_new_dict()
+            var vi = 0
+            while vi < len(st[2]):
+                let vd = st[2][vi]
+                let vn1 = rust_unescape(vd[1])
+                vnames.append(vn1)
+                # M372：字段名表 —— 具名字段取名字，旧写法（裸类型节点）取位置序号
+                let fns = []
+                if len(vd) > 2:
+                    var fj = 0
+                    while fj < len(vd[2]):
+                        let fe = vd[2][fj]
+                        if fe[0] == "EnumField":
+                            fns.append(rust_unescape(fe[1]))
+                        else:
+                            fns.append(str(fj))
+                        fj += 1
+                vf[vn1] = fns
+                vi += 1
+            m["enums"][rust_unescape(st[1])] = vnames
+            m["enum_fields"][rust_unescape(st[1])] = vf
+        i += 1
+    bc_collect_consts(items)
+    let impl_list = bc_collect_impl_list(items)
+    # M113-S0（Issue 57）：与 C 轨 cg_generate 的「全量复位」逐句对齐。
+    #   原先只复位 cg_ffi（M112-S2 / Issue 52），其余 8 个集合保留**声明处哨兵键** `{"_": 0}`
+    #   （compiler.px / bc_cli.px 顶层 `var cg_xxx = {"_": 0}`，空字典字面量不支持的惯用法）
+    #   ⇒ 默认轨（VM）一进来 cg_immutables 就 has("_") == true ⇒ 源码里任何 `_ = expr`
+    #   被轨无关共享层判成「对不可变变量 '_' 赋值」E3002（**默认轨致命**，C 轨逃生舱正常）。
+    #   复位后两轨起点状态一致：哨兵键不可能再泄漏进语义检查。
+    cg_structs = cg_new_dict()
+    cg_enums = cg_new_dict()
+    cg_enum_fields = cg_new_dict()  # M372：与 cg_enums 一起全量复位
+    cg_impls = cg_new_dict()
+    cg_vars = cg_new_dict()
+    cg_var_types = cg_new_dict()
+    cg_immutables = cg_new_dict()
+    cg_nonnull = cg_new_dict()
+    cg_ffi = cg_new_dict()
+    cg_const_enums = cg_new_dict()
+    cg_globals = []
+    # 第一遍：收集全局名（对齐 cg_generate 顺序：FuncDef/ExternDef/VarDecl/Assign）
+    i = 0
+    while i < len(items):
+        let st = items[i]
+        let ty = st[0]
+        if ty == "FuncDef":
+            bc_g_add(m["globals"], rust_unescape(st[1]))
+        elif ty == "ExternDef":
+            # M112-S2（Issue 52）：extern def → FFI 声明表（name → params）。
+            #   C 轨在 cg_generate 里同一句；VM 轨缺此步 = 共享语义检查对 extern 全盲。
+            #   运行期调用不需额外发射：VM 轨 GETG 经 px_get_global 解析到 runtime
+            #   注册的 native（runtime.c px_set_global("sqlite_open", …)），与 C 轨
+            #   ffi_call 桥殊途同归（实测 ok_ffi 双轨运行结果一致）。
+            cg_ffi[rust_unescape(st[1])] = st[2]
+        elif ty == "VarDecl":
+            bc_g_add(m["globals"], rust_unescape(st[2]))
+        elif ty == "Assign":
+            let tgt = st[1]
+            if tgt[0] == "Var":
+                bc_g_add(m["globals"], rust_unescape(tgt[1]))
+        i += 1
+    # M169（缺陷 181）：**模块绑定名集合** —— 模块体（含嵌套块）里所有绑定
+    #   （var/let/const、for 循环变量、嵌套 def、chan）都在此表；不进 def / 闭包体
+    #   （`bc_collect_hoist` 天然止于 def 之外 ⇒ 帧内绑定归帧）。
+    #   用途：帧内「赋值式绑定」（`x = …` 无声明）命中模块绑定 ⇒ 写模块全局；
+    #   否则提升为帧局部（与 C 轨 cg_topnames 同源、同一条真相）。
+    g_topnames = []
+    bc_collect_hoist(items, g_topnames)
+    # 第二遍：funcs —— impl 方法（"Type.method" 字典序，对齐 cg_generate 先于
+    #   顶层 def）+ 顶层 FuncDef（items 序）
+    i = 0
+    while i < len(impl_list):
+        let im = impl_list[i]
+        let f = bc_emit_impl_def(im[1], im[0])
+        m["funcs"].push(f)
+        i += 1
+    i = 0
+    while i < len(items):
+        let st = items[i]
+        if st[0] == "FuncDef":
+            let f = bc_emit_func_def(st)
+            m["funcs"].push(f)
+        i += 1
+    # 第三遍：顶层可执行语句 → top 函数（非定义类，含 main 的调用由 S3-B CALL 接入）
+    let top_stmts = []
+    i = 0
+    while i < len(items):
+        let st = items[i]
+        let ty = st[0]
+        if ty != "FuncDef" and ty != "StructDef" and ty != "EnumDef" and ty != "TraitDef" and ty != "ImplDef" and ty != "Import" and ty != "ExternDef" and ty != "TypeConst":
+            top_stmts.append(st)
+        i += 1
+    # 顶层是否有 main 定义（A4：有 → Top 末尾 call main + RET，退出码由 driver 转换）
+    var has_main = false
+    i = 0
+    while i < len(items):
+        let st = items[i]
+        if st[0] == "FuncDef" and rust_unescape(st[1]) == "main":
+            has_main = true
+        i += 1
+    # M386（PX-013）：顶层显式调用 main() ⇒ 不再自动 call（修前 VM 轨同样跑两遍）
+    var expl_main = false
+    var ei5 = 0
+    while ei5 < len(items):
+        let est5 = items[ei5]
+        if est5[0] == "ExprStmt":
+            let eex5 = est5[1]
+            if eex5[0] == "Call" and eex5[1][0] == "Var" and rust_unescape(eex5[1][1]) == "main":
+                expl_main = true
+        ei5 += 1
+    if has_main and expl_main:
+        has_main = false
+    let top = bc_emit_func_top(top_stmts, "<top>", has_main)
+    m["funcs"].push(top)
+    m["top"] = len(m["funcs"]) - 1
+    return m
+# ---------- dump（A1 验证：BCModule 可读文本，直读断言） ----------
+def bc_dump_module(m):
+    print("# BCModule " + m["name"])
+    print("# K " + str(len(m["k_pool"])))
+    var ki = 0
+    while ki < len(m["k_pool"]):
+        let k = m["k_pool"][ki]
+        if k["kind"] == "int":
+            print("K " + str(ki) + " int " + str(k["i"]))
+        elif k["kind"] == "float":
+            print("K " + str(ki) + " float " + str(k["f"]))
+        elif k["kind"] == "str":
+            print("K " + str(ki) + " str \"" + cg_escape_str(k["s"]) + "\"")
+        elif k["kind"] == "bool":
+            var bv = "false"
+            if k["i"] != 0:
+                bv = "true"
+            print("K " + str(ki) + " bool " + bv)
+        elif k["kind"] == "func":
+            print("K " + str(ki) + " func " + str(k["i"]))
+        else:
+            print("K " + str(ki) + " null")
+        ki += 1
+    print("# G " + str(len(m["globals"])))
+    var gi = 0
+    while gi < len(m["globals"]):
+        print("G " + str(gi) + " " + m["globals"][gi])
+        gi += 1
+    print("# funcs " + str(len(m["funcs"])) + " top=" + str(m["top"]))
+    var fi = 0
+    while fi < len(m["funcs"]):
+        let f = m["funcs"][fi]
+        var uphdr = ""
+        if len(f["upnames"]) > 0:
+            uphdr = " up=" + str(len(f["upnames"])) + "[" + join(",", f["upnames"]) + "]"
+        print("== func " + f["name"] + " arity=" + str(f["arity"]) + " ndefault=" + str(f["ndefault"]) + " nslots=" + str(f["nslots"]) + uphdr)
+        var pc = 0
+        while pc < len(f["bc"]):
+            let ins = f["bc"][pc]
+            print(str(pc) + ":" + ins[0] + " " + str(ins[2]) + " " + str(ins[3]) + " " + str(ins[4]))
+            pc += 1
+        fi += 1
+# ---------- emit-c（A2：把 BCModule 序列化为可链接 C 静态初值） ----------
+# 产出：含 main() 的完整 C 文件 —— 静态 PxK/N/G/funcs(bc)/PxBCModule 初值 +
+#   main 调 px_vm_run_module（注册全局函数 + 跑 Top）。与 codegen 生成的 C
+#   同入口（px_args_init/px_register_builtins）；顶层无 main 函数时 return 0
+#   （对齐 codegen 行为）；PX_BC_DUMP 环境变量 → 打印非函数全局值（A 阶段对拍）。
+def bc_emit_c_program(prog):
+    let m = bc_emit_program(prog)
+    # M152（第 34 轮 · 缺陷 141）：整图渲染改为**块表 + 一次 join** ——
+    #   旧版逐段 `out += …` 每次都在 px_add 里**整串重分配 + 整串拷贝**
+    #   （且 px_str_len 再深拷一次）⇒ 时间/分配都是 O(块数 × 文本长) 平方级；
+    #   块表 push 是摊还 O(1)，末尾 join 一次线性拼装。发射顺序与字节**不变**。
+    var out = ["/* 由 bc_emit.px (M89-S3) 自动生成 — 字节码模块（VM 执行） */\n"]
+    out.push("#include \"runtime.h\"\n#include \"vm.h\"\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\n")
+    out.push("static const PxBCModule s_mod;\n\n")
+    # K 常量池
+    out.push("static const PxK s_K[] = {\n")
+    var ki = 0
+    while ki < len(m["k_pool"]):
+        let k = m["k_pool"][ki]
+        if k["kind"] == "int":
+            out.push("    {PXK_INT, " + str(k["i"]) + ", 0, NULL},\n")
+        elif k["kind"] == "float":
+            out.push("    {PXK_FLT, 0, " + cg_fmt_float(k["f"]) + ", NULL},\n")
+        elif k["kind"] == "str":
+            # M155（缺陷 148）：含 NUL 的常量走 `PXK_STR_LIT`（K 项 i 字段 = 真字节长）
+            if cg_has_nul(k["s"]):
+                out.push("    PXK_STR_LIT(\"" + cg_escape_str(k["s"]) + "\"),\n")
+            else:
+                out.push("    {PXK_STR, 0, 0, \"" + cg_escape_str(k["s"]) + "\"},\n")
+        elif k["kind"] == "bool":
+            var bv = "0"
+            if k["i"] != 0:
+                bv = "1"
+            out.push("    {PXK_BOOL, " + bv + ", 0, NULL},\n")
+        elif k["kind"] == "func":
+            out.push("    {PXK_FUNC, " + str(k["i"]) + ", 0, NULL},\n")
+        else:
+            out.push("    {PXK_NULL, 0, 0, NULL},\n")
+        ki += 1
+    out.push("};\n\n")
+    # N 名字池（A1 预留，空表也输出保持结构完整）
+    out.push("static const char* s_N[] = {\n")
+    var ni = 0
+    while ni < len(m["n_pool"]):
+        out.push("    \"" + cg_escape_str(m["n_pool"][ni]) + "\",\n")
+        ni += 1
+    out.push("};\n\n")
+    # G 全局槽名表
+    out.push("static const char* s_G[] = {\n")
+    var gi = 0
+    while gi < len(m["globals"]):
+        out.push("    \"" + cg_escape_str(m["globals"][gi]) + "\",\n")
+        gi += 1
+    out.push("};\n\n")
+    # B2：struct 类型元数据表（NEWSTRUCT 运行时字段名来源）
+    var sti = 0
+    while sti < len(m["structs"]):
+        let sd = m["structs"][sti]
+        out.push("static const char* s_st_" + str(sti) + "[] = {\n")
+        var sfi = 0
+        while sfi < len(sd["fnames"]):
+            out.push("    \"" + cg_escape_str(sd["fnames"][sfi]) + "\",\n")
+            sfi += 1
+        out.push("};\n")
+        sti += 1
+    out.push("static const PxStructDef s_structs[] = {\n")
+    sti = 0
+    while sti < len(m["structs"]):
+        let sd = m["structs"][sti]
+        out.push("    {\"" + cg_escape_str(sd["name"]) + "\", s_st_" + str(sti) + ", " + str(len(sd["fnames"])) + "},\n")
+        sti += 1
+    out.push("};\n\n")
+    # funcs：每个函数一个 bc 数组（s_bc_<fi>）
+    var fi = 0
+    while fi < len(m["funcs"]):
+        let f = m["funcs"][fi]
+        out.push("static const PxInst s_bc_" + str(fi) + "[] = {\n")
+        var pc = 0
+        while pc < len(f["bc"]):
+            let ins = f["bc"][pc]
+            # M154（第 36 轮 · 分配率第二刀）：单条指令的 C 文本由 **7 段 `+` 链**改为
+            #   `join("", [...])` —— 前者每条指令新建 6 个中间串（且**逐级复制前缀**），
+            #   后者一次装配（M152 的 join 是游标 memcpy、单次分配）。实测整图编译里本行
+            #   独占 **108.9 万次分配（占全部 36%）**，是分配榜第一名。字节口径不变
+            #   （join 与 `+` 同为按显式长度拼接，见 M154 缺陷 149）。
+            out.push(join("", ["    {PXOP_", ins[0], ", ", str(ins[1]), ", ", str(ins[2]), ", ", str(ins[3]), ", ", str(ins[4]), "},\n"]))
+            pc += 1
+        out.push("};\n")
+        fi += 1
+    out.push("\n")
+    # M160：捕获名表（仅 nup>0 的函数发射；PxVMFunc.upnames 指向它）
+    fi = 0
+    while fi < len(m["funcs"]):
+        let f = m["funcs"][fi]
+        if len(f["upnames"]) > 0:
+            var items = []
+            var ui = 0
+            while ui < len(f["upnames"]):
+                items.push("\"" + cg_escape_str(f["upnames"][ui]) + "\"")
+                ui += 1
+            out.push("static const char* s_up_" + str(fi) + "[] = {" + join(", ", items) + "};\n")
+        fi += 1
+    # 函数表（mod 前向引用 s_mod）
+    out.push("static const PxVMFunc s_funcs[] = {\n")
+    fi = 0
+    while fi < len(m["funcs"]):
+        let f = m["funcs"][fi]
+        var upf = ".upvals=NULL"
+        if len(f["upnames"]) > 0:
+            upf = ".upvals=s_up_" + str(fi) + ", .nup=" + str(len(f["upnames"]))
+        out.push("    {.name=\"" + cg_escape_str(f["name"]) + "\", .arity=" + str(f["arity"]) + ", .ndefault=" + str(f["ndefault"]) + ", .nslots=" + str(f["nslots"]) + ", .bc=s_bc_" + str(fi) + ", .nbc=" + str(len(f["bc"])) + ", .mod=&s_mod, " + upf + "},\n")
+        fi += 1
+    out.push("};\n\n")
+    # 模块
+    out.push("static const PxBCModule s_mod = {\n")
+    out.push("    .name=\"<module>\", .K=s_K, .nK=" + str(len(m["k_pool"])) + ", .N=s_N, .nN=" + str(len(m["n_pool"])) + ",\n")
+    out.push("    .G=s_G, .nG=" + str(len(m["globals"])) + ", .funcs=s_funcs, .nfuncs=" + str(len(m["funcs"])) + ", .top_idx=" + str(m["top"]) + ",\n")
+    out.push("    .structs=s_structs, .nstructs=" + str(len(m["structs"])) + ",\n")
+    out.push("};\n\n")
+    # main（A2：跑 Top；main() 用户函数调用约定随 S3-B/CALL 接入）
+    out.push("int main(int argc, char** argv) {\n")
+    out.push("    px_args_init(argc, argv);\n")
+    out.push("    px_register_builtins();\n")
+    out.push("    px_gc_set_precise(1);   // M92-S2d：VM 轨产物默认 precise 精确根面（退役保守栈扫描；C 轨逃生舱产物不插此调用 → conservative）\n")
+    out.push("    LXValue _r = px_vm_run_module(px_vm_state(), &s_mod);\n")
+    out.push("    int _code = 0;\n")
+    out.push("    if (px_is_result(_r)) {\n")
+    out.push("        if (!px_result_ok(_r)) {\n")
+    out.push("            fprintf(stderr, \"错误: %s\\n\", px_to_string(px_result_unwrap(_r)));\n")
+    out.push("            _code = 1;\n")
+    out.push("        } else {\n")
+    out.push("            LXValue _uv = px_result_unwrap(_r);\n")
+    out.push("            if (_uv.type == PX_INT) _code = (int)_uv.as.i;\n")
+    out.push("        }\n")
+    out.push("    } else if (_r.type == PX_INT) {\n")
+    out.push("        _code = (int)_r.as.i;\n")
+    out.push("    }\n")
+    out.push("    if (getenv(\"PX_BC_DUMP\")) {\n")
+    out.push("        int _i;\n")
+    out.push("        for (_i = 0; _i < (int)s_mod.nG; _i++) {\n")
+    out.push("            LXValue _v = px_get_global(s_mod.G[_i]);\n")
+    out.push("            if (_v.type != PX_FUNC && _v.type != PX_NATIVE)\n")
+    out.push("                printf(\"%s=%s\\n\", s_mod.G[_i], px_to_string(_v));\n")
+    out.push("        }\n")
+    out.push("    }\n")
+    out.push("    return px_exit_code_final(_code);   // M120（qg-issue 76 E1）：协程隔离错误 → 退出码非 0\n")
+    out.push("}\n")
+    return join("", out)

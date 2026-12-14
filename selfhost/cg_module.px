@@ -414,6 +414,31 @@ def cg_ns_has(alias, name):
         return false
     return cg_ns[alias].has(name)
 # 解析并合并程序的所有 import（返回新 Program）
+# M513 · D1230：跨文件同名 **函数** 必须响亮报错（不得静默取其一）
+#   病史：import 合并是扁平命名空间。在此之前两份文件各写 def foo()：
+#     C 轨要到 gcc 才报 redefinition（晚，不是编译器诊断）；
+#     VM 轨 / 解释轨静默后者覆盖前者（错值，最糟）。
+#   spec §11.1 早有 E4001「重复定义」，实现 0 处 —— 本轮接上。
+#   只查 FuncDef：顶层 VarDecl 同名是 M70-S3 明定的「用户优先覆盖」，不是错。
+def cg_check_dup_funcs(extra, items):
+    let seen = cg_new_dict()
+    var i = 0
+    while i < len(extra):
+        let st = extra[i]
+        if st[0] == "FuncDef":
+            let nm = rust_unescape(st[1])
+            if seen.has(nm):
+                cgm_perr("E4001", "重复定义函数 '" + nm + "'：import 链里已定义过（" + seen[nm] + "）；扁平命名空间里函数名必须唯一")
+            seen[nm] = "import 链"
+        i += 1
+    var j = 0
+    while j < len(items):
+        let st2 = items[j]
+        if st2[0] == "FuncDef":
+            let nm2 = rust_unescape(st2[1])
+            if nm2 != "main" and seen.has(nm2):
+                cgm_perr("E4001", "重复定义函数 '" + nm2 + "'：主文件与 import 链同名（" + seen[nm2] + "）；扁平命名空间里函数名必须唯一")
+        j += 1
 def cg_resolve_modules(prog, base_dir):
     let items = prog[1]
     # M391 · PX-029：每次解析一门程序前清空模块别名表 ——
@@ -438,6 +463,7 @@ def cg_resolve_modules(prog, base_dir):
         li += 1
     if len(extra) == 0:
         return prog
+    cg_check_dup_funcs(extra, items)  # M513 · D1230：E4001 跨文件同名函数
     let new_items = []
     var ei = 0
     while ei < len(extra):

@@ -36,7 +36,7 @@ set -u
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$DIR/../.." && pwd)"
 PX="$ROOT/tools/px"
-SRC="$ROOT/selfhost/parser.px"
+SRC="$ROOT/selfhost/parse_decl.px"
 W="$(mktemp -d /tmp/m469_pos.XXXXXX)"
 NEG=1
 [ "${1:-}" = "--neg-skip" ] && NEG=0

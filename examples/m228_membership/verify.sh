@@ -48,11 +48,11 @@ has() { grep -qF "$2" "$ROOT/$1"; }
 cnt() { grep -cF "$2" "$ROOT/$1" || true; }
 
 echo "── [1] 静态判据"
-chk "parser: 新增 chk_op(\"in\") 分支"            "has selfhost/parser.px 'elif chk_op(\"in\"):'"
-chk "parser: not in 用 chk2 前瞻"                 "has selfhost/parser.px 'elif chk_op(\"not\") and chk2(\"in\"):'"
-chk "parser: NotIn 必须吃掉两个 token"            "has selfhost/parser.px 'if op == \"NotIn\":'"
+chk "parser: 新增 chk_op(\"in\") 分支"            "has selfhost/parse_expr.px 'elif chk_op(\"in\"):'"
+chk "parser: not in 用 chk2 前瞻"                 "has selfhost/parse_expr.px 'elif chk_op(\"not\") and chk2(\"in\"):'"
+chk "parser: NotIn 必须吃掉两个 token"            "has selfhost/parse_expr.px 'if op == \"NotIn\":'"
 chk "cg_expr: In→px_in / NotIn→px_not_in"         "has selfhost/cg_expr.px 'return \"px_in\"' && has selfhost/cg_expr.px 'return \"px_not_in\"'"
-chk "bc_emit: In→IN / NotIn→NOTIN"                "has selfhost/bc_emit.px 'return \"IN\"' && has selfhost/bc_emit.px 'return \"NOTIN\"'"
+chk "bc_emit: In→IN / NotIn→NOTIN"                "has selfhost/bc_emit_core.px 'return \"IN\"' && has selfhost/bc_emit_core.px 'return \"NOTIN\"'"
 chk "ival: 运算符门拼写映射（op 名 ≠ 拼写）"       "has selfhost/ival.px 'if op == \"NotIn\":' && has selfhost/ival.px 'sp = \"not in\"'"
 chk "ival: i_membership 措辞归运算符门"           "has selfhost/ival.px '运算符右操作数不支持类型'"
 chk "runtime.h: px_in / px_not_in 声明"           "has runtime/runtime.h 'LXValue px_in(LXValue a, LXValue b);' && has runtime/runtime.h 'LXValue px_not_in(LXValue a, LXValue b);'"

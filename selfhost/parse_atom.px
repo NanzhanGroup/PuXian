@@ -1,0 +1,424 @@
+# ============================================================
+# parse_atom.px —— parser 拆分件（M513 · D1230：原子/后缀表达式 + 模式（含 match/if-expr/pattern））
+# ------------------------------------------------------------
+# 来源：selfhost/parser.px（1807 行）按语法层拆出，只搬家不改语义。
+# 聚合入口：parser.px（import 顺序 = 原文件定义顺序）。
+# ============================================================
+# ---------- 原子表达式 ----------
+def parse_primary():
+    let k = pk()
+    if k == "整数":
+        let pos = ppos()
+        let v = int(pv())
+        adv()
+        return ["Int", v, pos]
+    if k == "浮点":
+        let pos = ppos()
+        let v = float(pv())
+        adv()
+        return ["Float", v, pos]
+    if k == "字符串":
+        let pos = ppos()
+        let v = pv()
+        adv()
+        return ["Str", v, pos]
+    if k == "true":
+        let pos = ppos()
+        adv()
+        return ["Bool", true, pos]
+    if k == "false":
+        let pos = ppos()
+        adv()
+        return ["Bool", false, pos]
+    if k == "null":
+        let pos = ppos()
+        adv()
+        return ["Null", pos]
+    if k == "self":
+        let pos = ppos()
+        adv()
+        return ["Var", "\"self\"", pos]
+    if k == "标识符":
+        let pos = ppos()
+        let name = pv()
+        adv()
+        return ["Var", qstr(name), pos]
+    if k == "[":
+        return parse_list_or_comp()
+    if k == "(":
+        return parse_paren_or_tuple()
+    if k == "{":
+        return parse_brace()
+    if k == "fn":
+        return parse_closure()
+    if k == "match":
+        return parse_match_expr()
+    if k == "if":
+        return parse_if_expr()
+    if k == "chan":
+        let pos = ppos()
+        adv()
+        var callee = ["Var", "\"chan\"", pos]
+        if chk("["):
+            adv()
+            parse_type()
+            expect("]", "']'")
+        if chk("("):
+            let args = parse_call_args()
+            callee = ["Call", callee, args, pos]
+        return callee
+    perr("E2001", "意外的 token: " + pk_display())
+    return null
+def parse_list_or_comp():
+    let pos = ppos()
+    adv()
+    skip_expr_ws()
+    if chk("]"):
+        adv()
+        return ["List", [], pos]
+    let first = parse_expr()
+    skip_expr_ws()
+    if chk("for"):
+        let clauses = parse_comp_clauses()
+        skip_expr_ws()
+        expect("]", "']'")
+        return ["ListComp", first, clauses[0], clauses[1], pos]
+    let items = [first]
+    while chk(","):
+        adv()
+        skip_expr_ws()
+        if chk("]"):
+            break
+        items.append(parse_expr())
+        skip_expr_ws()
+    expect("]", "']'")
+    return ["List", items, pos]
+def parse_comp_vars():
+    let vars = [qstr(expect_ident("推导变量"))]
+    while chk(","):
+        adv()
+        vars.append(qstr(expect_ident("推导变量")))
+    return vars
+def parse_comp_clauses():
+    let clauses = []
+    let conds = []
+    while true:
+        skip_expr_ws()
+        if chk("for"):
+            adv()
+            let vars = parse_comp_vars()
+            expect("in", "'in'")
+            let iterable = parse_expr()
+            clauses.append(["CompClause", vars, iterable])
+        elif chk("if"):
+            adv()
+            conds.append(parse_expr())
+        else:
+            break
+    return [clauses, fold_comp_conds(conds)]
+def fold_comp_conds(conds):
+    if len(conds) == 0:
+        return null
+    var acc = conds[0]
+    var i = 1
+    while i < len(conds):
+        let p = node_pos(acc)
+        acc = ["Binary", "And", acc, conds[i], p]
+        i += 1
+    return acc
+def parse_paren_or_tuple():
+    let pos = ppos()
+    adv()
+    skip_expr_ws()
+    if chk(")"):
+        adv()
+        return ["Tuple", [], pos]
+    let first = parse_expr()
+    skip_expr_ws()
+    if chk("for"):
+        let clauses = parse_comp_clauses()
+        skip_expr_ws()
+        expect(")", "')'")
+        return ["GenExp", first, clauses[0], clauses[1], pos]
+    if chk(","):
+        let items = [first]
+        while chk(","):
+            adv()
+            skip_expr_ws()
+            if chk(")"):
+                break
+            items.append(parse_expr())
+            skip_expr_ws()
+        expect(")", "')'")
+        return ["Tuple", items, pos]
+    expect(")", "')'")
+    return first
+def brace_looks_like_dict():
+    var depth = 0
+    var i = p_pos
+    while i < len(p_toks):
+        let k = p_toks[i][0]
+        if k == ":" and depth == 0:
+            return true
+        if k == "(" or k == "[" or k == "{":
+            depth += 1
+        elif k == ")" or k == "]":
+            if depth > 0:
+                depth -= 1
+        elif k == "}" and depth == 0:
+            return false
+        elif (k == "," or k == "换行" or k == "EOF") and depth == 0:
+            return false
+        i += 1
+    return false
+def parse_brace():
+    let pos = ppos()
+    adv()
+    skip_newlines()
+    skip_brace_indents()
+    # M129（qg-issue 87 缺陷 15）：**空花括号 `{}` = 空字典**。
+    #   原先 `{}` 落进下面的 Block 分支 ⇒ 零语句块 ⇒ 求值为 **null**。后果是
+    #   「空字典字面量」在语言里没有写法（只能 `json_parse("{}")`），而**人人都在写 `{}` 当字典**：
+    #   全生态实测 9 处（`px_exec(f, {})` / `px_serve(..., {})` / `http_request(u,m,b,{})` /
+    #   `var done = {}` …），全部是「传空 opts / 空 headers / 空集合」的**字典意图** ——
+    #   它们在旧行为下"碰巧能跑"（因为多处 native 把 null 与"未给"同等对待），
+    #   但 `var d = {}` 再 `d["k"] = v` 会**运行期** R1002（examples/m127 已把这条坑写进注释）。
+    #   空块在没有语句的语境下本就无意义（`:` 开闭包体的花括号走 parse_closure 自己的分支，
+    #   不经此处），故把这一格让给空字典：**唯一变化就是 `{}` 的求值结果**。
+    #   全生态影响面 = 真的写了 `{}` 的文件（9 处），逐处 diff 过（见 qg-issue 87 第 3 轮清单）。
+    if chk("}"):
+        adv()
+        return ["Dict", [], pos]
+    let is_dict = brace_looks_like_dict()
+    if is_dict:
+        let k = parse_expr()
+        expect(":", "':'")
+        let v = parse_expr()
+        if chk("for"):
+            let clauses = parse_comp_clauses()
+            expect("}", "'}'")
+            return ["DictComp", k, v, clauses[0], clauses[1], pos]
+        let entries = [[k, v]]
+        # M119：第一对之后的换行（`{"k": "v"\n}` 这种**无尾逗号**的多行字典）
+        #   原先直接 expect("}") ⇒ 报「期望 '}'，实际得到 换行」；后续对之所以没事，
+        #   是循环内已有 skip_newlines。此处补齐，让首对与后续对对称。
+        skip_newlines()
+        skip_brace_indents()
+        while chk(","):
+            adv()
+            skip_newlines()
+            skip_brace_indents()
+            if chk("}"):
+                break
+            let k2 = parse_expr()
+            expect(":", "':'")
+            let v2 = parse_expr()
+            entries.append([k2, v2])
+            skip_newlines()
+            skip_brace_indents()
+        expect("}", "'}'")
+        return ["Dict", entries, pos]
+    let stmts = []
+    skip_newlines()
+    skip_brace_indents()
+    while not chk("}") and not chk("EOF"):
+        stmts.append(parse_stmt())
+        skip_newlines()
+        skip_brace_indents()
+    expect("}", "'}'")
+    return ["Block", stmts, pos]
+def parse_closure():
+    let pos = ppos()
+    adv()
+    let params = parse_params()
+    var ret_ty = null
+    if chk("->"):
+        adv()
+        ret_ty = parse_type()
+    let captures = []
+    if chk("capture"):
+        adv()
+        while true:
+            captures.append(qstr(expect_ident("捕获变量")))
+            if chk(","):
+                adv()
+                continue
+            break
+    var body = null
+    if chk("{"):
+        var bpos = ppos()
+        adv()
+        let stmts = []
+        skip_newlines()
+        skip_brace_indents()
+        # M467（缺陷 1065）：`fn () { ... }` 花括号体也是块（不走 parse_block）
+        p_block_depth = p_block_depth + 1
+        while not chk("}") and not chk("EOF"):
+            stmts.append(parse_stmt())
+            skip_newlines()
+            skip_brace_indents()
+        p_block_depth = p_block_depth - 1
+        expect("}", "'}'")
+        body = ["Block", stmts, bpos]
+    elif chk(":"):
+        adv()
+        # M118：匿名函数**多行体**（换行 + 缩进块）。此前只认单表达式 ⇒
+        #   `var f = fn ():\n    stmt` 与 `spawn fn ():\n    stmt`（速查包 §1 自己的示例）
+        #   一律报 `E2001 意外的 token: 换行`，多语句回调在语言里没有可用写法。
+        if chk("换行"):
+            let bpos = ppos()
+            adv()
+            if chk("缩进"):
+                let stmts = parse_block()
+                body = ["Block", stmts, bpos]
+            else:
+                # M118：**括号内**的多行匿名函数体（调用实参场景，如 map(xs, fn (x): ...)）。
+                #   括号内 lexer 不产 INDENT/DEDENT（spec §4.1），因此这里按换行逐语句
+                #   解析，直到闭合括号 / 逗号 / 去缩进。
+                # M129（qg-issue 87 缺陷 3）：置 p_paren_ctxt，使体内的 if/for/while
+                #   走 parse_block_ctxt 的**按列定块**路径（此前一律 E2001）。
+                let stmts = []
+                p_paren_ctxt += 1
+                # M467（缺陷 1065）：括号内多行匿名函数体也是块
+                p_block_depth = p_block_depth + 1
+                while true:
+                    skip_newlines()
+                    if chk(")") or chk("]") or chk(",") or chk("}") or chk("去缩进") or chk("EOF"):
+                        break
+                    stmts.append(parse_stmt())
+                p_block_depth = p_block_depth - 1
+                p_paren_ctxt -= 1
+                body = ["Block", stmts, bpos]
+        else:
+            body = parse_expr()
+    else:
+        perr("E2001", "匿名函数体期望 '{' 或 ':'")
+    return ["Closure", params, ret_ty, body, captures, pos]
+def parse_match_expr():
+    let pos = ppos()
+    adv()
+    let subject = parse_expr()
+    expect(":", "':'")
+    expect("换行", "换行")
+    expect("缩进", "缩进块")
+    let arms = []
+    while true:
+        skip_newlines_in_block()
+        if chk("去缩进") or chk("EOF"):
+            break
+        expect("case", "'case'")
+        let pattern = parse_pattern()
+        var guard = null
+        if chk("if"):
+            adv()
+            guard = parse_expr()
+        expect(":", "':'")
+        expect("换行", "换行")
+        var body = null
+        if chk("缩进"):
+            let stmts = parse_block()
+            var bpos = null
+            if len(stmts) > 0:
+                bpos = node_pos(stmts[0])
+            else:
+                bpos = pos
+            body = ["Block", stmts, bpos]
+        else:
+            body = parse_expr()
+        arms.append(["MatchArm", pattern, guard, body, pos])
+    if chk("EOF"):
+        perr("E2001", "match 表达式未正确结束")
+    expect("去缩进", "去缩进")
+    return ["Match", subject, arms, pos]
+def parse_if_expr():
+    let pos = ppos()
+    adv()
+    let cond = parse_expr()
+    expect(":", "':'")
+    let then = parse_expr()
+    expect("else", "'else'")
+    expect(":", "':'")
+    let else_ = parse_expr()
+    return ["IfExpr", cond, then, else_, pos]
+# ---------- 模式 ----------
+# M374：构造器模式的子模式列表 —— 位置模式 / 具名模式 `字段名: 模式`。
+#   具名形态复用 **NamedArg** 节点（与构造侧同一表示，argmap.px 的装配算法直接可用），
+#   因此不新增 AST 节点类型，astdump / LAYOUT 无需改动。
+#   位置模式不得出现在具名模式之后（与构造侧 parse_call_args 同一口径、同一 E2001）。
+def parse_pat_fields():
+    let fields = []
+    var seen_named = false
+    if not chk(")"):
+        while true:
+            if pk() == "标识符" and chk2(":"):
+                let npos = ppos()
+                let fname = pv()
+                adv()
+                adv()
+                skip_expr_ws()
+                fields.append(["NamedArg", qstr(fname), parse_pattern(), npos])
+                seen_named = true
+            else:
+                if seen_named:
+                    perr("E2001", "位置模式不能出现在具名模式之后（把这个也写成 `字段名: 模式`）")
+                fields.append(parse_pattern())
+            if chk(","):
+                adv()
+                skip_expr_ws()
+                continue
+            break
+    expect(")", "')'")
+    return fields
+def parse_pattern():
+    let k = pk()
+    if k == "整数" or k == "浮点" or k == "字符串" or k == "true" or k == "false" or k == "null":
+        var expr = parse_primary()
+        return ["PatLiteral", expr]
+    if k == "标识符":
+        let name = pv()
+        let p = ppos()
+        adv()
+        if chk("."):
+            # M44：`case LogLevel.Info:` → PatLiteral(Field)（按绑定值匹配）
+            let fpos = ppos()
+            adv()
+            let mname = expect_name("成员名", true)
+            # M372：`case Shape.Circle(r):` —— 带载荷变体的解构模式。
+            #   修前一律落 PatLiteral(Field) ⇒ 后面的 `(r)` 没人吃 ⇒
+            #   `E2001 期望 ':'，实际得到 (`（data enum 连写都写不出来）。
+            #   有括号 ⇒ PatConstructor（变体名 + 子模式，声明序绑定）；
+            #   无括号 ⇒ 保持 PatLiteral（值匹配：常量组按值，enum 变体按变体名）。
+            if chk("("):
+                adv()
+                # M374：第 4 元素 = 类型名（具名解构要用它查字段表；位置写法不使用）。
+                #   3 元素形态仍然合法（无类型名的裸构造器模式，如 `Some(x)`），
+                #   消费方一律用 len(pat) > 3 判断，不假设第 4 元素存在。
+                return ["PatConstructor", qstr(mname), parse_pat_fields(), qstr(name)]
+            return ["PatLiteral", ["Field", ["Var", qstr(name), fpos], qstr(mname), fpos]]
+        if chk("("):
+            adv()
+            return ["PatConstructor", qstr(name), parse_pat_fields()]
+        if name == "_":
+            return ["PatWildcard"]
+        if is_upper(name):
+            return ["PatConstructor", qstr(name), []]
+        return ["PatBinding", qstr(name)]
+    if k == "(":
+        adv()
+        let items = []
+        if not chk(")"):
+            while true:
+                items.append(parse_pattern())
+                if chk(","):
+                    adv()
+                    continue
+                break
+        expect(")", "')'")
+        return ["PatTuple", items]
+    perr("E2001", "无效的模式: " + pk_display())
+    return null
+def is_upper(s):
+    if len(s) == 0:
+        return false
+    let c = s[0]
+    return c >= "A" and c <= "Z"

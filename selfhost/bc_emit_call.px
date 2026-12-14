@@ -1,0 +1,568 @@
+# ============================================================
+# bc_emit_call.px —— bc_emit 拆分件（M513 · D1230 · 第 3/6 件：调用/构造/闭包/推导式）
+# ------------------------------------------------------------
+# 来源：selfhost/bc_emit.px（2946 行单文件）按指令族拆出。
+# 口径：只搬家、不改语义 —— 函数体逐字节来自原文件（行号为主文件内相对位置）。
+# 聚合入口：bc_emit.px 依次 import 本族 6 件（core→expr→call→stmt→ctrl→module，
+#          与原文件的定义顺序一致）。
+# ============================================================
+# 通用调用发射（A4）：callee 求值到槽；实参连续区 callee+1..+argc（先预留防
+# 内部临时碰撞）；CALL dst, callee_slot, argc。arg_list = 实参表达式列表。
+def bc_emit_call(callee, arg_list, dst, func):
+    var d = dst
+    if d < 0:
+        d = bc_tmp(func)
+    let cslot = bc_tmp(func)
+    let argc = len(arg_list)
+    let need = cslot + 1 + argc
+    while func["next_slot"] < need:
+        bc_tmp(func)
+    bc_emit_expr(callee, cslot, func)
+    var ai = 0
+    while ai < argc:
+        bc_emit_expr(arg_list[ai], cslot + 1 + ai, func)
+        ai += 1
+    bc_emit_inst(func, "CALL", d, cslot, argc)
+    return d
+# 方法调用发射（B1）：obj.name(args) → CALLM
+#   inst = ["CALLM", argc(fl), dst, obj槽, N(方法名)]
+#   实参连续区 obj+1..obj+argc（对齐 CALL args 排布：obj 占 callee 位）；
+#   先预留容量防内部临时碰撞（同 bc_emit_call）。
+def bc_emit_methodcall(obj, mname, arg_list, dst, func):
+    var d = dst
+    if d < 0:
+        d = bc_tmp(func)
+    let cslot = bc_tmp(func)
+    let argc = len(arg_list)
+    let need = cslot + 1 + argc
+    while func["next_slot"] < need:
+        bc_tmp(func)
+    bc_emit_expr(obj, cslot, func)
+    var ai = 0
+    while ai < argc:
+        bc_emit_expr(arg_list[ai], cslot + 1 + ai, func)
+        ai += 1
+    let nn = bc_n_add(g_bcm["n_pool"], mname)
+    func["bc"].push(["CALLM", argc, d, cslot, nn])
+    return d
+# ---------- B2：struct/enum 构造发射 ----------
+# M406：字段默认表达式 —— **模块顶层作用域**求值（spec §3.7①）。
+#   做法：发射期间临时把本帧 smap 换成空表 ⇒ 表达式里每个 Var 都走 GETG（全局表），
+#   看不到调用点局部/其他字段/self；名字不存在时运行期 GETG 报 R1001「未定义变量」，
+#   与解释轨（g_globals 求值）同码同文。发射完立即还原。
+def bc_emit_default(expr, dst, func):
+    let saved = func["smap"]
+    func["smap"] = bc_new_dict()
+    bc_emit_expr(expr, dst, func)
+    func["smap"] = saved
+# Point(1,2)：字段值连续槽 base..base+n-1（声明序）→ NEWSTRUCT dst, 元数据idx, base
+def bc_emit_struct_new(cname, sti, args, dst, func):
+    let sd = g_bcm["structs"][sti]
+    let n = len(sd["fnames"])
+    var d = dst
+    if d < 0:
+        d = bc_tmp(func)
+    # M237（缺陷 366）：不再 panic（编译期失败）—— 改发射运行期 R2001，
+    #   与解释轨 / C 轨**同阶段同码同文**（修前：VM 编译期失败 · 解释轨静默 · C 轨生成非法 C）。
+    # M406：装配与报文改走 argmap_struct_d（有默认值的字段可缺省）；order[i] = -2 ⇒ 用默认表达式。
+    #   sd["has_default"] 全 false 时，报文与行为与修前**逐字节相同**（M365 回归判据）。
+    let am = argmap_struct_d(sd["fnames"], sd["has_default"], args, cname)
+    if am[0] != null:
+        let mn = bc_n_add(g_bcm["n_pool"], "R2001: " + am[0])
+        bc_emit_inst(func, "RAISE", 0, mn, 0)
+        return d
+    let base = bc_tmp(func)
+    while func["next_slot"] < base + n:
+        bc_tmp(func)
+    # §3.7②：实参先按书写顺序求值（位置路径即声明序），全部求值完再按声明序填默认值
+    var ai = 0
+    while ai < len(args):
+        bc_emit_expr(args[ai], base + ai, func)
+        ai += 1
+    var fi0 = 0
+    while fi0 < n:
+        if am[1][fi0] == -2:
+            bc_emit_default(sd["defaults"][fi0], base + fi0, func)
+        fi0 += 1
+    bc_emit_inst(func, "NEWSTRUCT", d, sti, base)
+    return d
+# M365：命名参数的结构体构造 —— 先按**书写顺序**求值到临时槽，再按字段序 MOV。
+#   为什么不能复用 bc_emit_struct_new：它把 args[ai] 直接发射进 base+ai
+#   ⇒ 求值顺序 = 字段顺序，而解释轨是书写顺序 ⇒ 带副作用的实参三轨分叉。
+def bc_emit_struct_named(cname, sti, written_args, dst, func):
+    let sd = g_bcm["structs"][sti]
+    let n = len(sd["fnames"])
+    var d = dst
+    if d < 0:
+        d = bc_tmp(func)
+    let am = argmap_struct_d(sd["fnames"], sd["has_default"], written_args, cname)
+    if am[0] != null:
+        let mn = bc_n_add(g_bcm["n_pool"], "R2001: " + am[0])
+        bc_emit_inst(func, "RAISE", 0, mn, 0)
+        return d
+    let base = bc_tmp(func)
+    while func["next_slot"] < base + n:
+        bc_tmp(func)
+    let temps = []
+    var ai = 0
+    while ai < len(written_args):
+        var vnode = written_args[ai]
+        if vnode[0] == "NamedArg":
+            vnode = vnode[2]
+        let t = bc_tmp(func)
+        bc_emit_expr(vnode, t, func)
+        temps.append(t)
+        ai += 1
+    var fi = 0
+    while fi < n:
+        if am[1][fi] == -2:
+            # M406：缺省字段 ⇒ 默认表达式按声明序求值；求值环境 = 模块顶层（见 bc_emit_default）
+            bc_emit_default(sd["defaults"][fi], base + fi, func)
+        else:
+            bc_emit_inst(func, "MOV", base + fi, temps[am[1][fi]], 0)
+        fi += 1
+    bc_emit_inst(func, "NEWSTRUCT", d, sti, base)
+    return d
+# Color(Red) / Color("Red")：实参=变体名 → NEWENUM dst, N(类型), N(变体)
+def bc_emit_enum_new(cname, args, dst, func):
+    var d = dst
+    if d < 0:
+        d = bc_tmp(func)
+    var vname = null
+    if len(args) == 1:
+        let a0 = args[0]
+        if a0[0] == "Var":
+            vname = rust_unescape(a0[1])
+        if a0[0] == "Str":
+            vname = rust_unescape(a0[1])
+    # M237（缺陷 371）：实参不是变体名 / 个数不对 ⇒ **运行期** R1005（修前 panic 编译期失败）
+    if vname == null:
+        let mn = bc_n_add(g_bcm["n_pool"], "R1005: 枚举 " + cname + " 构造需要 1 个变体名，给出 " + str(len(args)))
+        bc_emit_inst(func, "RAISE", 0, mn, 0)
+        return d
+    # M237（缺陷 368）：变体存在性**编译期**判定 ⇒ 不存在即运行期 R1008
+    #   （修前：Str 形态不校验 ⇒ `Color(\"Nope\")` 静默造出假枚举值；
+    #     Var 形态 panic ⇒ `Color(Nope)` 编译期失败）
+    if not bc_enum_has(cname, vname):
+        let mn = bc_n_add(g_bcm["n_pool"], "R1008: 枚举 " + cname + " 没有变体 '" + vname + "'")
+        bc_emit_inst(func, "RAISE", 0, mn, 0)
+        return d
+    # M372（data enum 载荷）：**具名**载荷变体不能走「变体名」构造（载荷无处安放）；
+    #   旧位置写法 `Vec("V")` 保留历史行为（对齐解释轨 i_enum_ctor）。
+    let flds0 = bc_enum_fields(cname, vname)
+    if len(flds0) > 0 and not bc_enum_pos_style(flds0):
+        let m1005 = "R1005: 枚举变体 " + cname + "." + vname + " 需要 " + str(len(flds0)) + " 个字段，请用 " + cname + "." + vname + "(...) 构造"
+        let mn1 = bc_n_add(g_bcm["n_pool"], m1005)
+        bc_emit_inst(func, "RAISE", 0, mn1, 0)
+        return d
+    let tn = bc_n_add(g_bcm["n_pool"], cname)
+    let vn2 = bc_n_add(g_bcm["n_pool"], vname)
+    bc_emit_inst(func, "NEWENUM", d, tn, vn2)
+    return d
+# M372（data enum 载荷）：带载荷变体构造 —— `Shape.Circle(1.5)` / `Shape.Rect(w: 2.0, h: 3.0)`。
+#   三轨同一份装配算法（argmap.px 的 argmap_fields，kind = "枚举变体"）⇒ 报文逐字一样；
+#   实参**按书写顺序**求值到临时槽，再按字段序装进载荷 dict（键 = 位置序号 "0"…"N-1"，
+#   与解释轨 it_enum_build 同表示 —— 旧写法没有字段名，两条写法共用一个载荷表示）。
+#   BC 形态：NEWDICT（载荷 dict）→ NEWENUM（类型+变体）→ ENUMP（挂载荷）。
+def bc_emit_enum_payload_new(ename, vname, flds, args, dst, func):
+    var d = dst
+    if d < 0:
+        d = bc_tmp(func)
+    let nf = len(flds)
+    if nf == 0:
+        # 无字段变体给了实参 —— 与解释轨同码同文
+        let m0 = "R1005: 枚举变体 " + ename + "." + vname + " 不接受参数，给出 " + str(len(args))
+        let mn0 = bc_n_add(g_bcm["n_pool"], m0)
+        bc_emit_inst(func, "RAISE", 0, mn0, 0)
+        return d
+    let am = argmap_fields(flds, args, ename + "." + vname, "枚举变体")
+    if am[0] != null:
+        let mn1 = bc_n_add(g_bcm["n_pool"], "R2001: " + am[0])
+        bc_emit_inst(func, "RAISE", 0, mn1, 0)
+        return d
+    let temps = []
+    var ai = 0
+    while ai < len(args):
+        var vnode = args[ai]
+        if vnode[0] == "NamedArg":
+            vnode = vnode[2]
+        let t = bc_tmp(func)
+        bc_emit_expr(vnode, t, func)
+        temps.append(t)
+        ai += 1
+    let base = bc_tmp(func)
+    while func["next_slot"] < base + 2 * nf:
+        bc_tmp(func)
+    var fi = 0
+    while fi < nf:
+        let kk = bc_k_add(g_bcm["k_pool"], "str", 0, 0.0, str(fi))
+        bc_emit_inst(func, "LOADK", base + 2 * fi, kk, 0)
+        bc_emit_inst(func, "MOV", base + 2 * fi + 1, temps[am[1][fi]], 0)
+        fi += 1
+    let ps = bc_tmp(func)
+    bc_emit_inst(func, "NEWDICT", ps, base, nf)
+    let tn = bc_n_add(g_bcm["n_pool"], ename)
+    let vn3 = bc_n_add(g_bcm["n_pool"], vname)
+    bc_emit_inst(func, "NEWENUM", d, tn, vn3)
+    bc_emit_inst(func, "ENUMP", d, d, ps)
+    return d
+# ---------- B3/B4：推导式展开 + lambda/闭包基建 ----------
+# 以槽号 obj 调方法（obj 已是槽号；args 元素=槽号(int)→MOV 或 表达式）
+# 安全布局：obj 引用先 MOV 到新 cslot，实参区 cslot+1..cslot+argc 全新预留
+#   （CALLM args=槽 b+1..；若直接在原 obj 槽后排布会与既有活跃槽（迭代变量/its 等）
+#   重叠覆写 —— dictcomp set 暴露：obj 是收集容器槽，其后即循环临时槽）。
+def bc_emit_methodcall_slot(func, obj_slot, mname, args, dst):
+    let cslot = bc_tmp(func)
+    bc_emit_inst(func, "MOV", cslot, obj_slot, 0)
+    let argc = len(args)
+    let need = cslot + 1 + argc
+    while func["next_slot"] < need:
+        bc_tmp(func)
+    var ai = 0
+    while ai < argc:
+        let a = args[ai]
+        if type(a) == "int":
+            bc_emit_inst(func, "MOV", cslot + 1 + ai, a, 0)
+        else:
+            bc_emit_expr(a, cslot + 1 + ai, func)
+        ai += 1
+    let nn = bc_n_add(g_bcm["n_pool"], mname)
+    func["bc"].push(["CALLM", argc, dst, cslot, nn])
+    return dst
+# 无捕获 lambda（对齐 cg_gen_lambda）：param_names + body 表达式 → PxVMFunc 入
+#   funcs 返回下标（LOADK PXK_FUNC 引用；'<' 名不注册全局）
+def bc_emit_push_lambda(param_names, body_expr, upnames, outer_inited, params_full = null, dispname = ""):
+    # M407（缺陷 796）：**具名**帧内 `def` 的展示名用真名（解释轨按名字调用，C 轨 dispname 同名）；
+    #   匿名 lambda 仍按 `<closureN>` 命名（N 是发射序，与解释轨运行期序无关 ⇒ 打印时剥成 `<closure>`）。
+    var name = "<closure" + str(g_bcm["nclosure"]) + ">"
+    g_bcm["nclosure"] = g_bcm["nclosure"] + 1
+    if dispname != "":
+        name = dispname
+    # M301（缺陷 518）：闭包同样支持**默认参数**（修前 arity = len(param_names)、ndefault 恒 0
+    #   ⇒ 带默认值的闭包「少给」被误判参数不足，且默认表达式从不求值 —— 与解释轨/C 轨分叉）。
+    var arity = len(param_names)
+    var ndefault = 0
+    if params_full != null:
+        var q = 0
+        while q < len(params_full):
+            if params_full[q][3] != null:
+                if ndefault == 0:
+                    arity = q
+                ndefault += 1
+            q += 1
+    let func = bc_new_func(name, arity)
+    func["ndefault"] = ndefault
+    var pi = 0
+    while pi < len(param_names):
+        func["smap"][param_names[pi]] = pi
+        # M181（缺陷 193）：形参永远已初始化
+        func["inited"][param_names[pi]] = 1
+        pi += 1
+    # M160：捕获名占槽 nparams+i（由**帧入口**从闭包 env 取 cell 填入），并标记为
+    #   cell ⇒ 体内读/写走 CELLGET/CELLSET（按引用捕获）。upnames 顺序即 MKCLO 装槽序。
+    var ui = 0
+    while ui < len(upnames):
+        let un = upnames[ui]
+        func["smap"][un] = len(param_names) + ui
+        func["upnames"].push(un)
+        bc_cell_mark(func, un)
+        # M181（缺陷 193）：捕获名**只在「创建点它的声明已执行」时**才算已初始化 ——
+        #   初始化是单调的 ⇒ 创建点已初始化则调用点必已初始化（合法：先创建闭包、
+        #   后声明、再调用，解释轨给 1）。反之（如"声明前就调用"）**不播种** ⇒
+        #   体内读到的是哨兵 ⇒ CHKINIT ⇒ R1001，与解释轨一致。
+        if outer_inited != null and outer_inited.has(un):
+            func["inited"][un] = 1
+        ui += 1
+    if func["next_slot"] < len(param_names) + len(upnames):
+        func["next_slot"] = len(param_names) + len(upnames)
+    g_bcm["funcs"].push(func)
+    # M160（缺陷 162）：**索引必须在压入时取** —— 函数体发射过程中若又创建闭包
+    #   （嵌套闭包 / 函数体内 def），funcs 表会继续增长，`len(funcs)-1` 拿到的是
+    #   **最后一个**新函数的下标 ⇒ 外层闭包的引用指向内层函数（调用错对象/越界）。
+    #   实测：三层嵌套捕获时 `mid` 被指成 `deeper`，运行期「无法调用非函数: int」。
+    let myidx = len(g_bcm["funcs"]) - 1
+    # M160：**先**把体内的局部名预占槽（对齐 bc_emit_func_body 的 hoist 预扫描）——
+    #   捕获分析必须在"名字 → 槽"已知之后做，否则「闭包内的局部又被内层闭包捕获」
+    #   这一类看不见 ⇒ 漏装箱 ⇒ 内层读到裸值（实测「此类型不支持索引: function」）。
+    let lhoist = []
+    bc_lambda_hoist(body_expr, lhoist)
+    # M169（缺陷 181）：lambda 体的**声明式**绑定集（同上：声明式一律占槽）
+    let ldecl = []
+    bc_lambda_decl(body_expr, ldecl)
+    var lhi = 0
+    while lhi < len(lhoist):
+        let lnm = lhoist[lhi]
+        # M169（缺陷 181）：判据用**确定性**的模块绑定集（g_topnames）而不是
+        #   `bc_is_global` —— 后者是**惰性登记**的：任何一次「读未知名」都会把它变成
+        #   「全局」（含其它帧里的读）⇒ 结论依赖**发射顺序**。实测（缺陷 184 取证）：
+        #   `let f = fn (): x = 5; return x` + `def g(): return x` ⇒ 因 `g` 先发射把 x
+        #   登记成全局 ⇒ 闭包里的 `x = 5` 变成**全局写**（VM 轨 r2=5；解释轨按帧局部 ⇒
+        #   `未定义变量: 'x'`）。
+        #   ⚠️ 只对**赋值式**绑定跳过；声明式（var/let/for/嵌套 def）一律占槽，否则
+        #   闭包捕获到的是未装箱的槽（m167 门 VM 轨回归根因）。
+        if not func["smap"].has(lnm) and not (not contains(ldecl, lnm) and contains(g_topnames, lnm)):
+            bc_slot(func, lnm)
+            func["hoist_slots"].push(func["smap"][lnm])
+        lhi += 1
+    # M181（缺陷 193）：lambda 体同样是帧 —— hoist 局部槽入口置哨兵（**先于**装箱）
+    var us2 = 0
+    while us2 < len(func["hoist_slots"]):
+        bc_emit_inst(func, "UNINIT", func["hoist_slots"][us2], 0, 0)
+        us2 += 1
+    # M160：本帧自己的装箱（本帧里还有闭包/函数体内 def 时，本帧局部也要是 cell）
+    bc_box_frame(func, body_expr)
+    # M301（缺陷 518）：带默认值的闭包 —— 入口按 NARGS 补齐缺失的默认槽
+    #   （与 bc_emit_func_body 的 bc_emit_default_fill 同源；修前闭包只认「必需参数」）。
+    if ndefault > 0:
+        bc_emit_default_fill(func, params_full, arity)
+    let t = bc_tmp(func)
+    bc_emit_expr(body_expr, t, func)
+    bc_emit_inst(func, "RET", t, 0, 0)
+    func["nslots"] = func["next_slot"]
+    return myidx
+# M160（缺陷 159）：闭包发射（Closure 表达式 / 函数体内 def 共用）。
+#   caps = 自由变量 ∩ 本帧局部名（**顺序同 cg_closure_caps**，两侧同源）
+#   无捕获 ⇒ LOADK PXK_FUNC；有捕获 ⇒ 先把外层 cell 搬到连续临时槽，再 MKCLO。
+def bc_emit_closure(params, body, dst, func, dispname = ""):
+    let pnames = []
+    var pi = 0
+    while pi < len(params):
+        pnames.append(rust_unescape(params[pi][1]))
+        pi += 1
+    let cap_free = bc_closure_free(params, body)
+    let caps = []
+    var ci = 0
+    while ci < len(cap_free):
+        let cn = cap_free[ci]
+        if func["smap"].has(cn):
+            caps.append(cn)
+        ci += 1
+    let fidx = bc_emit_push_lambda(pnames, body, caps, bc_inited_copy(func), params, dispname)
+    if len(caps) == 0:
+        let k = bc_k_add(g_bcm["k_pool"], "func", fidx, 0.0, "")
+        bc_emit_inst(func, "LOADK", dst, k, 0)
+        return dst
+    # 连续临时槽区装外层 cell（bc_tmp 单调 ⇒ 天然连续）；MKCLO 的捕获个数取自
+    #   **被调函数元数据** nup（指令 16 位字段不够再塞 count）
+    let base = func["next_slot"]
+    var i = 0
+    while i < len(caps):
+        let s = func["smap"][caps[i]]
+        let t = bc_tmp(func)
+        bc_emit_inst(func, "MOV", t, s, 0)
+        i += 1
+    var d = dst
+    if d < 0:
+        d = bc_tmp(func)
+    func["bc"].push(["MKCLO", 0, d, fidx, base])
+    return d
+# 推导式嵌套循环展开（ListComp/DictComp）。kind="push"（put=push(elems[0])）/
+#   "dict"（put=rv.set(elems[0], elems[1])）。cond=过滤表达式或 null；rv=收集容器槽；
+#   clauses=[[CompClause, vars, iterable]..]；ci=当前子句层（0 起，递归）。
+# 迭代变量重绑定：进入子句时把用户变量 vn 绑到新临时槽（保存旧绑定/无），
+#   循环完恢复 —— 对齐 cg_comp_collect/restore（comp 变量不泄漏外层）。
+def bc_emit_comp(func, kind, elems, cond, rv, clauses, ci):
+    let ncl = len(clauses)
+    if ci >= ncl:
+        var skip = -1
+        if cond != null:
+            let tc = bc_tmp(func)
+            bc_emit_expr(cond, tc, func)
+            skip = len(func["bc"])
+            bc_emit_inst(func, "JMPF", tc, 0, 0)
+        if kind == "dict":
+            let kv = bc_tmp(func)
+            let vv = bc_tmp(func)
+            bc_emit_expr(elems[0], kv, func)
+            bc_emit_expr(elems[1], vv, func)
+            # M163（第 49 轮 · 缺陷 169）：置键改走 **DICTSET**（= px_dict_set_checked）——
+            #   非字符串键 ⇒ R1002「字典键必须是字符串，实际是 <t>」（与解释轨推导路径同词条）。
+            #   修前是 CALLM `set`：报「方法 set 参数 1 需要 string」（词条不一致，且对推导式
+            #   语义有误导）；顺带省掉一次方法查找 + 一次 CALL。
+            bc_emit_inst(func, "DICTSET", rv, kv, vv)
+        else:
+            let ev = bc_tmp(func)
+            bc_emit_expr(elems[0], ev, func)
+            bc_emit_inst(func, "LISTPUSH", ev, rv, 0)
+        if skip >= 0:
+            bc_patch_off(func, skip, len(func["bc"]))
+        return
+    let cl = clauses[ci]
+    let vars = cl[1]
+    # 迭代变量槽：单/多变量统一 —— 进入子句前每变量分配槽 + 保存旧绑定
+    #   （对齐 cg_comp_collect/restore：comp 变量不泄漏外层；单变量分配序与
+    #   既有实现一致，保持 bc1-12 dump golden 槽序不变）；循环体内逐项覆写
+    #   （单变量 = 整个元素；多变量 = px_index(item,i) 逐字段解包，越界 null
+    #   —— 对齐 pxi i_bind_comp_vars / cg bind px_index）
+    let saved = []
+    var bi = 0
+    while bi < len(vars):
+        let vn = rust_unescape(vars[bi])
+        var sv = -1
+        if func["smap"].has(vn):
+            sv = func["smap"][vn]
+        let vs = bc_tmp(func)
+        func["smap"][vn] = vs
+        saved.append([vn, sv])
+        bi += 1
+    let its = bc_tmp(func)
+    bc_emit_expr(cl[2], its, func)
+    let fnl = bc_tmp(func)
+    let nslot = bc_tmp(func)
+    while func["next_slot"] < fnl + 2:
+        bc_tmp(func)
+    let gl = bc_g_add(g_bcm["globals"], "__iter_len")  # M203（缺陷 243-b）：迭代长度走统一入口（不再借 len → 「len 不支持类型 int」指不到真因）
+    bc_emit_inst(func, "GETG", fnl, gl, 0)
+    bc_emit_inst(func, "MOV", fnl + 1, its, 0)
+    bc_emit_inst(func, "CALL", nslot, fnl, 1)
+    let ctr = bc_tmp(func)
+    bc_emit_int(func, ctr, 0)
+    let loop_start = len(func["bc"])
+    let lt = bc_tmp(func)
+    bc_emit_inst(func, "LT", lt, ctr, nslot)
+    let jf = len(func["bc"])
+    bc_emit_inst(func, "JMPF", lt, 0, 0)
+    # M166（缺陷 176）：迭代期间被迭代容器长度变化 ⇒ R1003（nslot = 进入循环时的 len 快照）
+    bc_emit_inst(func, "ITERLEN", its, nslot, 0)
+    if len(vars) == 1:
+        # M164（缺陷 170）：迭代元素走 ITERAT（dict 键位置语义仅在迭代可见）
+        bc_emit_inst(func, "ITERAT", func["smap"][rust_unescape(vars[0])], its, ctr)
+    else:
+        # 多变量解包：迭代元素入 item 槽，先 UNPACKCK 校验（M167：list/tuple + 长度恰为 N，
+        #   否则 R1002 同码同文；修前落到逐个 INDEX ⇒ R1003 越界，与解释轨分叉），
+        #   再逐字段 INDEX 到各变量槽
+        let item = bc_tmp(func)
+        bc_emit_inst(func, "ITERAT", item, its, ctr)
+        bc_emit_inst(func, "UNPACKCK", item, len(vars), 0)
+        var fi = 0
+        while fi < len(vars):
+            let iv = bc_tmp(func)
+            bc_emit_int(func, iv, fi)
+            bc_emit_inst(func, "INDEX", func["smap"][rust_unescape(vars[fi])], item, iv)
+            fi += 1
+    bc_emit_comp(func, kind, elems, cond, rv, clauses, ci + 1)
+    let one = bc_tmp(func)
+    bc_emit_int(func, one, 1)
+    bc_emit_inst(func, "ADD", ctr, ctr, one)
+    let jb = len(func["bc"])
+    bc_emit_inst(func, "JMP", 0, 0, 0)
+    let end = len(func["bc"])
+    bc_patch_off(func, jb, loop_start)
+    bc_patch_off(func, jf, end)
+    # 恢复外层绑定
+    var ri = 0
+    while ri < len(saved):
+        let s = saved[ri]
+        if s[1] < 0:
+            func["smap"].remove(s[0])
+        else:
+            func["smap"][s[0]] = s[1]
+        ri += 1
+# M161（缺陷 163）：生成器 lambda 的捕获**按值快照**（装连续 cell 区，返回基址）。
+#   为什么不是闭包那种"按引用"：解释轨（iexpr.px 的 GenExp）与 C 轨（M129 px_cell 兜底）
+#   都是**创建时求值/快照** —— 实测「创建后改外层局部」解释轨得 11、VM 轨按引用得 21
+#   ⇒ 三轨不一致。故：先把捕获值取到连续临时槽（cell ⇒ CELLGET 取当前值；
+#   普通槽 ⇒ MOV 复制值），再逐个 CELLNEW 造**新 cell** ⇒ MKCLO 装的是快照，
+#   外层之后的修改对生成器不可见（与解释轨/C 轨同一条真相）。
+def bc_emit_caps_snapshot(func, caps):
+    let n = len(caps)
+    let vb = func["next_slot"]
+    var i = 0
+    while i < n:
+        let cn = caps[i]
+        let s = func["smap"][cn]
+        let tv = bc_tmp(func)
+        if bc_cell_has(func, cn):
+            bc_emit_inst(func, "CELLGET", tv, s, 0)
+        else:
+            bc_emit_inst(func, "MOV", tv, s, 0)
+        i += 1
+    let snap_base = func["next_slot"]
+    var j = 0
+    while j < n:
+        let t = bc_tmp(func)
+        bc_emit_inst(func, "CELLNEW", t, vb + j, 0)
+        j += 1
+    return snap_base
+# M161（缺陷 163）：生成器合成 lambda 的捕获表 = 自由变量 ∩ 本帧局部名
+#   （顺序同 cg_closure_caps —— 与 MKCLO 装槽序、帧入口 upvals 序同源）
+def bc_genexp_caps(param_names, body_expr, func):
+    # M164（第 50 轮 · 缺陷 175）：**形参必须先被正确排除**。
+    #   原实现把「已经 rust_unescape 过的名字」包成 Param 节点再交给 cg_closure_caps，
+    #   而那条路会再调 `rust_unescape(p[1])` —— 它假定字符串带引号、**无条件剥掉首尾各一个
+    #   字符** ⇒ "c" 变 ""，再被 cg_name_add 的 `n != ""` 判据**静默丢弃** ⇒ 形参没进 bound、
+    #   被当成自由变量；一旦本帧**恰好有同名局部**（如 `var c = "Z"`），该局部就被装箱并被
+    #   捕获到生成器里，体内读到的成了外层变量的值。
+    #   实测（修前）：`(c for c in ["1","2"])` 且外层有 `var c = "Z"` ⇒
+    #     解释轨 "12" ✓ / C 轨 "12" ✓ / **VM 轨 "ZZ" ✗**（用户面默认轨）。
+    #   ⇒ 参数改为**已 unescape 的平铺名表**（形参名），并在此只做集合差：
+    #     自由变量 = 体内引用名 − 形参，再 ∩ 本帧局部（与 C 轨 cg_gen_lambda 同一条真相）。
+    #     ⚠️ 本函数**绝不**再对名字调 rust_unescape —— 它不幂等（见上）。
+    let used = []
+    cg_ast_used(body_expr, used)
+    let caps = []
+    var ui = 0
+    while ui < len(used):
+        let cn = used[ui]
+        if not contains(param_names, cn) and func["smap"].has(cn):
+            caps.append(cn)
+        ui += 1
+    return caps
+# GenExp 单 for 单变量 → NEWGEN 惰性（px_gen_lazy：seq + transform=fn(x){elt}
+#   + filter=fn(x){cond}，对齐 codegen cg GenExp 单 for 惰性路径）
+def bc_emit_genexp(expr, dst, func):
+    let clauses = expr[2]
+    if len(clauses) == 1 and len(clauses[0][1]) == 1:
+        # 单 for 单变量 → NEWGEN 惰性（px_gen_lazy：seq + transform=fn(x){elt}
+        #   + filter=fn(x){cond}，对齐 codegen cg GenExp 单 for 惰性路径）
+        let vn = rust_unescape(clauses[0][1][0])
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        let seq = bc_tmp(func)
+        bc_emit_expr(clauses[0][2], seq, func)
+        # M161（缺陷 163）：合成的 lambda 必须带上捕获 —— 否则体内引用本帧局部时
+        #   按全局名解析（实测「未定义变量: k」）。顺序与 MKCLO 装槽序同源。
+        #   ⚠️ 参数是**已 unescape 的平铺形参名表**（`[vn]`）—— 不要再造 Param 节点、
+        #      也不要再 unescape：bc_genexp_caps 的头部注释记了两次去引号会静默吃掉形参
+        #      （缺陷 175，M164 修）。
+        let tcaps = bc_genexp_caps([vn], expr[1], func)
+        var fcaps = []
+        if expr[3] != null:
+            fcaps = bc_genexp_caps([vn], expr[3], func)
+        let tidx = bc_emit_push_lambda([vn], expr[1], tcaps, bc_inited_copy(func))
+        var fidx = -1
+        if expr[3] != null:
+            fidx = bc_emit_push_lambda([vn], expr[3], fcaps, bc_inited_copy(func))
+        let base = bc_tmp(func)
+        while func["next_slot"] < base + 2:
+            bc_tmp(func)
+        # transform → base / filter → base+1：有捕获走 MKCLO，无捕获走 LOADK。
+        #   cell 装槽用 bc_tmp（单调递增）⇒ 不会压到已预留的 base/base+1。
+        if len(tcaps) == 0:
+            let tk = bc_k_add(g_bcm["k_pool"], "func", tidx, 0.0, "")
+            bc_emit_inst(func, "LOADK", base, tk, 0)
+        else:
+            let tb = bc_emit_caps_snapshot(func, tcaps)
+            func["bc"].push(["MKCLO", 0, base, tidx, tb])
+        if fidx >= 0:
+            if len(fcaps) == 0:
+                let fk = bc_k_add(g_bcm["k_pool"], "func", fidx, 0.0, "")
+                bc_emit_inst(func, "LOADK", base + 1, fk, 0)
+            else:
+                let fb = bc_emit_caps_snapshot(func, fcaps)
+                func["bc"].push(["MKCLO", 0, base + 1, fidx, fb])
+        else:
+            bc_emit_null(func, base + 1)
+        bc_emit_inst(func, "NEWGEN", d, seq, base)
+        return d
+    # 物化路径（M32/M34 多 for 嵌套 / 多变量解包 GenExp）：对齐 codegen cg
+    #   （收集 list → px_gen_from_list）与 pxi（i_eval GenExp 一律物化 it_gen）：
+    #   嵌套循环展开收集元素到 list（bc_emit_comp）→ GENFROMLIST 包成 generator
+    var d = dst
+    if d < 0:
+        d = bc_tmp(func)
+    bc_emit_inst(func, "NEWLIST", d, 0, 0)
+    bc_emit_comp(func, "push", [expr[1]], expr[3], d, clauses, 0)
+    bc_emit_inst(func, "GENFROMLIST", d, d, 0)
+    return d

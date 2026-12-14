@@ -164,7 +164,7 @@ run_neg() {              # $1=标签 $2=轨(interp|vm|c) $3=文件 $4=旧 $5=新
 }
 
 if [ $NEG_SKIP -eq 0 ]; then
-    run_neg A interp selfhost/ibuiltin.px \
+    run_neg A interp selfhost/ibuiltin_cont.px \
         'if i_cmp_values(keys[idx[j]], keys[idx[j + 1]]) > 0:' \
         'if i_to_str(keys[idx[j]]) > i_to_str(keys[idx[j + 1]]):' \
         "值比较退回渲染串比较（恢复缺陷 166）" "$CASE" "pass=26 fail=0"

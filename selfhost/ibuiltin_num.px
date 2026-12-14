@@ -1,0 +1,341 @@
+# ============================================================
+# ibuiltin_num.px —— 内置分发 · 数值族（int/float/算术/数学/位转换/f32/i64/ord/chr 等）
+# ------------------------------------------------------------
+# M513 · D1230：从 selfhost/ibuiltin.px（1657 行）按内建分组拆出。
+# 分发约定：命中返回 Ok(...)/Err(...)；不是本族名字返回 null（= 未处理，
+#           由 i_call_builtin 依次问下一个族）。
+# ============================================================
+def i_builtin_num_disp(name, args, pos):
+    if name == "int":
+        return i_builtin_int(args, pos)
+    if name == "float":
+        return i_builtin_float(args, pos)
+    # M185（第 63 轮）：严格解析判定器（第三方 PX-DEF-002 的配套）——
+    #   判据与 int()/float() **同一谓词**（转发宿主 native，同一份 px_str_to_i64/f64），
+    #   非 string ⇒ false（不报错；与编译轨同文同语义）。
+    if name == "is_int_str" or name == "is_float_str":
+        if len(args) != 1:
+            return Err(i_r1002(name + " 需要一个参数", pos))
+        if i_type_name(args[0]) != "string":
+            return Ok(false)
+        if name == "is_int_str":
+            return Ok(is_int_str(args[0]))
+        return Ok(is_float_str(args[0]))
+    if name == "abs":
+        if len(args) != 1:
+            return Err(i_r1002("abs 需要一个参数", pos))
+        let t = i_type_name(args[0])
+        if t == "int":
+            # D1118（M475）：与 C 轨 bi_abs 同口径 —— abs(-9223372036854775808) 的
+            #   结果不可表示（-INT64_MIN 回绕）⇒ 修前解释轨静默返回负数（绝对值给负值）。
+            #   ⚠️ 与 runtime.c 的守卫必须**同轮同口径**，否则两轨分叉。
+            if args[0] == (0 - 9223372036854775807 - 1):
+                return Err(i_r1003("abs 的结果超出 int64 范围（abs(-9223372036854775808) 无法表示）", pos))
+            if args[0] < 0:
+                return Ok(0 - args[0])
+            return Ok(args[0])
+        if t == "float":
+            if args[0] < 0.0:
+                return Ok(-args[0])
+            return Ok(args[0])
+        return Err(i_r1002("abs 不支持类型 " + i_type_name(args[0]), pos))
+    if name == "min" or name == "max":
+        # M177：与编译轨统一 —— ① nargs ≥ 1；② **单参数可迭代** ⇒ 取元素最值
+        #   （修前解释轨只收 2 个参数 ⇒ `min([3,1,2])` 直接报错，而编译轨返回**原列表**，
+        #    两轨一个报错一个静默给错值）
+        if len(args) < 1:
+            return Err(i_r1002(name + " 需要至少 1 个参数", pos))
+        let want_gt = name == "max"
+        if len(args) == 1:
+            let t0 = i_type_name(args[0])
+            if t0 == "list" or t0 == "tuple" or t0 == "generator" or t0 == "string":
+                let items0 = i_seq_of(args[0])
+                if len(items0) == 0:
+                    return Err(i_r1002(name + " 需要至少一个元素", pos))
+                var best0 = items0[0]
+                var bi0 = 1
+                while bi0 < len(items0):
+                    # M179：全序值比较器（与编译轨 compare_values 同源；跨型按类型名定序）
+                    let c0 = i_cmp_values(items0[bi0], best0)
+                    if want_gt:
+                        if c0 > 0:
+                            best0 = items0[bi0]
+                    else:
+                        if c0 < 0:
+                            best0 = items0[bi0]
+                    bi0 += 1
+                return Ok(best0)
+            return Ok(args[0])
+        var best = args[0]
+        var mi = 1
+        while mi < len(args):
+            # M179：同上 —— 全序值比较器
+            let c = i_cmp_values(args[mi], best)
+            if want_gt:
+                if c > 0:
+                    best = args[mi]
+            else:
+                if c < 0:
+                    best = args[mi]
+            mi += 1
+        return Ok(best)
+    if name == "pow":
+        if len(args) != 2:
+            return Err(i_r1002("pow 需要 2 个参数", pos))
+        let p0 = i_type_name(args[0])
+        let p1 = i_type_name(args[1])
+        if (p0 != "int" and p0 != "float"):
+            return Err(i_r1002("pow 参数必须是数字，实际是 " + p0, pos))
+        if (p1 != "int" and p1 != "float"):
+            return Err(i_r1002("pow 参数必须是数字，实际是 " + p1, pos))
+        let r = i_eval_binary("Pow", args[0], args[1], pos)
+        return r
+    # ---- M59-S4 数学（双模式同步：编译模式 bi_* 已注册；解释器参数预检后直调 C libm） ----
+    # 语义对齐 M59-PLAN §3.3：参数个数/类型错 → Err（解释器不杀进程，区别于编译模式 px_error）；
+    # 域错误（log(-1)→NaN、exp(1000)→+inf）透传 C libm（与编译模式一致，不返回 Err）。
+    if name == "sqrt" or name == "sin" or name == "cos" or name == "tan" or name == "floor" or name == "ceil" or name == "round" or name == "log" or name == "log10" or name == "exp":
+        return i_math_unary(name, args, pos)
+    if name == "atan2":
+        return i_math_atan2(args, pos)
+    if name == "random":
+        return i_math_random(args, pos)
+    if name == "random_int":
+        return i_math_random_int(args, pos)
+    if name == "random_seed":
+        return i_math_random_seed(args, pos)
+    if name == "float32":
+        # M143：舍入到最近的 float32（IEEE754 round-to-nearest-even），以 float64 精确承载。
+        if len(args) != 1:
+            return Err(i_r1002("float32 需要一个参数", pos))
+        return Ok(float32(args[0]))
+    if name == "float32_bits":
+        # M143：`math.Float32bits(float32(x))` 的 uint32（int 承载）。
+        if len(args) != 1:
+            return Err(i_r1002("float32_bits 需要一个参数", pos))
+        return Ok(float32_bits(args[0]))
+    if name == "bits_to_float32":
+        # M143：`math.Float32frombits(uint32(u))`（只取低 32 位）。
+        if len(args) != 1:
+            return Err(i_r1002("bits_to_float32 需要一个参数", pos))
+        return Ok(bits_to_float32(args[0]))
+    if name == "float64_bits":
+        # M146（第 27 轮）：`math.Float64bits(float64(x))` 的 uint64（int 承载，
+        #   ≥2^63 的位模式为 int64 补码负值）；配 `int_to_hex(v, 16)` 取位模式文本。
+        if len(args) != 1:
+            return Err(i_r1002("float64_bits 需要一个参数", pos))
+        return Ok(float64_bits(args[0]))
+    if name == "bits_to_float64":
+        # M146：`math.Float64frombits(uint64(u))`（只取低 64 位）—— 造 NaN/±Inf/
+        #   非规格化数的唯一入口。
+        if len(args) != 1:
+            return Err(i_r1002("bits_to_float64 需要一个参数", pos))
+        return Ok(bits_to_float64(args[0]))
+    if name == "fmt_float_dec":
+        # M147（第 29 轮）：Go `fmt.Sprintf("%.<dec>f", x)` 的定点文本
+        #   （并列取偶；NaN/±Inf 给 Go 文本）。dec 缺省 6。
+        if len(args) != 1 and len(args) != 2:
+            return Err(i_r1002("fmt_float_dec 需要 (值[, 小数位])", pos))
+        if len(args) == 2:
+            return Ok(fmt_float_dec(args[0], args[1]))
+        return Ok(fmt_float_dec(args[0]))
+    if name == "go_float_text":
+        # M148（第 30 轮，缺陷 132）：Go `fmt.Sprint` 的浮点文本（`%v`：
+        #   最短往返、不带尾随 ".0"、十进制指数 >=6 即科学计数、两位指数）。
+        #   与语言自身的 str() 约定**不同**，两族并存。bits 缺省 64（可用 32）。
+        if len(args) != 1 and len(args) != 2:
+            return Err(i_r1002("go_float_text 需要 (值[, bits])", pos))
+        if len(args) == 2:
+            return Ok(go_float_text(args[0], args[1]))
+        return Ok(go_float_text(args[0]))
+    if name == "json_num_str":
+        # M143：Go `encoding/json` 的浮点文本（bits=32 走 32 位最短往返；非有限值 → null）。
+        if len(args) != 1 and len(args) != 2:
+            return Err(i_r1002("json_num_str 需要 (值[, bits])", pos))
+        if len(args) == 2:
+            return Ok(json_num_str(args[0], args[1]))
+        return Ok(json_num_str(args[0]))
+    if name == "hex_to_int":
+        if len(args) != 1:
+            return Err(i_r1002("hex_to_int 需要一个参数", pos))
+        return Ok(hex_to_int(args[0]))
+    if name == "int_to_hex":
+        if len(args) != 2:
+            return Err(i_r1002("int_to_hex 需要 (n, width) 参数", pos))
+        return Ok(int_to_hex(args[0], args[1]))
+    if name == "int_to_bytes":
+        # C 层 int_to_bytes(n, size[, endian[, signed]])：2-4 参，**全量透传**。
+        # M186 修 PX-DEF-018/020：修前只透传到第 3 参 ⇒ ① 缺参时 `args[1]` 越界，报晦涩的
+        #   `R1003: 索引越界: 1 (len=1)`（编译轨给 R1002 参数错）；② `signed` 被静默丢弃 ⇒
+        #   负值补码编码与编译轨分叉（实测 -5 → 解释轨 "0.0" vs 编译轨 fffb）。
+        if len(args) < 2 or len(args) > 4:
+            return Err(i_r1002("int_to_bytes 需要 (n, size[, endian[, signed]]) 参数", pos))
+        if len(args) == 2:
+            return Ok(int_to_bytes(args[0], args[1]))
+        if len(args) == 3:
+            return Ok(int_to_bytes(args[0], args[1], args[2]))
+        return Ok(int_to_bytes(args[0], args[1], args[2], args[3]))
+    if name == "bytes_to_int":
+        # M186 修 PX-DEF-019：修前只透传第 1 参 ⇒ endian/signed 被**静默忽略**
+        #   （`bytes_to_int(0102, "little")` 解释轨返回大端 258，编译轨返回小端 513）。
+        if len(args) < 1 or len(args) > 3:
+            return Err(i_r1002("bytes_to_int 需要 (bytes[, endian[, signed]]) 参数", pos))
+        if len(args) == 1:
+            return Ok(bytes_to_int(args[0]))
+        if len(args) == 2:
+            return Ok(bytes_to_int(args[0], args[1]))
+        return Ok(bytes_to_int(args[0], args[1], args[2]))
+    if name == "bytes_to_dec":
+        # M201（PX-DEF-031）：与 bytes_to_int **同形**透传（1..3 参）—— 编解码族必须逐参透传，
+        #   否则就是 M186 那类"参数被静默丢弃"的老病。
+        if len(args) < 1 or len(args) > 3:
+            return Err(i_r1002("bytes_to_dec 需要 (bytes[, endian[, signed]]) 参数", pos))
+        if len(args) == 1:
+            return Ok(bytes_to_dec(args[0]))
+        if len(args) == 2:
+            return Ok(bytes_to_dec(args[0], args[1]))
+        return Ok(bytes_to_dec(args[0], args[1], args[2]))
+    if name == "ord":
+        # ord(s) → int（M133：首字符码点；空串 0；非法 UTF-8 → 0xFFFD）
+        if len(args) != 1:
+            return Err(i_r1002("ord 需要一个字符串参数", pos))
+        return Ok(ord(i_cstr_arg(args[0])))
+    if name == "chr":
+        # chr(n) → str（M133：码点 → UTF-8；非法码点 → U+FFFD）
+        if len(args) != 1:
+            return Err(i_r1002("chr 需要 (码点) 参数", pos))
+        return Ok(chr(args[0]))
+    if name == "byte":
+        # byte(n) → 单字节 bytes，n ∈ 0..255（PX-DEF-017：`chr(185)` 给的是 UTF-8 的 2 字节）
+        if len(args) != 1:
+            return Err(i_r1002("byte 需要一个 int 参数", pos))
+        return Ok(byte(args[0]))
+    if name == "f32_bytes":
+        if len(args) != 1:
+            return Err(i_r1002("f32_bytes 需要 1 个参数 (列表)", pos))
+        return Ok(f32_bytes(args[0]))
+    if name == "f32_at":
+        if len(args) != 2:
+            return Err(i_r1002("f32_at 需要 2 个参数 (bytes, i)", pos))
+        return Ok(f32_at(args[0], args[1]))
+    if name == "f32_count":
+        if len(args) != 1:
+            return Err(i_r1002("f32_count 需要 1 个参数 (bytes)", pos))
+        return Ok(f32_count(args[0]))
+    if name == "i64_bytes":
+        if len(args) != 1:
+            return Err(i_r1002("i64_bytes 需要 1 个参数 (列表)", pos))
+        return Ok(i64_bytes(args[0]))
+    if name == "i64_at":
+        if len(args) != 2:
+            return Err(i_r1002("i64_at 需要 2 个参数 (bytes, i)", pos))
+        return Ok(i64_at(args[0], args[1]))
+    if name == "i64_count":
+        if len(args) != 1:
+            return Err(i_r1002("i64_count 需要 1 个参数 (bytes)", pos))
+        return Ok(i64_count(args[0]))
+# ---- M59-S4 数学直调 helper（双模式对齐） ----
+# 解释器参数错误返回 Err（不终止进程，区别于编译模式 px_error 终止）；
+# 参数合法后直调同名 runtime C builtin（pxi 宿主已注册全部 M59 数学内置）。
+def i_math_arity_msg(cname):
+    # M197（缺陷 233）：原生侧这几条 arity 文案**带说明**（弧度 / 自然对数），
+    #   解释轨修前统一写 `X 需要 1 个参数` ⇒ 0 参调用时**三轨两文**。
+    if cname == "sin" or cname == "cos" or cname == "tan":
+        return cname + " 需要 1 个参数（弧度）"
+    if cname == "log":
+        return "log 需要 1 个参数（自然对数 ln）"
+    if cname == "sqrt":
+        return "sqrt 需要一个参数"
+    return cname + " 需要 1 个参数"
+def i_math_unary(cname, args, pos):
+    if len(args) != 1:
+        return Err(i_r1002(i_math_arity_msg(cname), pos))
+    let t = i_type_name(args[0])
+    if t != "int" and t != "float":
+        return Err(i_r1002(cname + " 参数必须是数字，实际是 " + t, pos))
+    if cname == "sqrt":
+        return Ok(sqrt(args[0]))
+    if cname == "sin":
+        return Ok(sin(args[0]))
+    if cname == "cos":
+        return Ok(cos(args[0]))
+    if cname == "tan":
+        return Ok(tan(args[0]))
+    if cname == "floor":
+        return Ok(floor(args[0]))
+    if cname == "ceil":
+        return Ok(ceil(args[0]))
+    if cname == "round":
+        return Ok(round(args[0]))
+    if cname == "log":
+        return Ok(log(args[0]))
+    if cname == "log10":
+        return Ok(log10(args[0]))
+    return Ok(exp(args[0]))
+def i_math_atan2(args, pos):
+    if len(args) != 2:
+        return Err(i_r1002("atan2 需要 2 个参数（先 y 后 x）", pos))
+    var i = 0
+    while i < 2:
+        let t = i_type_name(args[i])
+        if t != "int" and t != "float":
+            return Err(i_r1002("atan2 参数必须是数字，实际是 " + t, pos))
+        i += 1
+    return Ok(atan2(args[0], args[1]))
+def i_math_random(args, pos):
+    if len(args) != 0:
+        return Err(i_r1002("random 不需要参数", pos))
+    return Ok(random())
+def i_math_random_int(args, pos):
+    if len(args) != 1:
+        return Err(i_r1002("random_int 需要 1 个参数 n（正整数）", pos))
+    if i_type_name(args[0]) != "int":
+        return Err(i_r1002("random_int 的 n 需要 int", pos))
+    if args[0] <= 0:
+        return Err(i_r1002("random_int 的 n 必须 > 0，实际是 " + i_to_str(args[0]), pos))
+    return Ok(random_int(args[0]))
+def i_math_random_seed(args, pos):
+    if len(args) != 1:
+        return Err(i_r1002("random_seed 需要 1 个整数参数（种子）", pos))
+    if i_type_name(args[0]) != "int":
+        return Err(i_r1002("random_seed 需要 1 个整数参数（种子）", pos))
+    random_seed(args[0])
+    return Ok(null)
+# M42：FFI 调用（extern def 走 C 桥）
+# args: [name(str), fn_args(list)] → ffi_call(name, args_list) → runtime 注册的 C 绑定
+# 双模式统一：编译模式 codegen 生成 px_call(px_get_global("ffi_call"), ...)，
+# 解释模式经此函数转发到同一 C 桥（pxi 已链 runtime_ffi.c）。
+def i_builtin_int(args, pos):
+    if len(args) != 1:
+        return Err(i_r1002("int 需要一个参数", pos))
+    let t = i_type_name(args[0])
+    if t == "int":
+        return Ok(args[0])
+    if t == "float":
+        return Ok(int(args[0]))
+    if t == "bool":
+        if args[0]:
+            return Ok(1)
+        return Ok(0)
+    if t == "string":
+        let s = args[0].trim()
+        if not is_int_str(s):  # M185：与 int() 同一谓词（原生）
+            return Err(i_r1002("无法将 '" + args[0] + "' 转为 int", pos))
+        return Ok(int(s))
+    return Err(i_r1002("int 不支持类型 " + i_type_name(args[0]), pos))
+# ---------- float（对齐 builtin.rs Float） ----------
+def i_builtin_float(args, pos):
+    if len(args) != 1:
+        return Err(i_r1002("float 需要一个参数", pos))
+    let t = i_type_name(args[0])
+    if t == "int":
+        return Ok(float(args[0]))
+    if t == "float":
+        return Ok(args[0])
+    if t == "string":
+        let s = args[0].trim()
+        if not is_float_str(s):  # M185：与 float() 同一谓词（原生）
+            return Err(i_r1002("无法将 '" + args[0] + "' 转为 float", pos))
+        return Ok(float(s))
+    return Err(i_r1002("float 不支持类型 " + i_type_name(args[0]), pos))
+# ---------- range（对齐 builtin.rs Range） ----------
+    return null

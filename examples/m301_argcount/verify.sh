@@ -63,7 +63,7 @@ chk "C 轨闭包发射含检查 + 默认值（cl_def_c）" \
 chk "VM 轨判据函数在位于 + 4 个调用点（2 处 entry + 2 处 CALL）" \
     "test \$(grep -c 'static void vm_check_arity' $ROOT/runtime/vm.c) -eq 1 -a \$(grep -c 'vm_check_arity(' $ROOT/runtime/vm.c) -ge 5"
 chk "VM 轨闭包识别默认参数（bc_emit_push_lambda 的 ndefault）" \
-    "grep -qF 'params_full = null' $ROOT/selfhost/bc_emit.px && grep -qF 'func[\"ndefault\"] = ndefault' $ROOT/selfhost/bc_emit.px"
+    "grep -qF 'params_full = null' $ROOT/selfhost/bc_emit_call.px && grep -qF 'func[\"ndefault\"] = ndefault' $ROOT/selfhost/bc_emit_call.px"
 
 echo "── [2] 构建三轨 + 生成探针"
 if build_all init; then ok "devbuild 三轨 + 探针编译（drv_c / drv_vm）"; else

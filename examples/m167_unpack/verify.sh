@@ -239,7 +239,7 @@ run_neg() {              # $1=标签 $2=文件 $3=旧 $4=新 $5=devbuild 参数 
 }
 
 hdr "[3/3] 负控 3 道（改源 → 重建该轨 dev 件 → 必须判红 → 逐字节还原）"
-run_neg A selfhost/bc_emit.px \
+run_neg A selfhost/bc_emit_ctrl.px \
     'bc_emit_inst(func, "UNPACKCK", item, len(names), 0)' \
     'bc_emit_inst(func, "MOV", item, item, 0)' \
     "pxc --vm" vm "$HERE/err_short.px" \

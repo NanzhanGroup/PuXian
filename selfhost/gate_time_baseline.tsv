@@ -381,6 +381,7 @@ m505_mem_safety	37	OK	chain-20261213-202701
 m508_recursion	55	OK	chain-20261213-065602
 m510_lang_generics	3	OK	chain-20261213-065602
 m511_str_slice_big	6	OK	chain-20261213-161807
+m513_module_size	27	OK	manual-20261215
 m63_langfix	7	OK	chain-20261213-065602
 m64_fmt	1	OK	chain-20261213-202701
 m64_lint	1	OK	chain-20261213-202701

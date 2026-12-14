@@ -237,12 +237,12 @@ else
     # B：两轨发射器的迭代步同时退回 INDEX ⇒ 正判据主用例必红
     echo "── 负控 B：cg_stmt + bc_emit_for 的迭代步退回 px_index/INDEX"
     snapshot selfhost/cg_stmt.px
-    snapshot selfhost/bc_emit.px
+    snapshot selfhost/bc_emit_ctrl.px
     okB=1
     patch_one selfhost/cg_stmt.px \
 '                fv_init = "px_iter_at(" + it_var + ", px_int(" + idx_var + "))"' \
 '                fv_init = "px_index(" + it_var + ", px_int(" + idx_var + "))"' || okB=0
-    patch_one selfhost/bc_emit.px \
+    patch_one selfhost/bc_emit_ctrl.px \
 '            bc_emit_inst(func, "ITERAT", vss[0], its, ctr)' \
 '            bc_emit_inst(func, "INDEX", vss[0], its, ctr)' || okB=0
     if [ "$okB" = "1" ]; then
@@ -265,8 +265,8 @@ else
 
     # D：VM 轨 bc_genexp_caps 退回旧捕获算法 ⇒ 形参遮蔽用例必红
     echo "── 负控 D：bc_genexp_caps 退回 cg_closure_caps 版（缺陷 175 原样）"
-    snapshot selfhost/bc_emit.px
-    if patch_one selfhost/bc_emit.px \
+    snapshot selfhost/bc_emit_call.px
+    if patch_one selfhost/bc_emit_call.px \
 '    let used = []
     cg_ast_used(body_expr, used)
     let caps = []

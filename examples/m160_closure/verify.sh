@@ -162,11 +162,11 @@ if [ $NEG_SKIP -eq 0 ]; then
         elif h == "Assign" and type(x[1]) == "list" and len(x[1]) > 0 and x[1][0] == "Var":
             cg_name_add(out, rust_unescape(x[1][1]))' \
         "恢复缺陷 160：把 Assign 目标重新当「绑定」（cg_ast_bound）"
-    run_neg B vm selfhost/bc_emit.px \
+    run_neg B vm selfhost/bc_emit_core.px \
         '            bc_emit_inst(func, "CELLNEW", func["smap"][cn], func["smap"][cn], 0)' \
         '            let _m160_negB = func["smap"][cn]' \
         "关掉 VM 轨本帧装箱（不发 CELLNEW）"
-    run_neg C vm selfhost/bc_emit.px \
+    run_neg C vm selfhost/bc_emit_call.px \
         '    let base = func["next_slot"]' \
         '    let base = func["next_slot"] + 1' \
         "MKCLO 捕获槽基址 +1（装错 cell）"

@@ -3184,3 +3184,15 @@ gate_timeout m511_str_slice_big 900
 run m511_str_slice_big bash selfhost/check_m511_str_slice_big.sh
 gate_timeout bootstrap_fnsha 600
 run bootstrap_fnsha bash selfhost/check_bootstrap_fnsha.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M513（第 8 期 · 工程债 · D1230）：selfhost 大模块拆分（bc_emit / parser / ibuiltin）
+#   病史：selfhost/*.px 里三个最大文件 2946 + 1807 + 1657 行（6× SOUL ≤500 标准），
+#     一次整读约 4 万 token，读到后半段就记不准前半段 —— 改编译器最实际的上限。
+#   拆：bc_emit → 6 件（≤700）· parser → 6 件（≤600）· ibuiltin → 5 件（≤500），
+#     各留聚合壳（import 顺序 = 原定义顺序，AST 合并后函数次序不变）。
+#   判据：体量（扫描面 17）· 聚合壳接线 · 状态声明唯一（只在 core）·
+#     负控 A 尺寸门有牙（撑到 701 ⇒ 红）· 负控 B 同名函数三轨响亮 E4001 ·
+#     负控 C 删一行 import ⇒ 编出的 C 少 fn_bc_emit_expr（证明确经 import 合并）。
+gate_timeout m513_module_size 900
+run m513_module_size bash selfhost/check_m513_module_size.sh

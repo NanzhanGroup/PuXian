@@ -13,7 +13,7 @@ AP.add_argument('--restore', action='store_true')
 a = AP.parse_args()
 R = a.root
 
-FILES = ['selfhost/bc_emit.px', 'selfhost/cg_expr.px', 'selfhost/iexpr.px', 'selfhost/istmt.px',
+FILES = ['selfhost/bc_emit.px', 'selfhost/bc_emit_stmt.px', 'selfhost/bc_emit_expr.px', 'selfhost/cg_expr.px', 'selfhost/iexpr.px', 'selfhost/istmt.px',
          'examples/m239_match_case/three_tracks.py']
 
 def snap():
@@ -46,13 +46,13 @@ def sub(f, old, new, cnt=1):
 
 PATCH = {
  'A': [
-  ('selfhost/bc_emit.px',
+  ('selfhost/bc_emit_stmt.px',
    '        bc_bind_var(func, name, t)\n        return\n    if pty == "PatTuple":',
    '        return\n    if pty == "PatTuple":'),
-  ('selfhost/bc_emit.px',
+  ('selfhost/bc_emit_expr.px',
    '        bc_emit_inst(func, "MATCHFAIL", 0, t, 0)',
    '        bc_emit_inst(func, "MOV", d, t, 0)'),
-  ('selfhost/bc_emit.px',
+  ('selfhost/bc_emit_stmt.px',
    '''        let tb = bc_tmp(func)
         bc_emit_inst(func, "MATCHTUP", tb, t, len(items))
         let tj = len(func["bc"])

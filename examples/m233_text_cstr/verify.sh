@@ -61,11 +61,11 @@ chk "源码派生：兜底渲染器已统一到 px_cstr_any（含反向判据）
 #   `i_cstr_arg` ⇒ 总数从 5 变 7。判据改为「**下限 + 逐个点名** M233 引入的五个站点」
 #   （精确到函数名）—— 比原来的**等式**更稳（不会因后续新增而失效），且**更有牙**
 #   （点名后「某个站点被悄悄删掉」仍会判红）。
-NCI=$(grep -c 'i_cstr_arg(args\[0\])' "$ROOT/selfhost/ibuiltin.px" || true)
+NCI=$(cat "$ROOT"/selfhost/ibuiltin*.px | grep -c 'i_cstr_arg(args\[0\])' || true)
 M233_SITES="sha256 md5 base64_encode ord bytes_to_hex"
 SITES_OK=1
 for f in $M233_SITES; do
-    grep -qF "$f(i_cstr_arg(args[0]))" "$ROOT/selfhost/ibuiltin.px" || SITES_OK=0
+    grep -qF "$f(i_cstr_arg(args[0]))" "$ROOT"/selfhost/ibuiltin*.px || SITES_OK=0
 done
 chk "解释轨标记值规范化在位（≥5 处 · 现 $NCI · 五个站点点名）" "[ ${NCI:-0} -ge 5 ] && [ $SITES_OK -eq 1 ]"
 python3 "$D/gen_probes.py" --root "$ROOT" --gen >/dev/null 2>&1

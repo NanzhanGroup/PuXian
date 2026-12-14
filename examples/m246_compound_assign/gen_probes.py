@@ -61,7 +61,9 @@ PAIRS = [("int", "int"), ("float", "float"), ("str", "str"), ("bool", "bool"),
 
 def derive_cmp_ops(root):
     """从 parser.px 派生复合赋值运算符集合（源码派生 · 不手抄）"""
-    src = open(os.path.join(root, "selfhost", "parser.px"), encoding="utf-8").read()
+    src = "".join(open(os.path.join(root, "selfhost", f), encoding="utf-8").read()
+                  for f in ("parser.px", "parser_core.px", "parse_stmt.px", "parse_decl.px",
+                            "parse_expr.px", "parse_atom.px", "parse_type.px"))  # M513 拆分后族内合并读
     got = []
     # 形如：  elif k == "+=":        /   elif k == "<<=":
     for m in re.finditer(r'elif\s+k\s*==\s*"([^"]+)"\s*:', src):

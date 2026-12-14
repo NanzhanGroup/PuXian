@@ -39,7 +39,7 @@ W=/tmp/m196_gate
 BACK=$W/bak
 rm -rf "$W"; mkdir -p "$W" "$BACK"
 FILES=(runtime/runtime.c runtime/runtime.h runtime/runtime_ws.c runtime/runtime_h3.c
-       runtime/runtime_quic.c runtime/runtime_onnx.c selfhost/ibuiltin.px
+       runtime/runtime_quic.c runtime/runtime_onnx.c selfhost/ibuiltin.px selfhost/ibuiltin_str.px selfhost/ibuiltin_cont.px selfhost/ibuiltin_num.px selfhost/ibuiltin_net.px selfhost/ibuiltin_sys.px
        examples/m196_msg_parity/scan_msgs.py)
 pass=0; fail=0
 chk() { if ( eval "$2" ); then echo "  PASS $1"; pass=$((pass+1)); else echo "  FAIL $1"; fail=$((fail+1)); fi; }
@@ -58,14 +58,14 @@ for pat in 'i_r1002("chmod 需要 (path, mode) 参数", pos)' \
            'i_r1002("md5 需要一个参数 (data)", pos)' \
            'i_r1002("os_capture 需要 (cmd, args[, opts]) 参数", pos)' \
            'i_r1002("http_unix 需要 (socket_path, url_path, method[, body[, headers[, opts]]]]) 参数", pos)'; do
-    grep -qF "$pat" selfhost/ibuiltin.px || { echo "❌ 前置自查失败：ibuiltin.px 缺「$pat」" >&2; exit 2; }
+    grep -qF "$pat" selfhost/ibuiltin.px selfhost/ibuiltin_str.px selfhost/ibuiltin_cont.px selfhost/ibuiltin_num.px selfhost/ibuiltin_net.px selfhost/ibuiltin_sys.px || { echo "❌ 前置自查失败：ibuiltin.px 缺「$pat」" >&2; exit 2; }
 done
-grep -qF 'i_r1002("abs 不支持类型 " + i_type_name(args[0]), pos)' selfhost/ibuiltin.px \
+grep -qF 'i_r1002("abs 不支持类型 " + i_type_name(args[0]), pos)' selfhost/ibuiltin.px selfhost/ibuiltin_str.px selfhost/ibuiltin_cont.px selfhost/ibuiltin_num.px selfhost/ibuiltin_net.px selfhost/ibuiltin_sys.px \
     || { echo "❌ 前置自查失败：abs 的类型文案未对齐" >&2; exit 2; }
-grep -qF 'i_r1002("int 不支持类型 " + i_type_name(args[0]), pos)' selfhost/ibuiltin.px \
+grep -qF 'i_r1002("int 不支持类型 " + i_type_name(args[0]), pos)' selfhost/ibuiltin.px selfhost/ibuiltin_str.px selfhost/ibuiltin_cont.px selfhost/ibuiltin_num.px selfhost/ibuiltin_net.px selfhost/ibuiltin_sys.px \
     || { echo "❌ 前置自查失败：int 的类型文案未对齐" >&2; exit 2; }
 grep -qF 'i_r1002("gen_next 需要生成器对象", pos)
-        let g = args[0]' selfhost/ibuiltin.px \
+        let g = args[0]' selfhost/ibuiltin.px selfhost/ibuiltin_str.px selfhost/ibuiltin_cont.px selfhost/ibuiltin_num.px selfhost/ibuiltin_net.px selfhost/ibuiltin_sys.px \
     || { echo "❌ 前置自查失败：gen_next 的守卫顺序未修（缺陷 230）" >&2; exit 2; }
 
 norm() {
@@ -155,7 +155,7 @@ if [ "$NEG" = 1 ]; then
 
     # A 静态：把一条已对齐的**解释轨**文案改回去
     restore_all; snapshot
-    sed -i 's|i_r1002("chr 需要 (码点) 参数", pos)|i_r1002("chr 需要 (码点)", pos)|' selfhost/ibuiltin.px
+    sed -i 's|i_r1002("chr 需要 (码点) 参数", pos)|i_r1002("chr 需要 (码点)", pos)|' selfhost/ibuiltin.px selfhost/ibuiltin_str.px selfhost/ibuiltin_cont.px selfhost/ibuiltin_num.px selfhost/ibuiltin_net.px selfhost/ibuiltin_sys.px
     s7
     chk "[3A] 解释轨文案改回旧形态（chr）⇒ [S7] 判红" "[ \$? != 0 ] && grep -q 'chr' '$W/s7.log'"
 

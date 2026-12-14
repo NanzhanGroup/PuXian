@@ -1,0 +1,524 @@
+# ============================================================
+# bc_emit_stmt.px —— bc_emit 拆分件（M513 · D1230 · 第 4/6 件：match 模式条件/赋值目标/语句发射）
+# ------------------------------------------------------------
+# 来源：selfhost/bc_emit.px（2946 行单文件）按指令族拆出。
+# 口径：只搬家、不改语义 —— 函数体逐字节来自原文件（行号为主文件内相对位置）。
+# 聚合入口：bc_emit.px 依次 import 本族 6 件（core→expr→call→stmt→ctrl→module，
+#          与原文件的定义顺序一致）。
+# ============================================================
+# ---------- B3b：match 模式条件 ----------
+# 模式条件 → 布尔槽；恒真模式（Wildcard/小写 Binding/空 Tuple）返回 null（无跳转）
+def bc_match_enumvar(vname, t, func):
+    # subject 是 enum 且 variant==vname（对齐 cg subject.type==PX_ENUM && strcmp；
+    #   px_enum_variant 对非 enum → null → EQ false，无需类型预判）
+    let ev = bc_tmp(func)
+    bc_emit_inst(func, "ENUMVAR", ev, t, 0)
+    let k = bc_k_add(g_bcm["k_pool"], "str", 0, 0.0, vname)
+    let ks = bc_tmp(func)
+    bc_emit_inst(func, "LOADK", ks, k, 0)
+    let eb = bc_tmp(func)
+    bc_emit_inst(func, "EQ", eb, ev, ks)
+    return eb
+# M372：`case Shape.Circle:` 的判据（类型名 + 变体名；载荷不参与）—— ENUMIS 一条指令。
+#   与 bc_match_enumvar（只比变体名）的分工：PatConstructor 只拿到成员名（parser 丢了类型名），
+#   解释轨同一分支也只比变体；PatLiteral 保留完整 Field ⇒ 三轨都比「类型 + 变体」。
+def bc_match_enumlit(tname, vname, t, func):
+    let nn = bc_n_add(g_bcm["n_pool"], tname + "." + vname)
+    let eb = bc_tmp(func)
+    bc_emit_inst(func, "ENUMIS", eb, t, nn)
+    return eb
+# M239：模式条件发射 —— 结果改为「往 jumps 里追加**失败即跳**的 JMPF 站点」，
+#   顺带在结构检查通过之后发射绑定 MOV（靠跳转顺序保证「元组结构不符则不绑定」）。
+#   绑定槽用 **bc_tmp**（新槽）而非 bc_slot ⇒ 真遮蔽外层同名（对齐解释轨 env_new / C 轨 cg_new_var）。
+def bc_bind_var(func, name, t):
+    let s = bc_tmp(func)
+    bc_emit_inst(func, "MOV", s, t, 0)
+    func["smap"][name] = s
+def bc_pattern_names(pattern, out):
+    let pty = pattern[0]
+    if pty == "PatBinding":
+        let name = rust_unescape(pattern[1])
+        if len(name) > 0 and name[0] >= "A" and name[0] <= "Z":
+            return
+        if not contains(out, name):
+            out.append(name)
+        return
+    if pty == "PatTuple":
+        var i = 0
+        while i < len(pattern[1]):
+            bc_pattern_names(pattern[1][i], out)
+            i += 1
+        return
+def bc_shadow_save(func, names):
+    var out = []
+    var i = 0
+    while i < len(names):
+        var s = -1
+        if func["smap"].has(names[i]):
+            s = func["smap"][names[i]]
+        out.append([names[i], s])
+        i += 1
+    return out
+def bc_shadow_restore(func, saved):
+    var i = 0
+    while i < len(saved):
+        let n = saved[i][0]
+        if saved[i][1] < 0:
+            if func["smap"].has(n):
+                func["smap"].remove(n)
+        else:
+            func["smap"][n] = saved[i][1]
+        i += 1
+def bc_match_cond(pattern, t, func, jumps):
+    let pty = pattern[0]
+    if pty == "PatWildcard":
+        return
+    if pty == "PatBinding":
+        let name = rust_unescape(pattern[1])
+        if len(name) > 0 and name[0] >= "A" and name[0] <= "Z":
+            # 大写 → enum 变体名匹配（对齐 cg：变体名常量全大写惯例）
+            # ⚠️ bc_match_enumvar 返回的是**槽号**（布尔结果槽），不是指令下标 ——
+            #   必须先发 JMPF，再把 JMPF 的**下标**入 jumps（M239 首版直接把槽号当下标 ⇒
+            #   bc_patch_off 去改一条无关指令的 b 字段，两个 case 因此分叉）。
+            let eb = bc_match_enumvar(name, t, func)
+            jumps.append(len(func["bc"]))
+            bc_emit_inst(func, "JMPF", eb, 0, 0)
+            return
+        bc_bind_var(func, name, t)
+        return
+    if pty == "PatTuple":
+        let items = pattern[1]
+        let tb = bc_tmp(func)
+        bc_emit_inst(func, "MATCHTUP", tb, t, len(items))
+        let tj = len(func["bc"])
+        bc_emit_inst(func, "JMPF", tb, 0, 0)
+        jumps.append(tj)
+        var i = 0
+        while i < len(items):
+            let iv = bc_tmp(func)
+            bc_emit_inst(func, "IMM", iv, i, 0)
+            let ev = bc_tmp(func)
+            bc_emit_inst(func, "INDEX", ev, t, iv)
+            bc_match_cond(items[i], ev, func, jumps)
+            i += 1
+        return
+    if pty == "PatConstructor":
+        let name = rust_unescape(pattern[1])
+        if len(pattern[2]) > 0:
+            # ── M372（data enum 解构）：真绑定 ───────────────────────────────
+            #   修前恒假（M239：data enum 未支持）⇒ `case Shape.Circle(r):` 永不匹配。
+            #   现在：变体匹配 → 载荷项数匹配 → 逐项子模式（声明序，键 "0"…"N-1"）。
+            #   多/少都不匹配（MATCHENUMP 与 MATCHTUP 同口径）；不带子模式的有载荷变体
+            #   （`case Shape.Circle:`）落在下面的纯变体判据，照样匹配（见 PatLiteral）。
+            let subs = pattern[2]
+            # M374：具名解构 —— 字段名→位置用**同一份** argmap_fields（与解释轨/C 轨同码同文）。
+            #   解不出 ⇒ RAISE 一条 R2001（运行期，与解释轨 i_match_pattern 返回 Err 同一时机）。
+            var order = []
+            var oi = 0
+            while oi < len(subs):
+                order.append(oi)
+                oi += 1
+            if argmap_has_named_pat(subs):
+                if len(pattern) < 4:
+                    let m1 = "R2001: 具名解构需要写出枚举类型名（`类型.变体(字段名: 模式)`）"
+                    bc_emit_inst(func, "RAISE", 0, bc_n_add(g_bcm["n_pool"], m1), 0)
+                    return
+                let tn = rust_unescape(pattern[3])
+                let flds2 = bc_enum_fields(tn, name)
+                if len(flds2) == 0:
+                    let m2 = "R2001: 枚举 " + tn + " 没有带字段的变体「" + name + "」"
+                    bc_emit_inst(func, "RAISE", 0, bc_n_add(g_bcm["n_pool"], m2), 0)
+                    return
+                let am2 = argmap_fields(flds2, subs, tn + "." + name, "枚举变体")
+                if am2[0] != null:
+                    let m3 = "R2001: " + am2[0]
+                    bc_emit_inst(func, "RAISE", 0, bc_n_add(g_bcm["n_pool"], m3), 0)
+                    return
+                order = am2[1]
+            let eb = bc_match_enumvar(name, t, func)
+            jumps.append(len(func["bc"]))
+            bc_emit_inst(func, "JMPF", eb, 0, 0)
+            let mp = bc_tmp(func)
+            bc_emit_inst(func, "MATCHENUMP", mp, t, len(subs))
+            jumps.append(len(func["bc"]))
+            bc_emit_inst(func, "JMPF", mp, 0, 0)
+            let pay = bc_tmp(func)
+            bc_emit_inst(func, "ENUMPAY", pay, t, 0)
+            var pi = 0
+            while pi < len(subs):
+                let ev = bc_tmp(func)
+                let kn = bc_n_add(g_bcm["n_pool"], str(pi))
+                bc_emit_inst(func, "GETF", ev, pay, kn)
+                bc_match_cond(argmap_pat_sub(subs[order[pi]]), ev, func, jumps)
+                pi += 1
+            return
+        let eb2 = bc_match_enumvar(name, t, func)
+        jumps.append(len(func["bc"]))
+        bc_emit_inst(func, "JMPF", eb2, 0, 0)
+        return
+    if pty == "PatLiteral":
+        # M372：`case Shape.Circle:`（不跟括号）—— PatLiteral(Field) 指向 enum 变体时
+        #   按**变体**匹配，不走「求值再 EQ」：具名载荷变体的无括号取值是 R1005
+        #   （载荷无处安放），借道求值会让「只问变体」的直觉报错。
+        #   `type X const`（常量组）不走这条：bc_const_find 命中 ⇒ 仍按值比较。
+        let lit = pattern[1]
+        if lit[0] == "Field":
+            let lo = lit[1]
+            if lo[0] == "Var":
+                let lon = rust_unescape(lo[1])
+                let lmn = rust_unescape(lit[2])
+                if not bc_name_is_value(func, lon) and bc_enum_has(lon, lmn):
+                    if bc_const_find(lon, lmn) == null:
+                        let ec = bc_match_enumlit(lon, lmn, t, func)
+                        jumps.append(len(func["bc"]))
+                        bc_emit_inst(func, "JMPF", ec, 0, 0)
+                        return
+        let ev = bc_tmp(func)
+        bc_emit_expr(pattern[1], ev, func)
+        let eb = bc_tmp(func)
+        bc_emit_inst(func, "EQ", eb, t, ev)
+        jumps.append(len(func["bc"]))
+        bc_emit_inst(func, "JMPF", eb, 0, 0)
+        return
+    panic("bc_match_cond 未知 pattern: " + str(pattern))
+# ---------- B1：赋值目标发射（Assign/复合赋值 目标 ∈ Var/Index/Field） ----------
+# 复合赋值语义：先读目标旧值 → 求值 rhs → 二元运算 → 写回（对齐 cg_assign_op_*）
+# M181（缺陷 193）：值在槽 s、名字 name —— 「本发射点不保证已初始化」才追一条 CHKINIT
+def bc_chk_slot(func, name, s):
+    if not func["inited"].has(name):
+        let n = bc_n_add(g_bcm["n_pool"], name)
+        bc_emit_inst(func, "CHKINIT", s, 0, n)
+def bc_assign_local_slot(s, name, op, rhs, func):
+    if op == "Assign":
+        # qg-issue 67：**不得**把「目标变量自己的槽」直接当 dst —— Binary 的
+        #   「左值直接入 dst（两地址）」、NullCoalesce / And / Or 的「左值先入 dst」
+        #   都会在求右操作数**之前**写 dst；若 rhs 又引用了这个变量，右操作数读到的
+        #   就是被覆盖后的左值（`x = "b" + x` 得 "bb"、`x = 1 + x` 得 2、零填充
+        #   `s = "0" + s` 长度恒 2 ⇒ 死循环）。统一「先求进临时槽，再 MOV 回目标槽」：
+        #   左→右求值顺序不变，dst 也不再与 rhs 内的自引用别名。
+        let t = bc_tmp(func)
+        bc_emit_expr(rhs, t, func)
+        bc_emit_inst(func, "MOV", s, t, 0)
+        return
+    let tr = bc_tmp(func)
+    bc_emit_expr(rhs, tr, func)
+    # M181（缺陷 193）：复合赋值也要先判「旧值未初始化即读」（哨兵 ⇒ R1001；修前落进
+    #   px_add 会报一条与根因无关的 R1002「无法相加: 未初始化 + int」，解释轨是 R1001）
+    bc_chk_slot(func, name, s)
+    bc_emit_inst(func, bc_binop_op(bc_assign_op_name(op)), s, s, tr)
+def bc_assign_global(name, op, rhs, func):
+    let g = bc_g_add(g_bcm["globals"], name)
+    if op == "Assign":
+        let t = bc_tmp(func)
+        bc_emit_expr(rhs, t, func)
+        bc_emit_inst(func, "SETG", g, t, 0)
+        return
+    let t = bc_tmp(func)
+    bc_emit_inst(func, "GETG", t, g, 0)
+    let tr = bc_tmp(func)
+    bc_emit_expr(rhs, tr, func)
+    bc_emit_inst(func, bc_binop_op(bc_assign_op_name(op)), t, t, tr)
+    bc_emit_inst(func, "SETG", g, t, 0)
+def bc_assign_index(tgt, op, rhs, func):
+    # tgt = [Index, obj, idx, pos]：obj[idx] op= rhs
+    let so = bc_tmp(func)
+    bc_emit_expr(tgt[1], so, func)
+    let si = bc_tmp(func)
+    bc_emit_expr(tgt[2], si, func)
+    let sv = bc_tmp(func)
+    if op == "Assign":
+        bc_emit_expr(rhs, sv, func)
+    else:
+        bc_emit_inst(func, "INDEX", sv, so, si)
+        let tr = bc_tmp(func)
+        bc_emit_expr(rhs, tr, func)
+        bc_emit_inst(func, bc_binop_op(bc_assign_op_name(op)), sv, sv, tr)
+    bc_emit_inst(func, "SETIDX", sv, so, si)
+def bc_assign_field(tgt, op, rhs, func):
+    # tgt = [Field, obj, name, pos]：obj.name op= rhs
+    let so = bc_tmp(func)
+    bc_emit_expr(tgt[1], so, func)
+    let nn = bc_n_add(g_bcm["n_pool"], rust_unescape(tgt[2]))
+    let sv = bc_tmp(func)
+    if op == "Assign":
+        bc_emit_expr(rhs, sv, func)
+    else:
+        bc_emit_inst(func, "GETF", sv, so, nn)
+        let tr = bc_tmp(func)
+        bc_emit_expr(rhs, tr, func)
+        bc_emit_inst(func, bc_binop_op(bc_assign_op_name(op)), sv, sv, tr)
+    bc_emit_inst(func, "SETF", sv, so, nn)
+# 赋值 op 名 → 二元表达式 op 名（bc_binop_op 消费；映射对齐 cg_assign_op_*）
+def bc_assign_op_name(op):
+    if op == "Plus":
+        return "Add"
+    if op == "Minus":
+        return "Sub"
+    if op == "Star":
+        return "Mul"
+    if op == "Slash":
+        return "Div"
+    if op == "IntDiv":
+        return "IntDiv"
+    if op == "Mod":
+        return "Mod"
+    if op == "Pow":
+        return "Pow"
+    if op == "BitAnd":
+        return "BitAnd"
+    if op == "BitOr":
+        return "BitOr"
+    if op == "BitXor":
+        return "BitXor"
+    if op == "Shl":
+        return "Shl"
+    if op == "Shr":
+        return "Shr"
+    if op == "ShrU":
+        return "ShrU"
+    panic("bc_assign_op_name 未知赋值 op: " + str(op))
+# ---------- 语句发射（A1 子集；B1 扩 容器/字段/方法/For） ----------
+def bc_emit_stmt_inner(stmt, func):
+    let ty = stmt[0]
+    # M367-S1（缺陷 644）：函数体/块内的类型定义（struct/enum/trait/impl）→ 空语句。
+    #   对齐 C 轨 cg_stmt.px 同名分支（「顶层在 generate 处理」）。顶层定义由
+    #   bc_collect_types 收进模块元数据，本就不会流到这里；而**函数体内**的定义在
+    #   解析层放开后（S1 让 `Circle(radius: float)` 通过 parser）会落进本函数，
+    #   此前直坠末尾 panic("bc_emit_stmt 未实现") ⇒ 与 C/解释轨分叉
+    #   （m237 组 C sep_dataenum_def 实测 V 轨 rc=1，C/I 轨 rc=0）。
+    if ty == "StructDef" or ty == "EnumDef" or ty == "TraitDef" or ty == "ImplDef":
+        return
+    if ty == "VarDecl":
+        # M112-S0（Issue 46）：语义检查走轨无关共享层 —— VM 轨原先零校验，
+        #   M91 默认轨切到 VM 后这条欠账就变成了默认行为
+        cg_sem_vardecl(stmt)
+        # kind=stmt[1](Let/Var/Const) name=stmt[2] ty=stmt[3] init=stmt[4]
+        let name = rust_unescape(stmt[2])
+        if stmt[4] == null:
+            # 无初值声明：语义 = 绑定到 null（**必须显式写**）——M181（缺陷 193）起帧槽
+            #   初值是**未初始化哨兵**（不再是 calloc 的 PX_NULL）⇒ 旧注释「函数内帧槽零
+            #   =PX_NULL 无需指令」不再成立：不写这一条，读到的是哨兵 ⇒ 误报 R1001。
+            if func["is_top"]:
+                let t = bc_tmp(func)
+                bc_emit_null(func, t)
+                let g = bc_g_add(g_bcm["globals"], name)
+                bc_emit_inst(func, "SETG", g, t, 0)
+                return
+            let s0 = bc_slot(func, name)
+            let t0 = bc_tmp(func)
+            bc_emit_null(func, t0)
+            bc_store_var(func, name, s0, t0)
+            func["inited"][name] = 1
+            return
+        if func["is_top"]:
+            # 顶层（含顶层块内）VarDecl = 全局 SETG（codegen：err_labels 空）
+            let t = bc_tmp(func)
+            bc_emit_expr(stmt[4], t, func)
+            let g = bc_g_add(g_bcm["globals"], name)
+            bc_emit_inst(func, "SETG", g, t, 0)
+            return
+        # 函数内 VarDecl = 局部槽（hoist 已预占或就地分配；遮蔽同名全局）
+        # qg-issue 67：同 bc_assign_local_slot —— 初值先入临时槽再 MOV 回目标槽，
+        #   否则 `var x = "0" + x` 这类自引用初值读到的是被覆盖后的 x。
+        let s = bc_slot(func, name)
+        let t = bc_tmp(func)
+        bc_emit_expr(stmt[4], t, func)
+        bc_store_var(func, name, s, t)
+        # M181（缺陷 193）：声明执行完成 ⇒ 其后读它不再需要检查（初始化单调）
+        func["inited"][name] = 1
+        return
+    if ty == "Assign":
+        # B1：Assign 目标 ∈ Var/Index/Field；op ∈ Assign/复合/Append
+        #   （Append `a <- rhs` ≡ a.append(rhs)，cg px_method 桥语义）
+        let tgt = stmt[1]
+        let op = stmt[2]
+        let rhs = stmt[3]
+        if op == "Append":
+            let ar = [rhs]
+            bc_emit_methodcall(tgt, "append", ar, -1, func)
+            return
+        # M112-S0（Issue 46）：E3002/E3003 共享语义层（Append 已在上面早退，
+        #   与 C 轨 cg_stmt 的早退位置一致 ⇒ 两轨行为逐字节对齐）
+        cg_sem_assign(tgt, op, rhs)
+        let tty = tgt[0]
+        if tty == "Var":
+            let name = rust_unescape(tgt[1])
+            if func["smap"].has(name):
+                # 已声明局部（含 hoist）→ 局部槽赋值/复合；M160 起装箱者经 cell
+                if bc_cell_has(func, name):
+                    let cs = func["smap"][name]
+                    if op == "Assign":
+                        let tv = bc_tmp(func)
+                        bc_emit_expr(rhs, tv, func)
+                        bc_emit_inst(func, "CELLSET", tv, cs, 0)
+                        # M181（缺陷 193）：赋值式绑定即初始化
+                        func["inited"][name] = 1
+                        return
+                    let tc = bc_tmp(func)
+                    bc_emit_inst(func, "CELLGET", tc, cs, 0)
+                    # M181（缺陷 193）：cell 内层同样可能是未初始化哨兵 ⇒ 同样的判据
+                    bc_chk_slot(func, name, tc)
+                    let tr = bc_tmp(func)
+                    bc_emit_expr(rhs, tr, func)
+                    bc_emit_inst(func, bc_binop_op(bc_assign_op_name(op)), tc, tc, tr)
+                    bc_emit_inst(func, "CELLSET", tc, cs, 0)
+                    # M181（缺陷 193）：能读到旧值即必已初始化 ⇒ 其后同样算已初始化
+                    func["inited"][name] = 1
+                    return
+                bc_assign_local_slot(func["smap"][name], name, op, rhs, func)
+                # M181（缺陷 193）：赋值式绑定即初始化（复合赋值同样读到过旧值）
+                func["inited"][name] = 1
+                return
+            if not func["is_top"] and not contains(g_topnames, name):
+                # 函数内未声明名 → hoist 预提升为局部（Python 语义，对齐 codegen）
+                #   M169（缺陷 181）：判据用确定性模块绑定集（见 bc_lambda_hoist 处说明）
+                let s = bc_slot(func, name)
+                bc_assign_local_slot(s, name, op, rhs, func)
+                # M181（缺陷 193）：赋值式绑定即初始化
+                func["inited"][name] = 1
+                return
+            # 全局赋值（顶层 Assign / 函数内写全局名）
+            bc_assign_global(name, op, rhs, func)
+            return
+        if tty == "Index":
+            bc_assign_index(tgt, op, rhs, func)
+            return
+        if tty == "Field":
+            bc_assign_field(tgt, op, rhs, func)
+            return
+        panic("bc_emit_stmt Assign 目标未实现: " + str(tgt))
+    if ty == "Return":
+        # M392（PX-025）：退出路径先弹本帧所有 try 帧（RET 后帧消亡，残留 = 悬垂 jmp_buf）
+        bc_try_exits(func, 0)
+        if stmt[1] != null:
+            let t = bc_tmp(func)
+            bc_emit_expr(stmt[1], t, func)
+            bc_emit_inst(func, "RET", t, 0, 0)
+            return
+        bc_emit_inst(func, "RET0", 0, 0, 0)
+        return
+    if ty == "ExprStmt":
+        # A1 表达式无副作用调用；发到临时槽丢弃（含未支持 tag 会 panic 暴露）
+        let t = bc_tmp(func)
+        bc_emit_expr(stmt[1], t, func)
+        return
+    if ty == "If":
+        bc_emit_if(stmt, func)
+        return
+    if ty == "While":
+        bc_emit_while(stmt, func)
+        return
+    if ty == "TryCatch":
+        bc_emit_try(stmt, func)
+        return
+    if ty == "For":
+        bc_emit_for(stmt, func)
+        return
+    if ty == "Break":
+        # A3：跳当前最内层循环 end（占位待 patch）
+        let loops = func["loops"]
+        if len(loops) == 0:
+            panic("bc_emit Break 不在循环内")
+        let ctx = loops[len(loops) - 1]
+        bc_try_exits(func, ctx["try_depth"])  # M392：跨出 try 块前弹帧
+        let j = len(func["bc"])
+        bc_emit_inst(func, "JMP", 0, 0, 0)
+        ctx["breaks"].append(j)
+        return
+    if ty == "Continue":
+        # A3：跳当前最内层循环 cont_target（while=cond 起点）
+        let loops = func["loops"]
+        if len(loops) == 0:
+            panic("bc_emit Continue 不在循环内")
+        let ctx = loops[len(loops) - 1]
+        bc_try_exits(func, ctx["try_depth"])  # M392：跨出 try 块前弹帧
+        let j = len(func["bc"])
+        bc_emit_inst(func, "JMP", 0, 0, 0)
+        ctx["conts"].append(j)
+        return
+    if ty == "Empty":
+        return
+    if ty == "TypeConst":
+        # B2：函数体内 const enum 定义无运行时语句（值在访问处内联折叠）
+        return
+    if ty == "ChanDecl":
+        # B5：ch = chan()（GETG chan native → CALL 0 参）；顶层 SETG / 函数内局部槽
+        let name = rust_unescape(stmt[1])
+        let t = bc_tmp(func)
+        let cs = bc_tmp(func)
+        let gs = bc_g_add(g_bcm["globals"], "chan")
+        bc_emit_inst(func, "GETG", cs, gs, 0)
+        bc_emit_inst(func, "CALL", t, cs, 0)
+        if func["is_top"]:
+            let g = bc_g_add(g_bcm["globals"], name)
+            bc_emit_inst(func, "SETG", g, t, 0)
+        else:
+            let s = bc_slot(func, name)
+            bc_emit_inst(func, "MOV", s, t, 0)
+        return
+    if ty == "Send":
+        # B5：send ch, v ≡ ch.send(v)（chan.send 方法桥 → px_chan_send）
+        let vl = [stmt[2]]
+        bc_emit_methodcall(stmt[1], "send", vl, -1, func)
+        return
+    if ty == "Recv":
+        # B5：recv ch ≡ ch.recv()（值丢弃）
+        bc_emit_methodcall(stmt[1], "recv", [], -1, func)
+        return
+    if ty == "Spawn":
+        # B5：spawn f(args) ≡ spawn("f", args...) —— spawn native 按名在全局表找函数
+        #   （px_spawn_name 语义；VM 启动期注册 bi_vm_spawn）
+        let ex = stmt[1]
+        if ex[0] == "Call" and ex[1][0] == "Var":
+            let fname = rust_unescape(ex[1][1])
+            let args = ex[2]
+            let t = bc_tmp(func)
+            let cs = bc_tmp(func)
+            let argc = 1 + len(args)
+            let need = cs + 1 + argc
+            while func["next_slot"] < need:
+                bc_tmp(func)
+            let gs = bc_g_add(g_bcm["globals"], "spawn")
+            bc_emit_inst(func, "GETG", cs, gs, 0)
+            let k = bc_k_add(g_bcm["k_pool"], "str", 0, 0.0, fname)
+            bc_emit_inst(func, "LOADK", cs + 1, k, 0)
+            var ai = 0
+            while ai < len(args):
+                bc_emit_expr(args[ai], cs + 2 + ai, func)
+                ai += 1
+            bc_emit_inst(func, "CALL", t, cs, argc)
+            return
+        # M118：给用户可读诊断。此前把**编译器内部函数名 + AST dump**抛给用户：
+        #   运行时错误 [bc_emit_stmt_inner 行1267]: bc_emit Spawn 仅支持直接函数调用: [Closure, [], ...]
+        #   —— 无源位置、无建议、还泄漏内部实现（用户看不懂 Closure/槽位 dump）。
+        #   实测触发：`spawn fn (): ...`（速查包 §1 自己的示例写法）。
+        let p = stmt[2]
+        print_err("错误: " + str(p[0]) + ":" + str(p[1]) + ": 语义错误 E2011: spawn 只支持「直接函数调用」：spawn f(args)；匿名函数请先绑定命名函数（def work(): ... 然后 spawn work()），多行匿名函数体见 M118")
+        exit(1)
+    if ty == "Select":
+        bc_emit_select(stmt, func)
+        return
+    if ty == "FuncDef":
+        # M160（缺陷 159）：**函数体内的 `def`**（顶层 def 由 bc_emit_program 处理，
+        #   不进这里）—— 绑定为本帧局部，值为闭包（有捕获走 MKCLO）。
+        #   注意 FuncDef 的 stmt[4] 是**语句列表**（Closure 的 expr[3] 是 Block **表达式**）
+        #   ⇒ 包一层 Block 复用同一条发射路径。
+        let dname = rust_unescape(stmt[1])
+        if func["is_top"]:
+            # M169（缺陷 181）：**模块体（含嵌套块）里的 def = 模块级全局绑定**。
+            #   修前占顶层帧局部槽 ⇒ ①（本帧内可用，但）函数体里引用它 = 「未定义变量」
+            #   （实测 `if true: def f(): 41` + `def g(): return f()+1` ⇒ 解释轨 42、
+            #    VM 轨「未定义变量: f」）；与顶层 `var` 同一条真相 ⇒ 走 SETG。
+            let dt = bc_tmp(func)
+            bc_emit_closure(stmt[2], ["Block", stmt[4]], dt, func, dname)
+            let gd = bc_g_add(g_bcm["globals"], dname)
+            bc_emit_inst(func, "SETG", gd, dt, 0)
+            return
+        let ds = bc_slot(func, dname)
+        let dt2 = bc_tmp(func)
+        bc_emit_closure(stmt[2], ["Block", stmt[4]], dt2, func, dname)
+        bc_store_var(func, dname, ds, dt2)
+        # M181（缺陷 193）：帧内 def 执行完成 ⇒ 该名已初始化（其后读不必检查）
+        func["inited"][dname] = 1
+        return
+    panic("bc_emit_stmt 未实现: " + str(stmt))

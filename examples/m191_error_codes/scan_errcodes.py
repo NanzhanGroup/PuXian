@@ -181,7 +181,7 @@ print("── [S1/S2] native 站点：带码 or 域前缀闭集（+ 个数分码
 for f in CFILES:
     check_sites("runtime/" + f, "c")
 print("── [S1/S2] 解释轨站点：同上 ──")
-for f in ("selfhost/icall.px", "selfhost/ibuiltin.px", "selfhost/ival.px", "selfhost/iexpr.px", "selfhost/istmt.px"):
+for f in ("selfhost/icall.px", "selfhost/ibuiltin.px", "selfhost/ibuiltin_str.px", "selfhost/ibuiltin_cont.px", "selfhost/ibuiltin_num.px", "selfhost/ibuiltin_net.px", "selfhost/ibuiltin_sys.px", "selfhost/ival.px", "selfhost/iexpr.px", "selfhost/istmt.px"):
     check_sites(f, "px")
 print("── [S3] 个数/类型混写守卫 ──")
 for f in CFILES:

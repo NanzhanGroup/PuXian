@@ -48,6 +48,8 @@ BACK=$W/bak
 rm -rf "$W"; mkdir -p "$W" "$BACK"
 FILES=(runtime/runtime.c runtime/runtime.h runtime/runtime_ws.c runtime/runtime_h3.c
        runtime/runtime_quic.c runtime/runtime_onnx.c selfhost/ibuiltin.px
+       selfhost/ibuiltin_str.px selfhost/ibuiltin_cont.px selfhost/ibuiltin_num.px
+       selfhost/ibuiltin_net.px selfhost/ibuiltin_sys.px
        examples/m191_error_codes/scan_errcodes.py)
 pass=0; fail=0
 chk() { if ( eval "$2" ); then echo "  PASS $1"; pass=$((pass+1)); else echo "  FAIL $1"; fail=$((fail+1)); fi; }
@@ -80,7 +82,7 @@ grep -qF 'if (nargs != 1 && nargs != 3)' runtime/runtime_quic.c \
     || { echo "❌ 前置自查失败：runtime_quic.c 缺元数上界（quic_h3_listen）" >&2; exit 2; }
 grep -qF 'px_arg_int(args[0], "onnx_info", "id")' runtime/runtime_onnx.c \
     || { echo "❌ 前置自查失败：runtime_onnx.c 缺 onnx_info 的 id 检查" >&2; exit 2; }
-grep -qF 'return Err(i_r1002("range 的 end 需要整数，实际是 " + i_type_name(end), pos))' selfhost/ibuiltin.px \
+grep -qF 'return Err(i_r1002("range 的 end 需要整数，实际是 " + i_type_name(end), pos))' selfhost/ibuiltin_cont.px \
     || { echo "❌ 前置自查失败：ibuiltin.px 的 range 守卫未对齐（缺陷 226）" >&2; exit 2; }
 
 norm() {   # $1=输出文件 → "CODE|正文"

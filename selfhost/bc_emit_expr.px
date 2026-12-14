@@ -1,0 +1,482 @@
+# ============================================================
+# bc_emit_expr.px —— bc_emit 拆分件（M513 · D1230 · 第 2/6 件：表达式发射 bc_emit_expr）
+# ------------------------------------------------------------
+# 来源：selfhost/bc_emit.px（2946 行单文件）按指令族拆出。
+# 口径：只搬家、不改语义 —— 函数体逐字节来自原文件（行号为主文件内相对位置）。
+# 聚合入口：bc_emit.px 依次 import 本族 6 件（core→expr→call→stmt→ctrl→module，
+#          与原文件的定义顺序一致）。
+# ============================================================
+# ---------- 表达式发射（A1 子集） ----------
+# 把 expr 值发射到 dst 槽。返回「值所在槽」（A1 恒 dst；优化留 A2）。
+# 支持的 tag：Int/Float/Str/Bool/Null → 加载；Var → 局部 MOV / 全局 GETG。
+def bc_emit_expr(expr, dst, func):
+    let ty = expr[0]
+    if ty == "Int":
+        bc_emit_int(func, dst, expr[1])
+        return dst
+    if ty == "Float":
+        bc_emit_float(func, dst, expr[1])
+        return dst
+    if ty == "Unary":
+        # 负字面量常量折叠优先（-Int/-Float，parser 把 -1 解析为 Unary Neg Int）；
+        # 一般 Neg/Not/BitNot → NEG/NOT/BITNOT（A2 算术批）
+        let inner = expr[2]
+        let op = expr[1]
+        if inner[0] == "Int" and op == "Neg":
+            bc_emit_int(func, dst, 0 - inner[1])
+            return dst
+        if inner[0] == "Float" and op == "Neg":
+            # 缺陷 128：**不能**用 `0 - v` 折叠 —— IEEE754 的 `0 - 0` 是 **+0.0**，
+            #   而一元负号是"翻符号位"（`-0.0` 必须保持 `0x8000000000000000`）。
+            #   修前 VM 轨 `float64_bits(-0.0)` 给 `0000000000000000`（符号丢失），
+            #   而 C 轨/解释轨给 `8000000000000000` ⇒ **双轨不一致**（m147 门照出）。
+            #   修法：直接翻位模式的符号位（M146 的 float64_bits / bits_to_float64），
+            #   对 ±0 / ±Inf / NaN 全部逐位正确。
+            bc_emit_float(func, dst, bc_neg_float(inner[1]))
+            return dst
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        let s = bc_tmp(func)
+        bc_emit_expr(inner, s, func)
+        bc_emit_inst(func, bc_unop_op(op), d, s, 0)
+        return d
+    if ty == "Str":
+        let k = bc_k_add(g_bcm["k_pool"], "str", 0, 0.0, rust_unescape(expr[1]))
+        if dst >= 0:
+            bc_emit_inst(func, "LOADK", dst, k, 0)
+        return dst
+    if ty == "Bool":
+        var bi = 0
+        if expr[1]:
+            bi = 1
+        let k = bc_k_add(g_bcm["k_pool"], "bool", bi, 0.0, "")
+        if dst >= 0:
+            bc_emit_inst(func, "LOADK", dst, k, 0)
+        return dst
+    if ty == "Null":
+        if dst >= 0:
+            bc_emit_null(func, dst)
+        return dst
+    if ty == "Var":
+        let name = rust_unescape(expr[1])
+        if func["smap"].has(name):
+            # 局部变量：MOV dst←槽（dst==槽时省）；M160 起装箱者走 CELLGET
+            # M181（缺陷 193）：**按需**追一条 CHKINIT（含 dst<0 的丢弃式读取）
+            bc_load_ck(func, name, dst)
+            return dst
+        # 全局：GETG dst, g
+        let g = bc_g_add(g_bcm["globals"], name)
+        if dst >= 0:
+            bc_emit_inst(func, "GETG", dst, g, 0)
+        return dst
+    if ty == "Binary":
+        # A2：算术/比较/位运算批（两地址：ADD dst,dst,s2）；A3：and/or 短路（D5）
+        let op = expr[1]
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        if op == "And":
+            # and：左假 → 结果=左；左真 → 求右覆写
+            bc_emit_expr(expr[2], d, func)
+            let je = len(func["bc"])
+            bc_emit_inst(func, "JMPF", d, 0, 0)
+            bc_emit_expr(expr[3], d, func)
+            bc_patch_off(func, je, len(func["bc"]))
+            return d
+        if op == "Or":
+            # or：左真 → 结果=左；左假 → 求右覆写
+            bc_emit_expr(expr[2], d, func)
+            let je = len(func["bc"])
+            bc_emit_inst(func, "JMPT", d, 0, 0)
+            bc_emit_expr(expr[3], d, func)
+            bc_patch_off(func, je, len(func["bc"]))
+            return d
+        bc_emit_expr(expr[2], d, func)  # 左值直接入 dst（两地址）
+        let s2 = bc_tmp(func)
+        bc_emit_expr(expr[3], s2, func)
+        bc_emit_inst(func, bc_binop_op(op), d, d, s2)
+        return d
+    if ty == "NullCoalesce":
+        # ??：左为 null → 取右；否则保留左（对齐 codegen px_is_null ? r : l）
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        bc_emit_expr(expr[1], d, func)
+        let tn = bc_tmp(func)
+        bc_emit_null(func, tn)
+        let te = bc_tmp(func)
+        bc_emit_inst(func, "EQ", te, d, tn)  # te = (d == null)
+        let je = len(func["bc"])
+        bc_emit_inst(func, "JMPF", te, 0, 0)  # 非 null → 保留 d
+        bc_emit_expr(expr[2], d, func)
+        bc_patch_off(func, je, len(func["bc"]))
+        return d
+    if ty == "IfExpr":
+        # if c: a else: b 表达式 → JMPF/JMP 分支（结果槽 d）
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        let tc = bc_tmp(func)
+        bc_emit_expr(expr[1], tc, func)
+        let jf = len(func["bc"])
+        bc_emit_inst(func, "JMPF", tc, 0, 0)
+        bc_emit_expr(expr[2], d, func)  # then
+        let jj = len(func["bc"])
+        bc_emit_inst(func, "JMP", 0, 0, 0)
+        bc_patch_off(func, jf, len(func["bc"]))  # 假 → else 起点（JMP 之后）
+        bc_emit_expr(expr[3], d, func)  # else
+        bc_patch_off(func, jj, len(func["bc"]))
+        return d
+    if ty == "Try":
+        # A5：?expr → 求值入 d；TRY d, topmark（Err/null 就地返回传播；Ok 解包覆写）。
+        # M220（缺陷 316/317）：**顶层 ? 是用法错误**（解释轨/C 轨均报「仅函数内可用」），
+        #   而 VM 轨修前把 Err/null 经 RET 交回 driver ⇒ Err 只印 `错误: <payload>`
+        #   （丢措辞、无行号），null 更糟：driver 只认 Result/INT ⇒ **rc=0 且零输出**（静默）。
+        #   ⇒ 发射时在 is_top 帧打 **顶层标记**（in.b），由 vm.c 的 PXOP_TRY 就地报 R1004。
+        #   ⚠️ 不能用「main 返回 null 就报错」判据：px_vm_run_module 的 ret 初值本就是 null。
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        bc_emit_expr(expr[1], d, func)
+        var topmark = 0
+        if func["is_top"]:
+            topmark = 1
+        # M407（缺陷 797）：报错前把位置贴回本语句（TRY 失败会打现场，行号须是本语句的）
+        if g_bc_cur_line > 0:
+            bc_emit_inst(func, "SRCLINE", 0, g_bc_cur_line, 0)
+        bc_emit_inst(func, "TRY", d, topmark, 0)
+        return d
+    if ty == "ForceUnwrap":
+        # A5：!expr → 求值入 d；FORCE d（Err/null px_error；Ok 解包覆写）
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        bc_emit_expr(expr[1], d, func)
+        # M407（缺陷 797）：同上，FORCE 失败打现场前重发本语句行号
+        if g_bc_cur_line > 0:
+            bc_emit_inst(func, "SRCLINE", 0, g_bc_cur_line, 0)
+        bc_emit_inst(func, "FORCE", d, 0, 0)
+        return d
+    if ty == "List" or ty == "Tuple":
+        # B1：容器字面量 —— 项连续槽 base..base+n-1 → NEWLIST/NEWTUPLE dst, base, n
+        let items = expr[1]
+        let n = len(items)
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        let base = bc_tmp(func)
+        while func["next_slot"] < base + n:
+            bc_tmp(func)
+        var li = 0
+        while li < n:
+            bc_emit_expr(items[li], base + li, func)
+            li += 1
+        if ty == "List":
+            bc_emit_inst(func, "NEWLIST", d, base, n)
+        else:
+            bc_emit_inst(func, "NEWTUPLE", d, base, n)
+        return d
+    if ty == "Dict":
+        # B1：dict 字面量 —— entries [[k,v]..]；NEWDICT dst, base, 项数（str 键入池）
+        let entries = expr[1]
+        let n = len(entries)
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        let base = bc_tmp(func)
+        while func["next_slot"] < base + 2 * n:
+            bc_tmp(func)
+        var di = 0
+        while di < n:
+            bc_emit_expr(entries[di][0], base + 2 * di, func)
+            bc_emit_expr(entries[di][1], base + 2 * di + 1, func)
+            di += 1
+        bc_emit_inst(func, "NEWDICT", d, base, n)
+        return d
+    if ty == "Index":
+        # B1：obj[idx] 读取 → INDEX dst, obj, idx
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        let so = bc_tmp(func)
+        bc_emit_expr(expr[1], so, func)
+        let si = bc_tmp(func)
+        bc_emit_expr(expr[2], si, func)
+        bc_emit_inst(func, "INDEX", d, so, si)
+        return d
+    if ty == "Slice":
+        # B1：obj[start:end:step] → SLICE dst, obj, base（base 起 3 连续槽，缺省 null）
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        let so = bc_tmp(func)
+        bc_emit_expr(expr[1], so, func)
+        let base = bc_tmp(func)
+        while func["next_slot"] < base + 3:
+            bc_tmp(func)
+        if expr[2] == null:
+            bc_emit_null(func, base)
+        else:
+            bc_emit_expr(expr[2], base, func)
+        if expr[3] == null:
+            bc_emit_null(func, base + 1)
+        else:
+            bc_emit_expr(expr[3], base + 1, func)
+        if expr[4] == null:
+            bc_emit_null(func, base + 2)
+        else:
+            bc_emit_expr(expr[4], base + 2, func)
+        bc_emit_inst(func, "SLICE", d, so, base)
+        return d
+    if ty == "Field":
+        # B1：obj.name → GETF dst, obj, N（px_field）。
+        # B2：enum 变体（Color.Red → NEWENUM）与 const enum（LogLevel.Info → 值表达式
+        #   内联，对齐 codegen cg_collect_consts 语义）编译期折叠，obj 不求值。
+        let fname = rust_unescape(expr[2])
+        let obj0 = expr[1]
+        if obj0[0] == "Var":
+            let oname = rust_unescape(obj0[1])
+            # M391 · PX-029：模块限定访问 `helper.addk` → GETG（直取全局，不查局部槽）
+            if cg_ns_has(oname, fname):
+                var dq = dst
+                if dq < 0:
+                    dq = bc_tmp(func)
+                let gq = bc_g_add(g_bcm["globals"], fname)
+                bc_emit_inst(func, "GETG", dq, gq, 0)
+                return dq
+            let ce = bc_const_find(oname, fname)
+            if ce != null:
+                var d = dst
+                if d < 0:
+                    d = bc_tmp(func)
+                bc_emit_expr(ce, d, func)
+                return d
+            if not bc_name_is_value(func, oname) and g_bcm["enums"].has(oname):
+                # M237（缺陷 368）：是枚举类型名 ⇒ 变体必须存在（修前：不存在时落普通 Field
+                #   访问 ⇒ GETG(类型名) ⇒ 「R1001 未定义变量: 'Color'」—— 方向错）
+                # M369（缺陷 635）：**同名变量在就先走值路径**（见 bc_name_is_value）
+                var d = dst
+                if d < 0:
+                    d = bc_tmp(func)
+                if not bc_enum_has(oname, fname):
+                    let mn = bc_n_add(g_bcm["n_pool"], "R1008: 枚举 " + oname + " 没有变体 '" + fname + "'")
+                    bc_emit_inst(func, "RAISE", 0, mn, 0)
+                    return d
+                # M372（data enum 载荷）：具名载荷变体**不能无括号取值**（载荷无处安放）。
+                #   静默造「载荷全 null」的值是本仓反复踩过的坑（M116/M120/M163）；
+                #   旧位置写法 `Vec.V`（字段名 = 位置序号）保留历史行为，不回归 M367 门 D。
+                let flds0 = bc_enum_fields(oname, fname)
+                if len(flds0) > 0 and not bc_enum_pos_style(flds0):
+                    let m1 = "R1005: 枚举变体 " + oname + "." + fname + " 需要 " + str(len(flds0)) + " 个字段，给出 0；请写 " + oname + "." + fname + "(...)"
+                    let mn1 = bc_n_add(g_bcm["n_pool"], m1)
+                    bc_emit_inst(func, "RAISE", 0, mn1, 0)
+                    return d
+                let tn = bc_n_add(g_bcm["n_pool"], oname)
+                let vn = bc_n_add(g_bcm["n_pool"], fname)
+                bc_emit_inst(func, "NEWENUM", d, tn, vn)
+                return d
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        let so = bc_tmp(func)
+        bc_emit_expr(expr[1], so, func)
+        let nn = bc_n_add(g_bcm["n_pool"], fname)
+        bc_emit_inst(func, "GETF", d, so, nn)
+        return d
+    if ty == "OptionalField":
+        # B1：obj?.name → GETF_OPT dst, obj, N（obj null→null）
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        let so = bc_tmp(func)
+        bc_emit_expr(expr[1], so, func)
+        let nn = bc_n_add(g_bcm["n_pool"], rust_unescape(expr[2]))
+        bc_emit_inst(func, "GETF_OPT", d, so, nn)
+        return d
+    if ty == "Call":
+        # A4 普通调用 / B1 方法调用（callee Field → CALLM px_method 桥）/
+        # B2 struct/enum 构造（callee Var 为类型名 → NEWSTRUCT/NEWENUM）
+        # M391 · PX-029：先把「模块限定调用」`helper.addk(1)` 归一成 Var 调用再分派。
+        if expr[1][0] == "Field" and expr[1][1][0] == "Var":
+            if cg_ns_has(rust_unescape(expr[1][1][1]), rust_unescape(expr[1][2])):
+                return bc_emit_expr(["Call", ["Var", expr[1][2], expr[1][3]], expr[2], expr[3]], dst, func)
+        let callee = expr[1]
+        # M365：命名参数（仅结构体构造）—— 装配与报文走 argmap.px（三轨同一份）。
+        #   与 bc_emit_struct_new 的差别只有一处：**先按书写顺序求值到临时槽，
+        #   再 MOV 到字段槽**，保证求值顺序与解释轨逐字对齐（含副作用实参）。
+        if argmap_has_named(expr[2]):
+            # M372：**枚举变体**也吃命名参数（`Shape.Rect(w: 2.0, h: 3.0)`）——
+            #   装配算法与结构体同一份（argmap_fields），差别只在「字段表来自哪个变体」。
+            if callee[0] == "Field":
+                let fobj = callee[1]
+                if fobj[0] == "Var" and not bc_name_is_value(func, rust_unescape(fobj[1])) and g_bcm["enums"].has(rust_unescape(fobj[1])):
+                    let en1 = rust_unescape(fobj[1])
+                    let vn1 = rust_unescape(callee[2])
+                    var de1 = dst
+                    if de1 < 0:
+                        de1 = bc_tmp(func)
+                    if not bc_enum_has(en1, vn1):
+                        let me1 = bc_n_add(g_bcm["n_pool"], "R1008: 枚举 " + en1 + " 没有变体 '" + vn1 + "'")
+                        bc_emit_inst(func, "RAISE", 0, me1, 0)
+                        return de1
+                    return bc_emit_enum_payload_new(en1, vn1, bc_enum_fields(en1, vn1), expr[2], de1, func)
+            var owner = null
+            if callee[0] == "Var":
+                owner = rust_unescape(callee[1])
+            var sti0 = -1
+            if owner != null:
+                sti0 = bc_struct_index(owner)
+            if sti0 < 0:
+                let mn0 = bc_n_add(g_bcm["n_pool"], "R2001: " + argmap_reject(owner))
+                bc_emit_inst(func, "RAISE", 0, mn0, 0)
+                var dz = dst
+                if dz < 0:
+                    dz = bc_tmp(func)
+                return dz
+            return bc_emit_struct_named(owner, sti0, expr[2], dst, func)
+        # M112-S0（Issue 46）：E3004 走共享语义层（与 C 轨同一条检查）。
+        # M112-S2（Issue 52）：VM 轨 cg_ffi 已由 bc_emit_program 从 ExternDef 填充
+        #   ⇒ 此处检查真正生效（此前 cg_ffi 恒空 → no-op）。
+        cg_sem_call(callee, expr[2])
+        if callee[0] == "Var":
+            let cname = rust_unescape(callee[1])
+            let sti = bc_struct_index(cname)
+            if sti >= 0:
+                return bc_emit_struct_new(cname, sti, expr[2], dst, func)
+            if g_bcm["enums"].has(cname):
+                return bc_emit_enum_new(cname, expr[2], dst, func)
+        if callee[0] == "Field":
+            # ── M366（缺陷 634）：枚举**类型名**上的成员调用 = 带载荷变体构造 ──────
+            #   修前落到 bc_emit_methodcall ⇒ GETG(Shape) ⇒ 「R1001 未定义变量: 'Shape'」
+            #   （指错对象）。定稿与 Field 访问同口径：变体存在 ⇒ R1005；不存在 ⇒ R1008。
+            #   ⚠️ 实参**不求值**（编译期已定），与解释轨 / C 轨一致。
+            let bobj = callee[1]
+            if bobj[0] == "Var" and not bc_name_is_value(func, rust_unescape(bobj[1])) and g_bcm["enums"].has(rust_unescape(bobj[1])):
+                let en0 = rust_unescape(bobj[1])
+                let vn0 = rust_unescape(callee[2])
+                var d634 = dst
+                if d634 < 0:
+                    d634 = bc_tmp(func)
+                if not bc_enum_has(en0, vn0):
+                    let mn0 = bc_n_add(g_bcm["n_pool"], "R1008: 枚举 " + en0 + " 没有变体 '" + vn0 + "'")
+                    bc_emit_inst(func, "RAISE", 0, mn0, 0)
+                    return d634
+                # M372（data enum 载荷）：这条分支从「R1005 未实现」变成**真构造**。
+                #   无字段变体的 `Shape.Dot()` ⇒ R1005「不接受参数」（见 bc_emit_enum_payload_new）。
+                return bc_emit_enum_payload_new(en0, vn0, bc_enum_fields(en0, vn0), expr[2], d634, func)
+            return bc_emit_methodcall(callee[1], rust_unescape(callee[2]), expr[2], dst, func)
+        return bc_emit_call(callee, expr[2], dst, func)
+    if ty == "Constructor":
+        # B2：类型构造器名(args)（parser 命名的构造表达式）→ struct/enum 构造
+        let cname = rust_unescape(expr[1])
+        let sti = bc_struct_index(cname)
+        if sti >= 0:
+            return bc_emit_struct_new(cname, sti, expr[2], dst, func)
+        if g_bcm["enums"].has(cname):
+            return bc_emit_enum_new(cname, expr[2], dst, func)
+        # 其他构造名 → 普通函数调用（对齐 codegen Constructor 兜底 px_call 全局）
+        return bc_emit_call(expr[1], expr[2], dst, func)
+    if ty == "Pipe":
+        # |>: 左值作为实参首参调用右函数；右为 Call → f(v, ...)（cg 同语义）
+        let v = expr[1]
+        let fn2 = expr[2]
+        if fn2[0] == "Call":
+            let al = []
+            al.append(v)
+            var a2i = 0
+            while a2i < len(fn2[2]):
+                al.append(fn2[2][a2i])
+                a2i += 1
+            return bc_emit_call(fn2[1], al, dst, func)
+        let al = [v]
+        return bc_emit_call(fn2, al, dst, func)
+    if ty == "ListComp":
+        # [elt for ...] → 空列表槽 + 嵌套循环展开 + cond 过滤 + push(elt)
+        let clauses = expr[2]
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        bc_emit_inst(func, "NEWLIST", d, 0, 0)
+        bc_emit_comp(func, "push", [expr[1]], expr[3], d, clauses, 0)
+        return d
+    if ty == "DictComp":
+        # {k: v for ...} → 空 dict 槽 + 循环展开 + DICTSET(k,v)（M163：非字符串键 ⇒ R1002，
+        #   对齐解释轨推导路径；NEWDICT 侧的字面量严格化见 runtime/vm.c 同名指令）
+        let clauses = expr[3]
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        bc_emit_inst(func, "NEWDICT", d, 0, 0)
+        bc_emit_comp(func, "dict", [expr[1], expr[2]], expr[4], d, clauses, 0)
+        return d
+    if ty == "GenExp":
+        return bc_emit_genexp(expr, dst, func)
+    if ty == "Match":
+        # M239（第 116 轮）：四条收口（对齐 C 轨 cg_expr 的 Match 与解释轨 i_eval_expr）——
+        #   ① guard（arm[2]）已在位；② PatBinding 修前**不绑定**；③ PatTuple 修前只看 items[0]；
+        #   ④ 全不匹配修前**静默返回 subject 值** ⇒ 改 MATCHFAIL（R1003，三轨同码同文）。
+        #   绑定作用域 = 该 arm：绑定名走**新临时槽** + smap 快照还原 ⇒ 真遮蔽外层同名。
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        let t = bc_tmp(func)
+        bc_emit_expr(expr[1], t, func)
+        let arms = expr[2]
+        var pend = []
+        var ai = 0
+        while ai < len(arms):
+            let arm = arms[ai]
+            var bn = []
+            bc_pattern_names(arm[1], bn)
+            let saved = bc_shadow_save(func, bn)
+            var jumps = []
+            bc_match_cond(arm[1], t, func, jumps)
+            if arm[2] != null:
+                let gb = bc_tmp(func)
+                bc_emit_expr(arm[2], gb, func)
+                let gf = len(func["bc"])
+                bc_emit_inst(func, "JMPF", gb, 0, 0)
+                jumps.append(gf)
+            bc_emit_expr(arm[3], d, func)
+            let jj = len(func["bc"])
+            bc_emit_inst(func, "JMP", 0, 0, 0)
+            let land = len(func["bc"])
+            var ji = 0
+            while ji < len(jumps):
+                bc_patch_off(func, jumps[ji], land)
+                ji += 1
+            pend.append(jj)
+            bc_shadow_restore(func, saved)
+            ai += 1
+        bc_emit_inst(func, "MATCHFAIL", 0, t, 0)
+        let end = len(func["bc"])
+        var pi = 0
+        while pi < len(pend):
+            bc_patch_off(func, pend[pi], end)
+            pi += 1
+        return d
+    if ty == "Block":
+        # { stmts } 块表达式：顺序执行，块值 = 最后 ExprStmt 值（cg：_blk 初 null，
+        #   每 ExprStmt 覆写；无 ExprStmt → null）。块内 VarDecl/Assign 就地分配槽
+        #   （函数级 smap，帧槽零=PX_NULL；无块级作用域，对齐 codegen/M62-L5）。
+        var d = dst
+        if d < 0:
+            d = bc_tmp(func)
+        bc_emit_null(func, d)
+        let stmts = expr[1]
+        var bi2 = 0
+        while bi2 < len(stmts):
+            let st = stmts[bi2]
+            if st[0] == "ExprStmt":
+                bc_emit_expr(st[1], d, func)
+            else:
+                bc_emit_stmt(st, func)
+            bi2 += 1
+        return d
+    if ty == "Closure":
+        # M160（缺陷 159）：有捕获 → MKCLO（建 env{capture cell} + 闭包对象）；
+        #   无捕获 → 原样 LOADK PXK_FUNC（既有 dump/golden 逐字节不变）
+        bc_emit_closure(expr[1], expr[3], dst, func)
+        return dst
+    panic("bc_emit_expr 未实现: " + str(expr))

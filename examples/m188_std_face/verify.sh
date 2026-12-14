@@ -73,7 +73,7 @@ grep -q 'M188-STR-FACE' "$RT" || { echo "❌ 前置自查失败：runtime.c 缺 
 grep -q 'bi_str_index_of' "$RT" || { echo "❌ 前置自查失败：runtime.c 缺 bi_str_index_of" >&2; exit 2; }
 grep -q 'M188-FWD' "$RT" || { echo "❌ 前置自查失败：runtime.c 缺 M188 前向声明" >&2; exit 2; }
 grep -q 'M188-STR-FACE' "$IC" || { echo "❌ 前置自查失败：icall.px 缺 M188 方法面" >&2; exit 2; }
-grep -q 'M188（第 66 轮 · PX-DEF-026/012/016/017/025）' selfhost/ibuiltin.px || { echo "❌ 前置自查失败：ibuiltin.px 缺 M188 转发" >&2; exit 2; }
+grep -q 'M188（第 66 轮 · PX-DEF-026/012/016/017/025）' selfhost/ibuiltin_net.px || { echo "❌ 前置自查失败：ibuiltin.px 缺 M188 转发" >&2; exit 2; }
 grep -q '"sha1", "sha1_bytes", "sha256_bytes", "bytes_zeros", "byte", "str_index_of",' selfhost/interp.px || { echo "❌ 前置自查失败：interp.px 名册缺 M188 六名" >&2; exit 2; }
 
 # ── 三轨 runner ──

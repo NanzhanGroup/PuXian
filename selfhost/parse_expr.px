@@ -1,0 +1,311 @@
+# ============================================================
+# parse_expr.px —— parser 拆分件（M513 · D1230：表达式层：Pratt 优先级链）
+# ------------------------------------------------------------
+# 来源：selfhost/parser.px（1807 行）按语法层拆出，只搬家不改语义。
+# 聚合入口：parser.px（import 顺序 = 原文件定义顺序）。
+# ============================================================
+# ---------- 表达式（Pratt 解析） ----------
+def parse_expr():
+    return parse_ternary()
+# M391 · PX-027：三元 `cond ? a : b`（最低优先级，右结合）
+def parse_ternary():
+    let cond = parse_pipe()
+    if not chk("?"):
+        return cond
+    let pos = ppos()
+    adv()
+    skip_expr_ws()
+    let then_v = parse_ternary()
+    skip_expr_ws()
+    if not chk(":"):
+        perr("E2001", "三元表达式缺少 ':'（写法 cond ? a : b），这里得到 " + pk_display())
+    adv()
+    skip_expr_ws()
+    let else_v = parse_ternary()
+    return ["IfExpr", cond, then_v, else_v, pos]
+def parse_pipe():
+    var left = parse_null_coalesce()
+    while chk_op("|>"):
+        let pos = ppos()
+        adv()
+        let right = parse_null_coalesce()
+        left = ["Pipe", left, right, pos]
+    return left
+def parse_null_coalesce():
+    var left = parse_or()
+    while chk_op("??"):
+        let pos = ppos()
+        adv()
+        let right = parse_or()
+        left = ["NullCoalesce", left, right, pos]
+    return left
+def parse_or():
+    var left = parse_and()
+    while chk_op("or"):
+        let pos = ppos()
+        adv()
+        let right = parse_and()
+        left = ["Binary", "Or", left, right, pos]
+    return left
+def parse_and():
+    var left = parse_comparison()
+    while chk_op("and"):
+        let pos = ppos()
+        adv()
+        let right = parse_comparison()
+        left = ["Binary", "And", left, right, pos]
+    return left
+def parse_comparison():
+    var left = parse_bitor()
+    while true:
+        var op = null
+        if chk_op("=="):
+            op = "Eq"
+        elif chk_op("!="):
+            op = "Ne"
+        elif chk_op("<"):
+            op = "Lt"
+        elif chk_op("<="):
+            op = "Le"
+        elif chk_op(">"):
+            op = "Gt"
+        elif chk_op(">="):
+            op = "Ge"
+        # M228（第 106 轮）：**成员运算** `x in y` / `x not in y`，与比较运算同级。
+        #   修前这两种写法**在表达式位置根本不存在**（`E2001 意外的 token: in`）——
+        #   语言只有 `for x in y` 这一处用到 `in`，而「x 是 y 的成员吗」只能写
+        #   `contains(y, x)` 或 `y.contains(x)`（两个门，见 M226/M227）。
+        #   `not in` 需要两个 token ⇒ 用 chk2 前瞻。⚠️ 本处是**中缀位置**：
+        #   左侧操作数已解析完，此时出现的 `not` 只可能是 `not in` 的一部分
+        #   （`a not b` 本来就不是合法语法），故不会与一元 `not` 冲突。
+        elif chk_op("in"):
+            op = "In"
+        elif chk_op("not") and chk2("in"):
+            op = "NotIn"
+        if op == null:
+            break
+        let pos = ppos()
+        adv()
+        if op == "NotIn":
+            adv()
+        let right = parse_bitor()
+        left = ["Binary", op, left, right, pos]
+    return left
+def parse_bitor():
+    var left = parse_bitxor()
+    while chk_op("|"):
+        let pos = ppos()
+        adv()
+        let right = parse_bitxor()
+        left = ["Binary", "BitOr", left, right, pos]
+    return left
+def parse_bitxor():
+    var left = parse_bitand()
+    while chk_op("^"):
+        let pos = ppos()
+        adv()
+        let right = parse_bitand()
+        left = ["Binary", "BitXor", left, right, pos]
+    return left
+def parse_bitand():
+    var left = parse_shift()
+    while chk_op("&"):
+        let pos = ppos()
+        adv()
+        let right = parse_shift()
+        left = ["Binary", "BitAnd", left, right, pos]
+    return left
+def parse_shift():
+    var left = parse_add()
+    while true:
+        var op = null
+        if chk_op("<<"):
+            op = "Shl"
+        elif chk_op(">>"):
+            op = "Shr"
+        elif chk_op(">>>"):
+            op = "ShrU"
+        if op == null:
+            break
+        let pos = ppos()
+        adv()
+        let right = parse_add()
+        left = ["Binary", op, left, right, pos]
+    return left
+def parse_add():
+    var left = parse_mul()
+    while true:
+        var op = null
+        if chk_op("+"):
+            op = "Add"
+        elif chk_op("-"):
+            op = "Sub"
+        if op == null:
+            break
+        let pos = ppos()
+        adv()
+        let right = parse_mul()
+        left = ["Binary", op, left, right, pos]
+    return left
+def parse_mul():
+    var left = parse_pow()
+    while true:
+        var op = null
+        if chk_op("*"):
+            op = "Mul"
+        elif chk_op("/"):
+            op = "Div"
+        elif chk_op("//"):
+            op = "IntDiv"
+        elif chk_op("%"):
+            op = "Mod"
+        if op == null:
+            break
+        let pos = ppos()
+        adv()
+        let right = parse_pow()
+        left = ["Binary", op, left, right, pos]
+    return left
+def parse_pow():
+    var left = parse_unary()
+    if chk_op("**"):
+        let pos = ppos()
+        adv()
+        let right = parse_pow()
+        return ["Binary", "Pow", left, right, pos]
+    return left
+def parse_unary():
+    # M119：括号内「运算符在行尾」的续行（此刻正需要操作数，跳过换行无歧义）
+    # M129（Issue 87 缺陷 33）：**扩展到任意括号深度** —— 语句层同样支持 Go 的
+    #   「行尾运算符续行」。依据 Go 的自动分号插入规则：行尾是运算符 ⇒ 不插分号 ⇒
+    #   表达式继续。此处位于「已消费完运算符、正需要操作数」的唯一位置，跳过换行**无歧义**
+    #   （运算符已吃掉，换行后必然是操作数）。
+    #   ⚠️ 「行首运算符」在语句层**仍不支持**（`chk_op` 的看穿逻辑仍限定 p_brack>0）——
+    #   那是 Go 也不接受的写法（`a \n + b` 在 Go 里先插分号再报错），故不引入方言。
+    skip_newlines()
+    let k = pk()
+    if k == "-":
+        let pos = ppos()
+        adv()
+        let operand = parse_unary()
+        return ["Unary", "Neg", operand, pos]
+    if k == "not":
+        let pos = ppos()
+        adv()
+        let operand = parse_unary()
+        return ["Unary", "Not", operand, pos]
+    if k == "~":
+        let pos = ppos()
+        adv()
+        let operand = parse_unary()
+        return ["Unary", "BitNot", operand, pos]
+    return parse_postfix()
+def parse_postfix():
+    var expr = parse_primary()
+    while true:
+        let k = pk()
+        if k == "(":
+            let pos = ppos()
+            # M510（D1163）：显式类型参数应用 —— `Ident[类型](...)` 且 Ident 是已声明的
+            #   泛型 struct/def ⇒ 编译期拒绝（修前三轨运行期才失败且错误码不一致）。
+            if expr[0] == "Index" and expr[1][0] == "Var" and p_gt_names.has(expr[1][1]):
+                perr_at(pos, "E2001", "显式类型参数应用 '" + p_unq(expr[1][1]) + "[...](...)' 尚未支持：当前实现是类型擦除 + 推断，请写 " + p_unq(expr[1][1]) + "(...)")
+            let args = parse_call_args()
+            expr = ["Call", expr, args, pos]
+        elif k == "[":
+            let pos = ppos()
+            adv()
+            skip_expr_ws()
+            if chk(":"):
+                adv()
+                let end = parse_slice_bound()
+                skip_expr_ws()
+                var step = null
+                if chk(":"):
+                    adv()
+                    step = parse_slice_bound()
+                    skip_expr_ws()
+                expect("]", "']'")
+                expr = ["Slice", expr, null, end, step, pos]
+            else:
+                let first = parse_expr()
+                skip_expr_ws()
+                if chk(":"):
+                    adv()
+                    let end = parse_slice_bound()
+                    skip_expr_ws()
+                    var step = null
+                    if chk(":"):
+                        adv()
+                        step = parse_slice_bound()
+                        skip_expr_ws()
+                    expect("]", "']'")
+                    expr = ["Slice", expr, first, end, step, pos]
+                else:
+                    expect("]", "']'")
+                    expr = ["Index", expr, first, pos]
+        elif k == ".":
+            let pos = ppos()
+            adv()
+            let name = expect_name("成员名", true)
+            expr = ["Field", expr, qstr(name), pos]
+        elif k == "?.":
+            let pos = ppos()
+            adv()
+            let name = expect_name("成员名", true)
+            expr = ["OptionalField", expr, qstr(name), pos]
+        elif k == "!":
+            let pos = ppos()
+            adv()
+            expr = ["ForceUnwrap", expr, pos]
+        elif k == "?":
+            # M391 · PX-027：先判二义 —— 是三元（`c ? a : b`）就**不**吞成 Try，
+            #   交给 parse_ternary（在 parse_expr 顶层处理）。
+            if p_qmark_is_ternary():
+                break
+            let pos = ppos()
+            adv()
+            expr = ["Try", expr, pos]
+        else:
+            break
+    return expr
+def parse_slice_bound():
+    if chk("]") or chk(":"):
+        return null
+    return parse_expr()
+def parse_call_args():
+    expect("(", "'('")
+    skip_expr_ws()
+    let args = []
+    var seen_named = false
+    if not chk(")"):
+        while true:
+            # M365：命名参数 `名: 值`（结构体构造）——spec §3.7 早已这么写，
+            #   修前 parser 只吃位置参数 ⇒ 用户照文档写必得
+            #   `E2001 期望 ')'，实际得到 :`（指不到真因，属「文档承诺、实现拒绝」）。
+            #   AST：["NamedArg", name(s), value(n), pos(p)]，由 argmap.px 装配。
+            if pk() == "标识符" and chk2(":"):
+                let apos = ppos()
+                let aname = pv()
+                adv()
+                adv()
+                skip_expr_ws()
+                args.append(["NamedArg", qstr(aname), parse_expr(), apos])
+                seen_named = true
+            else:
+                if seen_named:
+                    perr("E2001", "位置参数不能出现在命名参数之后（把这个参数也写成 `名: 值`）")
+                let av = parse_expr()
+                if chk(":"):
+                    perr("E2001", "命名参数的键必须是单个标识符（不能是表达式），这里得到 " + pk_display())
+                args.append(av)
+            skip_expr_ws()
+            if chk(","):
+                adv()
+                skip_expr_ws()
+                if chk(")"):
+                    break
+                continue
+            break
+    expect(")", "')'")
+    return args

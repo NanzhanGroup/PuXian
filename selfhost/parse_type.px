@@ -1,0 +1,61 @@
+# ============================================================
+# parse_type.px —— parser 拆分件（M513 · D1230：类型层：parse_type / parse_type_base）
+# ------------------------------------------------------------
+# 来源：selfhost/parser.px（1807 行）按语法层拆出，只搬家不改语义。
+# 聚合入口：parser.px（import 顺序 = 原文件定义顺序）。
+# ============================================================
+# ---------- 类型 ----------
+def parse_type():
+    var ty = parse_type_base()
+    if chk("?"):
+        let pos = ppos()
+        adv()
+        return ["TyOptional", ty, pos]
+    return ty
+def parse_type_base():
+    let k = pk()
+    if k == "标识符":
+        let name = pv()
+        let pos = ppos()
+        adv()
+        if chk("["):
+            adv()
+            let inner = parse_type()
+            expect("]", "']'")
+            if name == "list":
+                return ["TyList", inner, pos]
+            return ["TyGeneric", qstr(name), [inner], pos]
+        return ["TyNamed", qstr(name), pos]
+    if k == "[":
+        let pos = ppos()
+        adv()
+        let inner = parse_type()
+        expect("]", "']'")
+        return ["TyList", inner, pos]
+    if k == "{":
+        let pos = ppos()
+        adv()
+        let kt = parse_type()
+        expect(":", "':'")
+        let vt = parse_type()
+        expect("}", "'}'")
+        return ["TyDict", kt, vt, pos]
+    if k == "(":
+        let pos = ppos()
+        adv()
+        let items = []
+        if not chk(")"):
+            while true:
+                items.append(parse_type())
+                if chk(","):
+                    adv()
+                    continue
+                break
+        expect(")", "')'")
+        if chk("->"):
+            adv()
+            let ret = parse_type()
+            return ["TyFunc", items, ret, pos]
+        return ["TyTuple", items, pos]
+    perr("E2001", "无效的类型: " + pk_display())
+    return null

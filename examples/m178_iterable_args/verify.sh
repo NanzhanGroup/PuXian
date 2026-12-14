@@ -46,7 +46,7 @@ cd "$(dirname "$0")/../.." || exit 1
 ROOT=$PWD
 D=examples/m178_iterable_args
 RT="$ROOT/runtime/runtime.c"
-IB="$ROOT/selfhost/ibuiltin.px"
+IB="$ROOT/selfhost/ibuiltin_cont.px"
 DEV_PXI="$ROOT/selfhost/build/interp"
 BAK_RT=/tmp/m178_runtime.bak
 BAK_IB=/tmp/m178_ibuiltin.bak

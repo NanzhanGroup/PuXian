@@ -39,7 +39,7 @@ NEG=1
 W=/tmp/m197_gate
 BACK=$W/bak
 rm -rf "$W"; mkdir -p "$W" "$BACK"
-FILES=(runtime/runtime.c selfhost/ibuiltin.px examples/m197_builtin_arity/sweep_arity.py)
+FILES=(runtime/runtime.c selfhost/ibuiltin.px selfhost/ibuiltin_str.px selfhost/ibuiltin_cont.px selfhost/ibuiltin_num.px selfhost/ibuiltin_net.px selfhost/ibuiltin_sys.px examples/m197_builtin_arity/sweep_arity.py)
 pass=0; fail=0
 chk() { if ( eval "$2" ); then echo "  PASS $1"; pass=$((pass+1)); else echo "  FAIL $1"; fail=$((fail+1)); fi; }
 snapshot() { for f in "${FILES[@]}"; do cp -f "$f" "$BACK/$(echo "$f" | tr / _)"; done; }
@@ -48,14 +48,14 @@ snapshot
 trap 'restore_all' EXIT
 
 # ── 前置不变量：本轮改动必须在位 ──
-grep -qF 'def i_math_arity_msg(cname):' selfhost/ibuiltin.px \
+grep -qF 'def i_math_arity_msg(cname):' selfhost/ibuiltin.px selfhost/ibuiltin_str.px selfhost/ibuiltin_cont.px selfhost/ibuiltin_num.px selfhost/ibuiltin_net.px selfhost/ibuiltin_sys.px \
     || { echo "❌ 前置自查失败：i_math_arity_msg 不在（缺陷 233 未修）" >&2; exit 2; }
 for pat in 'cname + " 需要 1 个参数（弧度）"' '"log 需要 1 个参数（自然对数 ln）"' \
            '"sqrt 需要一个参数"' \
            'i_r1002("os_spawn 需要 (cmd, args[, group|opts]) 参数", pos)' \
            'i_r1002("os_kill 需要 (pid, sig[, group]) 参数", pos)' \
            'i_r1002("os_exec 需要 (cmd, args?) 参数，cmd 为字符串", pos)'; do
-    grep -qF "$pat" selfhost/ibuiltin.px || { echo "❌ 前置自查失败：ibuiltin.px 缺「$pat」" >&2; exit 2; }
+    grep -qF "$pat" selfhost/ibuiltin.px selfhost/ibuiltin_str.px selfhost/ibuiltin_cont.px selfhost/ibuiltin_num.px selfhost/ibuiltin_net.px selfhost/ibuiltin_sys.px || { echo "❌ 前置自查失败：ibuiltin.px 缺「$pat」" >&2; exit 2; }
 done
 
 norm() {

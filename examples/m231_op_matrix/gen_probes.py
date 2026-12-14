@@ -62,7 +62,9 @@ UN_OPS = [("-", "neg"), ("not", "not"), ("~", "bnot")]
 
 def derive_bin_ops(root):
     """从 parser.px 派生中缀运算符集合（M212 纪律：判据的期望集必须源码派生）"""
-    src = open(os.path.join(root, "selfhost", "parser.px"), encoding="utf-8").read()
+    src = "".join(open(os.path.join(root, "selfhost", f), encoding="utf-8").read()
+                  for f in ("parser.px", "parser_core.px", "parse_stmt.px", "parse_decl.px",
+                            "parse_expr.px", "parse_atom.px", "parse_type.px"))  # M513 拆分后族内合并读
     got = []
     for m in re.finditer(r'chk_op\("([^"]+)"\)', src):
         op = m.group(1)

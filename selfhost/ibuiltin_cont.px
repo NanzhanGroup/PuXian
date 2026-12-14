@@ -1,0 +1,448 @@
+# ============================================================
+# ibuiltin_cont.px —— 内置分发 · 容器族（len/list/tuple/dict/unique/flatten/map/filter/reduce/sorted/range/sum 等）
+# ------------------------------------------------------------
+# M513 · D1230：从 selfhost/ibuiltin.px（1657 行）按内建分组拆出。
+# 分发约定：命中返回 Ok(...)/Err(...)；不是本族名字返回 null（= 未处理，
+#           由 i_call_builtin 依次问下一个族）。
+# ============================================================
+def i_builtin_cont_disp(name, args, pos):
+    if name == "type":
+        if len(args) != 1:
+            return Err(i_r1002("type 需要一个参数", pos))
+        return Ok(i_type_name(args[0]))
+    # M145：对象同一性（环检测 / 指针语义移植用；非堆值 0）
+    if name == "object_id":
+        if len(args) != 1:
+            return Err(i_r1002("object_id 需要一个参数", pos))
+        return Ok(object_id(args[0]))
+    if name == "bool":
+        if len(args) != 1:
+            return Err(i_r1002("bool 需要一个参数", pos))
+        return Ok(i_truthy(args[0]))
+    if name == "len":
+        return i_builtin_len(args, pos)
+    if name == "range":
+        return i_builtin_range(args, pos)
+    if name == "sorted":
+        return i_builtin_sorted(args, pos)
+    if name == "reversed":
+        return i_builtin_reversed(args, pos)
+    if name == "sum":
+        return i_builtin_sum(args, pos)
+    if name == "gen_next":
+        # M41.2 补：解释器生成器 gen_next（对齐 C 层 bi_gen_next 逐项取值语义）
+        # M196（缺陷 230）：**arity 检查必须在取 args[0] 之前** —— 修前先 `let g = args[0]`，
+        #   于是 `gen_next()`（0 参）撞的是 `R1003 索引越界: 0 (len=0)`，
+        #   而原生侧（三轨共用）给的是 `R1002: gen_next 需要生成器对象` ⇒ 同操作两码两文。
+        if len(args) != 1:
+            # M196：**arity 与类型分开**（原生侧两条不同：`gen_next 需要 1 个参数` /
+            #   `gen_next 需要生成器对象`）—— 修前解释轨只有一条，arity 也报"需要生成器对象"。
+            return Err(i_r1002("gen_next 需要 1 个参数", pos))
+        let g = args[0]
+        if i_type_name(g) != "generator":
+            return Err(i_r1002("gen_next 需要生成器对象", pos))
+        let items = g["__gen__"]
+        let c = g["cursor"]
+        if c < len(items):
+            g["cursor"] = c + 1
+            return Ok(items[c])
+        return Ok(null)
+    if name == "list":
+        if len(args) != 1:
+            return Err(i_r1002("list 需要 1 个参数", pos))
+        let t = i_type_name(args[0])
+        if t == "generator":
+            return Ok(args[0]["__gen__"])
+        return Ok(list(args[0]))
+    if name == "deep_copy":
+        # M395（PX-009）：显式深拷贝。解释轨**直接转发宿主 native**（runtime 的 bi_deep_copy）
+        #   —— 语义只有一份实现，三轨同源；本分支只做参数计数与 Err 口径。
+        #   ⚠️ 解释轨的 struct/enum 是「带标记的 dict」：deep_copy 会把标记一起拷成新 dict
+        #      ⇒ 副本不再是「同一个结构体实例」（`is` 身份断开）。这与深拷贝的语义一致，
+        #      但要显式记在这里，避免以后有人拿它当「复制结构体实例」用。
+        if len(args) != 1:
+            return Err(i_r1002("deep_copy 需要 1 个参数", pos))
+        return Ok(deep_copy(args[0]))
+    if name == "tuple":
+        if len(args) != 1:
+            return Err(i_r1002("tuple 需要 1 个参数", pos))
+        let t = i_type_name(args[0])
+        if t == "list" or t == "tuple":
+            return Ok(tuple(args[0]))
+        return Err(i_r1002("tuple 参数需要 list/tuple", pos))
+    if name == "dict":
+        if len(args) != 0:
+            return Err(i_r1002("dict 不需要参数", pos))
+        return Ok(it_new_dict())
+    if name == "unique":
+        # std.collections.unique：去重保持顺序（M177：可迭代实参统一走 i_seq_of）
+        if len(args) != 1:
+            return Err(i_r1002("unique 需要 1 个参数", pos))
+        let src = i_seq_of(args[0])
+        let out = []
+        var ui = 0
+        while ui < len(src):
+            if not contains(out, src[ui]):
+                out.append(src[ui])
+            ui += 1
+        return Ok(out)
+    if name == "flatten":
+        # std.collections.flatten：嵌套列表展平一层（M177：可迭代实参统一走 i_seq_of）
+        if len(args) != 1:
+            return Err(i_r1002("flatten 需要 1 个参数", pos))
+        let src2 = i_seq_of(args[0])
+        let out = []
+        var fi = 0
+        while fi < len(src2):
+            let sub = i_seq_of(src2[fi])
+            var fj = 0
+            while fj < len(sub):
+                out.append(sub[fj])
+                fj += 1
+            fi += 1
+        return Ok(out)
+    if name == "map":
+        return i_builtin_map(args, pos)
+    if name == "filter":
+        return i_builtin_filter(args, pos)
+    if name == "reduce":
+        return i_builtin_reduce(args, pos)
+    # ---- 直接转发类（行为已双模式对齐，参数为原生值） ----
+    if name == "bytes":
+        # bytes(x) → bytes（str/bytes/数值按 UTF-8/十进制字节原样）
+        if len(args) != 1:
+            return Err(i_r1002("bytes 需要一个参数", pos))
+        return Ok(bytes(args[0]))
+    if name == "bytes_len":
+        # bytes_len(b) → int
+        if len(args) != 1:
+            return Err(i_r1002("bytes_len 需要一个参数", pos))
+        return Ok(bytes_len(args[0]))
+    if name == "bytes_get":
+        # bytes_get(b, i) → int（负索引支持）
+        # M189（第 67 轮 · 缺陷 211）：**越界改 R1003**（修前返回 null —— 与 b[i] / bytes_set /
+        #   list[i] 三入口不一致，且 null 流到下游只报「无法比较」而指不到越界点）。
+        #   这里做前置校验只为**带上 行:列**（与 M184 的 int() 严格化同款做法）。
+        if len(args) != 2:
+            return Err(i_r1002("bytes_get 需要 (bytes, index) 参数", pos))
+        if type(args[0]) != "bytes":
+            return Err(i_r1002("bytes_get 需要 bytes，实际是 " + i_type_name(args[0]), pos))
+        let bgr = i_as_index(args[1], bytes_len(args[0]), pos)
+        if bgr.is_err():
+            return Err(bgr.err())
+        return Ok(bytes_get(args[0], bgr.unwrap()))
+    if name == "bytes_set":
+        # bytes_set(b, i, v) → bytes（函数式：返回新 bytes，v ∈ 0..255）
+        # M189：越界词条与 bytes_get / b[i] 统一（修前是「bytes_set 下标越界」，同族两套文案）。
+        if len(args) != 3:
+            return Err(i_r1002("bytes_set 需要 (bytes, index, value) 参数", pos))
+        if type(args[0]) != "bytes":
+            return Err(i_r1002("bytes_set 需要 bytes，实际是 " + i_type_name(args[0]), pos))
+        let bsr = i_as_index(args[1], bytes_len(args[0]), pos)
+        if bsr.is_err():
+            return Err(bsr.err())
+        return Ok(bytes_set(args[0], bsr.unwrap(), args[2]))
+    if name == "bytes_slice":
+        # bytes_slice(b[, start[, end]]) → bytes（start/end 可 null/int，负索引/越界 clamp）
+        if len(args) == 1:
+            return Ok(bytes_slice(args[0]))
+        if len(args) == 2:
+            return Ok(bytes_slice(args[0], args[1]))
+        if len(args) == 3:
+            return Ok(bytes_slice(args[0], args[1], args[2]))
+        return Err(i_r1002("bytes_slice 需要 (bytes[, start[, end]]) 参数", pos))
+    if name == "bytes_concat":
+        # bytes_concat(a, b, ...) → bytes（≥1 参；解释器两两折叠，等价 C 变参）
+        if len(args) < 1:
+            return Err(i_r1002("bytes_concat 至少需要一个参数", pos))
+        var acc = i_cstr_arg(args[0])
+        var bci = 1
+        while bci < len(args):
+            acc = bytes_concat(acc, i_cstr_arg(args[bci]))
+            bci += 1
+        return Ok(acc)
+    if name == "bytes_find":
+        # bytes_find(b, sub[, start]) → int|null（子串下标；sub 可 bytes/str）
+        # M390（晨曦 CX-02）：与原生侧同步补第 3 参 start —— 修前只有 2 参，
+        #   C 轨能「从上次位置继续找」、解释/VM 轨不能（三轨分叉；m196/m197 当场判红）。
+        if len(args) != 2 and len(args) != 3:
+            return Err(i_r1002("bytes_find 需要 (bytes, sub[, start]) 参数", pos))
+        if i_type_name(args[0]) != "bytes":
+            return Err(i_r1002("bytes_find 需要 bytes，实际是 " + i_type_name(args[0]), pos))
+        # D1133（M475）：与 C 轨 bi_bytes_find 同轮同口径 —— sub 只收 bytes|string。
+        #   修前解释轨不加这条守卫 ⇒ 探针 bytes_find__p1（sub=dict）三轨分叉：
+        #   VM/C 轨 R1002「sub 需要 bytes 或 string」，解释轨落到 start 范围错、词条不同。
+        #   ⚠️ 顺序必须与 runtime.c 一致（nargs → args[0] → sub → start），否则探针换一种分叉。
+        if i_type_name(args[1]) != "bytes" and i_type_name(args[1]) != "string":
+            return Err(i_r1002("bytes_find 的 sub 需要 bytes 或 string（数值先转 bytes：bytes(str(n))），实际是 " + i_type_name(args[1]), pos))
+        if len(args) == 3:
+            if i_type_name(args[2]) != "int":
+                return Err(i_r1002("bytes_find 的 start 需要整数，实际是 " + i_type_name(args[2]), pos))
+            let bfst = int(args[2])
+            let bflen = bytes_len(args[0])
+            if bfst < 0 or bfst > bflen:
+                return Err(i_r1002("bytes_find 的 start 需要在 0..bytes_len 之间", pos))
+            return Ok(bytes_find(args[0], args[1], bfst))
+        return Ok(bytes_find(args[0], args[1]))
+    if name == "Ok":
+        # M190（缺陷 213-d）：修前 0 参给 `Ok(null)`、**多参只取第一个**（静默丢弃其余）
+        #   ⇒ 三轨分叉（VM/C 轨 `nargs != 1` 一律响亮）。统一为**恰 1 个参数**。
+        if len(args) != 1:
+            return Err(i_r1002("Ok 需要 1 个参数", pos))
+        return Ok(Ok(args[0]))
+    if name == "Err":
+        if len(args) != 1:
+            return Err(i_r1002("Err 需要 1 个参数", pos))
+        return Ok(Err(args[0]))
+    if name == "Some":
+        if len(args) != 1:
+            return Err(i_r1002("Some 需要 1 个参数", pos))
+        return Ok(args[0])
+    # ---- M57 边缘设备层（直接转发 runtime C builtin；可选参数按实参个数透传） ----
+    if name == "bytes_zeros":
+        # bytes_zeros(n) → n 个 0x00 字节（PX-DEF-012：`bytes(10)` 是 "10" 的 2 字节）
+        if len(args) != 1:
+            return Err(i_r1002("bytes_zeros 需要一个 int 参数", pos))
+        return Ok(bytes_zeros(args[0]))
+def i_builtin_len(args, pos):
+    if len(args) != 1:
+        return Err(i_r1002("len 需要一个参数", pos))
+    let t = i_type_name(args[0])
+    if t == "string":
+        return Ok(len(args[0]))
+    if t == "list" or t == "tuple":
+        return Ok(len(args[0]))
+    if t == "dict":
+        return Ok(len(args[0].keys()))
+    if t == "generator":
+        return Ok(len(args[0]["__gen__"]))
+    if t == "bytes":
+        return Ok(len(args[0]))
+    if t == "range":
+        return Ok(len(list(args[0])))
+    return Err(i_r1002("len 不支持类型 " + t, pos))
+# ---------- int（对齐 builtin.rs Int） ----------
+# ---------- M184（第三方 PX-DEF-002）：字符串→数值的**严格**校验 ----------
+#   runtime 侧已从 atoll/atof（宽容前缀解析：`int("12ab")`=12、`int("abc")`=0、
+#   `float("1.2.3")`=1.2）改为**整体合法才接受**。解释轨这里做一次**同口径前置校验**，
+#   目的是让报错带 `行:列`（解释轨风格）；**错误码与词条与编译轨逐字一致**
+#   （`R1002 无法将 '<原文>' 转为 int/float`）。两边语义一致性由门
+#   `examples/m184_num_strict/` 的「三轨对拍矩阵」（含边界与拒绝面）守住。
+#   ⚠️ 空白集以 `trim()` 为准（space/\t/\n/\r 四种），与 runtime `px_num_span` 逐字符相等。
+#   ⚠️ 正则里一律用字符类 `[.]` 而非 `\.`（少一层反斜杠转义，少一类口径漂移）。
+# M185（缺陷 204）：**删掉本文件里 `i_str_is_int_literal` / `i_str_is_float_literal`
+#   这两个与原生谓词「同规则的第二份实现」**。
+#   它们是 M184 严格化之前的存在物：原生 `px_str_to_i64`/`px_str_to_f64` 负责**转换**，
+#   解释轨为了报错带 `行:列` 又用 PuXian（+正则）把**同一条规则**写了一遍。
+#   两处实现同一规则 = 结构性分叉隐患（M184 想根除的正是这类"两个地方各写一份解析"），
+#   实测两者当时的接受集**恰好**一致（未爆），但只要任一侧动一下就分叉。
+#   现在统一走原生判定器 `is_int_str`/`is_float_str`（判定与转换同源）
+#   ⇒ `is_int_str(s) ⇔ int(s) 成功` 这条等式由**构造**保证，不再靠"两边都写对"。
+def i_builtin_range(args, pos):
+    var start = 0
+    var end = 0
+    var step = 1
+    if len(args) == 1:
+        end = args[0]
+    elif len(args) == 2:
+        start = args[0]
+        end = args[1]
+    elif len(args) == 3:
+        start = args[0]
+        end = args[1]
+        step = args[2]
+    else:
+        return Err(i_r1002("range 需要 1-3 个参数", pos))
+    # M195（第 73 轮 · 缺陷 226）：修前**报错参数错位** —— `range(0, 1.5)` 报的是
+    #   「期望整数，实际是 int」（取的是 args[0] 的类型，而错的其实是 end）⇒ 用户按消息
+    #   去改第一个参数，改了也没用。且文案与 native 不一致（native 侧是
+    #   `range 的 end 需要整数，实际是 float`）⇒ **同码不同文**。现在两侧同码同文，
+    #   且点名**出错的那个参数**。
+    if type(start) != "int":
+        return Err(i_r1002("range 的 start 需要整数，实际是 " + i_type_name(start), pos))
+    if type(end) != "int":
+        return Err(i_r1002("range 的 end 需要整数，实际是 " + i_type_name(end), pos))
+    if type(step) != "int":
+        return Err(i_r1002("range 的 step 需要整数，实际是 " + i_type_name(step), pos))
+    if step == 0:
+        return Err(i_r1006("range step 不能为 0", pos))
+    return Ok(range(start, end, step))
+# ---------- sorted（对齐 builtin.rs Sorted：按 to_string 排序） ----------
+def i_builtin_sorted(args, pos):
+    # M202（第 81 轮 · 第三方 PX-DEF-034）：可选第 2 参 = key 函数（与编译轨原生 `bi_sorted` 同口径）
+    if len(args) != 1 and len(args) != 2:
+        return Err(i_r1002("sorted 需要 (list[, key_fn]) 参数", pos))
+    let t = i_type_name(args[0])
+    # M178：可迭代实参统一（list/tuple/生成器/字符串）—— 文案与编译轨同形
+    if t != "list" and t != "tuple" and t != "generator" and t != "string":
+        return Err(i_r1002("sorted 参数需要 list/tuple/生成器/字符串，实际是 " + t, pos))
+    let has_key = len(args) == 2
+    if has_key:
+        let kt = i_type_name(args[1])
+        if kt != "function" and kt != "native":
+            return Err(i_r1002("sorted 的第 2 个参数需要函数，实际是 " + kt, pos))
+    let srcs = i_seq_of(args[0])
+    let items = []
+    var i = 0
+    while i < len(srcs):
+        items.append(srcs[i])
+        i += 1
+    let n = len(items)
+    # 键序列：无 key ⇒ 键即元素；有 key ⇒ 按**原序**求**恰一次**（与编译轨同款，副作用可观测）
+    let keys = []
+    if has_key:
+        var ki = 0
+        while ki < n:
+            let kr = i_call_value(args[1], [items[ki]], pos)
+            if kr.is_err():
+                return Err(kr.err())
+            keys.append(kr.unwrap())
+            ki += 1
+    else:
+        var kj = 0
+        while kj < n:
+            keys.append(items[kj])
+            kj += 1
+    # M162（第 48 轮 · 缺陷 166/167）：**值比较** + **稳定**
+    #   旧实现用 `i_to_str` 渲染串比较 ⇒ 与编译轨（runtime `compare_values`）不一致：
+    #     `sorted([10, 9, 2])` 解释轨 [10, 2, 9] / 编译轨 [2, 9, 10]；
+    #     `sorted([[1,"a"],[1,"a2"]])` 解释轨 [[1,a2],[1,a]] / 编译轨 [[1,a],[1,a2]]
+    #     （后者 = 第三方 registry-px 登记的 PX-DEF-011）
+    #   改用 `i_cmp_values`（对齐 compare_values 三态）；交换条件 `> 0`
+    #   （等值不换 ⇒ **稳定**，与编译轨新算法同为稳定排序 ⇒ 同比较器下输出唯一）。
+    # M202：比较对象改为**键**（`keys[idx]`），输出仍取**原值**（`items[idx]`）；
+    #   下标放 list 里（与编译轨的 int 数组同构，排序算法逐行对应）。
+    let idx = []
+    var si = 0
+    while si < n:
+        idx.append(si)
+        si += 1
+    var ii = 0
+    while ii < n:
+        var j = 0
+        while j < n - 1 - ii:
+            if i_cmp_values(keys[idx[j]], keys[idx[j + 1]]) > 0:
+                let tmp = idx[j]
+                idx[j] = idx[j + 1]
+                idx[j + 1] = tmp
+            j += 1
+        ii += 1
+    let out = []
+    var oi = 0
+    while oi < n:
+        out.append(items[idx[oi]])
+        oi += 1
+    return Ok(out)
+# ---------- reversed（对齐 builtin.rs Reversed） ----------
+def i_builtin_reversed(args, pos):
+    if len(args) != 1:
+        return Err(i_r1002("reversed 需要一个参数", pos))
+    let t = i_type_name(args[0])
+    let items = []
+    if t == "list" or t == "tuple" or t == "generator":
+        let srcr = i_seq_of(args[0])
+        var i = 0
+        while i < len(srcr):
+            items.append(srcr[i])
+            i += 1
+    elif t == "string":
+        # M178：**字符串入参 → 字符串出参**（与编译轨同形）。
+        #   修前解释轨把 rune 收进 list 返回 ⇒ 三轨分叉（`reversed("abc")`：
+        #   解释轨 `[c, b, a]` / 编译轨 `cba`）。编译轨另有「按字节反转」缺陷
+        #   （`reversed("中文")` 产出**非法 UTF-8**，实测 `\xad\x87...`），同批改 **rune 级**。
+        var si = len(args[0]) - 1
+        var s = ""
+        while si >= 0:
+            s = s + args[0][si]
+            si -= 1
+        return Ok(s)
+    else:
+        return Err(i_r1002("reversed 参数需要 list/tuple/生成器/字符串，实际是 " + t, pos))
+    let n = len(items)
+    let out = []
+    var i = n - 1
+    while i >= 0:
+        out.append(items[i])
+        i -= 1
+    return Ok(out)
+# ---------- sum（对齐 builtin.rs Sum：从 0 累加） ----------
+# ---------- M177：可迭代实参规范化（解释轨侧） ----------
+# 解释轨里「生成器」是 dict{"__gen__": [...]}（不是运行期的 PX_GEN）⇒ 一旦把它交给
+# **runtime 原生** `list()`，会被当成 dict 迭代出**键**（实测 `sum((x for x in [1,2,3]))`
+# 报 `+ 不支持: int + string` —— 因为拿到的是字符串键名）。
+#   故在解释轨内部一律经本函数取「序列」：生成器看 __gen__，其余按 len/下标通用迭代。
+def i_seq_of(v):
+    let t = i_type_name(v)
+    if t == "generator":
+        return v["__gen__"]
+    if t == "list":
+        return v
+    var out = []
+    var si = 0
+    while si < len(v):
+        out.append(v[si])
+        si += 1
+    return out
+def i_builtin_sum(args, pos):
+    if len(args) != 1:
+        return Err(i_r1002("sum 需要 1 个参数", pos))
+    let t = i_type_name(args[0])
+    # M177：生成器也收（物化）—— 与编译轨统一为「一条迭代语义」
+    if t != "list" and t != "tuple" and t != "generator":
+        return Err(i_r1002("sum 参数需要 list/tuple/生成器，实际是 " + t, pos))
+    let items = i_seq_of(args[0])
+    var acc = 0
+    var i = 0
+    while i < len(items):
+        let r = i_bin_add(acc, items[i], pos)
+        if r.is_err():
+            return Err(r.err())
+        acc = r.unwrap()
+        i += 1
+    return Ok(acc)
+# ---------- map（对齐 builtin Map：f(x) 收集） ----------
+def i_builtin_map(args, pos):
+    if len(args) != 2:
+        return Err(i_r1002("map 需要 (list, fn)", pos))
+    let out = []
+    var i = 0
+    while i < len(args[0]):
+        let r = i_call_value(args[1], [args[0][i]], pos)
+        if r.is_err():
+            return Err(r.err())
+        out.append(r.unwrap())
+        i += 1
+    return Ok(out)
+# ---------- filter（对齐 builtin Filter：f(x) 真值保留） ----------
+def i_builtin_filter(args, pos):
+    if len(args) != 2:
+        return Err(i_r1002("filter 需要 (list, fn)", pos))
+    let out = []
+    var i = 0
+    while i < len(args[0]):
+        let r = i_call_value(args[1], [args[0][i]], pos)
+        if r.is_err():
+            return Err(r.err())
+        if i_truthy(r.unwrap()):
+            out.append(args[0][i])
+        i += 1
+    return Ok(out)
+# ---------- reduce（对齐 builtin Reduce：二元折叠） ----------
+def i_builtin_reduce(args, pos):
+    if len(args) < 2 or len(args) > 3:
+        return Err(i_r1002("reduce 需要 (list, fn, [init])", pos))
+    let lst = args[0]
+    if len(lst) == 0:
+        return Ok(null)
+    var acc = 0
+    if len(args) >= 3:
+        acc = args[2]
+    var i = 0
+    while i < len(lst):
+        let r = i_call_value(args[1], [acc, lst[i]], pos)
+        if r.is_err():
+            return Err(r.err())
+        acc = r.unwrap()
+        i += 1
+    return Ok(acc)
+    return null

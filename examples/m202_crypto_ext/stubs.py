@@ -13,7 +13,7 @@ import sys, os
 ROOT = sys.argv[2] if len(sys.argv) > 2 else "/data/code/puxian"
 
 RUNTIME = os.path.join(ROOT, "runtime/runtime.c")
-IBUILTIN = os.path.join(ROOT, "selfhost/ibuiltin.px")
+IBUILTIN = os.path.join(ROOT, "selfhost/ibuiltin_cont.px")
 
 # ── A：原生 `bi_sorted` 忽略 key（键=元素）⇒ sorted_key 判红，base32/hmac 仍绿 ──
 A_OLD = """        LXValue kv = px_call(keyfn, &e, 1);

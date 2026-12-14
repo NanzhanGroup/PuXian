@@ -131,7 +131,7 @@ chk "[1] runtime 有 px_iter_prepare（实现 + 声明 + 注册）且文案带�
 chk "[1] C 轨**两条发射点**都走新入口（for 循环 + 推导式）" \
     "[ \"\$(grep -cF 'px_iter_prepare(' selfhost/cg_stmt.px)\" -ge 1 ] && [ \"\$(grep -cF 'px_iter_prepare(' selfhost/cg_expr.px)\" -ge 1 ]"
 chk "[1] VM 轨迭代长度改走内部全局 __iter_len（不再借 len）" \
-    "[ \"\$(grep -cF 'bc_g_add(g_bcm[\"globals\"], \"__iter_len\")' selfhost/bc_emit.px)\" -eq 2 ] && [ \"\$(grep -cF 'bc_g_add(g_bcm[\"globals\"], \"len\")' selfhost/bc_emit.px)\" -eq 0 ]"
+    "[ \"\$(cat selfhost/bc_emit_*.px | grep -cF 'bc_g_add(g_bcm[\"globals\"], \"__iter_len\")')\" -eq 2 ] && [ \"\$(cat selfhost/bc_emit_*.px | grep -cF 'bc_g_add(g_bcm[\"globals\"], \"len\")')\" -eq 0 ]"
 chk "[1] __iter_len 是**内部名**：生成器过滤 __ 前缀 + 不在公开索引里" \
     "grep -q \"grep -v '^__'\" tools/gen_native_table.sh && ! python3 -c 'import json,sys;n=json.load(open(\"docs/native_index.json\"))[\"names\"];sys.exit(0 if \"__iter_len\" in n else 1)'"
 chk "[1] 速查表事实 232 在位" \

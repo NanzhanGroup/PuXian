@@ -37,7 +37,7 @@ BACK=$W/bak
 rm -rf "$W"; mkdir -p "$W" "$BACK"
 RT=runtime/runtime.c
 IC=selfhost/icall.px
-IB=selfhost/ibuiltin.px
+IB=selfhost/ibuiltin_sys.px
 pass=0; fail=0
 chk() { if ( eval "$2" ); then echo "  PASS $1"; pass=$((pass+1)); else echo "  FAIL $1"; fail=$((fail+1)); fi; }
 CO=runtime/coro.c   # M208s1：负控 F/G 要打 coro.c（豁免锚点）的靶 ⇒ 一并纳入快照/还原

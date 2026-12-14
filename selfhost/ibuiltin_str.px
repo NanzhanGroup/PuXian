@@ -1,0 +1,262 @@
+# ============================================================
+# ibuiltin_str.px —— 内置分发 · 字符串/文本族（str/join/split/trim/replace/…、url/base64、regex、json）
+# ------------------------------------------------------------
+# M513 · D1230：从 selfhost/ibuiltin.px（1657 行）按内建分组拆出。
+# 分发约定：命中返回 Ok(...)/Err(...)；不是本族名字返回 null（= 未处理，
+#           由 i_call_builtin 依次问下一个族）。
+# ============================================================
+def i_builtin_str_disp(name, args, pos):
+    if name == "str":
+        if len(args) != 1:
+            return Err(i_r1002("str 需要一个参数", pos))
+        return Ok(i_to_str(args[0]))
+    if name == "join":
+        if len(args) != 2:
+            return Err(i_r1002("join 需要 2 个参数（分隔符, 列表）", pos))
+        if type(args[0]) != "string":
+            return Err(i_r1002("join 分隔符需要 string", pos))
+        # M178：可迭代实参统一 + **先判类型** —— 修前直接 `len(args[1])` / `args[1][i]`，
+        #   传生成器（解释轨里是 dict{"__gen__"}）时变成「dict 用整数下标」⇒ 报出一句
+        #   与 join 毫无关系的 `字典索引键必须是字符串`（实测）。
+        #   面 = list/tuple/生成器/**字符串**（str 按 rune；= Python `"-".join("abc")`）
+        let t1 = i_type_name(args[1])
+        if t1 != "list" and t1 != "tuple" and t1 != "generator" and t1 != "string":
+            return Err(i_r1002("join 第二参数需要 list/tuple/生成器/字符串，实际是 " + t1, pos))
+        let seqj = i_seq_of(args[1])
+        let parts = []
+        var i = 0
+        while i < len(seqj):
+            parts.append(i_to_str(seqj[i]))
+            i += 1
+        return Ok(join(args[0], parts))
+    if name == "contains":
+        if len(args) != 2:
+            return Err(i_r1002("contains 需要 2 个参数", pos))
+        let t0 = i_type_name(args[0])
+        # M227（缺陷 337/338）：dict 与 string 一律**转发 native**（一份实现、同码同文）——
+        #   修前 dict 落到末尾 `contains 不支持类型 dict`，而方法面 `d.contains(k)` 正常。
+        if t0 == "string" or t0 == "dict":
+            return Ok(contains(args[0], args[1]))
+        if t0 == "list":
+            var i = 0
+            while i < len(args[0]):
+                if i_eq(args[0][i], args[1]):
+                    return Ok(true)
+                i += 1
+            return Ok(false)
+        if t0 == "tuple" or t0 == "generator":
+            let srcc = i_seq_of(args[0])
+            var ic = 0
+            while ic < len(srcc):
+                if i_eq(srcc[ic], args[1]):
+                    return Ok(true)
+                ic += 1
+            return Ok(false)
+        return Err(i_r1002("contains 不支持类型 " + t0, pos))
+    if name == "split":
+        # M190（缺陷 213-e）：修前**只收恰 2 个参数**，而 C 层 `bi_split` 收 **1-2** ——
+        #   1 参时默认分隔符是 **单个空格**（`sep = " "`，实测 `split("a b  c") == [a, b, , c]`，
+        #   与 `.split(" ")` 同），不是「按空白」。⇒ `split("a b")` 解释轨响亮、VM/C 轨可用。
+        #   统一为 **1-2**（放行 C 轨已有能力，删能力是退步）。文案对齐 C 层。
+        if len(args) < 1 or len(args) > 2:
+            return Err(i_r1002("split 需要 1-2 个参数（字符串, [分隔符]）", pos))
+        if type(args[0]) != "string":
+            return Err(i_r1002("split 参数需要 string", pos))
+        if len(args) == 1:
+            return Ok(args[0].split(" "))
+        if type(args[1]) != "string":
+            return Err(i_r1002("split 参数需要 string", pos))
+        return Ok(args[0].split(args[1]))
+    if name == "trim":
+        if len(args) != 1:
+            return Err(i_r1002("trim 需要一个字符串参数", pos))
+        if type(args[0]) != "string":
+            return Err(i_r1002("trim 需要一个字符串参数", pos))
+        return Ok(args[0].trim())
+    if name == "to_upper":
+        if len(args) != 1:
+            return Err(i_r1002("to_upper 需要一个字符串参数", pos))
+        if type(args[0]) != "string":
+            return Err(i_r1002("to_upper 需要一个字符串参数", pos))
+        return Ok(args[0].upper())
+    if name == "to_lower":
+        if len(args) != 1:
+            return Err(i_r1002("to_lower 需要一个字符串参数", pos))
+        if type(args[0]) != "string":
+            return Err(i_r1002("to_lower 需要一个字符串参数", pos))
+        return Ok(args[0].lower())
+    if name == "replace":
+        # M199（缺陷 238 · [S10]「同操作三轨同一条真相」）：
+        #   旧写法只查**个数**，随后经 `args[0].replace(...)` **方法面**执行 ⇒ 位置错时
+        #   拿到的是方法面的词条（`方法 replace 参数 1 需要 string` / `R1007 类型 dict 没有方法 'replace'`），
+        #   而编译轨是**函数面**（`R1002: replace 需要 3 个字符串参数`）⇒ 同一调用两套码两套词条。
+        #   实测（M199 自动探针 replace__p0/p1/p2）：解释轨 R1007 ↔ VM·C 轨 R1002。
+        #   现改为**先按函数面口径守卫**（与 C 层 `bi_replace` 同码同文），再执行。
+        if len(args) != 3:
+            return Err(i_r1002("replace 需要 3 个字符串参数", pos))
+        if type(args[0]) != "string" or type(args[1]) != "string" or type(args[2]) != "string":
+            return Err(i_r1002("replace 需要 3 个字符串参数", pos))
+        return Ok(args[0].replace(args[1], args[2]))
+    if name == "starts_with":
+        if len(args) != 2:
+            return Err(i_r1002("starts_with 需要 2 个字符串参数", pos))
+        if type(args[0]) != "string" or type(args[1]) != "string":
+            return Err(i_r1002("starts_with 需要 2 个字符串参数", pos))
+        return Ok(args[0].starts_with(args[1]))
+    if name == "ends_with":
+        if len(args) != 2:
+            return Err(i_r1002("ends_with 需要 2 个字符串参数", pos))
+        if type(args[0]) != "string" or type(args[1]) != "string":
+            return Err(i_r1002("ends_with 需要 2 个字符串参数", pos))
+        return Ok(args[0].ends_with(args[1]))
+    if name == "regex_match":
+        if len(args) != 2:
+            return Err(i_r1002("regex_match 需要 2 个参数: (pattern, text)", pos))
+        return Ok(regex_match(args[0], args[1]))
+    if name == "regex_find":
+        if len(args) != 2:
+            return Err(i_r1002("regex_find 需要 2 个参数: (pattern, text)", pos))
+        return Ok(regex_find(args[0], args[1]))
+    if name == "regex_search":
+        if len(args) != 2:
+            return Err(i_r1002("regex_search 需要 2 个参数: (pattern, text)", pos))
+        return Ok(regex_search(args[0], args[1]))
+    if name == "regex_find_all":
+        if len(args) != 2:
+            return Err(i_r1002("regex_find_all 需要 2 个参数: (pattern, text)", pos))
+        return Ok(regex_find_all(args[0], args[1]))
+    if name == "regex_replace":
+        if len(args) != 3:
+            return Err(i_r1002("regex_replace 需要 3 个参数: (pattern, text, repl)", pos))
+        return Ok(regex_replace(args[0], args[1], args[2]))
+    if name == "regex_split":
+        if len(args) != 2:
+            return Err(i_r1002("regex_split 需要 2 个参数: (pattern, text)", pos))
+        return Ok(regex_split(args[0], args[1]))
+    if name == "json_parse_opt":
+        # M129（qg-issue 87 缺陷 38）：Result 版 JSON 解析（对齐 Go json.Unmarshal 的 err 通道）
+        if len(args) != 1:
+            return Err(i_r1002("json_parse_opt 需要一个参数", pos))
+        return Ok(json_parse_opt(args[0]))
+    if name == "json_parse":
+        if len(args) != 1:
+            return Err(i_r1002("json_parse 需要一个字符串参数", pos))
+        return Ok(json_parse(args[0]))
+    if name == "json_stringify":
+        if len(args) != 1:
+            return Err(i_r1002("json_stringify 需要一个参数", pos))
+        return Ok(json_stringify(args[0]))
+    if name == "json_stringify_go":
+        # M129（qg-issue 87 缺陷 16）：Go encoding/json 兼容序列化（键排序 + HTML/控制符转义
+        #   + 最短往返浮点）。解释器轨必须**逐条显式转发**（本文件是手写转发层，漏写即静默丢参）。
+        #   M129-2：可选 opts（{"sort_keys":bool,"escape_html":bool}）—— 少了这一支就是"丢参"。
+        if len(args) == 1:
+            return Ok(json_stringify_go(args[0]))
+        if len(args) == 2:
+            return Ok(json_stringify_go(args[0], args[1]))
+        return Err(i_r1002("json_stringify_go 需要 (值[, opts]) 参数", pos))
+    if name == "json_path":
+        if len(args) != 2:
+            return Err(i_r1002("json_path 需要 (json, path) 参数", pos))
+        return Ok(json_path(args[0], args[1]))
+    if name == "json_path_set":
+        if len(args) != 3:
+            return Err(i_r1002("json_path_set 需要 (json, path, value) 参数", pos))
+        return Ok(json_path_set(args[0], args[1], args[2]))
+    if name == "bytes_to_str":
+        # bytes_to_str(b) → str（UTF-8）
+        if len(args) != 1:
+            return Err(i_r1002("bytes_to_str 需要一个参数", pos))
+        return Ok(bytes_to_str(args[0]))
+    if name == "bytes_to_hex":
+        # bytes_to_hex(b) → str（hex 小写）
+        if len(args) != 1:
+            return Err(i_r1002("bytes_to_hex 需要一个参数", pos))
+        return Ok(bytes_to_hex(i_cstr_arg(args[0])))
+    if name == "hex_to_bytes":
+        # hex_to_bytes(s) → bytes|null
+        if len(args) != 1:
+            return Err(i_r1002("hex_to_bytes 需要一个参数", pos))
+        return Ok(hex_to_bytes(args[0]))
+    if name == "bytes_base64":
+        # bytes_base64(b) → str（base64）
+        if len(args) != 1:
+            return Err(i_r1002("bytes_base64 需要一个参数", pos))
+        return Ok(bytes_base64(i_cstr_arg(args[0])))
+    if name == "base64_to_bytes":
+        # base64_to_bytes(s) → bytes|null（严格解码）
+        if len(args) != 1:
+            return Err(i_r1002("base64_to_bytes 需要一个参数", pos))
+        return Ok(base64_to_bytes(args[0]))
+    if name == "base64_encode":
+        # base64_encode(s) → str（字符串 base64）
+        if len(args) != 1:
+            return Err(i_r1002("base64_encode 需要一个参数", pos))
+        return Ok(base64_encode(i_cstr_arg(args[0])))
+    if name == "base64_decode":
+        # base64_decode(s) → str|null
+        if len(args) != 1:
+            return Err(i_r1002("base64_decode 需要一个参数", pos))
+        return Ok(base64_decode(args[0]))
+    if name == "regex_valid":
+        # regex_valid(pattern) → bool（M133：只编译不匹配；非法返回 false **不杀进程**）
+        if len(args) != 1:
+            return Err(i_r1002("regex_valid 需要 (pattern) 参数", pos))
+        return Ok(regex_valid(args[0]))
+    if name == "str_index_of":
+        # str_index_of(s, sub) → rune 下标 / -1 / 空 sub → 0（方法面 `.find` 的同一实现）
+        if len(args) != 2:
+            return Err(i_r1002("str_index_of 需要 (s, sub) 参数", pos))
+        return Ok(str_index_of(args[0], args[1]))
+    if name == "str_index_of_from":
+        # M461（缺陷 1039）：str_index_of_from(s, sub, start) → rune 下标 / -1（start 钳 0）
+        if len(args) != 3:
+            return Err(i_r1002("str_index_of_from 需要 (s, sub, start) 参数", pos))
+        return Ok(str_index_of_from(args[0], args[1], args[2]))
+    if name == "str_last_index_of":
+        # M461（缺陷 1039）：str_last_index_of(s, sub) → rune 下标 / -1 / 空 sub → len(s)
+        if len(args) != 2:
+            return Err(i_r1002("str_last_index_of 需要 (s, sub) 参数", pos))
+        return Ok(str_last_index_of(args[0], args[1]))
+    if name == "str_count":
+        # M461（缺陷 1039）：str_count(s, sub) → 非重叠出现次数 / 空 sub → 0
+        if len(args) != 2:
+            return Err(i_r1002("str_count 需要 (s, sub) 参数", pos))
+        return Ok(str_count(args[0], args[1]))
+    if name == "str_reverse_utf8":
+        # M462（缺陷 1034）：str_reverse_utf8(s) → rune 轴反转（单次分配）
+        if len(args) != 1:
+            return Err(i_r1002("str_reverse_utf8 需要 1 个参数", pos))
+        return Ok(str_reverse_utf8(args[0]))
+    if name == "str_trim_set":
+        # M462（缺陷 1034）：str_trim_set(s, cutset, mode) → 0=both / 1=left / 2=right
+        if len(args) != 3:
+            return Err(i_r1002("str_trim_set 需要 (s, cutset, mode) 参数", pos))
+        return Ok(str_trim_set(args[0], args[1], args[2]))
+    if name == "str_split_once":
+        # M460（缺陷 1035）：str_split_once(s, sep) → [head, tail] / null（字节定位）
+        if len(args) != 2:
+            return Err(i_r1002("str_split_once 需要 (s, sep) 参数", pos))
+        return Ok(str_split_once(args[0], args[1]))
+    if name == "url_encode":
+        # M460（缺陷 1035）：url_encode(s[, mode]) → str（0=query / 1=path）
+        if len(args) != 1 and len(args) != 2:
+            return Err(i_r1002("url_encode 需要 (s, [mode]) 参数", pos))
+        if len(args) == 2:
+            return Ok(url_encode(args[0], args[1]))
+        return Ok(url_encode(args[0]))
+    if name == "url_decode":
+        # M460（缺陷 1035）：url_decode(s[, mode]) → str（宽容：非法 % 原样保留）
+        if len(args) != 1 and len(args) != 2:
+            return Err(i_r1002("url_decode 需要 (s, [mode]) 参数", pos))
+        if len(args) == 2:
+            return Ok(url_decode(args[0], args[1]))
+        return Ok(url_decode(args[0]))
+    if name == "url_decode_ok":
+        # M460（缺陷 1035）：url_decode_ok(s[, mode]) → [值, ok]（严格：非法 % ⇒ ["", false]）
+        if len(args) != 1 and len(args) != 2:
+            return Err(i_r1002("url_decode_ok 需要 (s, [mode]) 参数", pos))
+        if len(args) == 2:
+            return Ok(url_decode_ok(args[0], args[1]))
+        return Ok(url_decode_ok(args[0]))
+    return null

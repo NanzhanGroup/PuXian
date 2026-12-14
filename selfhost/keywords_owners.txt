@@ -8,7 +8,7 @@ selfhost/codegen.px
 selfhost/compiler.px
 selfhost/interp.px
 selfhost/lexer.px
-selfhost/parser.px
+selfhost/parser_core.px
 selfhost/pxlexer.px
 tools/fmtlexer.px
 tools/pxcheck.px

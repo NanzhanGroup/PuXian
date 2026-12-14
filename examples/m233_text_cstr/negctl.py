@@ -27,11 +27,19 @@ _LEG_BLEN = 'static int blen(LXValue v) {\n    if (v.type == PX_STR || v.type ==
 """
 import argparse, os, shutil, sys
 
-FILES = ["runtime/runtime.c", "selfhost/ibuiltin.px"]
+_SITE_FILES = ["selfhost/ibuiltin_str.px", "selfhost/ibuiltin_cont.px",
+               "selfhost/ibuiltin_num.px", "selfhost/ibuiltin_net.px", "selfhost/ibuiltin_sys.px"]
+FILES = ["runtime/runtime.c"] + _SITE_FILES
 UNDO_FILES = {                       # 每个补丁要还原的文件（A 只涉及 runtime.c）
     "A": ["runtime/runtime.c"],
-    "B": ["selfhost/ibuiltin.px"],
+    "B": list(_SITE_FILES),
 }
+# M513：ibuiltin.px 拆为 5 族 → 5 个站点分落各文件
+_B_SITE_FILE = {"sha256": "selfhost/ibuiltin_net.px",
+                "md5": "selfhost/ibuiltin_net.px",
+                "base64_encode": "selfhost/ibuiltin_str.px",
+                "ord": "selfhost/ibuiltin_num.px",
+                "bytes_to_hex": "selfhost/ibuiltin_str.px"}
 
 _BODY_A = ('static const char* val_cstr(LXValue v) {\n'
            '    // M129（Issue 87 缺陷 35）：null 必须字符串化为 "null"（`str(null)` 一致）——\n'
@@ -56,14 +64,14 @@ PATCHES = {
     "A": [("runtime/runtime.c", _BODY_A, _LEG_A, 1),
           ("runtime/runtime.c", _B_DATA, _LEG_DATA, 1),
           ("runtime/runtime.c", _BLEN, _LEG_BLEN, 1)],
-    "B": [("selfhost/ibuiltin.px", "%s(i_cstr_arg(args[0]))" % f,
+    "B": [(_B_SITE_FILE[f], "%s(i_cstr_arg(args[0]))" % f,
            "%s(args[0])" % f, 1) for f in _B_SITES],
 }
 ANCHORS = {                          # 必须命中断言次数的锚点
     "A": [("runtime/runtime.c", _BODY_A, 1),
           ("runtime/runtime.c", _B_DATA, 1),
           ("runtime/runtime.c", _BLEN, 1)],
-    "B": [("selfhost/ibuiltin.px", "%s(i_cstr_arg(args[0]))" % f, 1) for f in _B_SITES],
+    "B": [(_B_SITE_FILE[f], "%s(i_cstr_arg(args[0]))" % f, 1) for f in _B_SITES],
 }
 
 

@@ -86,7 +86,9 @@ def collect_native():
 
 def collect_interp():
     out = collections.defaultdict(set)
-    for f in ("selfhost/ibuiltin.px", "selfhost/icall.px", "selfhost/ival.px",
+    for f in ("selfhost/ibuiltin.px", "selfhost/ibuiltin_str.px", "selfhost/ibuiltin_cont.px",
+              "selfhost/ibuiltin_num.px", "selfhost/ibuiltin_net.px", "selfhost/ibuiltin_sys.px",
+              "selfhost/icall.px", "selfhost/ival.px",
               "selfhost/iexpr.px", "selfhost/istmt.px"):
         p = os.path.join(ROOT, f)
         if not os.path.exists(p):

@@ -28,7 +28,7 @@
 #  ② 定点断言（值语义 13 条：正/负索引取值、bytes_set 函数式、守卫模式、切片 clamp）；
 #  ③ `neg/*.px`（6 用例）三轨 rc≠0 + 提取词条**逐字相同** + **解释轨必须带用户侧 行:列**
 #     （`错误 [R100x] <行>:`）+ `before` 已打印（证明是运行期而非编译期）；
-#  ④ 负控 4 道（A/B/D 改 runtime.c、C 改 selfhost/ibuiltin.px），各自独立判红。
+#  ④ 负控 4 道（A/B/D 改 runtime.c、C 改 selfhost/ibuiltin_cont.px），各自独立判红。
 #
 # 负控（各自独立判红，源逐字节还原）：
 #  A runtime `bi_bytes_get` 越界退回 `return px_null();`      ⇒ ③ n1 红（rc 由 1 变 0）
@@ -56,7 +56,7 @@ NEG=1
 [ "${1:-}" = "--neg-skip" ] && NEG=0
 
 RT="runtime/runtime.c"
-IB="selfhost/ibuiltin.px"
+IB="selfhost/ibuiltin_cont.px"
 BACK=/tmp/m189_gate_bak
 W=/tmp/m189_gate
 rm -rf "$W" "$BACK"; mkdir -p "$W" "$BACK"
@@ -230,7 +230,7 @@ PY
     }
     patch_C() {   # 解释轨删掉 bytes_get 前置校验
         python3 - <<'PY'
-p = 'selfhost/ibuiltin.px'
+p = 'selfhost/ibuiltin_cont.px'
 s = open(p, encoding='utf-8').read()
 a = '''        if type(args[0]) != "bytes":
             return Err(i_r1002("bytes_get 需要 bytes，实际是 " + i_type_name(args[0]), pos))

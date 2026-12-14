@@ -124,7 +124,7 @@ chk "[6] C：判据自伤后 rc=0（证明 B 的红来自比对本身）" "[ $cr
 chk "[6] C：自伤后 H1 报 0（与 B 的 >0 对照）" "grep -q 'H1 响亮性 0' $W/ncC.log"
 NEGCTL --restore > /dev/null; NEGCTL --snapshot > /dev/null
 chk "[6] 源逐字节还原（3 文件）" \
-    "cmp -s $W/snap/runtime/runtime.c $ROOT/runtime/runtime.c && cmp -s $W/snap/selfhost/icall.px $ROOT/selfhost/icall.px && cmp -s $W/snap/selfhost/ibuiltin.px $ROOT/selfhost/ibuiltin.px"
+    "cmp -s $W/snap/runtime/runtime.c $ROOT/runtime/runtime.c && cmp -s $W/snap/selfhost/icall.px $ROOT/selfhost/icall.px && cmp -s $W/snap/selfhost/ibuiltin_str.px $ROOT/selfhost/ibuiltin_str.px"
 else
 echo "=== [4][5][6] 负控：--neg-skip（CI 模式）"
 fi

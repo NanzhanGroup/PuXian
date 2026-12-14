@@ -42,7 +42,7 @@ NEG=1
 [ "${1:-}" = "--neg-skip" ] && NEG=0
 W=/tmp/m199_gate; BACK=$W/bak; SW=$W/sweep
 rm -rf "$W"; mkdir -p "$W" "$BACK" "$SW" "$SW/build"
-FILES=(runtime/runtime.c runtime/runtime_ws.c runtime/runtime_quic.c selfhost/ibuiltin.px
+FILES=(runtime/runtime.c runtime/runtime_ws.c runtime/runtime_quic.c selfhost/ibuiltin_str.px
        examples/m199_argtype/FALLBACK_ALLOW.tsv)
 pass=0; fail=0
 chk() { if ( eval "$2" ) >/dev/null 2>&1; then echo "  PASS $1"; pass=$((pass+1)); else echo "  FAIL $1"; fail=$((fail+1)); fi; }
@@ -61,7 +61,7 @@ pre 'px_error("R1002: udp_open 的 port 需要整数，实际是 %s", px_type_na
 pre 'px_error("R1002: tls_server 的 hostname 需要字符串，实际是 %s", px_type_name(args[2]));' runtime/runtime.c
 pre 'px_error("R1002: ws_heartbeat 的 interval_ms 需要整数，实际是 %s", px_type_name(args[1]));' runtime/runtime_ws.c
 pre 'px_error("R1002: quic_connect 的 session 需要字符串，实际是 %s", px_type_name(args[3]));' runtime/runtime_quic.c
-pre 'type(args[0]) != "string" or type(args[1]) != "string" or type(args[2]) != "string"' selfhost/ibuiltin.px
+pre 'type(args[0]) != "string" or type(args[1]) != "string" or type(args[2]) != "string"' selfhost/ibuiltin_str.px
 
 sweep_static() { python3 "$HERE/sweep_argtype.py" --root "$ROOT" --out "$SW" > "$W/sweep.log" 2>&1; }
 gen_probes()   { python3 "$HERE/gen_probes.py" --root "$ROOT" --out "$SW" --sweep "$SW/sweep.json" > "$W/gen.log" 2>&1; }
@@ -140,12 +140,12 @@ if [ "$NEG" = 1 ]; then
     # ── B 动态（解释轨）：删 ibuiltin 的 replace 类型检查 + 只重烘 pxi ──
     restore_all; snapshot
     python3 - <<'PY'
-s = open('selfhost/ibuiltin.px', encoding='utf-8').read()
+s = open('selfhost/ibuiltin_str.px', encoding='utf-8').read()
 old = '''        if type(args[0]) != "string" or type(args[1]) != "string" or type(args[2]) != "string":
             return Err(i_r1002("replace 需要 3 个字符串参数", pos))
 '''
 assert s.count(old) == 1
-open('selfhost/ibuiltin.px', 'w', encoding='utf-8').write(s.replace(old, ''))
+open('selfhost/ibuiltin_str.px', 'w', encoding='utf-8').write(s.replace(old, ''))
 PY
     ./selfhost/rebake_bin.sh --entries=pxi > "$W/neg_b.log" 2>&1
     tracks; rc=$?

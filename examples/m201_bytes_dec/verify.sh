@@ -50,7 +50,7 @@ for a in "$@"; do case "$a" in --neg-skip) NEG=0 ;; esac; done
 
 W=/tmp/m201_dec_gate; BACK=$W/bak
 rm -rf "$W"; mkdir -p "$W" "$BACK"
-FILES=(runtime/runtime.c selfhost/ibuiltin.px)
+FILES=(runtime/runtime.c selfhost/ibuiltin_num.px)
 pass=0; fail=0
 chk() { if ( eval "$2" ) >/dev/null 2>&1; then echo "  PASS $1"; pass=$((pass+1)); else echo "  FAIL $1"; fail=$((fail+1)); fi; }
 chkout() { if ( eval "$2" ) >/dev/null 2>&1; then echo "  PASS $1"; pass=$((pass+1)); else echo "  FAIL $1"; cat "$W/$3" 2>/dev/null | sed 's/^/      | /' | head -8; fail=$((fail+1)); fi; }
@@ -63,7 +63,7 @@ trap 'restore_all' EXIT
 pre() { grep -qF "$1" "$2" || { echo "❌ 前置自查失败：$2 缺「$1」" >&2; exit 2; }; }
 pre 'px_set_global("bytes_to_dec", px_native("bytes_to_dec", bi_bytes_to_dec));' runtime/runtime.c
 pre 'R1003: bytes_to_int 需要 1..8 字节' runtime/runtime.c
-pre 'if name == "bytes_to_dec":' selfhost/ibuiltin.px
+pre 'if name == "bytes_to_dec":' selfhost/ibuiltin_num.px
 
 build3() {   # $1=probe 名 → $W/$1.{interp,vm,c}.{out,rc}
     # ⚠️ 必须分两行：`local n="$1" d="$W/b_$n"` 里 **d 取到的是外层 n**
@@ -103,7 +103,7 @@ judge_rej() {   # $1=probe $2=期望 R 码 $3=期望消息子串 —— 三轨 r
 
 echo "=== [1] 静态：注册点 / 旧静默路径消失 / 解释轨透传 / 口径文件 ==="
 chk "[1] bytes_to_dec 已注册（native + 解释轨入口）" \
-    "grep -q 'bi_bytes_to_dec' runtime/runtime.c && grep -q 'bytes_to_dec(args\\[0\\], args\\[1\\], args\\[2\\])' selfhost/ibuiltin.px"
+    "grep -q 'bi_bytes_to_dec' runtime/runtime.c && grep -q 'bytes_to_dec(args\\[0\\], args\\[1\\], args\\[2\\])' selfhost/ibuiltin_num.px"
 chk "[1] 旧静默路径已消失（bytes_to_int 不再 return px_null()）" \
     "! grep -q 'if (len < 1 || len > 8) return px_null();' runtime/runtime.c"
 chk "[1] 两个越界都走 R1003 且消息指向 bytes_to_dec" \

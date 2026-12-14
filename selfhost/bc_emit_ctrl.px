@@ -1,0 +1,366 @@
+# ============================================================
+# bc_emit_ctrl.px —— bc_emit 拆分件（M513 · D1230 · 第 5/6 件：select/if/while/try/for）
+# ------------------------------------------------------------
+# 来源：selfhost/bc_emit.px（2946 行单文件）按指令族拆出。
+# 口径：只搬家、不改语义 —— 函数体逐字节来自原文件（行号为主文件内相对位置）。
+# 聚合入口：bc_emit.px 依次 import 本族 6 件（core→expr→call→stmt→ctrl→module，
+#          与原文件的定义顺序一致）。
+# ============================================================
+# ---------- B5：select 语句（顺序 try_recv + else / 无 else 无限重试） ----------
+# Select: arms=[[bind?, caseExpr(ch.recv()), body(stmts)..]..], else_b=stmt[2]。
+# 语义对齐 cg_gen_select：每个 arm 的 chan 非阻塞 try（命中消费+执行 body+退出 select；
+# 未命中试下一 arm；全未命中 → else（若有）否则重试循环）。命中值 t 绑到 bind 变量
+# （若有）。chan_try_recv native 命中返回收到的值、未命中返回 null（EQ null 判未命中；
+# 真 null 消息边缘误判，记录）。
+def bc_emit_select(stmt, func):
+    let arms = stmt[1]
+    let else_b = stmt[2]
+    let n = len(arms)
+    # M181（缺陷 193）：无 else 的 select 是**重试环** ⇒ 分支体里的声明可能从未执行
+    #   ⇒ 之后回退入口集（保守；少判即漏报）
+    let sentry = bc_inited_copy(func)
+    # 求值各 arm chan 表达式（arm[1] = ch.recv() → obj = arm[1][1][1]）到 chs[i]
+    let chs = []
+    var ai = 0
+    while ai < n:
+        let case_e = arms[ai][1]
+        # case 表达式形如 Call(Field(ch, recv))；取 chan 对象
+        if case_e[0] != "Call" or case_e[1][0] != "Field":
+            panic("bc_emit select case 仅支持 ch.recv(): " + str(case_e))
+        let cslot = bc_tmp(func)
+        bc_emit_expr(case_e[1][1], cslot, func)
+        chs.append(cslot)
+        ai += 1
+    var loop_label = -1
+    if else_b == null:
+        loop_label = len(func["bc"])
+    var last_miss = -1
+    var pend = []
+    var gtry = bc_g_add(g_bcm["globals"], "chan_try_recv")
+    let nullk = bc_k_add(g_bcm["k_pool"], "null", 0, 0.0, "")
+    ai = 0
+    while ai < n:
+        if last_miss >= 0:
+            bc_patch_off(func, last_miss, len(func["bc"]))
+        # t = chan_try_recv(ch_i)：GETG cs；args cs+1=ch
+        let cs = bc_tmp(func)
+        let t = bc_tmp(func)
+        let need2 = cs + 2
+        while func["next_slot"] < need2:
+            bc_tmp(func)
+        bc_emit_inst(func, "GETG", cs, gtry, 0)
+        bc_emit_inst(func, "MOV", cs + 1, chs[ai], 0)
+        bc_emit_inst(func, "CALL", t, cs, 1)
+        # 未命中（t == null）→ last_miss
+        let te = bc_tmp(func)
+        let tn = bc_tmp(func)
+        bc_emit_inst(func, "LOADK", tn, nullk, 0)
+        bc_emit_inst(func, "EQ", te, t, tn)
+        let mj = len(func["bc"])
+        bc_emit_inst(func, "JMPT", te, 0, 0)
+        last_miss = mj
+        # 命中：bind 绑定 + body
+        let bind = arms[ai][0]
+        if bind != null:
+            let bname = rust_unescape(bind)
+            let bs = bc_slot(func, bname)
+            bc_emit_inst(func, "MOV", bs, t, 0)
+        bc_emit_stmts(arms[ai][2], func)
+        let jj = len(func["bc"])
+        bc_emit_inst(func, "JMP", 0, 0, 0)
+        pend.append(jj)
+        ai += 1
+    # 全部未命中：else 起点（若有）；否则 JMP 回 retry
+    if last_miss >= 0:
+        bc_patch_off(func, last_miss, len(func["bc"]))
+    if else_b != null:
+        bc_emit_stmts(else_b, func)
+    else:
+        let jb = len(func["bc"])
+        bc_emit_inst(func, "JMP", 0, 0, 0)
+        bc_patch_off(func, jb, loop_label)
+    let end = len(func["bc"])
+    var pi = 0
+    while pi < len(pend):
+        bc_patch_off(func, pend[pi], end)
+        pi += 1
+    bc_inited_restore(func, sentry)
+# SRCLINE 追踪（对齐 cg_gen_stmt wrapper；stmt 末位 = pos [line,col]）
+def bc_emit_stmt(stmt, func):
+    var line = 0
+    if len(stmt) > 0:
+        let p = stmt[len(stmt) - 1]
+        if type(p) == "list" and len(p) >= 1 and type(p[0]) == "int":
+            line = p[0]
+    if line > 0:
+        bc_emit_inst(func, "SRCLINE", 0, line, 0)
+        # M407（缺陷 797）：`?` 发射点要用「本语句的行」重发 SRCLINE（见 g_bc_cur_line）
+        let saved_line = g_bc_cur_line
+        g_bc_cur_line = line
+        bc_emit_stmt_inner(stmt, func)
+        g_bc_cur_line = saved_line
+        return
+    bc_emit_stmt_inner(stmt, func)
+def bc_emit_stmts(stmts, func):
+    var i = 0
+    while i < len(stmts):
+        bc_emit_stmt(stmts[i], func)
+        i += 1
+# ---------- if / while（JMPF/JMP 回填） ----------
+# If: branches=[[cond,body]...]（elif 折叠），else_b=stmt[2] 或 null。
+# 布局：cond→JMPF(假跳下一分支起点/else起点/end) → body → (JMP end)...
+# JMPF_i 目标 = body_i 完的位置（下一分支 cond / else / end）。
+def bc_emit_if(stmt, func):
+    let brs = stmt[1]  # [[cond, body], ...]
+    let else_b = stmt[2]
+    let n = len(brs)
+    # M181（缺陷 193）：**初始化数据流** —— 若分支/else 的并集里可能没执行过某声明，
+    #   分支之后就不能算「已初始化」⇒ 各分支分别发射后取**交集**（无 else 则与入口集求交）。
+    let entry = bc_inited_copy(func)
+    var acc = null
+    var pend_jmp = []  # branch body 尾 JMP end 的占位 idx
+    var bi = 0
+    while bi < n:
+        let cond = brs[bi][0]
+        let body = brs[bi][1]
+        bc_inited_restore(func, entry)
+        let t = bc_tmp(func)
+        bc_emit_expr(cond, t, func)
+        let jf = len(func["bc"])
+        bc_emit_inst(func, "JMPF", t, 0, 0)
+        bc_emit_stmts(body, func)
+        if acc == null:
+            acc = bc_inited_copy(func)
+        else:
+            acc = bc_inited_intersect(acc, bc_inited_copy(func))
+        if bi < n - 1 or else_b != null:
+            # 还有后续（elif 分支 / else）→ then 尾 JMP（pend 待 patch 到 end）；
+            # JMPF 假值落点 = JMP 之后（下一分支 cond / else 起点）
+            let j = len(func["bc"])
+            bc_emit_inst(func, "JMP", 0, 0, 0)
+            bc_patch_off(func, jf, len(func["bc"]))
+            pend_jmp.append(j)
+        else:
+            # 无后续：假值直接落 body 完 = end
+            bc_patch_off(func, jf, len(func["bc"]))
+        bi += 1
+    bc_inited_restore(func, entry)
+    if else_b != null:
+        bc_emit_stmts(else_b, func)
+        acc = bc_inited_intersect(acc, bc_inited_copy(func))
+    else:
+        acc = bc_inited_intersect(acc, entry)
+    bc_inited_restore(func, acc)
+    let end = len(func["bc"])
+    var ji = 0
+    while ji < len(pend_jmp):
+        bc_patch_off(func, pend_jmp[ji], end)
+        ji += 1
+# While: loop_start → cond → JMPF(假→end) → body → JMP(回 loop_start)
+# A3：break/continue —— 循环上下文入 func.loops 栈；break=JMP end、
+# continue=JMP loop_start（重新求 cond）；body 发完/end 确定后统一回填。
+def bc_emit_while(stmt, func):
+    let cond = stmt[1]
+    let body = stmt[2]
+    # M181（缺陷 193）：循环体可能**一次都不执行** ⇒ 之后回退入口集（保守，方向无害）
+    let entry = bc_inited_copy(func)
+    let loop_start = len(func["bc"])
+    let t = bc_tmp(func)
+    bc_emit_expr(cond, t, func)
+    let jf = len(func["bc"])
+    bc_emit_inst(func, "JMPF", t, 0, 0)
+    let ctx = bc_new_dict()
+    ctx["breaks"] = []
+    ctx["conts"] = []
+    ctx["try_depth"] = func["try_depth"]  # M392：break/continue 弹到循环入口那一层
+    func["loops"].push(ctx)
+    bc_emit_stmts(body, func)
+    func["loops"].pop()
+    bc_inited_restore(func, entry)
+    let jb = len(func["bc"])
+    bc_emit_inst(func, "JMP", 0, 0, 0)
+    let end = len(func["bc"])
+    bc_patch_off(func, jb, loop_start)
+    bc_patch_off(func, jf, end)
+    var bi = 0
+    while bi < len(ctx["breaks"]):
+        bc_patch_off(func, ctx["breaks"][bi], end)
+        bi += 1
+    bi = 0
+    while bi < len(ctx["conts"]):
+        bc_patch_off(func, ctx["conts"][bi], loop_start)
+        bi += 1
+# M392（PX-025）：try/catch —— 布局（TRYENTER 的 b 字段 = catch 起点，由 bc_patch_off 回填）：
+#   TRYENTER(name_slot, →catch)
+#   <body>  TRYEXIT  JMP →end
+#   catch:  <handler>            ← VM 的 TRYENTER 落点：弹帧 + 恢复 pc 到此处 +
+#   end:                          若 name_slot != 65535 则写 slots[name_slot]=px_str(msg)
+#   ⚠️ name_slot = 65535（PX_TRY_NO_NAME）表示 `catch:` 不绑定错误值。
+def bc_emit_try(stmt, func):
+    var nslot = 65535
+    if stmt[2] != null:
+        nslot = bc_slot(func, rust_unescape(stmt[2]))
+    let jenter = len(func["bc"])
+    bc_emit_inst(func, "TRYENTER", nslot, 0, 0)
+    func["try_depth"] = func["try_depth"] + 1
+    bc_emit_stmts(stmt[1], func)
+    func["try_depth"] = func["try_depth"] - 1
+    bc_emit_inst(func, "TRYEXIT", 0, 0, 0)
+    let jend = len(func["bc"])
+    bc_emit_inst(func, "JMP", 0, 0, 0)
+    let hstart = len(func["bc"])
+    bc_patch_off(func, jenter, hstart)
+    bc_emit_stmts(stmt[3], func)
+    let hend = len(func["bc"])
+    bc_patch_off(func, jend, hend)
+# B1: For —— 索引迭代（对齐 codegen cg For：i in 0..len(iter)，v=iter[i]）
+# 展开：iter→槽 its → n = CALL len(its) → ctr=0 →
+#       loop: cond(ctr<n) JMPF end → v=INDEX(its,ctr) → body →
+#       ctr+=1 → JMP loop；break/continue 经 func.loops ctx 回填
+#       （continue 跳 loop-back 处，即增量后重判 cond —— Python for 语义）。
+# M167（第 53 轮）：For.var → 名字列表（去转义）。
+#   单变量在 AST 里是**字符串**（保持既有形状/golden 不变），多变量是**名字列表**。
+def bc_for_names(v):
+    if type(v) == "string":
+        return [rust_unescape(v)]
+    let out = []
+    var i = 0
+    while i < len(v):
+        out.append(rust_unescape(v[i]))
+        i += 1
+    return out
+def bc_emit_for(stmt, func):
+    let names = bc_for_names(stmt[1])
+    let iter = stmt[2]
+    let body = stmt[3]
+    # M169（第 54 轮 · 缺陷 181）：**模块体（顶层）循环变量 = 模块级全局** ——
+    #   与顶层 `var` 同一条真相（解释轨顶层是单一 env；VM 轨 VarDecl 的 `is_top`
+    #   分支本就是 SETG）。修前顶层循环变量占**顶层帧局部槽**，实测两处分叉：
+    #     · `for i in [7,8]: 0` 后 `def f(): return i` → VM「未定义变量: i」（解释轨 8）
+    #     · 顶层闭包捕获它时该槽不是 cell ⇒ 闭包读到裸值 ⇒「R1002 此类型不支持索引: int」
+    #       （解释轨按**引用**捕获：20/20）
+    #   元素经临时槽写入全局表（SETG）；**仍按原顺序消费一个槽位**（bc_tmp 取代 bc_slot）
+    #   ⇒ 后续槽编号与改前一致，重定基差异只落在本族的指令上（可判定）。
+    let top = func["is_top"]
+    # M167：变量槽**先于**迭代临时槽分配（保证单变量发射与既有 golden 逐字节一致）
+    let vss = []
+    var ni = 0
+    while ni < len(names):
+        var vs = -1
+        if top:
+            vs = -1
+        elif func["smap"].has(names[ni]):
+            vs = func["smap"][names[ni]]
+        else:
+            vs = bc_slot(func, names[ni])
+        vss.append(vs)
+        ni += 1
+    # iterable 求值一次入 its（先求值，len 用其结果）
+    let its = bc_tmp(func)
+    bc_emit_expr(iter, its, func)
+    # n = len(its)：CALL native len（其真实参数区 fnl+1）
+    let fnl = bc_tmp(func)
+    let nslot = bc_tmp(func)
+    while func["next_slot"] < fnl + 2:
+        bc_tmp(func)
+    let gl = bc_g_add(g_bcm["globals"], "__iter_len")  # M203（缺陷 243-b）：迭代长度走统一入口（不再借 len → 「len 不支持类型 int」指不到真因）
+    bc_emit_inst(func, "GETG", fnl, gl, 0)
+    bc_emit_inst(func, "MOV", fnl + 1, its, 0)
+    bc_emit_inst(func, "CALL", nslot, fnl, 1)
+    # ctr = 0
+    let ctr = bc_tmp(func)
+    bc_emit_int(func, ctr, 0)
+    let loop_start = len(func["bc"])
+    # cond: ctr < n
+    let lt = bc_tmp(func)
+    bc_emit_inst(func, "LT", lt, ctr, nslot)
+    let jf = len(func["bc"])
+    bc_emit_inst(func, "JMPF", lt, 0, 0)
+    # 循环变量 = its[ctr]
+    # M166（缺陷 176）：迭代期间被迭代容器长度变化 ⇒ R1003（nslot = 进入循环时的 len 快照）
+    bc_emit_inst(func, "ITERLEN", its, nslot, 0)
+    # M164（缺陷 170）：迭代走 **ITERAT**（px_iter_at）—— dict 取第 i 个键只属迭代机制，
+    #   用户面 `d[i]` 走 INDEX（现严格报 R1002）。修前两者共用 INDEX ⇒ 位置语义外漏。
+    if len(names) == 1:
+        # M167（缺陷 182）：循环变量若是**装箱 cell**（被本帧闭包/函数体内 def 捕获），
+        #   必须走 CELLSET —— 直写槽会把 cell 冲掉，随后闭包构造读到的就不是 cell 而是裸值
+        #   （`px_cell_get(裸值)` 走索引 ⇒ 实测 `R1002 此类型不支持索引: int`；
+        #   值为字符串时 `px_index("z",0)` 恰好返回 "z" ⇒ **静默碰对**，更难发现）。
+        #   未装箱的名字保持**直写**（发射文本与既有 golden 逐字节一致）。
+        #   同口径见 bc_emit_default_fill 的「不得直写槽 pi」注释。
+        if top:
+            # M169（缺陷 181）：模块体 ⇒ 循环变量写**全局表**（元素先入临时槽）
+            let t1 = bc_tmp(func)
+            bc_emit_inst(func, "ITERAT", t1, its, ctr)
+            let g1 = bc_g_add(g_bcm["globals"], names[0])
+            bc_emit_inst(func, "SETG", g1, t1, 0)
+        elif bc_cell_has(func, names[0]):
+            let t1 = bc_tmp(func)
+            bc_emit_inst(func, "ITERAT", t1, its, ctr)
+            bc_store_var(func, names[0], vss[0], t1)
+        else:
+            bc_emit_inst(func, "ITERAT", vss[0], its, ctr)
+    else:
+        # M167（缺陷 180）：多变量解包 —— 迭代元素先入 item 槽，**UNPACKCK** 校验
+        #   （必须是 list/tuple 且长度恰为 N，否则 R1002 同码同文），再逐字段 INDEX。
+        let item = bc_tmp(func)
+        bc_emit_inst(func, "ITERAT", item, its, ctr)
+        bc_emit_inst(func, "UNPACKCK", item, len(names), 0)
+        var fi = 0
+        while fi < len(names):
+            let iv = bc_tmp(func)
+            bc_emit_int(func, iv, fi)
+            if top:
+                # M169（缺陷 181）：模块体 ⇒ 每个解包变量写**全局表**
+                let ft = bc_tmp(func)
+                bc_emit_inst(func, "INDEX", ft, item, iv)
+                let gf = bc_g_add(g_bcm["globals"], names[fi])
+                bc_emit_inst(func, "SETG", gf, ft, 0)
+            elif bc_cell_has(func, names[fi]):
+                # M167（缺陷 182）：同上 —— 装箱变量走 CELLSET，不直写槽
+                let ft = bc_tmp(func)
+                bc_emit_inst(func, "INDEX", ft, item, iv)
+                bc_store_var(func, names[fi], vss[fi], ft)
+            else:
+                bc_emit_inst(func, "INDEX", vss[fi], item, iv)
+            fi += 1
+    let ctx = bc_new_dict()
+    ctx["breaks"] = []
+    ctx["conts"] = []
+    ctx["try_depth"] = func["try_depth"]  # M392：break/continue 弹到循环入口那一层
+    func["loops"].push(ctx)
+    # M181（缺陷 193）：循环体内**循环变量必已初始化**（体首就写它）；循环**之后**回退
+    #   入口集（可能 0 次迭代 ⇒ 循环变量不算已初始化，与解释轨一致：空迭代后读 ⇒ R1001）。
+    let entry = bc_inited_copy(func)
+    var qi = 0
+    while qi < len(names):
+        if not top:
+            func["inited"][names[qi]] = 1
+        qi += 1
+    bc_emit_stmts(body, func)
+    # M508（缺陷 1143）：**末轮之后**复核 —— 修前 ITERLEN 只在循环体开头，
+    #   单元素容器 / 末轮修改长度时静默通过（三轨同一条真相）。
+    bc_emit_inst(func, "ITERLEN", its, nslot, 0)
+    func["loops"].pop()
+    bc_inited_restore(func, entry)
+    # ctr += 1 —— continue 目标 = 增量段起点（先执行 ctr+=1 再经 JMP 回 loop
+    # 重判，Python for 语义）。修复（M90-S1 附带：原回填到 jb=增量后 JMP 指令
+    # 处，body 内 continue 跳过 ADD → ctr 不前进 → 死循环；capability 11 段
+    # break/continue 用例暴露，vm_ab 38 例无 continue-for 未覆盖）。
+    let inc_start = len(func["bc"])
+    let one = bc_tmp(func)
+    bc_emit_int(func, one, 1)
+    bc_emit_inst(func, "ADD", ctr, ctr, one)
+    let jb = len(func["bc"])
+    bc_emit_inst(func, "JMP", 0, 0, 0)
+    let end = len(func["bc"])
+    bc_patch_off(func, jb, loop_start)
+    bc_patch_off(func, jf, end)
+    var bi = 0
+    while bi < len(ctx["breaks"]):
+        bc_patch_off(func, ctx["breaks"][bi], end)
+        bi += 1
+    bi = 0
+    while bi < len(ctx["conts"]):
+        bc_patch_off(func, ctx["conts"][bi], inc_start)
+        bi += 1

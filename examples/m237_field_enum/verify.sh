@@ -71,10 +71,10 @@ chk "C 轨：枚举构造旧文案已清零（实测 $V_OLD_ENUM）" "[ '$V_OLD_
 chk "C 轨：野指针形态已清零（实测 $V_OLD_PTR）" "[ '$V_OLD_PTR' = 0 ]"
 chk "C 轨：cg_err_expr 在位（≥5 处）" "[ $(cnt selfhost/cg_expr.px 'cg_err_expr') -ge 5 ]"
 chk "C 轨：cg_enum_ctor 在位（≥3 处）" "[ $(cnt selfhost/cg_expr.px 'cg_enum_ctor') -ge 3 ]"
-V_PANIC_S=$(cnt selfhost/bc_emit.px 'panic("结构体 "')
-V_PANIC_E=$(cnt selfhost/bc_emit.px 'panic("bc_emit enum')
+V_PANIC_S=$(cat selfhost/bc_emit_*.px | grep -cF 'panic("结构体 "' || true)
+V_PANIC_E=$(cat selfhost/bc_emit_*.px | grep -cF 'panic("bc_emit enum' || true)
 chk "VM 轨：构造期 panic 已清零（struct=$V_PANIC_S enum=$V_PANIC_E）" "[ '$V_PANIC_S' = 0 ] && [ '$V_PANIC_E' = 0 ]"
-N_RAISE=$(cnt selfhost/bc_emit.px '"RAISE"')
+N_RAISE=$(cat selfhost/bc_emit_*.px | grep -cF '"RAISE"' || true)
 chk "VM 轨：RAISE 发射在位（≥4 处，实测 $N_RAISE）" "[ '$N_RAISE' -ge 4 ]"
 chk "解释轨：i_enum_ctor 在位" "has selfhost/iexpr.px 'def i_enum_ctor'"
 chk "解释轨：枚举构造拦在 args 求值之前" "has selfhost/iexpr.px 'if g_enums.has(cname):'"
@@ -84,8 +84,8 @@ chk "解释轨：struct 新字段不再静默（纯赋值分支）" "has selfhos
 # M367-S1 起契约变了：parser **收下**「字段名: 类型」并写进 AST（EnumField），
 #   旧的「E2001 + data enum 计划中」指引已撤 ⇒ 本条判据随之改为 S1 契约；
 #   深度覆盖（12 判据 · 2 负控）在 examples/m367_enum_parse/，此处只留锚点。
-chk "parser：data enum 载荷字段进 AST（S1 契约 · 深检 m367_enum_parse）" "has selfhost/parser.px 'EnumField'"
-chk "parser：旧「data enum 计划中」指引已撤（S1 起语法已收）" "! has selfhost/parser.px 'data enum 计划中'"
+chk "parser：data enum 载荷字段进 AST（S1 契约 · 深检 m367_enum_parse）" "has selfhost/parser_core.px 'EnumField'"
+chk "parser：旧「data enum 计划中」指引已撤（S1 起语法已收）" "! has selfhost/parser_core.px 'data enum 计划中'"
 chk "负控锚点自证（3 处唯一命中）" "NEGCTL --selftest >/dev/null"
 N_ENTRY=$(grep -c '' "$D/cases.tsv" 2>/dev/null || echo 0)
 chk "规模锚点：入库 cases.tsv ≥ 50 行（实测 $N_ENTRY）" "[ '$N_ENTRY' -ge 50 ]"

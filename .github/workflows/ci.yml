@@ -559,6 +559,20 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ bootstrap_fnsha rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ bootstrap_fnsha PASS"
+      - name: m513_module_size（selfhost 大模块拆分 · M513 · D1230）
+        #   bc_emit.px 2946 / parser.px 1807 / ibuiltin.px 1657 三个超长文件按职责拆成 17 件
+        #   （≤700 / ≤600 / ≤500），各留聚合壳（import 顺序 = 原定义顺序）。
+        #   判据：体量（扫描面 17）· 聚合壳接线 · 状态声明唯一（只在 core）·
+        #   负控 A 撑到 701 行 ⇒ 红 · 负控 B 同名函数 ⇒ 三轨响亮 E4001 ·
+        #   负控 C 删一行 import ⇒ 编出的 C 少 fn_bc_emit_expr。缺引导件 ⇒ rc=2。
+        if: always()
+        run: |
+          set +e
+          bash selfhost/check_m513_module_size.sh
+          rc=$?
+          if [ $rc -eq 2 ]; then echo "⚠ m513_module_size ENV（环境不成立 rc=2）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m513_module_size rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m513_module_size PASS"
       - name: m439_runtime（缺陷 919 sqlite_exec 契约 / 920 json_parse 代理对 · M439）
         #   919：两参 sqlite_exec 成功恒 0（历史契约，不改）+ 新增 sqlite_changes(db) 取行数；
         #        文件头注释由「返回受影响行数」改为实话（判失败只判 null）。

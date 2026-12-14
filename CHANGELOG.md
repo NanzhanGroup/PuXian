@@ -1,3 +1,41 @@
+## M513（2026-12-15）：selfhost 大模块拆分 —— bc_emit / parser / ibuiltin（工程债 · 缺陷 1230）
+
+> **一句话**：三个超长源文件（2946 + 1807 + 1657 行）按职责拆成 17 件（≤700 / ≤600 / ≤500），
+> 只搬家不改语义：归一化行号后 352 个函数逐函数 sha16 全等、函数名序列全等。
+
+**版本**：0.2.512 → **0.2.513**（版本位与代码同一次提交）。
+
+### 一 缺陷 1230 · 拆分清单
+
+| 原文件 | 行数 | 拆成（件 / 行数） |
+|---|---|---|
+| selfhost/bc_emit.px | 2946 | bc_emit_core 577 · bc_emit_expr 482 · bc_emit_call 568 · bc_emit_stmt 524 · bc_emit_ctrl 366 · bc_emit_module 477 + 聚合壳 bc_emit.px 19 |
+| selfhost/parser.px | 1807 | parser_core 353 · parse_stmt 430 · parse_decl 244 · parse_expr 311 · parse_atom 424 · parse_type 61 + 入口壳 parser.px 35（main 仍在） |
+| selfhost/ibuiltin.px | 1657 | ibuiltin_str 262 · ibuiltin_cont 448 · ibuiltin_num 341 · ibuiltin_net 210 · ibuiltin_sys 403 + 派发壳 ibuiltin.px 59 |
+
+- 聚合方式：`bc_emit.px` / `parser.px` 依次 import 拆件（顺序 = 原文件定义顺序，AST 合并后函数次序不变）；
+  `i_call_builtin` 从 1267 行 if 链改成 5 路派发（每族返回 null = 未处理），209 个名字按组两两不交。
+- 与 plan 的偏差（如实）：plan 写 bc_emit 拆 5 件、含 bc_emit_builtin（内建特化）—— 实测 bc_emit 0 处 builtin 特化，
+  且 stmt 段 874 行 > 700 ⇒ 按真实边界拆 6 件；parser 的 parse_expr 段 717 行 > 600 ⇒ 拆出 parse_atom 件。
+
+### 二 同批新增：E4001 重复定义（三轨响亮）
+
+`cg_module.px` 加 `cg_check_dup_funcs`：import 合并后 FuncDef 同名（import 链内 / 与主文件）⇒ `E4001 重复定义函数 '<名>'`。
+此前：C 轨到 gcc 才报 redefinition（晚）；VM 轨 / 解释轨静默后者覆盖前者（错值）。spec §11.1 早列 E4001，实现 0 处 —— 本轮接上。
+只查 FuncDef（顶层 VarDecl 同名是 M70-S3 明定的「用户优先覆盖」，不是错）。
+
+### 三 判据与自证
+
+- 归一化对拍（拆前 golden vs 拆后产物）：352 函数名序列全等；归一化 `px_srcpos` 行号后逐函数 sha16 0 差异、整份 0 差异。
+- 新门 `m513_module_size`（6 组）：体量（扫描面 17）· 聚合壳接线 · 状态声明唯一（只在 core）· 负控 A 撑到 701 行 ⇒ 红 ·
+  负控 B 同名函数三轨 E4001 · 负控 C 删一行 import ⇒ 编出的 C 少 fn_bc_emit_expr。
+  注：plan §4.4 的「删掉一行 ⇒ 编译必须红」按字面不成立 —— 本语言对未定义全局函数在运行期才报 R1001（编译期不报）；
+  改为上条等价的有牙判据（产物少了该件函数）。
+- 门面同步：按旧文件名写死路径的 gate 改为指向拆件（负控锚点 / 扫描清单）；`keywords_owners.txt` parser.px → parser_core.px；
+  bootstrap_prove.sh 缓存链 / bootstrap_prove_bc.sh SRC_CHAIN 补 12 个新文件。
+- 重烘 14 件（rebake_bin.sh --rebake-all，--check-all 14/14）；golden 双轨重定基（compiler.c / compiler.fnsha / compiler.bc.dump）；
+  emitc_freeze --check 不变（560 文件）。
+
 ## M512（2026-12-14）：清账轮 —— 链尾口径 / 自举对拍定位 / 两条判据裁定（缺陷 1222 · 1225 · 1226 · 1228 · 1229 · 1224）
 
 > **一句话**：这一期不出产品特性，出的是**判据的可信度** —— 两份「排队项」判据收口到同一个节、

@@ -60,7 +60,7 @@ EDITS = json.loads(r'''{
    "why": "缺陷 339/340 · i_call_method tuple 补 contains/join"
   },
   {
-   "file": "selfhost/ibuiltin.px",
+   "file": "selfhost/ibuiltin_str.px",
    "old": "        let t0 = i_type_name(args[0])\n        if t0 == \"string\":\n            return Ok(contains(args[0], args[1]))",
    "new": "        let t0 = i_type_name(args[0])\n        # M227（缺陷 337/338）：dict 与 string 一律**转发 native**（一份实现、同码同文）——\n        #   修前 dict 落到末尾 `contains 不支持类型 dict`，而方法面 `d.contains(k)` 正常。\n        if t0 == \"string\" or t0 == \"dict\":\n            return Ok(contains(args[0], args[1]))",
    "why": "缺陷 337 · 解释轨函数面 contains 补 dict"
@@ -75,7 +75,7 @@ ap.add_argument('--revert', action='store_true')
 ap.add_argument('--apply', action='store_true')
 ap.add_argument('--snapshot', action='store_true')
 ap.add_argument('--restore', action='store_true')
-ap.add_argument('--files', default='runtime/runtime.c selfhost/icall.px selfhost/ibuiltin.px')
+ap.add_argument('--files', default='runtime/runtime.c selfhost/icall.px selfhost/ibuiltin.px selfhost/ibuiltin_str.px selfhost/ibuiltin_cont.px selfhost/ibuiltin_num.px selfhost/ibuiltin_net.px selfhost/ibuiltin_sys.px')
 a = ap.parse_args()
 FILES = a.files.split()
 

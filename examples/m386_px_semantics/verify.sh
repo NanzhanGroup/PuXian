@@ -169,7 +169,7 @@ done
     || bad "[9s] 登记缺失：$miss"
 # 三轨 main 检测都在场（防止只修了一条轨）
 mc=0
-for f in selfhost/interp.px selfhost/codegen.px selfhost/bc_emit.px; do
+for f in selfhost/interp.px selfhost/codegen.px selfhost/bc_emit_module.px; do
     grep -q "expl_main" "$f" && mc=$((mc+1))
 done
 [ "$mc" = "3" ] && ok "[9s] 解释轨/C 轨/VM 轨三处都装了「显式 main」检测" \

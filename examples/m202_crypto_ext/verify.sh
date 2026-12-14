@@ -54,7 +54,7 @@ for a in "$@"; do case "$a" in --neg-skip) NEG=0 ;; esac; done
 
 W=/tmp/m202_gate; BACK=$W/bak
 rm -rf "$W"; mkdir -p "$W" "$BACK"
-FILES=(runtime/runtime.c selfhost/ibuiltin.px)
+FILES=(runtime/runtime.c selfhost/ibuiltin_cont.px)
 pass=0; fail=0
 chk() { if ( eval "$2" ) >/dev/null 2>&1; then echo "  PASS $1"; pass=$((pass+1)); else echo "  FAIL $1"; fail=$((fail+1)); fi; }
 chkout() { if ( eval "$2" ) >/dev/null 2>&1; then echo "  PASS $1"; pass=$((pass+1)); else echo "  FAIL $1"; cat "$W/$3" 2>/dev/null | sed 's/^/      | /' | head -12; fail=$((fail+1)); fi; }
@@ -72,7 +72,7 @@ pre 'px_set_global("bytes_base32", px_native("bytes_base32", bi_bytes_base32));'
 pre 'px_set_global("hmac_sha1", px_native("hmac_sha1", bi_hmac_sha1));' runtime/runtime.c
 pre 'px_set_global("hmac_sha1_bytes", px_native("hmac_sha1_bytes", bi_hmac_sha1_bytes));' runtime/runtime.c
 pre 'px_error("R1002: sorted 需要 (list[, key_fn]) 参数");' runtime/runtime.c
-pre 'i_r1002("sorted 需要 (list[, key_fn]) 参数", pos)' selfhost/ibuiltin.px
+pre 'i_r1002("sorted 需要 (list[, key_fn]) 参数", pos)' selfhost/ibuiltin_cont.px
 pre 'static char* px_tmp_slot(void) {' runtime/runtime.c
 for f in "$HERE"/probe/*.px; do [ -f "$f" ] || { echo "❌ 前置自查失败：probe 目录为空" >&2; exit 2; }; done
 
@@ -117,11 +117,11 @@ echo "=== [1] 静态：注册点 / 两侧文案同源 / 缺陷 244 修法在位 
 chk "[1] 6 个新 native 全在 runtime 注册（base32×4 + hmac_sha1×2）" \
     "[ \"\$(grep -cE 'px_set_global\(\"(base32_encode|base32_decode|base32_to_bytes|bytes_base32|hmac_sha1|hmac_sha1_bytes)\"' runtime/runtime.c)\" -eq 6 ]"
 chk "[1] sorted arity 文案**两侧逐字一致**（[S8] 同源）" \
-    "grep -qF 'R1002: sorted 需要 (list[, key_fn]) 参数' runtime/runtime.c && grep -qF 'i_r1002(\"sorted 需要 (list[, key_fn]) 参数\", pos)' selfhost/ibuiltin.px"
+    "grep -qF 'R1002: sorted 需要 (list[, key_fn]) 参数' runtime/runtime.c && grep -qF 'i_r1002(\"sorted 需要 (list[, key_fn]) 参数\", pos)' selfhost/ibuiltin_cont.px"
 chk "[1] key 位类型守卫文案两侧一致" \
-    "grep -qF 'R1002: sorted 的第 2 个参数需要函数，实际是 %s' runtime/runtime.c && grep -qF 'sorted 的第 2 个参数需要函数，实际是 \" + kt' selfhost/ibuiltin.px"
+    "grep -qF 'R1002: sorted 的第 2 个参数需要函数，实际是 %s' runtime/runtime.c && grep -qF 'sorted 的第 2 个参数需要函数，实际是 \" + kt' selfhost/ibuiltin_cont.px"
 chk "[1] 解释轨仍走**同一条**值比较器（i_cmp_values，M162 单一真相未被绕过）" \
-    "grep -q 'i_cmp_values(keys\[idx\[j\]\], keys\[idx\[j + 1\]\])' selfhost/ibuiltin.px"
+    "grep -q 'i_cmp_values(keys\[idx\[j\]\], keys\[idx\[j + 1\]\])' selfhost/ibuiltin_cont.px"
 chk "[1] 缺陷 244 修法在位：每线程轮转环 + 两个取值点都改用它" \
     "grep -q 'static char\* px_tmp_slot(void)' runtime/runtime.c && [ \"\$(grep -c 'char\* tmp = px_tmp_slot();' runtime/runtime.c)\" -eq 1 ] && [ \"\$(grep -c 'return px_cstr_any(v, NULL);' runtime/runtime.c)\" -eq 2 ]"
 chk "[1] 缺陷 244 旧形态已消失（val_cstr/bdata 内不再有共享 static char tmp）" \

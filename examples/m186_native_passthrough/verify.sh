@@ -38,7 +38,7 @@ export LC_ALL=C LANG=C
 NEG=1
 [ "${1:-}" = "--neg-skip" ] && NEG=0
 
-IB="selfhost/ibuiltin.px"
+IB="selfhost/ibuiltin_num.px"
 BACK=/tmp/m186_gate_bak
 W=/tmp/m186_gate
 rm -rf "$W" "$BACK"; mkdir -p "$W" "$BACK"
@@ -162,7 +162,7 @@ if [ "$NEG" = 1 ]; then
 
     patch_A() {   # bytes_to_int 退回"只透传 args[0]"（= 缺陷 019 原文）
         python3 - <<'PY'
-p = 'selfhost/ibuiltin.px'
+p = 'selfhost/ibuiltin_num.px'
 s = open(p, encoding='utf-8').read()
 a = '''        if len(args) == 1:
             return Ok(bytes_to_int(args[0]))
@@ -176,7 +176,7 @@ PY
     }
     patch_B() {   # int_to_bytes 退回"最多 3 参"（= 缺陷 020 原文）
         python3 - <<'PY'
-p = 'selfhost/ibuiltin.px'
+p = 'selfhost/ibuiltin_num.px'
 s = open(p, encoding='utf-8').read()
 a = '''        if len(args) == 2:
             return Ok(int_to_bytes(args[0], args[1]))
@@ -193,7 +193,7 @@ PY
     }
     patch_C() {   # 参数下限退回 < 1（= 缺陷 018 原文）
         python3 - <<'PY'
-p = 'selfhost/ibuiltin.px'
+p = 'selfhost/ibuiltin_num.px'
 s = open(p, encoding='utf-8').read()
 a = '        if len(args) < 2 or len(args) > 4:\n            return Err(i_r1002("int_to_bytes 需要 (n, size[, endian[, signed]]) 参数", pos))'
 assert s.count(a) == 1, 'C anchor'

@@ -1,0 +1,353 @@
+# ============================================================
+# parser_core.px —— parser 拆分件（M513 · D1230：lex/parser 状态 + 工具 + parse_program（公共入口））
+# ------------------------------------------------------------
+# 来源：selfhost/parser.px（1807 行）按语法层拆出，只搬家不改语义。
+# 聚合入口：parser.px（import 顺序 = 原文件定义顺序）。
+# ============================================================
+# ---------- lex 全局状态（供 pxlexer 函数引用；import 不注册顶层 let） ----------
+var g_src = ""
+var g_len = 0
+var g_pos = 0
+var g_line = 1
+var g_col = 1
+var g_indent_stack = [0]
+var g_at_line_start = true
+var g_toks = []
+var g_count = 0
+var g_pending = []
+let KEYWORDS = {"let": "let", "var": "var", "const": "const", "def": "def", "fn": "fn", "struct": "struct", "enum": "enum", "trait": "trait", "impl": "impl", "match": "match", "case": "case", "if": "if", "elif": "elif", "else": "else", "for": "for", "while": "while", "in": "in", "and": "and", "or": "or", "not": "not", "return": "return", "break": "break", "continue": "continue", "import": "import", "from": "from", "pub": "pub", "as": "as", "spawn": "spawn", "chan": "chan", "send": "send", "recv": "recv", "select": "select", "true": "true", "false": "false", "null": "null", "None": "null", "self": "self", "capture": "capture", "extern": "extern", "try": "try", "catch": "catch"}
+let CTRL_ALL = "\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\u{b}\u{c}\u{e}\u{f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f}\u{7f}\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}"
+let LAYOUT = {
+    "Program": ["Program", [["items", "l"]]],
+    "VarDecl": ["VarDecl", [["kind", "r"], ["name", "s"], ["ty", "o"], ["value", "o"], ["pos", "p"]]],
+    "Assign": ["Assign", [["target", "n"], ["op", "r"], ["value", "n"], ["pos", "p"]]],
+    "ExprStmt": ["ExprStmt", [["expr", "n"], ["pos", "p"]]],
+    "If": ["If", [["branches", "lt2b"], ["else_branch", "ol"], ["pos", "p"]]],
+    "For": ["For", [["var", "vs"], ["iterable", "n"], ["body", "l"], ["pos", "p"]]],
+    "While": ["While", [["cond", "n"], ["body", "l"], ["pos", "p"]]],
+    "TryCatch": ["TryCatch", [["body", "l"], ["name", "os"], ["handler", "l"], ["pos", "p"]]],
+    "Return": ["Return", [["value", "o"], ["pos", "p"]]],
+    "Break": ["Break", [["pos", "p"]]],
+    "Continue": ["Continue", [["pos", "p"]]],
+    "FuncDef": ["FuncDef", [["name", "s"], ["params", "lp"], ["ret_ty", "o"], ["body", "l"], ["pos", "p"], ["type_params", "ls"]]],
+    "StructDef": ["StructDef", [["name", "s"], ["fields", "lsf"], ["pos", "p"], ["type_params", "ls"]]],
+    "EnumDef": ["EnumDef", [["name", "s"], ["variants", "lev"], ["pos", "p"]]],
+    "TypeConst": ["TypeConst", [["name", "s"], ["items", "ltci"], ["pos", "p"]]],
+    "TraitDef": ["TraitDef", [["name", "s"], ["methods", "lfd"], ["pos", "p"]]],
+    "ImplDef": ["ImplDef", [["type_name", "s"], ["trait_name", "os"], ["methods", "lfd"], ["pos", "p"]]],
+    "Import": ["Import", [["module", "ls"], ["names", "ls"], ["pos", "p"]]],
+    "ExternDef": ["ExternDef", [["name", "s"], ["params", "lp"], ["ret_ty", "o"], ["pos", "p"]]],
+    "Spawn": ["Spawn", [["expr", "n"], ["pos", "p"]]],
+    "ChanDecl": ["ChanDecl", [["name", "s"], ["elem_ty", "o"], ["pos", "p"]]],
+    "Send": ["Send", [["chan", "n"], ["value", "n"], ["pos", "p"]]],
+    "Recv": ["Recv", [["chan", "n"], ["pos", "p"]]],
+    "Select": ["Select", [["arms", "lt3"], ["else_branch", "ol"], ["pos", "p"]]],
+    "Empty": ["Empty", [["pos", "p"]]],
+    "Int": ["Int", [["value", "r"], ["pos", "p"]]],
+    "Float": ["Float", [["value", "f"], ["pos", "p"]]],
+    "Str": ["Str", [["value", "s"], ["pos", "p"]]],
+    "Bool": ["Bool", [["value", "r"], ["pos", "p"]]],
+    "Null": ["Null", [["pos", "p"]]],
+    "List": ["List", [["items", "l"], ["pos", "p"]]],
+    "Tuple": ["Tuple", [["items", "l"], ["pos", "p"]]],
+    "Dict": ["Dict", [["entries", "lt2"], ["pos", "p"]]],
+    "Var": ["Var", [["name", "s"], ["pos", "p"]]],
+    "Field": ["Field", [["obj", "n"], ["name", "s"], ["pos", "p"]]],
+    "OptionalField": ["OptionalField", [["obj", "n"], ["name", "s"], ["pos", "p"]]],
+    "Index": ["Index", [["obj", "n"], ["index", "n"], ["pos", "p"]]],
+    "Slice": ["Slice", [["obj", "n"], ["start", "o"], ["end", "o"], ["step", "o"], ["pos", "p"]]],
+    "Call": ["Call", [["callee", "n"], ["args", "l"], ["pos", "p"]]],
+    "NamedArg": ["NamedArg", [["name", "s"], ["value", "n"], ["pos", "p"]]],
+    "Unary": ["Unary", [["op", "r"], ["operand", "n"], ["pos", "p"]]],
+    "Binary": ["Binary", [["op", "r"], ["left", "n"], ["right", "n"], ["pos", "p"]]],
+    "Pipe": ["Pipe", [["value", "n"], ["func", "n"], ["pos", "p"]]],
+    "NullCoalesce": ["NullCoalesce", [["left", "n"], ["right", "n"], ["pos", "p"]]],
+    "Try": ["Try", [["expr", "n"], ["pos", "p"]]],
+    "ForceUnwrap": ["ForceUnwrap", [["expr", "n"], ["pos", "p"]]],
+    "IfExpr": ["IfExpr", [["cond", "n"], ["then", "n"], ["else_", "n"], ["pos", "p"]]],
+    "ListComp": ["ListComp", [["expr", "n"], ["clauses", "lc"], ["cond", "o"], ["pos", "p"]]],
+    "DictComp": ["DictComp", [["key", "n"], ["value", "n"], ["clauses", "lc"], ["cond", "o"], ["pos", "p"]]],
+    "GenExp": ["GenExp", [["expr", "n"], ["clauses", "lc"], ["cond", "o"], ["pos", "p"]]],
+    "Closure": ["Closure", [["params", "lp"], ["ret_ty", "o"], ["body", "n"], ["captures", "ls"], ["pos", "p"]]],
+    "Block": ["Block", [["stmts", "l"], ["pos", "p"]]],
+    "Match": ["Match", [["subject", "n"], ["arms", "lma"], ["pos", "p"]]],
+    "Constructor": ["Constructor", [["name", "s"], ["args", "l"], ["pos", "p"]]],
+    "Param": ["Param", [["name", "s"], ["ty", "o"], ["default", "o"], ["pos", "p"]]],
+    "StructField": ["StructField", [["name", "s"], ["ty", "n"], ["default", "o"], ["pos", "p"]]],
+    "EnumVariant": ["EnumVariant", [["name", "s"], ["fields", "tl"], ["pos", "p"]]],
+    "EnumField": ["EnumField", [["name", "s"], ["ty", "n"], ["pos", "p"]]],
+    "TypeConstItem": ["TypeConstItem", [["name", "s"], ["value", "n"], ["pos", "p"]]],
+    "MatchArm": ["MatchArm", [["pattern", "n"], ["guard", "o"], ["body", "n"], ["pos", "p"]]],
+    "CompClause": ["CompClause", [["vars", "ls"], ["iterable", "n"]]],
+    "PatLiteral": ["Literal", [[null, "n"]]],
+    "PatBinding": ["Binding", [[null, "s"]]],
+    "PatWildcard": ["Wildcard", []],
+    "PatTuple": ["Tuple", [[null, "lpl"]]],
+    "PatConstructor": ["Constructor", [[null, "s"], [null, "lpl"]]],
+    "TyNamed": ["Named", [[null, "s"], [null, "p"]]],
+    "TyOptional": ["Optional", [[null, "n"], [null, "p"]]],
+    "TyList": ["List", [[null, "n"], [null, "p"]]],
+    "TyDict": ["Dict", [[null, "n"], [null, "n"], [null, "p"]]],
+    "TyTuple": ["Tuple", [[null, "tl"], [null, "p"]]],
+    "TyFunc": ["Func", [[null, "tl"], [null, "n"], [null, "p"]]],
+    "TyGeneric": ["Generic", [[null, "s"], [null, "tl"], [null, "p"]]],
+}
+# ---------- parser 状态 ----------
+var p_toks = []
+var p_pos = 0
+# M119：括号深度（( [ { 计数）——供「括号内隐式续行」判定
+var p_brack = 0
+# M129（qg-issue 87 缺陷 3）：**括号内匿名函数体**上下文计数。
+#   括号内 lexer 不产 INDENT/DEDENT（spec §4.1），M118 只把「多语句体」打通；
+#   一旦体里出现**块语句**（if/for/while），`expect("缩进")` 必然失败。
+#   >0 时块边界退化为**按列**判定（见 parse_block_ctxt）。
+var p_paren_ctxt = 0
+# M467（缺陷 1065）：**块深度**计数 —— parse_block / 括号内列模式块各 +1。
+#   用途：import 只允许写在**文件或模块顶层**。块内 import 此前三轨三种失败方式：
+#     解释轨静默 no-op（rc=0）· 编译轨生成 `/* import 忽略（MVP） */` 也 rc=0 · lint 全盲
+#     ⇒ 没有一个告诉用户「import 只能写顶层」。>0 时 parse_import* 直接 E2016。
+var p_block_depth = 0
+# M510（D1163）：已声明的泛型名集合（struct/def 的类型参数列表非空时登记）。
+#   用途：拒绝「显式类型参数应用」`Box[int](42)` —— 修前三轨都只在**运行期**失败
+#   （编译轨 R1001 未定义变量 / 解释轨 R1002 不支持索引），且两轨错误码不一致。
+#   当前实现是类型擦除 + 推断，显式应用应响亮拒绝。`chan[int](n)` 是内置构造器
+#   （不在本集合），不受影响；`box[0]()`（变量取下标后调用闭包）也不受影响。
+var p_gt_names = {}
+# ---------- 工具 ----------
+def pk():
+    return p_toks[p_pos][0]
+def pk_display():
+    # 对齐 Rust TokenKind Display（kind + 值），供错误消息使用
+    let k = p_toks[p_pos][0]
+    let v = p_toks[p_pos][1]
+    if k == "整数":
+        return "整数 " + v
+    if k == "浮点":
+        return "浮点 " + v
+    if k == "字符串":
+        return "字符串 " + rust_str_debug(v)
+    if k == "标识符":
+        return "标识符 " + v
+    if k == "注释":
+        return "注释 " + v
+    return k
+def pv():
+    return p_toks[p_pos][1]
+def pline():
+    return p_toks[p_pos][2]
+def pcol():
+    return p_toks[p_pos][3]
+def ppos():
+    return [p_toks[p_pos][2], p_toks[p_pos][3]]
+def adv():
+    let t = p_toks[p_pos]
+    if p_pos + 1 < len(p_toks):
+        p_pos += 1
+    # M119：括号深度记账（lexer 只在深度 0 产 INDENT/DEDENT，此处补齐深度信息）
+    if t[0] == "(" or t[0] == "[" or t[0] == "{":
+        p_brack += 1
+    elif t[0] == ")" or t[0] == "]" or t[0] == "}":
+        if p_brack > 0:
+            p_brack -= 1
+    return t
+def chk(k):
+    return pk() == k
+def chk2(k):
+    if p_pos + 1 < len(p_toks):
+        return p_toks[p_pos + 1][0] == k
+    return false
+def chk3(k):
+    # M44：type X const 前瞻（type 是普通标识符，需看第 3 个 token 才能确认是枚举声明）
+    if p_pos + 2 < len(p_toks):
+        return p_toks[p_pos + 2][0] == k
+    return false
+def expect(k, what):
+    if chk(k):
+        return adv()
+    perr("E2001", "期望 " + what + "，实际得到 " + pk_display())
+def expect_ident(what):
+    if pk() == "标识符":
+        let v = pv()
+        adv()
+        return v
+    perr("E2001", "期望" + what + "，实际得到 " + pk_display())
+def is_name_kind(k):
+    let ns = ["let", "var", "const", "def", "fn", "struct", "enum", "trait", "impl", "match", "case", "if", "elif", "else", "for", "while", "in", "return", "break", "continue", "import", "from", "pub", "as", "spawn", "chan", "send", "recv", "select", "true", "false", "null", "self", "type", "capture", "extern", "try", "catch"]
+    var i = 0
+    while i < len(ns):
+        if ns[i] == k:
+            return true
+        i += 1
+    return false
+def expect_name(what, allow_kw):
+    if pk() == "标识符":
+        let v = pv()
+        adv()
+        return v
+    # M210（缺陷 283）：**形参面与成员名面的宽松度本就不同**，此前共用同一条放行路径：
+    #   · 成员名面**必须**宽松 —— `ch.send(x)` / `ch.recv()` / `s.type` 的成员名就是关键字
+    #     （chan 的内建方法名与关键字同名：见 cases_bc/bc11、bc12、registry/workerpool）；
+    #   · 形参面则应收紧 —— `def f(x, fn)` 此前静默通过，而 `var fn` / `for fn in` 早已 E2001
+    #     ⇒「同一名字在不同位置行为不同」（与 M199 的 [S10]「同一操作 × 每一个位置」同族）；
+    #     且 `fn` 一旦被**使用**就报「期望 '('」⇒ 错误信息指不到**声明处**的真因。
+    #   `self` 例外：方法接收者形参就叫 `self`（selfhost/capability.px、cases_bc/bc8）。
+    if is_name_kind(pk()) and (allow_kw or pk() == "self"):
+        let v = pk()
+        adv()
+        return v
+    perr("E2001", "期望" + what + "，实际得到 " + pk_display())
+# M114-S1（Issue 61）：同 pxlexer.err —— 诊断走 stderr + exit(1)，不污染产物通道
+#   （原先 print → stdout 进 .c；panic → runtime 多打「运行时错误 [pline 行170]」）
+def perr(code, msg):
+    print_err(str(pline()) + ":" + str(pcol()) + ": 语法错误 " + code + ": " + msg)
+    exit(1)
+def skip_newlines():
+    while chk("换行"):
+        adv()
+def skip_brace_indents():
+    while chk("缩进") or chk("去缩进"):
+        adv()
+def skip_expr_ws():
+    while chk("换行") or chk("缩进") or chk("去缩进"):
+        adv()
+def skip_newlines_in_block():
+    while chk("换行"):
+        adv()
+# M119（Issue 72 现场暴露）：**括号内隐式续行** —— Go/Python 都允许在括号内任意断行，
+#   此前 PuXian 两种写法都报错：
+#     print("a" +\n        "b")   → E2001 意外的 token: 换行
+#     print("a"\n      + "b")     → E2001 期望 ')'，实际得到 +
+#   ⇒ 长表达式/长字符串拼接只能挤在一行（编译器自身源码亦被迫如此）。
+#   实现：括号深度 > 0 时
+#     ① 期望操作数处跳过换行（parse_unary 开头）→ 覆盖「运算符在行尾」；
+#     ② 检查运算符时向后看穿换行（本函数）→ 覆盖「运算符在行首」。
+#   ⚠️ 行首一元运算符（- ~ not）**不**参与 ②：与「新语句以一元运算符开头」歧义
+#   （括号内唯一的语句上下文是 M118 的匿名函数多行体）；写成行尾运算符即可。
+def chk_op(k):
+    if chk(k):
+        return true
+    if p_brack <= 0:
+        return false
+    if k == "-" or k == "~" or k == "not":
+        return false
+    if not chk("换行"):
+        return false
+    var i = p_pos
+    while i < len(p_toks) and p_toks[i][0] == "换行":
+        i += 1
+    if i < len(p_toks) and p_toks[i][0] == k:
+        p_pos = i
+        return true
+    return false
+# ---------- M391 · PX-027：三元表达式 `cond ? a : b` ----------
+#   复用既有 IfExpr 节点（三轨 iexpr/cg_expr/bc_emit 与 astdump 的 LAYOUT 均已支持）
+#   ⇒ 本特性**只动 parser**，不改 AST、不改三轨、不改 runtime。
+#   二义性：`?` 既是 Try 后缀（`f()?`）又是三元起点 —— 判据见 p_qmark_is_ternary。
+def p_expr_starter(kind):
+    if kind == "整数" or kind == "浮点" or kind == "字符串" or kind == "标识符":
+        return true
+    if kind == "(" or kind == "[" or kind == "{":
+        return true
+    if kind == "-" or kind == "!":
+        return true
+    return kind in START_KW
+let START_KW = {"fn": true, "if": true, "match": true, "not": true, "true": true,
+    "false": true, "null": true, "None": true, "self": true, "spawn": true}
+# p_pos 处是 `?`：决定它是「三元起点」还是「Try 后缀」。
+#   条件：① 紧跟的 token 能起一个表达式（否则 `f()?` + 换行/`+` 等一定是 Try）
+#        ② 同层（不计 ()[]{} 深度）在语句结束前能扫到 `:`（否则 `x? - 1` 这类必须是 Try）
+#   两条同时成立才判三元；判错的两种形态都会被 ② 拦掉（Try 的后续 token 里
+#   不可能出现同层 `:`，除 slice/dict —— 它们都在括号内，被深度跳过）。
+def p_qmark_is_ternary():
+    var i = p_pos + 1
+    # ⚠️ 只在**括号内**允许 `?` 后折行（M119 的续行语义）；
+    #   括号外 `expr?` 换行后是**下一条语句**，绝不能把下一行的 token 当成三元分支。
+    #   实测（M391 首跑 m187 红）：registry/mongodb 里
+    #       var first = o_cmd(conn, cmd)?
+    #       if not first.has("cursor"):
+    #           return Ok([])
+    #   修前为无条件跳换行 ⇒ 三元判据看到下一行的 `if`（START_KW）与块内 `:` ⇒ 误判三元
+    #   ⇒ 整段被当表达式吃掉，报「279:9 意外的 token: 缩进」。
+    if p_brack > 0:
+        while i < len(p_toks) and p_toks[i][0] == "换行":
+            i += 1
+    if i >= len(p_toks):
+        return false
+    if p_toks[i][0] == "换行" or p_toks[i][0] == "去缩进" or p_toks[i][0] == "缩进" or p_toks[i][0] == "EOF":
+        return false
+    if not p_expr_starter(p_toks[i][0]):
+        return false
+    var d = 0
+    var j = i
+    while j < len(p_toks):
+        let k = p_toks[j][0]
+        if k == "(" or k == "[" or k == "{":
+            d += 1
+        elif k == ")" or k == "]" or k == "}":
+            if d == 0:
+                return false
+            d -= 1
+        elif d == 0:
+            if k == ":":
+                return true
+            if k == "换行" or k == "缩进" or k == "去缩进" or k == "EOF" or k == ",":
+                return false
+        j += 1
+    return false
+def node_pos(node):
+    return node[len(node) - 1]
+def qstr(s):
+    return rust_str_debug(s)
+# ---------- 程序 ----------
+def parse_program():
+    p_gt_names = {}
+    let items = []
+    skip_newlines()
+    while not chk("EOF"):
+        items.append(parse_stmt())
+        skip_newlines()
+    pchk_impl_decls(items)
+    return ["Program", items]
+# M510（D1164）：impl 声明校验 —— 解析完成、全部顶层声明可见后统一查。
+#   修前：`impl Shape:`（缺 for，trait 当类型）被静默接受，方法挂到 "Shape" 上
+#        ⇒ 运行期 R1007「类型 Circle 没有方法 area」；
+#        `impl NoSuchTrait for Circle:` / `impl Point for Circle:`（Point 是 struct）
+#        对 X 完全不校验 ⇒ 静默挂载到 Circle 上。
+#   判据（M510 门）：非法 impl 必须在编译期响亮拒绝。
+#   合法：`impl Point:`（Point 是 struct/enum 的固有方法）· `impl Shape for Circle:`。
+def pchk_impl_decls(items):
+    let declared_traits = {}
+    let declared_types = {}
+    var i = 0
+    while i < len(items):
+        let it = items[i]
+        let ty = it[0]
+        if ty == "TraitDef":
+            declared_traits[it[1]] = 1
+        elif ty == "StructDef" or ty == "EnumDef":
+            declared_types[it[1]] = 1
+        i += 1
+    i = 0
+    while i < len(items):
+        let it = items[i]
+        if it[0] == "ImplDef":
+            let tn = it[1]
+            let trn = it[2]
+            if trn == null:
+                if declared_traits.has(tn):
+                    perr_at(it[4], "E2001", "impl 缺 for：'" + p_unq(tn) + "' 是 trait，trait 实现必须写 impl " + p_unq(tn) + " for Type")
+            else:
+                if not declared_traits.has(trn):
+                    perr_at(it[4], "E3005", "impl 的 trait 名 '" + p_unq(trn) + "' 未定义或不是 trait")
+                if not declared_types.has(tn):
+                    perr_at(it[4], "E3005", "impl 的类型名 '" + p_unq(tn) + "' 未定义")
+        i += 1
+def perr_at(pos, code, msg):
+    print_err(str(pos[0]) + ":" + str(pos[1]) + ": " + code + ": " + msg)
+    exit(1)
+def p_unq(s):
+    # AST 里的名字是 rust_str_debug 形式（带引号）；标识符名无转义，去首尾引号即可
+    let n = len(s)
+    if n >= 2 and s[0] == "\"" and s[n - 1] == "\"":
+        return s[1:n - 1]
+    return s
