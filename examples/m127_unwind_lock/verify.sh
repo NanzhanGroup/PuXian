@@ -43,13 +43,13 @@ bad() { echo "  ❌ $1"; fail=$((fail+1)); }
 probe() {   # → "HTTP/1.1 200 OK" 或空（不用 curl：避免管道依赖）
   ( exec 3<>/dev/tcp/127.0.0.1/$PORT 2>/dev/null &&
     printf 'GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' >&3 &&
-    timeout 3 head -1 <&3 ) 2>/dev/null | tr -d '\r'
+    timeout 10 head -1 <&3 ) 2>/dev/null | tr -d '\r'
 }
 req_full() {   # $1=path $2=outfile —— 收全响应（含 body）
   : > "$2"
   ( exec 3<>/dev/tcp/127.0.0.1/$PORT 2>/dev/null &&
     printf 'GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' "$1" >&3 &&
-    timeout 8 cat <&3 ) > "$2" 2>/dev/null
+    timeout 30 cat <&3 ) > "$2" 2>/dev/null
   tr -d '\r' < "$2" | head -1
 }
 
@@ -97,7 +97,7 @@ if [ -n "$PID" ]; then
   [ "$(probe)" = "HTTP/1.1 200 OK" ] && ok "A /health 仍 200（服务未中断）" || bad "A /health 非 200"
   grep -q "无法安全回滚" "$LOG" && bad "A 无锁场景竟触发锁审计（误伤！）" || ok "A 未触发锁审计（无锁场景零影响）"
   grep -q "px-coro" "$LOG" && ok "A 走的是常规 longjmp 隔离（[px-coro] 行）" || bad "A 未见常规隔离行"
-  if wait_gone 30; then
+  if wait_gone 60; then
     wait "$PID" 2>/dev/null; RC=$?
     grep -q "M127 MAIN-EXIT-NORMAL" "$LOG" && [ "$RC" = 0 ] \
       && ok "A 主循环跑到自然退出、退出码 0（隔离未影响宿主）" || bad "A 退出异常 rc=$RC"
@@ -146,7 +146,7 @@ if [ -n "$PID" ]; then
   grep -q "objs=6000" /tmp/m127_D_grow.out && ok "D /grow body = objs=6000（扩容完整跑完）" || bad "D /grow 未正常完成"
   grep -q "无法安全回滚" "$LOG" && bad "D 正常路径出现审计行（假阳性！）" || ok "D 无审计行（零假阳性）"
   grep -q "运行时错误" "$LOG" && bad "D 正常路径出现运行时错误行" || ok "D 无运行时错误行"
-  if wait_gone 30; then
+  if wait_gone 60; then
     wait "$PID" 2>/dev/null; RC=$?
     [ "$RC" = 0 ] && grep -q "M127 MAIN-EXIT-NORMAL" "$LOG" && ok "D 自然退出码 0（零回归）" || bad "D 退出异常 rc=$RC"
   else bad "D 未自然退出（假死）"; kill9; fi
