@@ -24,14 +24,14 @@ static LXValue fn_swap2(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("swap2");
     if (nargs < 2) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "swap2", 2, nargs);
     if (nargs > 2) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "swap2", 2, nargs);
-    LXValue _v3 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v4 = (nargs > 1) ? args[1] : px_null();
-    LXValue px_err_5_val = px_null();
-    int px_err_5_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = (nargs > 1) ? args[1] : px_null();
+    LXValue px_err_3_val = px_null();
+    int px_err_3_proped = 0;
     px_srcpos("swap2", 10);
-    return _v4;
-px_err_5:
-    if (px_err_5_proped) return px_err_5_val;
+    return _v2;
+px_err_3:
+    if (px_err_3_proped) return px_err_3_val;
     return px_null();
 }
 
@@ -40,19 +40,19 @@ static LXValue fn_max2(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("max2");
     if (nargs < 2) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "max2", 2, nargs);
     if (nargs > 2) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "max2", 2, nargs);
-    LXValue _v6 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v7 = (nargs > 1) ? args[1] : px_null();
-    LXValue px_err_8_val = px_null();
-    int px_err_8_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = (nargs > 1) ? args[1] : px_null();
+    LXValue px_err_3_val = px_null();
+    int px_err_3_proped = 0;
     px_srcpos("max2", 13);
-    if (px_is_truthy(px_gt(_v6, _v7))) {
+    if (px_is_truthy(px_gt(_v1, _v2))) {
         px_srcpos("max2", 14);
-        return _v6;
+        return _v1;
     }
     px_srcpos("max2", 15);
-    return _v7;
-px_err_8:
-    if (px_err_8_proped) return px_err_8_val;
+    return _v2;
+px_err_3:
+    if (px_err_3_proped) return px_err_3_val;
     return px_null();
 }
 

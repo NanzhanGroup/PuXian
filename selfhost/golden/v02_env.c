@@ -34,26 +34,26 @@ static LXValue fn_env_define(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("env_define");
     if (nargs < 3) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "env_define", 3, nargs);
     if (nargs > 3) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "env_define", 3, nargs);
-    LXValue _v5 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v6 = (nargs > 1) ? args[1] : px_null();
-    LXValue _v7 = (nargs > 2) ? args[2] : px_null();
-    LXValue _v8 = px_uninit();
-    LXValue _v9 = px_uninit();
-    LXValue px_err_10_val = px_null();
-    int px_err_10_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = (nargs > 1) ? args[1] : px_null();
+    LXValue _v3 = (nargs > 2) ? args[2] : px_null();
+    LXValue _v4 = px_uninit();
+    LXValue _v5 = px_uninit();
+    LXValue px_err_6_val = px_null();
+    int px_err_6_proped = 0;
     px_srcpos("env_define", 33);
-    _v8 = px_index(_v5, px_str("vars"));
+    _v4 = px_index(_v1, px_str("vars"));
     px_srcpos("env_define", 34);
-    px_index_set(_v8, _v6, _v7);
+    px_index_set(_v4, _v2, _v3);
     px_srcpos("env_define", 35);
-    _v9 = px_index(_v5, px_str("ub"));
+    _v5 = px_index(_v1, px_str("ub"));
     px_srcpos("env_define", 36);
-    if (px_is_truthy(px_method(_v9, "has", (LXValue[]){_v6}, 1))) {
+    if (px_is_truthy(px_method(_v5, "has", (LXValue[]){_v2}, 1))) {
         px_srcpos("env_define", 37);
-        (void)(px_method(_v9, "remove", (LXValue[]){_v6}, 1));
+        (void)(px_method(_v5, "remove", (LXValue[]){_v2}, 1));
     }
-px_err_10:
-    if (px_err_10_proped) return px_err_10_val;
+px_err_6:
+    if (px_err_6_proped) return px_err_6_val;
     return px_null();
 }
 
@@ -62,14 +62,14 @@ static LXValue fn_env_mark_unbound(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("env_mark_unbound");
     if (nargs < 2) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "env_mark_unbound", 2, nargs);
     if (nargs > 2) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "env_mark_unbound", 2, nargs);
-    LXValue _v11 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v12 = (nargs > 1) ? args[1] : px_null();
-    LXValue px_err_13_val = px_null();
-    int px_err_13_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = (nargs > 1) ? args[1] : px_null();
+    LXValue px_err_3_val = px_null();
+    int px_err_3_proped = 0;
     px_srcpos("env_mark_unbound", 40);
-    px_index_set(px_index(_v11, px_str("ub")), _v12, px_int(1LL));
-px_err_13:
-    if (px_err_13_proped) return px_err_13_val;
+    px_index_set(px_index(_v1, px_str("ub")), _v2, px_int(1LL));
+px_err_3:
+    if (px_err_3_proped) return px_err_3_val;
     return px_null();
 }
 
@@ -78,35 +78,35 @@ static LXValue fn_env_get(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("env_get");
     if (nargs < 2) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "env_get", 2, nargs);
     if (nargs > 2) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "env_get", 2, nargs);
-    LXValue _v14 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v15 = (nargs > 1) ? args[1] : px_null();
-    LXValue _v16 = px_uninit();
-    LXValue _v17 = px_uninit();
-    LXValue px_err_18_val = px_null();
-    int px_err_18_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = (nargs > 1) ? args[1] : px_null();
+    LXValue _v3 = px_uninit();
+    LXValue _v4 = px_uninit();
+    LXValue px_err_5_val = px_null();
+    int px_err_5_proped = 0;
     px_srcpos("env_get", 44);
-    _v16 = _v14;
+    _v3 = _v1;
     px_srcpos("env_get", 45);
-    while (px_is_truthy(px_ne(_v16, px_null()))) {
+    while (px_is_truthy(px_ne(_v3, px_null()))) {
         px_srcpos("env_get", 47);
-        if (px_is_truthy(px_method(px_index(_v16, px_str("ub")), "has", (LXValue[]){_v15}, 1))) {
+        if (px_is_truthy(px_method(px_index(_v3, px_str("ub")), "has", (LXValue[]){_v2}, 1))) {
             px_srcpos("env_get", 48);
             return ({ LXValue _d = px_dict(); { LXValue _k = px_str("found"); LXValue _v = px_bool(true); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("value"); LXValue _v = px_null(); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("unbound"); LXValue _v = px_bool(true); px_dict_set_checked(_d, _k, _v); } _d; });
         }
         px_srcpos("env_get", 49);
-        _v17 = px_index(_v16, px_str("vars"));
+        _v4 = px_index(_v3, px_str("vars"));
         px_srcpos("env_get", 50);
-        if (px_is_truthy(px_method(_v17, "has", (LXValue[]){_v15}, 1))) {
+        if (px_is_truthy(px_method(_v4, "has", (LXValue[]){_v2}, 1))) {
             px_srcpos("env_get", 51);
-            return ({ LXValue _d = px_dict(); { LXValue _k = px_str("found"); LXValue _v = px_bool(true); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("value"); LXValue _v = px_index(_v17, _v15); px_dict_set_checked(_d, _k, _v); } _d; });
+            return ({ LXValue _d = px_dict(); { LXValue _k = px_str("found"); LXValue _v = px_bool(true); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("value"); LXValue _v = px_index(_v4, _v2); px_dict_set_checked(_d, _k, _v); } _d; });
         }
         px_srcpos("env_get", 52);
-         _v16 = px_index(_v16, px_str("parent"));
+         _v3 = px_index(_v3, px_str("parent"));
     }
     px_srcpos("env_get", 53);
     return ({ LXValue _d = px_dict(); { LXValue _k = px_str("found"); LXValue _v = px_bool(false); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("value"); LXValue _v = px_null(); px_dict_set_checked(_d, _k, _v); } _d; });
-px_err_18:
-    if (px_err_18_proped) return px_err_18_val;
+px_err_5:
+    if (px_err_5_proped) return px_err_5_val;
     return px_null();
 }
 
@@ -115,40 +115,40 @@ static LXValue fn_env_set(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("env_set");
     if (nargs < 3) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "env_set", 3, nargs);
     if (nargs > 3) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "env_set", 3, nargs);
-    LXValue _v19 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v20 = (nargs > 1) ? args[1] : px_null();
-    LXValue _v21 = (nargs > 2) ? args[2] : px_null();
-    LXValue _v22 = px_uninit();
-    LXValue _v23 = px_uninit();
-    LXValue px_err_24_val = px_null();
-    int px_err_24_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = (nargs > 1) ? args[1] : px_null();
+    LXValue _v3 = (nargs > 2) ? args[2] : px_null();
+    LXValue _v4 = px_uninit();
+    LXValue _v5 = px_uninit();
+    LXValue px_err_6_val = px_null();
+    int px_err_6_proped = 0;
     px_srcpos("env_set", 58);
-    _v22 = _v19;
+    _v4 = _v1;
     px_srcpos("env_set", 59);
-    while (px_is_truthy(px_ne(_v22, px_null()))) {
+    while (px_is_truthy(px_ne(_v4, px_null()))) {
         px_srcpos("env_set", 60);
-        if (px_is_truthy(px_method(px_index(_v22, px_str("ub")), "has", (LXValue[]){_v20}, 1))) {
+        if (px_is_truthy(px_method(px_index(_v4, px_str("ub")), "has", (LXValue[]){_v2}, 1))) {
             px_srcpos("env_set", 61);
-            (void)(px_call(px_get_global("env_define"), (LXValue[]){_v22, _v20, _v21}, 3));
+            (void)(px_call(px_get_global("env_define"), (LXValue[]){_v4, _v2, _v3}, 3));
             px_srcpos("env_set", 62);
             return px_bool(true);
         }
         px_srcpos("env_set", 63);
-        _v23 = px_index(_v22, px_str("vars"));
+        _v5 = px_index(_v4, px_str("vars"));
         px_srcpos("env_set", 64);
-        if (px_is_truthy(px_method(_v23, "has", (LXValue[]){_v20}, 1))) {
+        if (px_is_truthy(px_method(_v5, "has", (LXValue[]){_v2}, 1))) {
             px_srcpos("env_set", 65);
-            px_index_set(_v23, _v20, _v21);
+            px_index_set(_v5, _v2, _v3);
             px_srcpos("env_set", 66);
             return px_bool(true);
         }
         px_srcpos("env_set", 67);
-         _v22 = px_index(_v22, px_str("parent"));
+         _v4 = px_index(_v4, px_str("parent"));
     }
     px_srcpos("env_set", 68);
     return px_bool(false);
-px_err_24:
-    if (px_err_24_proped) return px_err_24_val;
+px_err_6:
+    if (px_err_6_proped) return px_err_6_val;
     return px_null();
 }
 
@@ -157,14 +157,14 @@ static LXValue fn_env_has_local(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("env_has_local");
     if (nargs < 2) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "env_has_local", 2, nargs);
     if (nargs > 2) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "env_has_local", 2, nargs);
-    LXValue _v25 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v26 = (nargs > 1) ? args[1] : px_null();
-    LXValue px_err_27_val = px_null();
-    int px_err_27_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = (nargs > 1) ? args[1] : px_null();
+    LXValue px_err_3_val = px_null();
+    int px_err_3_proped = 0;
     px_srcpos("env_has_local", 71);
-    return ({ LXValue _t28 = px_method(px_index(_v25, px_str("vars")), "has", (LXValue[]){_v26}, 1); px_is_truthy(_t28) ? _t28 : px_method(px_index(_v25, px_str("ub")), "has", (LXValue[]){_v26}, 1); });
-px_err_27:
-    if (px_err_27_proped) return px_err_27_val;
+    return ({ LXValue _t4 = px_method(px_index(_v1, px_str("vars")), "has", (LXValue[]){_v2}, 1); px_is_truthy(_t4) ? _t4 : px_method(px_index(_v1, px_str("ub")), "has", (LXValue[]){_v2}, 1); });
+px_err_3:
+    if (px_err_3_proped) return px_err_3_val;
     return px_null();
 }
 
@@ -173,14 +173,14 @@ static LXValue fn_env_has(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("env_has");
     if (nargs < 2) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "env_has", 2, nargs);
     if (nargs > 2) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "env_has", 2, nargs);
-    LXValue _v29 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v30 = (nargs > 1) ? args[1] : px_null();
-    LXValue px_err_31_val = px_null();
-    int px_err_31_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = (nargs > 1) ? args[1] : px_null();
+    LXValue px_err_3_val = px_null();
+    int px_err_3_proped = 0;
     px_srcpos("env_has", 74);
-    return px_index(px_call(px_get_global("env_get"), (LXValue[]){_v29, _v30}, 2), px_str("found"));
-px_err_31:
-    if (px_err_31_proped) return px_err_31_val;
+    return px_index(px_call(px_get_global("env_get"), (LXValue[]){_v1, _v2}, 2), px_str("found"));
+px_err_3:
+    if (px_err_3_proped) return px_err_3_val;
     return px_null();
 }
 
@@ -189,30 +189,30 @@ static LXValue fn_env_items(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("env_items");
     if (nargs < 1) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "env_items", 1, nargs);
     if (nargs > 1) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "env_items", 1, nargs);
-    LXValue _v32 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v33 = px_uninit();
-    LXValue _v34 = px_uninit();
-    LXValue _v35 = px_uninit();
-    LXValue px_err_36_val = px_null();
-    int px_err_36_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = px_uninit();
+    LXValue _v3 = px_uninit();
+    LXValue _v4 = px_uninit();
+    LXValue px_err_5_val = px_null();
+    int px_err_5_proped = 0;
     px_srcpos("env_items", 77);
-    _v33 = px_list_n((LXValue[]){}, 0);
+    _v2 = px_list_n((LXValue[]){}, 0);
     px_srcpos("env_items", 78);
-    _v34 = px_index(_v32, px_str("vars"));
+    _v3 = px_index(_v1, px_str("vars"));
     px_srcpos("env_items", 79);
-    LXValue _t37 = px_method(_v34, "keys", (LXValue[]){}, 0);
-    int _il1 = px_iter_prepare(_t37);
-    for (int _t38 = 0; _t38 < _il1; _t38++) {
-        px_iter_ck(_t37, _il1);
-        _v35 = px_iter_at(_t37, px_int(_t38));
+    LXValue _t6 = px_method(_v3, "keys", (LXValue[]){}, 0);
+    int _il1 = px_iter_prepare(_t6);
+    for (int _t7 = 0; _t7 < _il1; _t7++) {
+        px_iter_ck(_t6, _il1);
+        _v4 = px_iter_at(_t6, px_int(_t7));
         px_srcpos("env_items", 80);
-        (void)(px_method(_v33, "append", (LXValue[]){px_list_n((LXValue[]){_v35, px_index(_v34, _v35)}, 2)}, 1));
-        px_iter_ck(_t37, _il1);
+        (void)(px_method(_v2, "append", (LXValue[]){px_list_n((LXValue[]){_v4, px_index(_v3, _v4)}, 2)}, 1));
+        px_iter_ck(_t6, _il1);
     }
     px_srcpos("env_items", 81);
-    return _v33;
-px_err_36:
-    if (px_err_36_proped) return px_err_36_val;
+    return _v2;
+px_err_5:
+    if (px_err_5_proped) return px_err_5_val;
     return px_null();
 }
 
@@ -221,18 +221,18 @@ static LXValue fn_env_clear(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("env_clear");
     if (nargs < 1) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "env_clear", 1, nargs);
     if (nargs > 1) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "env_clear", 1, nargs);
-    LXValue _v39 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v40 = px_uninit();
-    LXValue px_err_41_val = px_null();
-    int px_err_41_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = px_uninit();
+    LXValue px_err_3_val = px_null();
+    int px_err_3_proped = 0;
     px_srcpos("env_clear", 84);
-    _v40 = ({ LXValue _d = px_dict(); { LXValue _k = px_str("_"); LXValue _v = px_int(0LL); px_dict_set_checked(_d, _k, _v); } _d; });
+    _v2 = ({ LXValue _d = px_dict(); { LXValue _k = px_str("_"); LXValue _v = px_int(0LL); px_dict_set_checked(_d, _k, _v); } _d; });
     px_srcpos("env_clear", 85);
-    (void)(px_method(_v40, "remove", (LXValue[]){px_str("_")}, 1));
+    (void)(px_method(_v2, "remove", (LXValue[]){px_str("_")}, 1));
     px_srcpos("env_clear", 86);
-    px_index_set(_v39, px_str("vars"), _v40);
-px_err_41:
-    if (px_err_41_proped) return px_err_41_val;
+    px_index_set(_v1, px_str("vars"), _v2);
+px_err_3:
+    if (px_err_3_proped) return px_err_3_val;
     return px_null();
 }
 
@@ -241,25 +241,25 @@ static LXValue fn_check(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("check");
     if (nargs < 2) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "check", 2, nargs);
     if (nargs > 2) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "check", 2, nargs);
-    LXValue _v42 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v43 = (nargs > 1) ? args[1] : px_null();
-    LXValue px_err_44_val = px_null();
-    int px_err_44_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = (nargs > 1) ? args[1] : px_null();
+    LXValue px_err_3_val = px_null();
+    int px_err_3_proped = 0;
     px_srcpos("check", 15);
-    if (px_is_truthy(_v43)) {
+    if (px_is_truthy(_v2)) {
         px_srcpos("check", 16);
         px_set_global("g_pass", px_add(px_get_global("g_pass"), px_int(1LL)));
         px_srcpos("check", 17);
-        (void)(px_call(px_get_global("print"), (LXValue[]){px_add(px_str("[PASS] "), _v42)}, 1));
+        (void)(px_call(px_get_global("print"), (LXValue[]){px_add(px_str("[PASS] "), _v1)}, 1));
     }
     else {
         px_srcpos("check", 19);
         px_set_global("g_fail", px_add(px_get_global("g_fail"), px_int(1LL)));
         px_srcpos("check", 20);
-        (void)(px_call(px_get_global("print"), (LXValue[]){px_add(px_str("[FAIL] "), _v42)}, 1));
+        (void)(px_call(px_get_global("print"), (LXValue[]){px_add(px_str("[FAIL] "), _v1)}, 1));
     }
-px_err_44:
-    if (px_err_44_proped) return px_err_44_val;
+px_err_3:
+    if (px_err_3_proped) return px_err_3_val;
     return px_null();
 }
 
@@ -389,14 +389,14 @@ int main(int argc, char** argv) {
     px_srcpos("<top>", 98);
     px_set_global("item_names", px_list_n((LXValue[]){}, 0));
     px_srcpos("<top>", 99);
-    LXValue _t58 = px_get_global("items");
-    int _il2 = px_iter_prepare(_t58);
-    for (int _t59 = 0; _t59 < _il2; _t59++) {
-        px_iter_ck(_t58, _il2);
-        px_set_global("it", px_iter_at(_t58, px_int(_t59)));
+    LXValue _t14 = px_get_global("items");
+    int _il2 = px_iter_prepare(_t14);
+    for (int _t15 = 0; _t15 < _il2; _t15++) {
+        px_iter_ck(_t14, _il2);
+        px_set_global("it", px_iter_at(_t14, px_int(_t15)));
         px_srcpos("<top>", 100);
         (void)(px_method(px_get_global("item_names"), "append", (LXValue[]){px_index(px_get_global("it"), px_int(0LL))}, 1));
-        px_iter_ck(_t58, _il2);
+        px_iter_ck(_t14, _il2);
     }
     px_srcpos("<top>", 101);
     (void)(px_call(px_get_global("check"), (LXValue[]){px_str("items 含 x"), px_call(px_get_global("contains"), (LXValue[]){px_get_global("item_names"), px_str("x")}, 2)}, 2));

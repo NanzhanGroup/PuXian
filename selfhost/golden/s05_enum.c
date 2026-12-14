@@ -26,20 +26,20 @@ static LXValue fn_main(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     px_srcfunc("main");
     if (nargs > 0) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "main", 0, nargs);
-    LXValue _v6 = px_uninit();
-    LXValue _v7 = px_uninit();
-    LXValue px_err_8_val = px_null();
-    int px_err_8_proped = 0;
+    LXValue _v1 = px_uninit();
+    LXValue _v2 = px_uninit();
+    LXValue px_err_3_val = px_null();
+    int px_err_3_proped = 0;
     px_srcpos("main", 22);
-    _v6 = px_struct("Node", (char*[]){"kind", "value"}, (LXValue[]){px_enum_checked("Kind", "Int", 1), px_int(42LL)}, 2);
+    _v1 = px_struct("Node", (char*[]){"kind", "value"}, (LXValue[]){px_enum_checked("Kind", "Int", 1), px_int(42LL)}, 2);
     px_srcpos("main", 23);
-    (void)(px_call(px_get_global("print"), (LXValue[]){px_call(px_get_global("desc"), (LXValue[]){_v6}, 1)}, 1));
+    (void)(px_call(px_get_global("print"), (LXValue[]){px_call(px_get_global("desc"), (LXValue[]){_v1}, 1)}, 1));
     px_srcpos("main", 24);
-    _v7 = px_struct("Node", (char*[]){"kind", "value"}, (LXValue[]){px_enum_checked("Kind", "Call", 1), px_int(0LL)}, 2);
+    _v2 = px_struct("Node", (char*[]){"kind", "value"}, (LXValue[]){px_enum_checked("Kind", "Call", 1), px_int(0LL)}, 2);
     px_srcpos("main", 25);
-    (void)(px_call(px_get_global("print"), (LXValue[]){px_call(px_get_global("desc"), (LXValue[]){_v7}, 1)}, 1));
-px_err_8:
-    if (px_err_8_proped) return px_err_8_val;
+    (void)(px_call(px_get_global("print"), (LXValue[]){px_call(px_get_global("desc"), (LXValue[]){_v2}, 1)}, 1));
+px_err_3:
+    if (px_err_3_proped) return px_err_3_val;
     return px_null();
 }
 

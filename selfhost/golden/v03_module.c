@@ -49,65 +49,65 @@ static LXValue fn_module_candidates(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("module_candidates");
     if (nargs < 3) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "module_candidates", 3, nargs);
     if (nargs > 3) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "module_candidates", 3, nargs);
-    LXValue _v9 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v10 = (nargs > 1) ? args[1] : px_null();
-    LXValue _v11 = (nargs > 2) ? args[2] : px_null();
-    LXValue _v12 = px_uninit();
-    LXValue _v13 = px_uninit();
-    LXValue _v14 = px_uninit();
-    LXValue _v15 = px_uninit();
-    LXValue px_err_16_val = px_null();
-    int px_err_16_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = (nargs > 1) ? args[1] : px_null();
+    LXValue _v3 = (nargs > 2) ? args[2] : px_null();
+    LXValue _v4 = px_uninit();
+    LXValue _v5 = px_uninit();
+    LXValue _v6 = px_uninit();
+    LXValue _v7 = px_uninit();
+    LXValue px_err_8_val = px_null();
+    int px_err_8_proped = 0;
     px_srcpos("module_candidates", 32);
-    _v12 = px_list_n((LXValue[]){}, 0);
+    _v4 = px_list_n((LXValue[]){}, 0);
     px_srcpos("module_candidates", 33);
-    if (px_is_truthy(({ LXValue _t18 = px_eq(px_call(px_get_global("len"), (LXValue[]){_v9}, 1), px_int(1LL)); px_is_truthy(_t18) ? ({ LXValue _t17 = px_call(px_get_global("contains"), (LXValue[]){px_index(_v9, px_int(0LL)), px_str("/")}, 2); px_is_truthy(_t17) ? _t17 : px_call(px_get_global("contains"), (LXValue[]){px_index(_v9, px_int(0LL)), px_str(".px")}, 2); }) : _t18; }))) {
+    if (px_is_truthy(({ LXValue _t10 = px_eq(px_call(px_get_global("len"), (LXValue[]){_v1}, 1), px_int(1LL)); px_is_truthy(_t10) ? ({ LXValue _t9 = px_call(px_get_global("contains"), (LXValue[]){px_index(_v1, px_int(0LL)), px_str("/")}, 2); px_is_truthy(_t9) ? _t9 : px_call(px_get_global("contains"), (LXValue[]){px_index(_v1, px_int(0LL)), px_str(".px")}, 2); }) : _t10; }))) {
         px_srcpos("module_candidates", 35);
-        (void)(px_method(_v12, "append", (LXValue[]){px_add(px_add(_v10, px_str("/")), px_index(_v9, px_int(0LL)))}, 1));
+        (void)(px_method(_v4, "append", (LXValue[]){px_add(px_add(_v2, px_str("/")), px_index(_v1, px_int(0LL)))}, 1));
         px_srcpos("module_candidates", 36);
-        return _v12;
+        return _v4;
     }
     px_srcpos("module_candidates", 37);
-    if (px_is_truthy(px_eq(px_index(_v9, px_int(0LL)), px_str("std")))) {
+    if (px_is_truthy(px_eq(px_index(_v1, px_int(0LL)), px_str("std")))) {
         px_srcpos("module_candidates", 39);
-        _v13 = _v11;
+        _v5 = _v3;
         px_srcpos("module_candidates", 40);
-        LXValue _t19 = px_call(px_get_global("range"), (LXValue[]){px_int(1LL), px_call(px_get_global("len"), (LXValue[]){_v9}, 1)}, 2);
-        int _il2 = px_iter_prepare(_t19);
-        for (int _t20 = 0; _t20 < _il2; _t20++) {
-            px_iter_ck(_t19, _il2);
-            _v14 = px_iter_at(_t19, px_int(_t20));
+        LXValue _t11 = px_call(px_get_global("range"), (LXValue[]){px_int(1LL), px_call(px_get_global("len"), (LXValue[]){_v1}, 1)}, 2);
+        int _il2 = px_iter_prepare(_t11);
+        for (int _t12 = 0; _t12 < _il2; _t12++) {
+            px_iter_ck(_t11, _il2);
+            _v6 = px_iter_at(_t11, px_int(_t12));
             px_srcpos("module_candidates", 41);
-             _v13 = px_add(px_add(_v13, px_str("/")), px_index(_v9, _v14));
-            px_iter_ck(_t19, _il2);
+             _v5 = px_add(px_add(_v5, px_str("/")), px_index(_v1, _v6));
+            px_iter_ck(_t11, _il2);
         }
         px_srcpos("module_candidates", 42);
-        (void)(px_method(_v12, "append", (LXValue[]){px_add(_v13, px_str(".px"))}, 1));
+        (void)(px_method(_v4, "append", (LXValue[]){px_add(_v5, px_str(".px"))}, 1));
         px_srcpos("module_candidates", 43);
-        (void)(px_method(_v12, "append", (LXValue[]){px_add(_v13, px_str("/mod.px"))}, 1));
+        (void)(px_method(_v4, "append", (LXValue[]){px_add(_v5, px_str("/mod.px"))}, 1));
         px_srcpos("module_candidates", 44);
-        return _v12;
+        return _v4;
     }
     px_srcpos("module_candidates", 47);
-    _v13 = _v10;
+    _v5 = _v2;
     px_srcpos("module_candidates", 48);
-    LXValue _t21 = _v9;
-    int _il3 = px_iter_prepare(_t21);
-    for (int _t22 = 0; _t22 < _il3; _t22++) {
-        px_iter_ck(_t21, _il3);
-        _v15 = px_iter_at(_t21, px_int(_t22));
+    LXValue _t13 = _v1;
+    int _il3 = px_iter_prepare(_t13);
+    for (int _t14 = 0; _t14 < _il3; _t14++) {
+        px_iter_ck(_t13, _il3);
+        _v7 = px_iter_at(_t13, px_int(_t14));
         px_srcpos("module_candidates", 49);
-         _v13 = px_add(px_add(_v13, px_str("/")), _v15);
-        px_iter_ck(_t21, _il3);
+         _v5 = px_add(px_add(_v5, px_str("/")), _v7);
+        px_iter_ck(_t13, _il3);
     }
     px_srcpos("module_candidates", 50);
-    (void)(px_method(_v12, "append", (LXValue[]){px_add(_v13, px_str(".px"))}, 1));
+    (void)(px_method(_v4, "append", (LXValue[]){px_add(_v5, px_str(".px"))}, 1));
     px_srcpos("module_candidates", 51);
-    (void)(px_method(_v12, "append", (LXValue[]){px_add(_v13, px_str("/mod.px"))}, 1));
+    (void)(px_method(_v4, "append", (LXValue[]){px_add(_v5, px_str("/mod.px"))}, 1));
     px_srcpos("module_candidates", 52);
-    return _v12;
-px_err_16:
-    if (px_err_16_proped) return px_err_16_val;
+    return _v4;
+px_err_8:
+    if (px_err_8_proped) return px_err_8_val;
     return px_null();
 }
 
@@ -116,32 +116,32 @@ static LXValue fn_module_find(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("module_find");
     if (nargs < 3) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "module_find", 3, nargs);
     if (nargs > 3) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "module_find", 3, nargs);
-    LXValue _v23 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v24 = (nargs > 1) ? args[1] : px_null();
-    LXValue _v25 = (nargs > 2) ? args[2] : px_null();
-    LXValue _v26 = px_uninit();
-    LXValue _v27 = px_uninit();
-    LXValue px_err_28_val = px_null();
-    int px_err_28_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = (nargs > 1) ? args[1] : px_null();
+    LXValue _v3 = (nargs > 2) ? args[2] : px_null();
+    LXValue _v4 = px_uninit();
+    LXValue _v5 = px_uninit();
+    LXValue px_err_6_val = px_null();
+    int px_err_6_proped = 0;
     px_srcpos("module_find", 55);
-    _v26 = px_call(px_get_global("module_candidates"), (LXValue[]){_v23, _v24, _v25}, 3);
+    _v4 = px_call(px_get_global("module_candidates"), (LXValue[]){_v1, _v2, _v3}, 3);
     px_srcpos("module_find", 56);
-    LXValue _t29 = _v26;
-    int _il4 = px_iter_prepare(_t29);
-    for (int _t30 = 0; _t30 < _il4; _t30++) {
-        px_iter_ck(_t29, _il4);
-        _v27 = px_iter_at(_t29, px_int(_t30));
+    LXValue _t7 = _v4;
+    int _il4 = px_iter_prepare(_t7);
+    for (int _t8 = 0; _t8 < _il4; _t8++) {
+        px_iter_ck(_t7, _il4);
+        _v5 = px_iter_at(_t7, px_int(_t8));
         px_srcpos("module_find", 57);
-        if (px_is_truthy(px_call(px_get_global("exists"), (LXValue[]){_v27}, 1))) {
+        if (px_is_truthy(px_call(px_get_global("exists"), (LXValue[]){_v5}, 1))) {
             px_srcpos("module_find", 58);
-            return _v27;
+            return _v5;
         }
-        px_iter_ck(_t29, _il4);
+        px_iter_ck(_t7, _il4);
     }
     px_srcpos("module_find", 59);
     return px_null();
-px_err_28:
-    if (px_err_28_proped) return px_err_28_val;
+px_err_6:
+    if (px_err_6_proped) return px_err_6_val;
     return px_null();
 }
 
@@ -150,14 +150,14 @@ static LXValue fn_loader_new(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("loader_new");
     if (nargs < 2) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "loader_new", 2, nargs);
     if (nargs > 2) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "loader_new", 2, nargs);
-    LXValue _v31 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v32 = (nargs > 1) ? args[1] : px_null();
-    LXValue px_err_33_val = px_null();
-    int px_err_33_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = (nargs > 1) ? args[1] : px_null();
+    LXValue px_err_3_val = px_null();
+    int px_err_3_proped = 0;
     px_srcpos("loader_new", 63);
-    return ({ LXValue _d = px_dict(); { LXValue _k = px_str("base_dir"); LXValue _v = _v31; px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("stdlib"); LXValue _v = _v32; px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("search_paths"); LXValue _v = px_call(px_get_global("module_search_paths"), (LXValue[]){_v31}, 1); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("loaded"); LXValue _v = ({ LXValue _d = px_dict(); { LXValue _k = px_str("_"); LXValue _v = px_int(0LL); px_dict_set_checked(_d, _k, _v); } _d; }); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("stack"); LXValue _v = px_list_n((LXValue[]){}, 0); px_dict_set_checked(_d, _k, _v); } _d; });
-px_err_33:
-    if (px_err_33_proped) return px_err_33_val;
+    return ({ LXValue _d = px_dict(); { LXValue _k = px_str("base_dir"); LXValue _v = _v1; px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("stdlib"); LXValue _v = _v2; px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("search_paths"); LXValue _v = px_call(px_get_global("module_search_paths"), (LXValue[]){_v1}, 1); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("loaded"); LXValue _v = ({ LXValue _d = px_dict(); { LXValue _k = px_str("_"); LXValue _v = px_int(0LL); px_dict_set_checked(_d, _k, _v); } _d; }); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("stack"); LXValue _v = px_list_n((LXValue[]){}, 0); px_dict_set_checked(_d, _k, _v); } _d; });
+px_err_3:
+    if (px_err_3_proped) return px_err_3_val;
     return px_null();
 }
 
@@ -166,23 +166,23 @@ static LXValue fn_loader_mark_loaded(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("loader_mark_loaded");
     if (nargs < 3) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "loader_mark_loaded", 3, nargs);
     if (nargs > 3) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "loader_mark_loaded", 3, nargs);
-    LXValue _v34 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v35 = (nargs > 1) ? args[1] : px_null();
-    LXValue _v36 = (nargs > 2) ? args[2] : px_null();
-    LXValue _v37 = px_uninit();
-    LXValue px_err_38_val = px_null();
-    int px_err_38_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = (nargs > 1) ? args[1] : px_null();
+    LXValue _v3 = (nargs > 2) ? args[2] : px_null();
+    LXValue _v4 = px_uninit();
+    LXValue px_err_5_val = px_null();
+    int px_err_5_proped = 0;
     px_srcpos("loader_mark_loaded", 72);
-    _v37 = px_index(_v34, px_str("loaded"));
+    _v4 = px_index(_v1, px_str("loaded"));
     px_srcpos("loader_mark_loaded", 73);
-    if (px_is_truthy(px_method(_v37, "has", (LXValue[]){px_str("_")}, 1))) {
+    if (px_is_truthy(px_method(_v4, "has", (LXValue[]){px_str("_")}, 1))) {
         px_srcpos("loader_mark_loaded", 74);
-        (void)(px_method(_v37, "remove", (LXValue[]){px_str("_")}, 1));
+        (void)(px_method(_v4, "remove", (LXValue[]){px_str("_")}, 1));
     }
     px_srcpos("loader_mark_loaded", 75);
-    px_index_set(_v37, _v35, _v36);
-px_err_38:
-    if (px_err_38_proped) return px_err_38_val;
+    px_index_set(_v4, _v2, _v3);
+px_err_5:
+    if (px_err_5_proped) return px_err_5_val;
     return px_null();
 }
 
@@ -191,22 +191,22 @@ static LXValue fn_loader_is_loaded(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("loader_is_loaded");
     if (nargs < 2) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "loader_is_loaded", 2, nargs);
     if (nargs > 2) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "loader_is_loaded", 2, nargs);
-    LXValue _v39 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v40 = (nargs > 1) ? args[1] : px_null();
-    LXValue _v41 = px_uninit();
-    LXValue px_err_42_val = px_null();
-    int px_err_42_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = (nargs > 1) ? args[1] : px_null();
+    LXValue _v3 = px_uninit();
+    LXValue px_err_4_val = px_null();
+    int px_err_4_proped = 0;
     px_srcpos("loader_is_loaded", 78);
-    _v41 = px_index(_v39, px_str("loaded"));
+    _v3 = px_index(_v1, px_str("loaded"));
     px_srcpos("loader_is_loaded", 79);
-    if (px_is_truthy(px_method(_v41, "has", (LXValue[]){px_str("_")}, 1))) {
+    if (px_is_truthy(px_method(_v3, "has", (LXValue[]){px_str("_")}, 1))) {
         px_srcpos("loader_is_loaded", 80);
         return px_bool(false);
     }
     px_srcpos("loader_is_loaded", 81);
-    return px_method(_v41, "has", (LXValue[]){_v40}, 1);
-px_err_42:
-    if (px_err_42_proped) return px_err_42_val;
+    return px_method(_v3, "has", (LXValue[]){_v2}, 1);
+px_err_4:
+    if (px_err_4_proped) return px_err_4_val;
     return px_null();
 }
 
@@ -215,74 +215,74 @@ static LXValue fn_loader_load(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("loader_load");
     if (nargs < 3) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "loader_load", 3, nargs);
     if (nargs > 3) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "loader_load", 3, nargs);
-    LXValue _v43 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v44 = (nargs > 1) ? args[1] : px_null();
-    LXValue _v45 = (nargs > 2) ? args[2] : px_null();
-    LXValue _v46 = px_uninit();
-    LXValue _v47 = px_uninit();
-    LXValue _v48 = px_uninit();
-    LXValue _v49 = px_uninit();
-    LXValue px_err_50_val = px_null();
-    int px_err_50_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = (nargs > 1) ? args[1] : px_null();
+    LXValue _v3 = (nargs > 2) ? args[2] : px_null();
+    LXValue _v4 = px_uninit();
+    LXValue _v5 = px_uninit();
+    LXValue _v6 = px_uninit();
+    LXValue _v7 = px_uninit();
+    LXValue px_err_8_val = px_null();
+    int px_err_8_proped = 0;
     px_srcpos("loader_load", 87);
-    if (px_is_truthy(px_eq(px_call(px_get_global("len"), (LXValue[]){_v44}, 1), px_int(0LL)))) {
+    if (px_is_truthy(px_eq(px_call(px_get_global("len"), (LXValue[]){_v2}, 1), px_int(0LL)))) {
         px_srcpos("loader_load", 88);
         return ({ LXValue _d = px_dict(); { LXValue _k = px_str("ok"); LXValue _v = px_bool(false); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("err"); LXValue _v = px_str("空模块"); px_dict_set_checked(_d, _k, _v); } _d; });
     }
     px_srcpos("loader_load", 89);
-    _v46 = px_call(px_get_global("join"), (LXValue[]){px_str("."), _v44}, 2);
+    _v4 = px_call(px_get_global("join"), (LXValue[]){px_str("."), _v2}, 2);
     px_srcpos("loader_load", 91);
-    if (px_is_truthy(px_call(px_get_global("loader_is_loaded"), (LXValue[]){_v43, _v46}, 2))) {
+    if (px_is_truthy(px_call(px_get_global("loader_is_loaded"), (LXValue[]){_v1, _v4}, 2))) {
         px_srcpos("loader_load", 92);
-        _v47 = px_index(_v43, px_str("loaded"));
+        _v5 = px_index(_v1, px_str("loaded"));
         px_srcpos("loader_load", 93);
-        return ({ LXValue _d = px_dict(); { LXValue _k = px_str("ok"); LXValue _v = px_bool(true); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("path"); LXValue _v = px_index(_v47, _v46); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("cached"); LXValue _v = px_bool(true); px_dict_set_checked(_d, _k, _v); } _d; });
+        return ({ LXValue _d = px_dict(); { LXValue _k = px_str("ok"); LXValue _v = px_bool(true); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("path"); LXValue _v = px_index(_v5, _v4); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("cached"); LXValue _v = px_bool(true); px_dict_set_checked(_d, _k, _v); } _d; });
     }
     px_srcpos("loader_load", 95);
-    if (px_is_truthy(px_call(px_get_global("contains"), (LXValue[]){px_index(_v43, px_str("stack")), _v46}, 2))) {
+    if (px_is_truthy(px_call(px_get_global("contains"), (LXValue[]){px_index(_v1, px_str("stack")), _v4}, 2))) {
         px_srcpos("loader_load", 96);
-        return ({ LXValue _d = px_dict(); { LXValue _k = px_str("ok"); LXValue _v = px_bool(false); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("err"); LXValue _v = px_add(px_str("循环导入: "), _v46); px_dict_set_checked(_d, _k, _v); } _d; });
+        return ({ LXValue _d = px_dict(); { LXValue _k = px_str("ok"); LXValue _v = px_bool(false); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("err"); LXValue _v = px_add(px_str("循环导入: "), _v4); px_dict_set_checked(_d, _k, _v); } _d; });
     }
     px_srcpos("loader_load", 98);
-    _v48 = px_null();
+    _v6 = px_null();
     px_srcpos("loader_load", 99);
-    if (px_is_truthy(px_eq(px_index(_v44, px_int(0LL)), px_str("std")))) {
+    if (px_is_truthy(px_eq(px_index(_v2, px_int(0LL)), px_str("std")))) {
         px_srcpos("loader_load", 100);
-         _v48 = px_call(px_get_global("module_find"), (LXValue[]){_v44, _v45, px_index(_v43, px_str("stdlib"))}, 3);
+         _v6 = px_call(px_get_global("module_find"), (LXValue[]){_v2, _v3, px_index(_v1, px_str("stdlib"))}, 3);
     }
     else {
         px_srcpos("loader_load", 103);
-        LXValue _t51 = px_index(_v43, px_str("search_paths"));
-        int _il5 = px_iter_prepare(_t51);
-        for (int _t52 = 0; _t52 < _il5; _t52++) {
-            px_iter_ck(_t51, _il5);
-            _v49 = px_iter_at(_t51, px_int(_t52));
+        LXValue _t9 = px_index(_v1, px_str("search_paths"));
+        int _il5 = px_iter_prepare(_t9);
+        for (int _t10 = 0; _t10 < _il5; _t10++) {
+            px_iter_ck(_t9, _il5);
+            _v7 = px_iter_at(_t9, px_int(_t10));
             px_srcpos("loader_load", 104);
-             _v48 = px_call(px_get_global("module_find"), (LXValue[]){_v44, _v49, px_index(_v43, px_str("stdlib"))}, 3);
+             _v6 = px_call(px_get_global("module_find"), (LXValue[]){_v2, _v7, px_index(_v1, px_str("stdlib"))}, 3);
             px_srcpos("loader_load", 105);
-            if (px_is_truthy(px_ne(_v48, px_null()))) {
+            if (px_is_truthy(px_ne(_v6, px_null()))) {
                 px_srcpos("loader_load", 106);
                 break;
             }
-            px_iter_ck(_t51, _il5);
+            px_iter_ck(_t9, _il5);
         }
     }
     px_srcpos("loader_load", 107);
-    if (px_is_truthy(px_eq(_v48, px_null()))) {
+    if (px_is_truthy(px_eq(_v6, px_null()))) {
         px_srcpos("loader_load", 108);
-        if (px_is_truthy(px_ne(px_index(_v44, px_int(0LL)), px_str("std")))) {
+        if (px_is_truthy(px_ne(px_index(_v2, px_int(0LL)), px_str("std")))) {
             px_srcpos("loader_load", 109);
-            return ({ LXValue _d = px_dict(); { LXValue _k = px_str("ok"); LXValue _v = px_bool(false); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("err"); LXValue _v = px_add(px_add(px_str("[module] 警告: 找不到模块 '"), _v46), px_str("'（已跳过）")); px_dict_set_checked(_d, _k, _v); } _d; });
+            return ({ LXValue _d = px_dict(); { LXValue _k = px_str("ok"); LXValue _v = px_bool(false); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("err"); LXValue _v = px_add(px_add(px_str("[module] 警告: 找不到模块 '"), _v4), px_str("'（已跳过）")); px_dict_set_checked(_d, _k, _v); } _d; });
         }
         px_srcpos("loader_load", 111);
         return ({ LXValue _d = px_dict(); { LXValue _k = px_str("ok"); LXValue _v = px_bool(false); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("err"); LXValue _v = px_str(""); px_dict_set_checked(_d, _k, _v); } _d; });
     }
     px_srcpos("loader_load", 112);
-    (void)(px_call(px_get_global("loader_mark_loaded"), (LXValue[]){_v43, _v46, _v48}, 3));
+    (void)(px_call(px_get_global("loader_mark_loaded"), (LXValue[]){_v1, _v4, _v6}, 3));
     px_srcpos("loader_load", 113);
-    return ({ LXValue _d = px_dict(); { LXValue _k = px_str("ok"); LXValue _v = px_bool(true); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("path"); LXValue _v = _v48; px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("cached"); LXValue _v = px_bool(false); px_dict_set_checked(_d, _k, _v); } _d; });
-px_err_50:
-    if (px_err_50_proped) return px_err_50_val;
+    return ({ LXValue _d = px_dict(); { LXValue _k = px_str("ok"); LXValue _v = px_bool(true); px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("path"); LXValue _v = _v6; px_dict_set_checked(_d, _k, _v); } { LXValue _k = px_str("cached"); LXValue _v = px_bool(false); px_dict_set_checked(_d, _k, _v); } _d; });
+px_err_8:
+    if (px_err_8_proped) return px_err_8_val;
     return px_null();
 }
 
@@ -291,25 +291,25 @@ static LXValue fn_check(LXValue* args, int nargs, void* ctx) {
     px_srcfunc("check");
     if (nargs < 2) px_error("R1005: 调用 %s 参数不足: 需 %d 给 %d", "check", 2, nargs);
     if (nargs > 2) px_error("R1005: 调用 %s 参数过多: 最多 %d 给 %d", "check", 2, nargs);
-    LXValue _v53 = (nargs > 0) ? args[0] : px_null();
-    LXValue _v54 = (nargs > 1) ? args[1] : px_null();
-    LXValue px_err_55_val = px_null();
-    int px_err_55_proped = 0;
+    LXValue _v1 = (nargs > 0) ? args[0] : px_null();
+    LXValue _v2 = (nargs > 1) ? args[1] : px_null();
+    LXValue px_err_3_val = px_null();
+    int px_err_3_proped = 0;
     px_srcpos("check", 17);
-    if (px_is_truthy(_v54)) {
+    if (px_is_truthy(_v2)) {
         px_srcpos("check", 18);
         px_set_global("g_pass", px_add(px_get_global("g_pass"), px_int(1LL)));
         px_srcpos("check", 19);
-        (void)(px_call(px_get_global("print"), (LXValue[]){px_add(px_str("[PASS] "), _v53)}, 1));
+        (void)(px_call(px_get_global("print"), (LXValue[]){px_add(px_str("[PASS] "), _v1)}, 1));
     }
     else {
         px_srcpos("check", 21);
         px_set_global("g_fail", px_add(px_get_global("g_fail"), px_int(1LL)));
         px_srcpos("check", 22);
-        (void)(px_call(px_get_global("print"), (LXValue[]){px_add(px_str("[FAIL] "), _v53)}, 1));
+        (void)(px_call(px_get_global("print"), (LXValue[]){px_add(px_str("[FAIL] "), _v1)}, 1));
     }
-px_err_55:
-    if (px_err_55_proped) return px_err_55_val;
+px_err_3:
+    if (px_err_3_proped) return px_err_3_val;
     return px_null();
 }
 
@@ -411,7 +411,7 @@ int main(int argc, char** argv) {
     px_srcpos("<top>", 81);
     px_set_global("r2", px_call(px_get_global("loader_load"), (LXValue[]){px_get_global("ld"), px_list_n((LXValue[]){px_str("mylib")}, 1), px_get_global("BASE")}, 3));
     px_srcpos("<top>", 82);
-    (void)(px_call(px_get_global("check"), (LXValue[]){px_str("二次加载 cached"), ({ LXValue _t77 = px_index(px_get_global("r2"), px_str("ok")); px_is_truthy(_t77) ? px_index(px_get_global("r2"), px_str("cached")) : _t77; })}, 2));
+    (void)(px_call(px_get_global("check"), (LXValue[]){px_str("二次加载 cached"), ({ LXValue _t22 = px_index(px_get_global("r2"), px_str("ok")); px_is_truthy(_t22) ? px_index(px_get_global("r2"), px_str("cached")) : _t22; })}, 2));
     px_srcpos("<top>", 85);
     px_set_global("r3", px_call(px_get_global("loader_load"), (LXValue[]){px_get_global("ld"), px_list_n((LXValue[]){px_str("ghost")}, 1), px_get_global("BASE")}, 3));
     px_srcpos("<top>", 86);
@@ -421,7 +421,7 @@ int main(int argc, char** argv) {
     px_srcpos("<top>", 90);
     px_set_global("r4", px_call(px_get_global("loader_load"), (LXValue[]){px_get_global("ld"), px_list_n((LXValue[]){px_str("std"), px_str("nope")}, 2), px_get_global("BASE")}, 3));
     px_srcpos("<top>", 91);
-    (void)(px_call(px_get_global("check"), (LXValue[]){px_str("std 缺失静默"), ({ LXValue _t80 = px_not(px_index(px_get_global("r4"), px_str("ok"))); px_is_truthy(_t80) ? px_eq(px_index(px_get_global("r4"), px_str("err")), px_str("")) : _t80; })}, 2));
+    (void)(px_call(px_get_global("check"), (LXValue[]){px_str("std 缺失静默"), ({ LXValue _t25 = px_not(px_index(px_get_global("r4"), px_str("ok"))); px_is_truthy(_t25) ? px_eq(px_index(px_get_global("r4"), px_str("err")), px_str("")) : _t25; })}, 2));
     px_srcpos("<top>", 94);
     px_set_global("ld2", px_call(px_get_global("loader_new"), (LXValue[]){px_get_global("BASE"), px_get_global("STDLIB")}, 2));
     px_srcpos("<top>", 95);
@@ -429,7 +429,7 @@ int main(int argc, char** argv) {
     px_srcpos("<top>", 96);
     px_set_global("r5", px_call(px_get_global("loader_load"), (LXValue[]){px_get_global("ld2"), px_list_n((LXValue[]){px_str("a"), px_str("b")}, 2), px_get_global("BASE")}, 3));
     px_srcpos("<top>", 97);
-    (void)(px_call(px_get_global("check"), (LXValue[]){px_str("循环导入检测"), ({ LXValue _t83 = px_not(px_index(px_get_global("r5"), px_str("ok"))); px_is_truthy(_t83) ? px_call(px_get_global("contains"), (LXValue[]){px_index(px_get_global("r5"), px_str("err")), px_str("循环导入: a.b")}, 2) : _t83; })}, 2));
+    (void)(px_call(px_get_global("check"), (LXValue[]){px_str("循环导入检测"), ({ LXValue _t28 = px_not(px_index(px_get_global("r5"), px_str("ok"))); px_is_truthy(_t28) ? px_call(px_get_global("contains"), (LXValue[]){px_index(px_get_global("r5"), px_str("err")), px_str("循环导入: a.b")}, 2) : _t28; })}, 2));
     px_srcpos("<top>", 99);
     px_index_set(px_get_global("ld2"), px_str("stack"), px_list_n((LXValue[]){}, 0));
     px_srcpos("<top>", 100);
