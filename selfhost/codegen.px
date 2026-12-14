@@ -792,6 +792,12 @@ def cg_gen_func_named(f, cname):
     let saved_types = cg_dict_copy(cg_var_types)
     let saved_cells = cg_dict_copy(cg_cells)
     let saved_imm = cg_dict_copy(cg_immutables)
+    # M512（D1224）：**函数内编号区间** —— 进入新函数帧时 cg_uidc 归零，使 `_vN`/`_tN`/`px_err_N`
+    #   从 1 起编号；插入一行或新增一个函数只影响它自己那段，不再让整份 compiler.c 重排
+    #   （四次绕开 golden churn 的根因）。嵌套（闭包 / 生成器 lambda 在外层函数体内生成）共享
+    #   外层区间 —— 稳定即可，不要求全局唯一。模块体只有一份，仍从 1 起全局单调。
+    let saved_uidc = cg_uidc
+    cg_uidc = 0
     # M169（缺陷 181）：函数体不是模块体 —— 体里的绑定按**函数级作用域**提升到帧顶
     let saved_top = cg_topbody
     cg_topbody = false
@@ -921,6 +927,7 @@ def cg_gen_func_named(f, cname):
     cg_try_depth = saved_try_depth  # M392：还原外层（生成期）try 深度
     cg_loop_try = saved_loop_try
     cg_cur_fn = saved_cur_fn  # M407（缺陷 794）：还原外层函数的名字（嵌套 def）
+    cg_uidc = saved_uidc  # M512（D1224）：还原外层（生成期）的编号区间
     return s
 # ---------- generate 主流程 ----------
 def cg_generate(prog):
