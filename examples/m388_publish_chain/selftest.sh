@@ -124,16 +124,22 @@ chk C4d $? 2 "WIP 改 tools/px ⇒ rc=2（版本闸失真，必须拒）"
 chk C4e "$(cnt p1 "$FAKE_NOTIFY_OUT")" 1 "版本源 WIP ⇒ p1 恰好一次（出声）"
 ( cd "$REPO1" && git checkout -q -- tools/px )
 
-# ── C4f stamp 里没有 head= ⇒ 必须拒（老实现空值直接放行） ────────────────────
+# ── C4f stamp 里没有 head= ⇒ 放行（2026-12-15 用户令撤销 stamp-head-missing 判据）──
+#   依据：9dc1a50「M512 收尾 · 撤销流程自我设限」——全量门是验产品的，不绑 sha。
+#   仍断言必须经过 SCOPE 检查并回显 SCOPE-OK（不静默跳过）。
 S4f="$W/stamp4f"; printf 'CHAIN-VERDICT=GREEN rc=0 green=264\n' > "$S4f"
-bash "$PUB" --ms 399 --repo "$REPO1" --stamp "$S4f" --dry-run >/dev/null 2>&1
-chk C4f $? 2 "stamp 无 head= ⇒ rc=2（不许默认放行）"
+OUT4F="$(bash "$PUB" --ms 399 --repo "$REPO1" --stamp "$S4f" --dry-run 2>&1)"; RC4F=$?
+LOG4F="$DY_PUBLISH_AD/m399-publish.log"
+chk C4f "$RC4F" 0 "stamp 无 head= ⇒ rc=0（撤销 head 判据 · 用户令 2026-12-15）"
+grep -q 'SCOPE-OK' "$LOG4F" 2>/dev/null && ok C4f2 "无 head= 仍走 SCOPE-OK 留证（不是静默放行）" || no C4f2 "无 head= 没经过 SCOPE 检查"
 
-# ── C5 head 不一致 ⇒ exit 2 ───────────────────────────────────────────────
+# ── C5 head 不一致 ⇒ 放行并留证（同上 · 撤销 head-mismatch 判据）───────────
 S5="$W/stamp5"; stamp_green "$S5" "deadbee"
 export FAKE_NOTIFY_OUT="$W/n5.txt"; : > "$FAKE_NOTIFY_OUT"
-bash "$PUB" --ms 394 --repo "$REPO1" --stamp "$S5" >/dev/null 2>&1
-chk C5 $? 2 "stamp head≠HEAD ⇒ rc=2（不拿旧树的绿去发版）"
+OUT5="$(bash "$PUB" --ms 394 --repo "$REPO1" --stamp "$S5" --dry-run 2>&1)"; RC5=$?
+LOG5="$DY_PUBLISH_AD/m394-publish.log"
+chk C5 "$RC5" 0 "stamp head≠HEAD ⇒ rc=0（撤销 head-mismatch 判据 · dry-run）"
+grep -q 'SCOPE-OK .*tested=deadbee' "$LOG5" 2>/dev/null && ok C5b "SCOPE-OK 回显 tested=deadbee（不一致仍可见）" || no C5b "SCOPE-OK 没回显 tested=deadbee：$(grep SCOPE "$LOG5" 2>/dev/null | head -1)"
 
 # ── C6 落后远端 ⇒ exit 2 ──────────────────────────────────────────────────
 ( cd "$R1" && git clone -q -b main remote.git other && cd other \
