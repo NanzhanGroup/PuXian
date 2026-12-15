@@ -6,44 +6,9 @@
 # 刷新：不用手跑 —— packaging/chain/release_postupgrade.sh 判绿后自动调 selfhost/refresh_gate_baseline.sh。
 #
 # 本次输入：
-#   - chain-20261215-073005 = /data/gatevm/shard-20261215-073005/quiet-lane1.times.tsv（376 行）
-#   - chain-20261215-073005 = /data/gatevm/shard-20261215-073005/quiet-lane2.times.tsv（376 行）
-#   - chain-20261215-073005 = /data/gatevm/shard-20261215-073005/quiet-lane3.times.tsv（376 行）
-#   - chain-20261215-073005 = /data/gatevm/shard-20261215-073005/quiet.times.tsv（17 行）
-#   - chain-20261215-073005 = /data/gatevm/shard-20261215-073005/shard1.times.tsv（376 行）
-#   - chain-20261215-073005 = /data/gatevm/shard-20261215-073005/shard2.times.tsv（376 行）
-#   - chain-20261215-073005 = /data/gatevm/shard-20261215-073005/shard3.times.tsv（376 行）
-#   - chain-20261215-073005 = /data/gatevm/shard-20261215-073005/shard4.times.tsv（376 行）
-#   - chain-20261215-073005 = /data/gatevm/shard-20261215-073005/shard5.times.tsv（376 行）
-#   - chain-20261215-073005 = /data/gatevm/shard-20261215-073005/shard6.times.tsv（376 行）
-#   - chain-20261215-073005 = /data/gatevm/shard-20261215-073005/shard7.times.tsv（376 行）
-#   - chain-20261215-073005 = /data/gatevm/shard-20261215-073005/shard8.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/quiet-lane1.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/quiet-lane2.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/quiet-lane3.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/quiet.times.tsv（17 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/shard1.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/shard2.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/shard3.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/shard4.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/shard5.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/shard6.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/shard7.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/shard8.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/quiet-lane1.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/quiet-lane2.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/quiet-lane3.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/quiet.times.tsv（17 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/shard1.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/shard2.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/shard3.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/shard4.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/shard5.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/shard6.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/shard7.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/shard8.times.tsv（376 行）
-#   - retain（只补缺）= /data/code/puxian/selfhost/gate_time_baseline.tsv
-# 生成时间：2026-12-15 17:50:15 +0800
+#   - preflight-m516-20261215 = /tmp/m516_baseline_in.tsv（1 行）
+#   - retain（只补缺）= selfhost/gate_time_baseline.tsv
+# 生成时间：2026-12-15 19:32:06 +0800
 #
 # 门名	秒	状态	来源
 bootstrap_fnsha	14	OK	chain-20261215-155617
@@ -377,6 +342,7 @@ m508_recursion	52	OK	chain-20261215-073005
 m510_lang_generics	4	OK	chain-20261215-073005
 m511_str_slice_big	6	OK	chain-20261215-073005
 m513_module_size	31	OK	chain-20261215-073005
+m516_h2c	14	OK	preflight-m516-20261215
 m63_langfix	7	OK	chain-20261215-155617
 m64_fmt	1	OK	chain-20261215-073005
 m64_lint	1	OK	chain-20261215-073005

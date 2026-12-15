@@ -14,4 +14,4 @@ route("GET", "/ver", ver)
 route("POST", "/echo", echo)
 
 print("SRV-READY")
-px_serve(port, "/tmp/m516_h2c_docroot", 5000)
+px_serve(port, "/tmp/m516_h2c_docroot", 6000)

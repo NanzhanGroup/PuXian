@@ -3630,3 +3630,14 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m510_lang_generics rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m510_lang_generics PASS"
+      - name: m516_h2c（HTTP/2 第一步 h2c 明文真帧循环 → 公共管道 · M516）
+        #   口径 docs/HTTP2_DECISION.md v2：prior-knowledge 与 Upgrade: h2c 都走真帧层 →
+        #   px_http_dispatch_h2 → 与 h1.1/H3 同一张 handler 表（流控 / 多流 / POST body / 版本自报）。
+        #   判据：T1~T7 正控 + NC 负控（--no-h2 构建 ⇒ T1/T2 FAIL、T7 OK）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m516_h2c/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m516_h2c rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m516_h2c PASS"

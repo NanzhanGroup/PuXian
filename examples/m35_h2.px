@@ -1,59 +1,91 @@
-# M35③ HTTP/2 的**设计边界**（⚠️ M516 起口径 v2：h2 已支持 —— 本示例断言的是 M180 旧口径，已废，仅留历史）
-# 现行口径与门见 examples/m516_h2c/ 与 docs/HTTP2_DECISION.md v2。
+# M35③ HTTP/2 可用性（M516 口径 v2：h2 已支持 · h2c 明文走真帧层 → 公共管道）
 # ------------------------------------------------------------
-# 旧版本示例断言「h2 端到端可用」—— 与产品口径（h2 不做）相反，等于教用户用一个
-# 不存在的功能（缺陷 872）。本版只证明「拒绝是响亮的、可预期的」：
-#   ① h2c 升级请求 → 服务端**不**回 101，按 HTTP/1.1 正常响应
-#   ② HTTP/2 prior-knowledge 前导 → 服务端拒绝（不回任何 HTTP/2 帧）
-#   ③ 拒绝之后服务仍存活（还能服务 HTTP/1.1）—— 防「崩溃也算拒绝」
+# 旧版（M180）断言「h2 不做」：升级被忽略 / prior-knowledge 505 —— 那是口径 v1。
+# M516 起口径 v2（docs/HTTP2_DECISION.md）：prior-knowledge 与 Upgrade: h2c 都进真帧循环，
+# 请求经 px_http_dispatch_h2 进公共管道（与 h1.1 / H3 同一张 handler 表）。
+# 本示例证明两条入口都拿到**真实 docroot 内容**：
+#   ① h2c 升级请求 → 101 Switching Protocols → h2 帧 200 + H2-STATIC
+#   ② HTTP/2 prior-knowledge 前导 → h2 帧 200 + H2-STATIC
 PORT = 18163
 D = "/tmp/px_m35_h2"
 mkdir(D)
 write_file(D + "/index.html", "H2-STATIC")
 
 write_file("/tmp/h2_client.py", '''
-import socket, sys
+import socket, struct, sys
 port = int(sys.argv[1])
+PREFACE = b"PRI * HTTP/2.0\\r\\n\\r\\nSM\\r\\n\\r\\n"
 
-def talk(payload, want_headers_only=True):
-    s = socket.create_connection(("127.0.0.1", port), timeout=5)
-    s.settimeout(4)
-    s.sendall(payload)
-    data = b""
+def enc_int(v, bits, first=0):
+    m = (1 << bits) - 1
+    if v < m:
+        return bytes([first | v])
+    o = bytearray([first | m]); v -= m
+    while v >= 128:
+        o.append((v & 0x7f) | 0x80); v >>= 7
+    o.append(v); return bytes(o)
+
+def es(s):
+    b = s.encode(); return enc_int(len(b), 7) + b
+
+def frame(ty, fl, sid, p=b""):
+    return struct.pack(">I", len(p))[1:] + bytes([ty, fl]) + struct.pack(">I", sid) + p
+
+def read_frames(s, need_sid=1):
+    s.settimeout(1.0)
+    frames = []
     try:
         while True:
-            ch = s.recv(4096)
-            if not ch:
-                break
-            data += ch
-            if want_headers_only and b"\\r\\n\\r\\n" in data:
-                break
+            hdr = b""
+            while len(hdr) < 9:
+                c = s.recv(9 - len(hdr))
+                if not c: return frames
+                hdr += c
+            ln = (hdr[0] << 16) | (hdr[1] << 8) | hdr[2]
+            ty, fl = hdr[3], hdr[4]
+            sid = struct.unpack(">I", hdr[5:9])[0] & 0x7fffffff
+            pl = b""
+            while len(pl) < ln:
+                c = s.recv(ln - len(pl))
+                if not c: return frames
+                pl += c
+            frames.append((ty, fl, sid, pl))
+            if ty == 0 and sid == need_sid: return frames
     except Exception:
-        pass
-    s.close()
-    return data
+        return frames
 
-# ① h2c 升级：必须不回 101
-d1 = talk(b"GET /index.html HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nConnection: Upgrade\\r\\n"
+def body(frames, sid):
+    return b"".join(p for t, f, s, p in frames if t == 0 and s == sid)
+
+# (1) h2c Upgrade → 101 + h2 帧 200 + H2-STATIC
+s = socket.create_connection(("127.0.0.1", port), timeout=5)
+s.sendall(b"GET /index.html HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: Upgrade, HTTP2-Settings\\r\\n"
           b"Upgrade: h2c\\r\\nHTTP2-Settings: AAMAAABkAAQCAAAAAAIAAAAA\\r\\n\\r\\n")
-first = d1.split(b"\\r\\n")[0] if d1 else b""
-no101 = b"101" not in first
-http11 = first.startswith(b"HTTP/1.1")
+s.settimeout(2)
+d = b""
+while b"\\r\\n\\r\\n" not in d:
+    c = s.recv(4096)
+    if not c: break
+    d += c
+head = d.split(b"\\r\\n", 1)[0] if d else b""
+s.sendall(PREFACE + frame(4, 0, 0))
+up = body(read_frames(s, 1), 1)
+s.close()
+ok1 = head.startswith(b"HTTP/1.1 101") and b"H2-STATIC" in up
 
-# ② prior-knowledge 前导：必须不产生 HTTP/2 帧
-d2 = talk(b"PRI * HTTP/2.0\\r\\n\\r\\nSM\\r\\n\\r\\n", want_headers_only=False)
-no_h2 = b"PuXian HTTP/2" not in d2
+# (2) prior-knowledge → h2 帧 200 + H2-STATIC
+s = socket.create_connection(("127.0.0.1", port), timeout=5)
+blk = b"\\x82\\x86\\x85" + enc_int(1, 4) + es("localhost")
+s.sendall(PREFACE + frame(4, 0, 0) + frame(1, 0x5, 1, blk))
+pk = body(read_frames(s, 1), 1)
+s.close()
+ok2 = b"H2-STATIC" in pk
 
-# ③ 前导必须得到**响亮的 505 + 说明**（不是静默断连、更不是伪造的 h2 响应）
-loud = (b"505" in d2.split(b"\\r\\n")[0]) if d2 else False
-
-print("first_line=[" + first.decode("latin1") + "]")
-print("no101=%s http11=%s no_h2_frames=%s loud505=%s" % (no101, http11, no_h2, loud))
-print("H2_REJECT_AS_DESIGNED" if (no101 and http11 and no_h2 and loud) else "H2_REJECT_FAIL")
+print("upgrade_101_h2=%s prior_h2=%s" % (ok1, ok2))
+print("M35_H2_OK" if (ok1 and ok2) else "M35_H2_FAIL")
 ''')
 
 def serve():
-    # 不带 h2_demo：口径是「h2 不做」，示例不应演示一个产品不支持的能力
     px_serve(PORT, D, 10000)
 spawn serve()
 sleep(600)
@@ -62,5 +94,5 @@ os_spawn("/bin/sh", ["-c", "python3 /tmp/h2_client.py " + str(PORT) + " > /tmp/m
 sleep(8000)
 res = read_file("/tmp/m35_h2_res.txt")
 print("h2 client:", res)
-assert(contains(res, "H2_REJECT_AS_DESIGNED"), "h2 必须被明确拒绝（不收 101 / 无 h2 帧 / 505 说明）")
-print("M35_H2_REJECT_OK")
+assert(contains(res, "M35_H2_OK"), "h2 两条入口都必须返回真实内容（M516 口径 v2）")
+print("M35_H2_OK")
