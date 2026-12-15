@@ -142,7 +142,7 @@ CASES = [
     ),
 ]
 
-NEGCTL_GATE = "version_drift"   # 最便宜的一道（<1s）做 SILENT-PASS 负控
+NEG_CTL_GATE = "version_drift"   # 最便宜的一道（<1s）做 SILENT-PASS 负控
 
 
 def make_ci_fixture(td):
@@ -260,7 +260,7 @@ def run_one(c, log_dir, quiet=False):
 
 def run_negctl(log_dir):
     """负控：把某道门的判据改成 exit 0 ⇒ 同一作业必须报 SILENT-PASS。"""
-    c = next(x for x in CASES if x["gate"] == NEGCTL_GATE)
+    c = next(x for x in CASES if x["gate"] == NEG_CTL_GATE)
     script = os.path.join(ROOT, "selfhost", "check_version_drift.sh")
     with open(script, "rb") as f:
         orig = f.read()
