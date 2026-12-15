@@ -6,45 +6,9 @@
 # 刷新：不用手跑 —— packaging/chain/release_postupgrade.sh 判绿后自动调 selfhost/refresh_gate_baseline.sh。
 #
 # 本次输入：
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/quiet-lane1.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/quiet-lane2.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/quiet-lane3.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/quiet.times.tsv（17 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/shard1.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/shard2.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/shard3.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/shard4.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/shard5.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/shard6.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/shard7.times.tsv（376 行）
-#   - chain-20261215-133549 = /data/gatevm/shard-20261215-133549/shard8.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/quiet-lane1.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/quiet-lane2.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/quiet-lane3.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/quiet.times.tsv（17 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/shard1.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/shard2.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/shard3.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/shard4.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/shard5.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/shard6.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/shard7.times.tsv（376 行）
-#   - chain-20261215-155617 = /data/gatevm/shard-20261215-155617/shard8.times.tsv（376 行）
-#   - chain-20261215-223951 = /data/gatevm/shard-20261215-223951/quiet-lane1.times.tsv（377 行）
-#   - chain-20261215-223951 = /data/gatevm/shard-20261215-223951/quiet-lane2.times.tsv（377 行）
-#   - chain-20261215-223951 = /data/gatevm/shard-20261215-223951/quiet-lane3.times.tsv（377 行）
-#   - chain-20261215-223951 = /data/gatevm/shard-20261215-223951/quiet.times.tsv（17 行）
-#   - chain-20261215-223951 = /data/gatevm/shard-20261215-223951/shard1.times.tsv（377 行）
-#   - chain-20261215-223951 = /data/gatevm/shard-20261215-223951/shard2.times.tsv（377 行）
-#   - chain-20261215-223951 = /data/gatevm/shard-20261215-223951/shard3.times.tsv（377 行）
-#   - chain-20261215-223951 = /data/gatevm/shard-20261215-223951/shard4.times.tsv（377 行）
-#   - chain-20261215-223951 = /data/gatevm/shard-20261215-223951/shard5.times.tsv（377 行）
-#   - chain-20261215-223951 = /data/gatevm/shard-20261215-223951/shard6.times.tsv（377 行）
-#   - chain-20261215-223951 = /data/gatevm/shard-20261215-223951/shard7.times.tsv（377 行）
-#   - chain-20261215-223951 = /data/gatevm/shard-20261215-223951/shard8.times.tsv（377 行）
-#   - preflight-20261215-183449 = /data/gatevm/preflight-20261215-183449.times.tsv（377 行）
-#   - retain（只补缺）= /data/code/puxian/selfhost/gate_time_baseline.tsv
-# 生成时间：2026-12-16 00:57:51 +0800
+#   - preflight-m517-20261216 = /tmp/m116_gates.times.tsv（378 行）
+#   - retain（只补缺）= selfhost/gate_time_baseline.tsv
+# 生成时间：2026-12-16 01:47:14 +0800
 #
 # 门名	秒	状态	来源
 bootstrap_fnsha	14	OK	chain-20261215-155617
@@ -52,7 +16,7 @@ bootstrap_prove	31	OK	chain-20261215-133549
 check_all	3	OK	chain-20261215-155617
 check_c	63	OK	chain-20261215-155617
 check_defect_refs	1	OK	chain-20261215-155617
-check_gate_paths	25	OK	preflight-20261215-183449
+check_gate_paths	29	OK	preflight-m517-20261216
 check_vm	33	OK	chain-20261215-155617
 cross_ports	6	OK	chain-20261215-155617
 diff_codegen	2	OK	chain-20261215-133549
@@ -74,7 +38,7 @@ fmt_check	19	OK	preflight-20261215-183449
 gate_anchor_sentinel	3	OK	chain-20261215-133549
 gate_inputs	2	OK	chain-20261215-133549
 gate_lock_guard	1	OK	chain-20261215-133549
-gate_registry	1	OK	chain-20261215-155617
+gate_registry	1	OK	preflight-m517-20261216
 gate_timeouts	47	OK	chain-20261215-133549
 gate_verdict_selftest	0	OK	chain-20261215-133549
 gcstress_ledger	1	OK	chain-20261215-155617
@@ -136,7 +100,7 @@ m176_reuseport	90	OK	chain-20261215-155617
 m177_builtin_parity	47	OK	chain-20261215-155617
 m178_iterable_args	266	OK	chain-20261215-223951
 m179_arith_diag	296	OK	chain-20261215-133549
-m180_h2_h3_stance	73	OK	chain-20261215-133549
+m180_h2_h3_stance	89	OK	preflight-m517-20261216
 m181_uninit_read	182	OK	chain-20261215-223951
 m182_hdr_root	116	OK	chain-20261215-223951
 m183_gc_root_handover	202	OK	chain-20261215-133549
@@ -220,7 +184,7 @@ m278_release_reconcile	2	OK	chain-20261215-133549
 m279_std_surface	18	OK	chain-20261215-133549
 m280_resource_baseline	60	OK	chain-20261215-155617
 m282_registry_020	64	OK	preflight-20261215-183449
-m283_gate_premise	106	FAIL	preflight-20261215-183449
+m283_gate_premise	102	FAIL	preflight-m517-20261216
 m284_orchestrator	61	OK	chain-20261215-133549
 m285_gate_assertions	107	OK	chain-20261215-223951
 m286_anchor_multi	57	OK	chain-20261215-133549
@@ -288,7 +252,7 @@ m407_rt_error_format	33	OK	chain-20261215-223951
 m408_builtin_err_trap	8	OK	chain-20261215-133549
 m408_proxy_connect	2	OK	chain-20261215-133549
 m409_gc_container_lifetime	3	OK	chain-20261215-133549
-m410_criteria_scan	10	FAIL	preflight-20261215-183449
+m410_criteria_scan	9	OK	preflight-m517-20261216
 m411_loadsensitive	2	OK	chain-20261215-155617
 m412_chain_tail	3	OK	chain-20261215-223951
 m413_notify_ack	4	OK	chain-20261215-155617
@@ -378,7 +342,8 @@ m508_recursion	53	OK	chain-20261215-223951
 m510_lang_generics	4	OK	chain-20261215-133549
 m511_str_slice_big	6	OK	chain-20261215-133549
 m513_module_size	30	OK	chain-20261215-133549
-m516_h2c	12	OK	chain-20261215-223951
+m516_h2c	13	OK	preflight-m517-20261216
+m517_h2_alpn	10	OK	preflight-m517-20261216
 m63_langfix	7	OK	chain-20261215-155617
 m64_fmt	1	OK	chain-20261215-133549
 m64_lint	0	OK	chain-20261215-133549

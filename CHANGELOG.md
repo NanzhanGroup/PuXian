@@ -1,3 +1,33 @@
+## M517（2026-12-16）：HTTP/2 支持第二步 —— h2 over TLS（ALPN 声明 h2）
+
+> **一句话**：第一步 h2c 全量门绿（v0.2.516 · 377/377 @ 83fe9f4c）之后按铁律动 ALPN：
+> px_serve 轨声明 `{ "h2", "http/1.1" }`，协商到 h2 的连接直接进真帧循环
+> （口径 docs/HTTP2_DECISION.md v3）。
+
+**版本**：0.2.516 → **0.2.517**。
+
+### 一 运行时
+
+- ALPN（px_conn_tls_handshake_locked）：px_serve 轨 `{ "h2", "http/1.1" }`；ws_serve /
+  sse_serve / stream 接管轨仍只声明 http/1.1（`tl_alpn_h2_offer` 只在 `px_conn_worker`
+  置位）；`--no-h2` 构建不声明 h2（旧行为：只 http/1.1）。
+- `PxConn.alpn_h2`：握手后 `mbedtls_ssl_get_alpn_protocol() == "h2"` ⇒ 1；px_conn_worker
+  在 keep-alive 循环之前直接进 `px_h2_serve_alpn`（连接起点读 24 字节前导 → h2_frame_loop）。
+- `px_h2_serve_alpn`（runtime_h2.c）：前导不匹配（如对端发 HTTP/1.1 文本）⇒ 写
+  `GOAWAY(PROTOCOL_ERROR)` 后关连接（不按 HTTP/1.1 服务 · RFC 9113 §3.2）。
+
+### 二 门与示例
+
+- 新门 `examples/m517_h2_alpn/`：T1 ALPN h2 → 200 真实内容 · T2 只 http/1.1 → h1.1 200 ·
+  T3 h2-only → ver=HTTP/2 · T4 ALPN h2 却发 h1.1 文本 ⇒ GOAWAY(PROTOCOL_ERROR) ·
+  T5 TLS h2 多流不串流 · T6 POST body · T7 TLS h1.1 回归 · T8 curl --http2/--http1.1
+  独立栈 · S1/S2 只有 px_serve 轨声明 h2 · NC 负控（--no-h2 构建 ⇒ ALPN 只 http/1.1、
+  T1/T4 FAIL、h1.1 OK）。
+- `examples/m37_h2_tls.px` 改口径 v3（声明 h2,http/1.1 ⇒ 协商 h2 + 真帧 200；只声明
+  http/1.1 ⇒ 回退 h1.1）。
+- `docs/HTTP2_DECISION.md` 升 v3；`selfhost/gates.registry.sh` + `.github/workflows/ci.yml`
+  注册 m517_h2_alpn；emitc_freeze 重定基（新增 examples/m517_h2_alpn/srv_alpn.px 一行）。
+
 ## M516（2026-12-15）：HTTP/2 支持（第一步 h2c 明文 → 公共管道）
 
 > **一句话**：h2 从「不做」改为「已实现」—— prior-knowledge 与 Upgrade: h2c 都走真帧循环，
