@@ -56,6 +56,9 @@ echo "=== 版本号：当前 $CUR ==="
 #   当年的测量现场，随版本号一起改就是把真事改成假话。这类行**既不替换、也不算残留**。
 KEEP_RE='#.*实测（本机 '
 FILES="tools/px tools/pxc selfhost/compiler.px selfhost/interp.px tools/pxfmt.px tools/pxlsp.px tools/pxmcp.px selfhost/golden/compiler.c selfhost/golden/compiler.bc.dump"
+# M517 补2（bootstrap_fnsha P4 红）：版本串替换改了 golden/compiler.c ⇒ 函数级索引
+#   golden/compiler.fnsha 必须同批重算（否则 P4 判红：索引与 golden 不一致）。
+FNSHA="selfhost/golden/compiler.fnsha"
 printf '  %-24s %s\n' "文件" "含 $CUR 的次数（已扣历史陈述行）"
 for f in $FILES; do
     [ -f "$f" ] || die "缺文件：$f"
@@ -77,7 +80,7 @@ fi
 
 # ── 备份 + 替换（用 python 逐文件精确替换，失败即整体回滚）──
 BAK="$(mktemp -d)"
-for f in $FILES; do mkdir -p "$BAK/$(dirname "$f")"; cp "$f" "$BAK/$f"; done
+for f in $FILES $FNSHA; do [ -f "$f" ] && { mkdir -p "$BAK/$(dirname "$f")"; cp "$f" "$BAK/$f"; } || true; done
 
 if ! KEEP_RE="$KEEP_RE" python3 - "$CUR" "$NEW" $FILES <<'PY'
 import sys, pathlib, os, re
@@ -112,6 +115,7 @@ PY
 then
     echo "❌ 替换失败，正在回滚…" >&2
     for f in $FILES; do cp "$BAK/$f" "$f"; done
+    [ -f "$BAK/$FNSHA" ] && cp "$BAK/$FNSHA" "$FNSHA" || true
     echo "   已回滚到替换前状态" >&2
     exit 3
 fi
@@ -127,9 +131,22 @@ for f in $FILES; do
 done
 if [ "$BAD" != 0 ]; then
     for f in $FILES; do cp "$BAK/$f" "$f"; done
+    [ -f "$BAK/$FNSHA" ] && cp "$BAK/$FNSHA" "$FNSHA" || true
     echo "❌ 校验失败 ⇒ 已回滚" >&2; exit 3
 fi
+
+# ── 同批重算函数级索引（bootstrap_fnsha P4 守）──
+if ( . selfhost/lib_fnsha.sh && fn_sha_index selfhost/golden/compiler.c > "$FNSHA.new" ) && [ -s "$FNSHA.new" ]; then
+    mv "$FNSHA.new" "$FNSHA"
+    echo "  ✏️  $FNSHA：$(wc -l < "$FNSHA") 个函数（已按新 golden 重算）"
+else
+    rm -f "$FNSHA.new"
+    for f in $FILES; do cp "$BAK/$f" "$f"; done
+    [ -f "$BAK/$FNSHA" ] && cp "$BAK/$FNSHA" "$FNSHA" || true
+    echo "❌ 重算 compiler.fnsha 失败 ⇒ 已回滚" >&2; exit 3
+fi
 rm -rf "$BAK"
+
 
 echo "✅ 已把 $CUR → $NEW 写在 9 个文件里（含 2 份自举基准）"
 echo
