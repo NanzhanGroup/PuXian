@@ -3196,3 +3196,13 @@ run bootstrap_fnsha bash selfhost/check_bootstrap_fnsha.sh
 #     负控 C 删一行 import ⇒ 编出的 C 少 fn_bc_emit_expr（证明确经 import 合并）。
 gate_timeout m513_module_size 900
 run m513_module_size bash selfhost/check_m513_module_size.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M516（第 12 期 · 2026-12-12 立项 · 2026-12-15 开工）：HTTP/2 支持（第一步 h2c 明文）
+#   口径 v2（docs/HTTP2_DECISION.md）：h2c prior-knowledge 与 Upgrade 走真帧层 →
+#   px_http_dispatch_h2 进公共管道（与 h1.1 / H3 同一张 handler 表）。
+#   判据：T1 prior-knowledge 200 真实内容 · T2 Upgrade 101 + stream1 200 ·
+#     T3 流控 window=0 不发 DATA、WINDOW_UPDATE 补发 · T4 多流不串流 ·
+#     T5 POST body · T6 req.version=="HTTP/2" · T7 h1.1 回归 ·
+#     NC 负控（--no-h2 构建 ⇒ T1/T2 FAIL、T7 OK）。
+run m516_h2c bash examples/m516_h2c/verify.sh

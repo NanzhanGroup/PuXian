@@ -832,7 +832,12 @@ int px_rate_limit_try(const char* key, long long max, long long window_sec);
 extern char g_px_access_log[1024];
 extern char g_px_alt_svc[256];
 // M35：HTTP/2 最小服务端（runtime_h2.c）：h2c Upgrade + HPACK + 帧层
-void px_h2_handle(void* c, int upgrade, const unsigned char* residual, int rlen);
+// M516：真帧循环 → 公共管道（prior-knowledge / h2c 升级两条入口）
+void px_h2_serve_prior(void* c);
+void px_h2_serve_upgrade(void* c, LXValue req);
+// M516：h2 请求接入桥（runtime.c）——与 H3 同形，version="HTTP/2"
+void px_http_dispatch_h2(PxHttpOut* pout, LXValue req, int client_keep_alive);
+void px_http_dispatch_h2_pre(PxHttpOut* pout, LXValue req, int client_keep_alive);
 // M33：结构化访问日志（stderr + 落盘 + 轮转；runtime_route.c 的 per-route 429 共用）
 void px_access_log(const char* fmt, ...);
 // M509（D1200）：结构化记录 —— 客户端可控字段内部转义（普通行空格/换行可见化，JSON 合法化）。

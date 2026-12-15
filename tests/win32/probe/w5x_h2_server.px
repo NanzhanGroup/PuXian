@@ -1,0 +1,25 @@
+# W5X（M516）探针：Windows 上 HTTP/2（h2c）真帧循环 → 公共管道
+#   端口 PX_W5X_PORT（默认 18330）｜ docroot /work/w5x_site ｜ /ver /echo 路由
+var port = 18330
+let pe = env("PX_W5X_PORT")
+if pe != null:
+    port = int(pe)
+
+var doc = "/work/w5x_site"
+let de = env("PX_W5X_DOC")
+if de != null:
+    doc = de
+
+def ver(req, params):
+    return {"status": 200, "body": "ver=" + req["version"]}
+
+def echo(req, params):
+    return {"status": 200, "body": "echo:" + req["body"]}
+
+def main():
+    print("W5X-H2-READY")
+    route("GET", "/ver", ver)
+    route("POST", "/echo", echo)
+    px_serve(port, doc, 5000)
+
+main()

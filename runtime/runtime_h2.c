@@ -11,6 +11,10 @@
 #include <unistd.h>
 #include <errno.h>
 #include <time.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <strings.h>
 
 /* RFC 7541 附录 B Huffman 表 (code, len) */
 static const unsigned int HPACK_HUFFMAN[257][2] = {
@@ -378,10 +382,13 @@ static int h2_hpack_str(const unsigned char* data, int dlen, int* pos, char** ou
     int huff = (b & 0x80) != 0;
     int len = b & 0x7f;
     if (len == 127) {
+        int shift = 0;
         for (;;) {
             if (*pos >= dlen) return -1;
             unsigned char c = data[(*pos)++];
-            len = (len << 7) | (c & 0x7f);
+            if (shift > 21) return -1;
+            len += (c & 0x7f) << shift;
+            shift += 7;
             if ((c & 0x80) == 0) break;
         }
     }
@@ -405,6 +412,26 @@ static int h2_hpack_str(const unsigned char* data, int dlen, int* pos, char** ou
     return len;
 }
 
+// HPACK 整数（RFC 7541 §5.1）：*pos 指向首字节；取低 bits 位作前缀，满则续读
+static int h2_hpack_int(const unsigned char* data, int dlen, int* pos, int bits, int* out) {
+    if (*pos >= dlen) return -1;
+    unsigned char b = data[(*pos)++];
+    int maxv = (1 << bits) - 1;
+    int v = b & maxv;
+    if (v < maxv) { *out = v; return 0; }
+    int shift = 0;
+    for (;;) {
+        if (*pos >= dlen) return -1;
+        unsigned char c = data[(*pos)++];
+        if (shift > 21) return -1;
+        v += (c & 0x7f) << shift;
+        shift += 7;
+        if ((c & 0x80) == 0) break;
+    }
+    *out = v;
+    return 0;
+}
+
 // 解码一个 header block → (name, value) 数组；返回 header 数（nmax 上限）
 typedef struct {
     char name[128];
@@ -417,16 +444,8 @@ static int h2_hpack_decode(const unsigned char* data, int dlen, H2Header* hdrs, 
         unsigned char b = data[pos];
         if (b & 0x80) {
             // 索引引用（静态表）
-            int idx = b & 0x7f;
-            pos++;
-            if (idx == 0) {
-                for (;;) {
-                    if (pos >= dlen) return -1;
-                    unsigned char c = data[pos++];
-                    idx = (idx << 7) | (c & 0x7f);
-                    if ((c & 0x80) == 0) break;
-                }
-            }
+            int idx = 0;
+            if (h2_hpack_int(data, dlen, &pos, 7, &idx) < 0) return -1;
             if (idx >= 1 && idx <= 61) {
                 if (nh >= nmax) return -1;
                 snprintf(hdrs[nh].name, sizeof(hdrs[nh].name), "%s", HPACK_STATIC[idx - 1][0]);
@@ -435,8 +454,8 @@ static int h2_hpack_decode(const unsigned char* data, int dlen, H2Header* hdrs, 
             } else return -1;
         } else if (b & 0x40) {
             // 字面量增量索引：name 索引或字面量 + value 字面量
-            int nidx = b & 0x3f;
-            pos++;
+            int nidx = 0;
+            if (h2_hpack_int(data, dlen, &pos, 6, &nidx) < 0) return -1;
             if (nh >= nmax) return -1;
             if (nidx == 0) {
                 char* name = NULL;
@@ -452,12 +471,13 @@ static int h2_hpack_decode(const unsigned char* data, int dlen, H2Header* hdrs, 
             free(val);
             nh++;
         } else if (b & 0x20) {
-            // 动态表大小更新（忽略）
-            pos++;
+            // 动态表大小更新（忽略值，但需正确跨过半数字节）
+            int sz = 0;
+            if (h2_hpack_int(data, dlen, &pos, 5, &sz) < 0) return -1;
         } else {
             // 字面量无索引 / 从不索引
-            int nidx = b & 0x1f;
-            pos++;
+            int nidx = 0;
+            if (h2_hpack_int(data, dlen, &pos, 4, &nidx) < 0) return -1;
             if (nh >= nmax) return -1;
             if (nidx == 0) {
                 char* name = NULL;
@@ -477,50 +497,32 @@ static int h2_hpack_decode(const unsigned char* data, int dlen, H2Header* hdrs, 
     return nh;
 }
 
-// HPACK 编码字符串（字面量，无 Huffman）
-static int h2_hpack_enc_str(unsigned char* out, const char* s) {
-    int len = (int)strlen(s);
-    out[0] = (unsigned char)len;
-    memcpy(out + 1, s, (size_t)len);
-    return len + 1;
-}
-
-// 响应 HEADERS 编码（:status 200 + content-type + content-length）→ 返回长度
-static int h2_hpack_enc_response(unsigned char* out, int status, const char* ct, int body_len) {
-    int o = 0;
-    if (status == 200) {
-        out[o++] = 0x88; // 索引 8 = :status 200
-    } else {
-        out[o++] = 0x40 | 8; // 增量索引 name :status（索引 8）
-        o += h2_hpack_enc_str(out + o, "404");
-    }
-    out[o++] = 0x40 | 31; // content-type（索引 31）
-    o += h2_hpack_enc_str(out + o, ct);
-    out[o++] = 0x40 | 28; // content-length（索引 28）
-    char lenstr[32];
-    snprintf(lenstr, sizeof(lenstr), "%d", body_len);
-    o += h2_hpack_enc_str(out + o, lenstr);
-    return o;
-}
-
 // ==================== 帧层 ====================
 
-// 读 n 字节：先消费 pending，不足再读连接（WouldBlock/TimedOut 短暂重试）
+static long long h2_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000);
+}
+
 static int h2_read_exact(PxConn* c, const unsigned char** pending, int* plen, unsigned char* buf, int n) {
     int got = 0;
+    long long last_ms = h2_now_ms();
     while (got < n && *plen > 0) {
         int take = (n - got) < *plen ? (n - got) : *plen;
         memcpy(buf + got, *pending, (size_t)take);
         *pending += take;
         *plen -= take;
         got += take;
+        last_ms = h2_now_ms();
     }
     while (got < n) {
         ssize_t r = px_conn_read(c, buf + got, (size_t)(n - got));
-        if (r > 0) { got += (int)r; continue; }
+        if (r > 0) { got += (int)r; last_ms = h2_now_ms(); continue; }
         if (r == 0) return -1; // EOF
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
-            struct timespec ts = { 0, 5000000 };
+            // M516：空闲超时收口（SO_RCVTIMEO 15s）—— 30s 无进展即断，不无限忙等
+            if (h2_now_ms() - last_ms > 30000) return -1;
             px_io_sleep_ms(5);   // M256（缺陷 456）
             continue;
         }
@@ -550,6 +552,19 @@ static int h2_read_frame(PxConn* c, const unsigned char** pending, int* plen,
     return 0;
 }
 
+static int h2_read_frame_c(PxConn* c, unsigned char* hdr, unsigned char** payload, int* plen_out,
+                           unsigned char* fty, unsigned char* fflags, unsigned int* fstream) {
+    const unsigned char* pend = NULL;
+    int plen = 0;
+    return h2_read_frame(c, &pend, &plen, hdr, payload, plen_out, fty, fflags, fstream);
+}
+
+static int h2_read_n(PxConn* c, unsigned char* buf, int n) {
+    const unsigned char* pend = NULL;
+    int plen = 0;
+    return h2_read_exact(c, &pend, &plen, buf, n);
+}
+
 // 写一帧
 static int h2_write_frame(PxConn* c, unsigned char ty, unsigned char flags, unsigned int stream,
                           const unsigned char* payload, int plen) {
@@ -568,73 +583,567 @@ static int h2_write_frame(PxConn* c, unsigned char ty, unsigned char flags, unsi
     return 0;
 }
 
-// ==================== 主处理 ====================
+// ==================== M516：真帧循环 → 公共管道 ====================
+// 口径 v2（docs/HTTP2_DECISION.md · M516）：h2c Upgrade 与 prior-knowledge 都走真帧层；
+// 请求经 px_http_dispatch_h2 进公共管道（与 h1.1 / H3 同一张 handler 表），响应经
+// PxHttpOut 抽象编码为 HEADERS + DATA 帧（与 H3 同形）。
+// · 流控：发送侧遵守 peer 的 SETTINGS_INITIAL_WINDOW_SIZE / WINDOW_UPDATE / MAX_FRAME_SIZE，
+//   窗口为 0 时 DATA 排队，收到 WINDOW_UPDATE 后补发 —— 不超窗发 DATA。
+// · HPACK：一期只用静态表 + 字面量（RFC 7541 合规；不做动态表引用）。
+// · 多流：同一连接上每流独立 req 累积 / 独立响应发送（不串流）。
 
-// 处理 HTTP/2 连接（upgrade=1 h2c 已读 HTTP/1.1 请求头；否则 prior knowledge）
-// residual/pending：请求头后缓冲的残留字节（含 client preface）
-void px_h2_handle(void* cp, int upgrade, const unsigned char* residual, int rlen) {
-    PxConn* c = (PxConn*)cp;
-    if (upgrade) {
-        static const char* sw = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n";
-        px_conn_write(c, sw, (int)strlen(sw));
+#define H2_MAX_STREAMS 16
+#define H2_DEFAULT_WINDOW 65535L
+#define H2_DEFAULT_MAX_FRAME 16384
+#define H2_OUT_BODY_MAX (16 * 1024 * 1024)
+#define H2_RQ_BODY_MAX  (16 * 1024 * 1024)
+
+typedef struct H2Conn H2Conn;
+
+typedef struct {
+    int used;
+    unsigned int id;
+    // ── 请求累积 ──
+    int got_headers;
+    H2Header hdrs[32];
+    int nh;
+    char method[16];
+    char path[4096];
+    char authority[256];
+    char scheme[16];
+    unsigned char* rq_body;
+    int rq_blen, rq_bcap;
+    int req_done;
+    // ── 响应缓冲（out 回调写入 ↓ flush 发送） ──
+    int o_begun, o_done, o_status, o_head_only;
+    long long o_decl_len;
+    char o_ct[256];
+    char o_extra[4096];
+    unsigned char* o_body;
+    int o_blen, o_bcap;
+    unsigned char* o_hblock;
+    int o_hblen;
+    int o_sent_hdr, o_off, o_end_sent;
+    long send_window;
+} H2Stream;
+
+struct H2Conn {
+    PxConn* c;
+    long conn_window;
+    long peer_init_window;
+    int peer_max_frame;
+    char peer[96];
+    H2Stream* streams;
+};
+
+static void h2_peer_addr(PxConn* c, char* out, int cap) {
+    out[0] = 0;
+    struct sockaddr_storage ss;
+    memset(&ss, 0, sizeof(ss));
+    socklen_t sl = sizeof(ss);
+    if (getpeername(c->fd, (struct sockaddr*)&ss, &sl) != 0) return;
+    if (ss.ss_family == AF_INET) {
+        struct sockaddr_in* a = (struct sockaddr_in*)&ss;
+        snprintf(out, (size_t)cap, "%s:%d", inet_ntoa(a->sin_addr), ntohs(a->sin_port));
+    } else if (ss.ss_family == AF_INET6) {
+        struct sockaddr_in6* a6 = (struct sockaddr_in6*)&ss;
+        char ip[64];
+        if (inet_ntop(AF_INET6, &a6->sin6_addr, ip, sizeof(ip)))
+            snprintf(out, (size_t)cap, "[%s]:%d", ip, ntohs(a6->sin6_port));
     }
-    // 服务端 SETTINGS（空）
-    h2_write_frame(c, 4, 0, 0, NULL, 0);
-    // 读 client preface（24 字节）
-    const unsigned char* pend = residual;
-    int plen = rlen;
-    unsigned char preface[24];
-    if (h2_read_exact(c, &pend, &plen, preface, 24) != 0) return;
-    static const unsigned char PREFACE[24] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
-    if (memcmp(preface, PREFACE, 24) != 0) return;
-    // 帧循环
+}
+
+static H2Stream* h2_stream_find(H2Conn* hc, unsigned int id) {
+    for (int i = 0; i < H2_MAX_STREAMS; i++)
+        if (hc->streams[i].used && hc->streams[i].id == id) return &hc->streams[i];
+    return NULL;
+}
+
+static void h2_stream_free(H2Stream* s) {
+    free(s->rq_body);
+    free(s->o_body);
+    free(s->o_hblock);
+    memset(s, 0, sizeof(*s));
+}
+
+static H2Stream* h2_stream_new(H2Conn* hc, unsigned int id) {
+    for (int i = 0; i < H2_MAX_STREAMS; i++) {
+        H2Stream* s = &hc->streams[i];
+        if (!s->used) {
+            memset(s, 0, sizeof(*s));
+            s->used = 1;
+            s->id = id;
+            s->send_window = hc->peer_init_window;
+            return s;
+        }
+    }
+    return NULL;
+}
+
+static void h2_reap(H2Conn* hc) {
+    for (int i = 0; i < H2_MAX_STREAMS; i++)
+        if (hc->streams[i].used && hc->streams[i].o_end_sent) h2_stream_free(&hc->streams[i]);
+}
+
+// ---- PxHttpOut 的 h2 实现（impl = H2Stream*）：缓冲，dispatch 返回后 flush ----
+
+static void h2_out_begin(PxHttpOut* o, int status, const char* ct, long long body_len,
+                         int head_only, int keep_alive, const char* extra_headers) {
+    (void)keep_alive;   // h2 无 Connection 语义
+    H2Stream* st = (H2Stream*)o->impl;
+    st->o_begun = 1;
+    st->o_status = status;
+    st->o_decl_len = body_len;
+    st->o_head_only = head_only;
+    snprintf(st->o_ct, sizeof(st->o_ct), "%s", ct ? ct : "");
+    snprintf(st->o_extra, sizeof(st->o_extra), "%s", extra_headers ? extra_headers : "");
+    st->o_blen = 0;
+    st->o_off = 0;
+    st->o_sent_hdr = 0;
+    st->o_end_sent = 0;
+}
+
+static int h2_out_write(PxHttpOut* o, const void* buf, size_t n) {
+    H2Stream* st = (H2Stream*)o->impl;
+    if (n == 0) return 0;
+    if (st->o_blen + (int)n > st->o_bcap) {
+        int nc = st->o_bcap > 0 ? st->o_bcap * 2 : 4096;
+        while (nc < st->o_blen + (int)n && nc < H2_OUT_BODY_MAX) nc *= 2;
+        if (nc >= H2_OUT_BODY_MAX) nc = H2_OUT_BODY_MAX;
+        if (nc < st->o_blen + (int)n) return -1;
+        unsigned char* nb = (unsigned char*)realloc(st->o_body, (size_t)nc);
+        if (!nb) return -1;
+        st->o_body = nb;
+        st->o_bcap = nc;
+    }
+    memcpy(st->o_body + st->o_blen, buf, n);
+    st->o_blen += (int)n;
+    return (int)n;
+}
+
+static void h2_out_end(PxHttpOut* o) {
+    H2Stream* st = (H2Stream*)o->impl;
+    st->o_done = 1;
+}
+
+static void h2_out_respond(PxHttpOut* o, int status, const char* ct, const char* body,
+                           int body_len, int head_only, int keep_alive, const char* extra_headers) {
+    int no_body = (status == 204 || status == 304);
+    o->begin(o, status, ct, no_body ? 0 : (long long)body_len, head_only, keep_alive, extra_headers);
+    if (!head_only && !no_body && body_len > 0) o->write(o, body, (size_t)body_len);
+    o->end(o);
+}
+
+// ---- 响应编码（HPACK 静态表 + 字面量无索引）----
+
+static int h2_put_str(unsigned char* out, int o, int cap, const char* s) {
+    int len = (int)strlen(s);
+    if (o < 0 || o + len + 8 > cap) return -1;
+    if (len < 127) {
+        out[o++] = (unsigned char)len;
+    } else {
+        out[o++] = 127;
+        int v = len - 127;
+        while (v >= 128) { out[o++] = (unsigned char)((v % 128) + 128); v /= 128; }
+        out[o++] = (unsigned char)v;
+    }
+    memcpy(out + o, s, (size_t)len);
+    return o + len;
+}
+
+static int h2_put_hdr(unsigned char* out, int o, int cap, const char* name, const char* val) {
+    if (o < 0 || o + 2 > cap) return -1;
+    out[o++] = 0x00;   // literal without indexing, new name
+    o = h2_put_str(out, o, cap, name);
+    return h2_put_str(out, o, cap, val);
+}
+
+static int h2_status_static_idx(int s) {
+    switch (s) {
+        case 200: return 8;
+        case 204: return 9;
+        case 206: return 10;
+        case 304: return 11;
+        case 400: return 12;
+        case 404: return 13;
+        case 500: return 14;
+    }
+    return 0;
+}
+
+static int h2_skip_extra_hdr(const char* n) {
+    return strcasecmp(n, "connection") == 0 || strcasecmp(n, "keep-alive") == 0 ||
+           strcasecmp(n, "transfer-encoding") == 0 || strcasecmp(n, "upgrade") == 0 ||
+           strcasecmp(n, "proxy-connection") == 0 || strcasecmp(n, "http2-settings") == 0 ||
+           strcasecmp(n, "content-length") == 0 || strcasecmp(n, "content-type") == 0;
+}
+
+// 响应 → HPACK 块（:status + content-type + content-length + 管道 extra）
+static void h2_encode_response(H2Stream* st) {
+    if (st->o_hblock) { free(st->o_hblock); st->o_hblock = NULL; st->o_hblen = 0; }
+    int cap = 4096 + (int)strlen(st->o_extra) * 2 + (int)strlen(st->o_ct) + 512;
+    unsigned char* b = (unsigned char*)malloc((size_t)cap);
+    if (!b) return;
+    int o = 0;
+    int idx = h2_status_static_idx(st->o_status);
+    if (idx) {
+        b[o++] = (unsigned char)(0x80 | idx);
+    } else {
+        char sv[16];
+        snprintf(sv, sizeof(sv), "%d", st->o_status);
+        o = h2_put_hdr(b, o, cap, ":status", sv);
+    }
+    if (o >= 0 && st->o_ct[0]) o = h2_put_hdr(b, o, cap, "content-type", st->o_ct);
+    if (o >= 0 && st->o_status != 204 && st->o_status != 304 && st->o_decl_len >= 0) {
+        char lv[32];
+        snprintf(lv, sizeof(lv), "%lld", st->o_decl_len);
+        o = h2_put_hdr(b, o, cap, "content-length", lv);
+    }
+    const char* p = st->o_extra;
+    while (o >= 0 && *p) {
+        const char* eol = strstr(p, "\r\n");
+        int ln = eol ? (int)(eol - p) : (int)strlen(p);
+        char line[1024];
+        if (ln > (int)sizeof(line) - 1) ln = (int)sizeof(line) - 1;
+        memcpy(line, p, (size_t)ln);
+        line[ln] = 0;
+        char* colon = strchr(line, ':');
+        if (colon && line[0] && line[0] != ' ') {
+            *colon = 0;
+            char* name = line;
+            for (char* q = name; *q; q++) if (*q >= 'A' && *q <= 'Z') *q = (char)(*q - 'A' + 'a');
+            char* val = colon + 1;
+            while (*val == ' ' || *val == '\t') val++;
+            int vl = (int)strlen(val);
+            while (vl > 0 && (val[vl - 1] == ' ' || val[vl - 1] == '\t')) val[--vl] = 0;
+            if (!h2_skip_extra_hdr(name)) o = h2_put_hdr(b, o, cap, name, val);
+        }
+        if (!eol) break;
+        p = eol + 2;
+    }
+    if (o < 0) o = 0;
+    st->o_hblock = b;
+    st->o_hblen = o;
+}
+
+// ---- 发送（流控窗口约束；窗口为 0 就停下等 WINDOW_UPDATE）----
+
+static void h2_flush_stream(H2Conn* hc, H2Stream* st) {
+    if (!st->used || !st->o_done || st->o_end_sent || !st->o_begun) return;
+    if (!st->o_sent_hdr) {
+        if (!st->o_hblock) h2_encode_response(st);
+        if (!st->o_hblock) return;
+        int empty_body = (st->o_blen == 0);
+        unsigned char fl = (unsigned char)(0x4 | (empty_body ? 0x1 : 0x0));
+        if (h2_write_frame(hc->c, 1, fl, st->id, st->o_hblock, st->o_hblen) != 0) { st->o_end_sent = 1; return; }
+        st->o_sent_hdr = 1;
+        if (empty_body) { st->o_end_sent = 1; return; }
+    }
+    while (st->o_off < st->o_blen) {
+        long avail = hc->conn_window < st->send_window ? hc->conn_window : st->send_window;
+        if (avail <= 0) return;   // 等 WINDOW_UPDATE（不超窗发出）
+        int chunk = st->o_blen - st->o_off;
+        if (chunk > hc->peer_max_frame) chunk = hc->peer_max_frame;
+        if ((long)chunk > avail) chunk = (int)avail;
+        int last = (st->o_off + chunk >= st->o_blen);
+        if (h2_write_frame(hc->c, 0, last ? 0x1 : 0x0, st->id, st->o_body + st->o_off, chunk) != 0) {
+            st->o_end_sent = 1;
+            return;
+        }
+        st->o_off += chunk;
+        hc->conn_window -= chunk;
+        st->send_window -= chunk;
+        if (last) st->o_end_sent = 1;
+    }
+}
+
+static void h2_flush_all(H2Conn* hc) {
+    for (int i = 0; i < H2_MAX_STREAMS; i++)
+        if (hc->streams[i].used) h2_flush_stream(hc, &hc->streams[i]);
+}
+
+// ---- 请求派发：H2Stream → req dict → 公共管道 ----
+
+static void h2_dispatch(H2Conn* hc, H2Stream* st) {
+    if (st->req_done) return;
+    st->req_done = 1;
+    LXValue req = px_dict();
+    px_root_push_keep(req);
+    LXValue hdr = px_dict();
+    PX_KEEP(hdr);
+    int has_host = 0;
+    for (int i = 0; i < st->nh; i++) {
+        const char* n = st->hdrs[i].name;
+        if (n[0] == ':') continue;
+        if (strcasecmp(n, "host") == 0) has_host = 1;
+        px_dict_set(hdr, n, px_str(st->hdrs[i].value));
+    }
+    if (!has_host && st->authority[0]) px_dict_set(hdr, "Host", px_str(st->authority));
+    px_dict_set(req, "method", px_str(st->method[0] ? st->method : "GET"));
+    px_dict_set(req, "path", px_str(st->path[0] ? st->path : "/"));
+    px_dict_set(req, "authority", px_str(st->authority));
+    px_dict_set(req, "scheme", px_str(st->scheme));
+    px_dict_set(req, "headers", hdr);
+    px_dict_set(req, "body", px_str_len(st->rq_body ? (const char*)st->rq_body : "", st->rq_blen));
+    px_dict_set(req, "remote", px_str(hc->peer));
+    PxHttpOut out;
+    memset(&out, 0, sizeof(out));
+    out.impl = st;
+    out.respond = h2_out_respond;
+    out.begin = h2_out_begin;
+    out.write = h2_out_write;
+    out.end = h2_out_end;
+    px_http_dispatch_h2(&out, req, 1);
+    px_root_pop();
+    h2_flush_stream(hc, st);
+}
+
+// ---- 连接级状态 ----
+
+static void h2_apply_settings(H2Conn* hc, const unsigned char* payload, int plen) {
+    for (int i = 0; i + 6 <= plen; i += 6) {
+        unsigned int id2 = ((unsigned int)payload[i] << 8) | payload[i + 1];
+        unsigned int v = ((unsigned int)payload[i + 2] << 24) | ((unsigned int)payload[i + 3] << 16) |
+                         ((unsigned int)payload[i + 4] << 8) | (unsigned int)payload[i + 5];
+        if (id2 == 4) {          // SETTINGS_INITIAL_WINDOW_SIZE
+            long nv = (long)v;
+            long delta = nv - hc->peer_init_window;
+            hc->peer_init_window = nv;
+            for (int k = 0; k < H2_MAX_STREAMS; k++)
+                if (hc->streams[k].used) hc->streams[k].send_window += delta;
+        } else if (id2 == 5) {   // SETTINGS_MAX_FRAME_SIZE
+            if (v >= 16384 && v <= 16777215) hc->peer_max_frame = (int)v;
+        }
+    }
+}
+
+static H2Conn* h2_conn_new(PxConn* c) {
+    H2Conn* hc = (H2Conn*)calloc(1, sizeof(H2Conn));
+    if (!hc) return NULL;
+    hc->c = c;
+    hc->conn_window = H2_DEFAULT_WINDOW;
+    hc->peer_init_window = H2_DEFAULT_WINDOW;
+    hc->peer_max_frame = H2_DEFAULT_MAX_FRAME;
+    hc->streams = (H2Stream*)calloc(H2_MAX_STREAMS, sizeof(H2Stream));
+    if (!hc->streams) { free(hc); return NULL; }
+    h2_peer_addr(c, hc->peer, (int)sizeof(hc->peer));
+    // 服务端 SETTINGS：ENABLE_PUSH=0（RFC 9113 §6.5.2；不做 server push）
+    unsigned char s[6] = { 0x00, 0x02, 0x00, 0x00, 0x00, 0x00 };
+    h2_write_frame(c, 4, 0, 0, s, 6);
+    return hc;
+}
+
+static void h2_conn_free(H2Conn* hc) {
+    if (!hc) return;
+    for (int i = 0; i < H2_MAX_STREAMS; i++)
+        if (hc->streams[i].used) h2_stream_free(&hc->streams[i]);
+    free(hc->streams);
+    free(hc);
+}
+
+static void h2_frame_loop(H2Conn* hc) {
     for (;;) {
         unsigned char hdr[9];
         unsigned char* payload = NULL;
         int plen_out = 0;
         unsigned char fty = 0, fflags = 0;
         unsigned int fstream = 0;
-        if (h2_read_frame(c, &pend, &plen, hdr, &payload, &plen_out, &fty, &fflags, &fstream) != 0) {
-            if (payload) free(payload);
-            break;
-        }
+        if (h2_read_frame_c(hc->c, hdr, &payload, &plen_out, &fty, &fflags, &fstream) != 0) break;
+        int quit = 0;
         switch (fty) {
-            case 4: // SETTINGS：无 ACK → 回 ACK
-                if (!(fflags & 1)) h2_write_frame(c, 4, 1, 0, NULL, 0);
-                break;
-            case 6: // PING → ACK
-                h2_write_frame(c, 6, 1, 0, payload, plen_out);
-                break;
-            case 1: { // HEADERS
-                H2Header hdrs[32];
-                int nh = h2_hpack_decode(payload, plen_out, hdrs, 32);
-                if (nh > 0) {
-                    const char* method = "GET";
-                    const char* path = "/";
-                    for (int i = 0; i < nh; i++) {
-                        if (strcmp(hdrs[i].name, ":method") == 0) method = hdrs[i].value;
-                        else if (strcmp(hdrs[i].name, ":path") == 0) path = hdrs[i].value;
+            case 0: {   // DATA
+                H2Stream* st = h2_stream_find(hc, fstream);
+                int off = 0, dlen = plen_out;
+                if (fflags & 0x8) {   // PADDED
+                    if (dlen < 1) { dlen = 0; }
+                    else { int pad = payload[0]; off = 1; dlen -= 1 + pad; if (dlen < 0) dlen = 0; }
+                }
+                if (st && !st->req_done) {
+                    if (st->rq_blen + dlen <= H2_RQ_BODY_MAX) {
+                        if (st->rq_blen + dlen > st->rq_bcap) {
+                            int nc = st->rq_bcap > 0 ? st->rq_bcap * 2 : 4096;
+                            while (nc < st->rq_blen + dlen) nc *= 2;
+                            unsigned char* nb = (unsigned char*)realloc(st->rq_body, (size_t)nc);
+                            if (nb) { st->rq_body = nb; st->rq_bcap = nc; }
+                        }
+                        if (st->rq_blen + dlen <= st->rq_bcap) {
+                            if (dlen > 0) memcpy(st->rq_body + st->rq_blen, payload + off, (size_t)dlen);
+                            st->rq_blen += dlen;
+                        }
                     }
-                    char body[512];
-                    int blen = snprintf(body, sizeof(body),
-                                        "<h1>PuXian HTTP/2</h1><p>method=%s path=%s</p>\n",
-                                        method, path);
-                    unsigned char hb[512];
-                    int hbl = h2_hpack_enc_response(hb, 200, "text/html; charset=utf-8", blen);
-                    h2_write_frame(c, 1, 0x4, fstream, hb, hbl);  // HEADERS END_HEADERS
-                    h2_write_frame(c, 0, 0x1, fstream, (const unsigned char*)body, blen); // DATA END_STREAM
+                    if (fflags & 0x1) h2_dispatch(hc, st);   // END_STREAM
+                }
+                if (plen_out > 0) {
+                    unsigned char wu[4];
+                    unsigned int inc = (unsigned int)plen_out;
+                    wu[0] = (unsigned char)((inc >> 24) & 0xff);
+                    wu[1] = (unsigned char)((inc >> 16) & 0xff);
+                    wu[2] = (unsigned char)((inc >> 8) & 0xff);
+                    wu[3] = (unsigned char)(inc & 0xff);
+                    h2_write_frame(hc->c, 8, 0, 0, wu, 4);
+                    if (st) h2_write_frame(hc->c, 8, 0, st->id, wu, 4);
                 }
                 break;
             }
-            case 3: // RST_STREAM
-            case 8: // WINDOW_UPDATE
+            case 1: {   // HEADERS
+                unsigned int sid = fstream;
+                if (sid == 0 || (sid & 1) == 0) break;
+                H2Stream* st = h2_stream_find(hc, sid);
+                if (!st) st = h2_stream_new(hc, sid);
+                if (!st) break;
+                int poff = 0, hl = plen_out;
+                if (fflags & 0x8) {
+                    if (hl < 1) { hl = 0; }
+                    else { int pad = payload[0]; poff = 1; hl -= 1 + pad; if (hl < 0) hl = 0; }
+                }
+                if (fflags & 0x20) { poff += 5; hl -= 5; if (hl < 0) hl = 0; }
+                unsigned char* hbuf = (unsigned char*)malloc((size_t)(hl > 0 ? hl : 1));
+                int hblen = hl > 0 ? hl : 0;
+                if (!hbuf) break;
+                if (hblen > 0) memcpy(hbuf, payload + poff, (size_t)hblen);
+                free(payload); payload = NULL;
+                int hflags = fflags;
+                while (!(hflags & 0x4)) {   // CONTINUATION 直到 END_HEADERS
+                    unsigned char chdr[9];
+                    unsigned char* cp = NULL;
+                    int cplen = 0;
+                    unsigned char cty = 0, cfl = 0;
+                    unsigned int cst = 0;
+                    if (h2_read_frame_c(hc->c, chdr, &cp, &cplen, &cty, &cfl, &cst) != 0) {
+                        free(hbuf); hbuf = NULL; quit = 1; break;
+                    }
+                    if (cty != 9 || cst != sid) { free(cp); free(hbuf); hbuf = NULL; quit = 1; break; }
+                    unsigned char* nb = (unsigned char*)realloc(hbuf, (size_t)(hblen + cplen));
+                    if (!nb) { free(cp); free(hbuf); hbuf = NULL; quit = 1; break; }
+                    hbuf = nb;
+                    if (cplen > 0) memcpy(hbuf + hblen, cp, (size_t)cplen);
+                    hblen += cplen;
+                    hflags = cfl;
+                    free(cp);
+                }
+                if (!hbuf) { if (quit) break; }
+                if (hbuf) {
+                    int nh = h2_hpack_decode(hbuf, hblen, st->hdrs, 32);
+                    free(hbuf);
+                    if (nh < 0) { quit = 1; break; }
+                    st->nh = nh;
+                    st->method[0] = 0; st->path[0] = 0; st->authority[0] = 0; st->scheme[0] = 0;
+                    for (int i = 0; i < nh; i++) {
+                        const char* n = st->hdrs[i].name;
+                        const char* v = st->hdrs[i].value;
+                        if (strcmp(n, ":method") == 0) snprintf(st->method, sizeof(st->method), "%s", v);
+                        else if (strcmp(n, ":path") == 0) snprintf(st->path, sizeof(st->path), "%s", v);
+                        else if (strcmp(n, ":authority") == 0) snprintf(st->authority, sizeof(st->authority), "%s", v);
+                        else if (strcmp(n, ":scheme") == 0) snprintf(st->scheme, sizeof(st->scheme), "%s", v);
+                    }
+                    st->got_headers = 1;
+                    if (fflags & 0x1) h2_dispatch(hc, st);   // END_STREAM
+                }
                 break;
-            case 7: // GOAWAY
-                if (payload) free(payload);
-                return;
-            default:
+            }
+            case 3: {   // RST_STREAM
+                H2Stream* st = h2_stream_find(hc, fstream);
+                if (st) h2_stream_free(st);
                 break;
+            }
+            case 4: {   // SETTINGS
+                if (!(fflags & 0x1)) {
+                    h2_apply_settings(hc, payload, plen_out);
+                    h2_write_frame(hc->c, 4, 0x1, 0, NULL, 0);   // ACK
+                    h2_flush_all(hc);
+                }
+                break;
+            }
+            case 6: {   // PING
+                if (!(fflags & 0x1) && plen_out == 8) h2_write_frame(hc->c, 6, 0x1, 0, payload, 8);
+                break;
+            }
+            case 8: {   // WINDOW_UPDATE
+                if (plen_out >= 4) {
+                    unsigned int inc = ((unsigned int)payload[0] << 24) | ((unsigned int)payload[1] << 16) |
+                                       ((unsigned int)payload[2] << 8) | (unsigned int)payload[3];
+                    inc &= 0x7fffffffu;
+                    if (fstream == 0) hc->conn_window += inc;
+                    else {
+                        H2Stream* st = h2_stream_find(hc, fstream);
+                        if (st) st->send_window += inc;
+                    }
+                    h2_flush_all(hc);
+                }
+                break;
+            }
+            case 7:     // GOAWAY
+                quit = 1;
+                break;
+            default:    // PRIORITY / PUSH_PROMISE / 未知：忽略
+                break;
+        }
+        if (payload) { free(payload); payload = NULL; }
+        h2_reap(hc);
+        if (quit) break;
+    }
+}
+
+// ==================== 入口（runtime.c 调用） ====================
+
+// prior-knowledge：h1.1 请求行解析已消费 preface 的前 18 字节（"PRI * HTTP/2.0\r\n\r\n"），
+// 余下 6 字节 "SM\r\n\r\n" 经 px_conn_pushback 留在连接里 —— 这里读完它即进帧循环。
+void px_h2_serve_prior(void* cp) {
+    PxConn* c = (PxConn*)cp;
+    struct timeval tv = { 15, 0 };
+    setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    unsigned char tail[6];
+    if (h2_read_n(c, tail, 6) != 0 || memcmp(tail, "SM\r\n\r\n", 6) != 0) return;
+    H2Conn* hc = h2_conn_new(c);
+    if (!hc) return;
+    h2_frame_loop(hc);
+    h2_conn_free(hc);
+}
+
+// h2c Upgrade：h1.1 请求已解析（req dict 齐）→ 写 101 → 读 preface/首帧 SETTINGS →
+// 原请求作为 stream 1 经公共管道 → 继续帧循环。
+void px_h2_serve_upgrade(void* cp, LXValue req) {
+    PxConn* c = (PxConn*)cp;
+    static const char sw[] = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n";
+    px_conn_write(c, sw, (int)(sizeof(sw) - 1));
+    struct timeval tv = { 15, 0 };
+    setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    static const unsigned char PREFACE[24] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    unsigned char pre[24];
+    if (h2_read_n(c, pre, 24) != 0 || memcmp(pre, PREFACE, 24) != 0) return;
+    H2Conn* hc = h2_conn_new(c);
+    if (!hc) return;
+    // RFC 7540 §3.2：preface 之后第一帧必是客户端 SETTINGS —— 先吃它（INITIAL_WINDOW_SIZE 等
+    // 影响 stream 1 的发送窗口），再派发 stream 1。
+    {
+        unsigned char hdr[9];
+        unsigned char* payload = NULL;
+        int plen_out = 0;
+        unsigned char fty = 0, fflags = 0;
+        unsigned int fstream = 0;
+        if (h2_read_frame_c(c, hdr, &payload, &plen_out, &fty, &fflags, &fstream) != 0) {
+            h2_conn_free(hc);
+            return;
+        }
+        if (fty == 4 && !(fflags & 0x1)) {
+            h2_apply_settings(hc, payload, plen_out);
+            h2_write_frame(c, 4, 0x1, 0, NULL, 0);
         }
         if (payload) free(payload);
     }
+    H2Stream* st = h2_stream_new(hc, 1);
+    if (st) {
+        PxHttpOut out;
+        memset(&out, 0, sizeof(out));
+        out.impl = st;
+        out.respond = h2_out_respond;
+        out.begin = h2_out_begin;
+        out.write = h2_out_write;
+        out.end = h2_out_end;
+        px_http_dispatch_h2_pre(&out, req, 1);
+        h2_flush_all(hc);
+        h2_reap(hc);
+    }
+    h2_frame_loop(hc);
+    h2_conn_free(hc);
 }

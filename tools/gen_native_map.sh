@@ -67,7 +67,10 @@ gen() {
 #   可能要用 QUIC**。生成器按宏块归属推断，看不到这层关系 ⇒ 必须显式声明，
 #   否则「只用 opts.http3 开 H3」的程序会被自动裁剪掉 quic（= M180 修的静默失效）。
 #   加新条目时请同时在 docs/HTTP2_DECISION.md §2.2 记账。
-EXTRA_MAP="px_serve=quic"
+# M516：px_serve 同时接受 h2c / prior-knowledge（HTTP/2 已实现）⇒ 引用它也应保留 h2 模块
+#   （要裁用 --no-h2；否则自动裁剪会把 runtime_h2.c 裁掉 ⇒ h2 静默不可用）。
+EXTRA_MAP="px_serve=quic
+px_serve=h2"
 MAP="$( { gen; echo "$EXTRA_MAP"; } | LC_ALL=C sort -u)"
 echo "$MAP"
 

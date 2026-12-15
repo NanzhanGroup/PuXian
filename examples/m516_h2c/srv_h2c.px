@@ -1,0 +1,17 @@
+# M516 门用服务器：h2c 真帧循环 → 公共管道（默认构建，不开任何 h2 开关）
+var port = 18320
+let pe = env("PX_H2C_PORT")
+if pe != null:
+    port = int(pe)
+
+def ver(req, params):
+    return {"status": 200, "body": "ver=" + req["version"]}
+
+def echo(req, params):
+    return {"status": 200, "body": "echo:" + req["body"]}
+
+route("GET", "/ver", ver)
+route("POST", "/echo", echo)
+
+print("SRV-READY")
+px_serve(port, "/tmp/m516_h2c_docroot", 5000)

@@ -79,6 +79,7 @@ onnx_model_close=onnx
 onnx_model_open=onnx
 onnx_op_names=onnx
 onnx_run=onnx
+px_serve=h2
 px_serve=quic
 quic_0rtt_rejected=quic
 quic_0rtt_save=quic

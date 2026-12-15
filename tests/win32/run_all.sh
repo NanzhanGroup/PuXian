@@ -137,6 +137,12 @@ echo "########## ⑳ W43：真机风暴取证脚本自证（正常档 / 容量�
 gate run_w43_storm    tests/win32/run_w43_storm.sh
 
 echo
+echo "########## ㉑ W5X（M516）：Windows HTTP/2（h2c）真帧循环 + Linux 逐字节对拍 ##########"
+#   runtime_h2.c 只经 PxConn 收发（无 _WIN32 分支）⇒ 跨平台免移植；本门验证 wine 下真能跑
+#   且与 Linux 同源产物六项输出逐字节一致（prior/upgrade/flow/multi/post/ver）。
+gate run_w5x_h2       tests/win32/run_w5x_h2.sh
+
+echo
 # rc=2 是「环境错（本机不可判）」：既不冒充代码回归，也不冒充绿灯 —— 单独计数并以 2 退出。
 if [ "$rc" = 0 ] && [ "${ENVFAIL:-0}" -gt 0 ]; then
   echo "run_all: ENV-UNJUDGED（$ENVFAIL 门环境错/本机不可判，其余全绿）"; exit 2

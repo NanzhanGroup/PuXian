@@ -32102,7 +32102,8 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
 // version="HTTP/3"、request_id、cookie、form/multipart 解析、请求体 gzip 解压），
 // 随后送入公共管道 px_http_dispatch —— 与 HTTP/1.1 共用 vhost/路由/限流/日志/静态/.px。
 // 响应由 pout（H3 PxHttpOut 实现）编码为 HEADERS/DATA 帧，管道不感知传输差异。
-void px_http_dispatch_h3(PxHttpOut* pout, LXValue req, int client_keep_alive) {
+// M516：h2 / h3 共用桥（唯一差异 = version 字样）
+static void px_http_dispatch_hx(PxHttpOut* pout, LXValue req, int client_keep_alive, const char* ver_str) {
     LXValue mv = px_dict_get(req, "method");
     LXValue pv = px_dict_get(req, "path");
     const char* method = (mv.type == PX_STR) ? mv.as.obj->as.str.data : "GET";
@@ -32141,7 +32142,7 @@ void px_http_dispatch_h3(PxHttpOut* pout, LXValue req, int client_keep_alive) {
     px_dict_set(req, "path", px_str(path));
     px_dict_set(req, "query", px_str(query));
     px_dict_set(req, "raw_query", px_str(raw_query));   // M136 缺陷 90
-    px_dict_set(req, "version", px_str("HTTP/3"));
+    px_dict_set(req, "version", px_str(ver_str));
     px_dict_set(req, "request_id", px_str(req_id));
     LXValue headers = px_dict_get(req, "headers");
     if (headers.type != PX_DICT) { headers = px_dict(); px_dict_set(req, "headers", headers); }
@@ -32188,6 +32189,34 @@ void px_http_dispatch_h3(PxHttpOut* pout, LXValue req, int client_keep_alive) {
     }
     px_http_dispatch(pout, req, method, path, query, client_keep_alive, req_id, 0, 0); // H3: async_ok=0 skip_pre=0 同步零变化
     px_reset_request_state();
+}
+
+// M516：h2 入口（prior-knowledge / 流式请求）：与 H3 同一桥，version 标 "HTTP/2"
+void px_http_dispatch_h2(PxHttpOut* pout, LXValue req, int client_keep_alive) {
+    px_http_dispatch_hx(pout, req, client_keep_alive, "HTTP/2");
+}
+
+// M516：h2c 升级入口 —— h1.1 已解析的 req dict（method/path/query/body/headers 齐），
+// 只把 version 改标为 HTTP/2 后直接进公共管道（不再解 URL / 不重解析 form）。
+void px_http_dispatch_h2_pre(PxHttpOut* pout, LXValue req, int client_keep_alive) {
+    LXValue mv = px_dict_get(req, "method");
+    LXValue pv = px_dict_get(req, "path");
+    LXValue qv = px_dict_get(req, "query");
+    const char* method = (mv.type == PX_STR) ? mv.as.obj->as.str.data : "GET";
+    const char* path = (pv.type == PX_STR) ? pv.as.obj->as.str.data : "/";
+    const char* query = (qv.type == PX_STR) ? qv.as.obj->as.str.data : "";
+    char req_id[64];
+    px_new_req_id(req_id, sizeof(req_id));
+    g_px_ctx_n = 0;
+    px_dict_set(req, "version", px_str("HTTP/2"));
+    px_dict_set(req, "request_id", px_str(req_id));
+    px_http_dispatch(pout, req, method, path, query, client_keep_alive, req_id, 0, 0);
+    px_reset_request_state();
+}
+
+// M516：h2 入口包装（原 H3 签名保持）
+void px_http_dispatch_h3(PxHttpOut* pout, LXValue req, int client_keep_alive) {
+    px_http_dispatch_hx(pout, req, client_keep_alive, "HTTP/3");
 }
 
 
@@ -33196,6 +33225,21 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
         //   （2026-11-25 实测：GET /index.html HTTP/1.1 无 Host ⇒ 200 + 正常体）。
         if (!fr_reject && host_n == 0 && strncmp(ver, "HTTP/1.1", 8) == 0) fr_reject = 400;
 
+#ifndef PX_NO_H2
+        // M516：h2 prior-knowledge 前导（method=PRI / target=* / 版本 HTTP/2.0）——
+        // 在版本校验 505 之前截住，交 px_h2_serve_prior 进真 h2 帧循环。
+        // 前导 head 18 字节已被请求行解析消费；余下 6 字节 "SM\r\n\r\n" 交还连接。
+        if (fr_reject == 505 && strcmp(method, "PRI") == 0 && strcmp(target, "*") == 0) {
+            int lo0 = header_end + 4;
+            if (lo0 < len) px_conn_pushback(conn, buf + lo0, (size_t)(len - lo0));
+            px_root_pop();
+            px_h2_serve_prior(conn);
+            px_pxpend_close(fd);
+            g_cur_conn = NULL;
+            return px_null();
+        }
+#endif
+
         // M432（缺陷 891）：长度声明终判（放在 req_id 生成之后：拒绝响应要带 X-Request-Id）
         if (!fr_reject) fr_reject = px_framing_resolve(&fr);
         if (fr_reject) {
@@ -33372,19 +33416,12 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
             }
         }
 
-// ═══ M180（第 58 轮）：**HTTP/2 明确不做**（口径 = docs/HTTP2_DECISION.md）═══
-// 修前：h2c Upgrade 与 h2 prior-knowledge 一律进 `px_h2_handle`，而那个帧循环**不接
-//   vhost/handler 管道**，只回一个固定演示页（`<h1>PuXian HTTP/2</h1>`）⇒ 客户端拿到
-//   **200 + 与本站无关的内容**（最坏一类：静默给错值；晨曦 QA 清单 P0-3 的病灶之一）。
-// 现在（RFC 7230 允许「忽略 Upgrade」）：
-//   · `Upgrade: h2c` ⇒ **忽略升级，按 HTTP/1.1 正常服务**（请求仍被正确处理，客户端
-//     拿到真实的 docroot/handler 内容；本进程首次遇到时打一行 stderr 说明）；
-//   · h2 **prior-knowledge 前导**（`PRI * HTTP/2.0`）⇒ 无法当 h1.1 解释 ⇒ **505 + 说明**；
-//   · 演示帧层（HPACK/多流）**收进显式开关** `opts{"h2_demo": true}`（默认关；仅供
-//     examples/m35_h2.px、m38_h2_multi.px 这类**能力演示/回归**使用，生产不要开）。
-        // ⚠️ 本块**不在** `#ifndef PX_NO_H2` 里：它的两条行为（忽略 h2c 升级 / 拒绝
-        //   prior-knowledge）都是**纯 HTTP/1.1 行为**，与 runtime_h2.c 是否存在无关
-        //   （只有 `opts.h2_demo` 的演示帧层需要那个模块，见内层 guard）。
+// ═══ M516（口径 v2 = docs/HTTP2_DECISION.md）：HTTP/2 已支持（h2c 明文）═══
+// 两条入口都在更上方处理完：
+//   · prior-knowledge（method=PRI / target=* / HTTP/2.0）→ px_h2_serve_prior（帧循环 → 公共管道）
+//   · Upgrade: h2c → px_h2_serve_upgrade（101 → 原请求 stream 1 → 帧循环）
+// 本块只在 --no-h2 构建里有意义（prior-knowledge 上面已 505 拦截，这里不可达；h2c 落到
+// 下面的 #else 分支：忽略升级按 HTTP/1.1 服务 = 旧行为）；保留 PRI 分支作纵深防御。
         {
             // M180 修正：修前这里写的是 `strncmp(target, "PRI * HTTP/2.0", 14)`
             //   —— 而 `target` 是请求行解析**切出来的第二段**（`PRI * HTTP/2.0`
@@ -33394,6 +33431,8 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
             //   现在按**解析后的方法**判定：`method == "PRI" && target == "*"`
             //   （`OPTIONS *` 是合法 h1.1，方法名能区分开）。
             if (strcmp(method, "PRI") == 0 && strcmp(target, "*") == 0) {
+                // M516：h2 已支持时此处不可达（prior-knowledge 在版本校验处已交 px_h2_serve_prior）；
+                // 仅 --no-h2 构建走到这里：明确 505（旧行为）。
                 static const char h2_505[] =
                     "HTTP/2 未支持（PuXian 口径：不做 h2）。\n"
                     "请使用 HTTP/1.1，或 HTTP/3（opts{\"http3\": true} + Alt-Svc）。\n"
@@ -33407,31 +33446,33 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
             int is_h2c = upg.type == PX_STR && strcasestr(upg.as.obj->as.str.data, "h2c");
             if (is_h2c) {
 #ifndef PX_NO_H2
-                if (g_px_h2_demo) {
-                    // 显式开的演示帧层（默认关）：保留 M35 的 h2c 升级 + 帧循环
-                    const unsigned char* residual = (const unsigned char*)buf + (header_end + 4) + content_length;
-                    int rlen = 0;
-                    if (len > (header_end + 4) + content_length) rlen = len - ((header_end + 4) + content_length);
-                    px_h2_handle(conn, 1, residual, rlen);
-                    goto req_done;
-                }
+                // M516：真 h2c 升级 —— 101 → 原请求作 stream 1 → 帧循环
+                if (body_tmp_path[0]) unlink(body_tmp_path);
+                if (body_tmp_file >= 0) { close(body_tmp_file); body_tmp_file = -1; }
+                if (body_buf) { xfree(body_buf); body_buf = NULL; }
+                px_h2_serve_upgrade(conn, req);
+                px_reset_request_state();
+                px_root_pop();
+                px_pxpend_close(fd);
+                g_cur_conn = NULL;
+                return px_null();
 #else
                 if (g_px_h2_demo) {
                     static int h2d_warned = 0;
                     if (!h2d_warned) {
                         h2d_warned = 1;
                         fprintf(stderr, "[px-serve] opts.h2_demo 已设，但本产物以 --no-h2（或按引用集自动裁剪）"
-                                        "编译 ⇒ h2 演示帧层不可用；请求将按 HTTP/1.1 处理\n");
+                                        "编译 ⇒ h2 不可用；请求将按 HTTP/1.1 处理\n");
                     }
                 }
-#endif
                 static int h2c_noted = 0;
                 if (!h2c_noted) {
                     h2c_noted = 1;
                     fprintf(stderr, "[px-serve] 忽略 h2c 升级请求：按 HTTP/1.1 服务"
-                                    "（h2 未支持；见 docs/HTTP2_DECISION.md）\n");
+                                    "（本产物未编入 h2；见 docs/HTTP2_DECISION.md）\n");
                 }
                 // 不升级：继续走下面的公共管道（HTTP/1.1）
+#endif
             }
         }
 #ifndef PX_NO_WS
@@ -34481,13 +34522,13 @@ static LXValue bi_px_serve(LXValue* args, int nargs, void* ctx) {
         //   ⚠️ 不影响 native `gzip_compress()`（用户显式压缩永远可用）。
         LXValue gz_on = px_dict_get(args[3], "gzip");
         if (gz_on.type == PX_BOOL) g_px_gzip_enabled = gz_on.as.b ? 1 : 0;
-        // M180：opts.h2_demo —— **显式**启用 h2 演示帧层（默认关；生产不要开）
+        // M516：opts.h2_demo 已废弃 —— h2 已内建（h2c / prior-knowledge 默认走真帧层）。
+        //   保留键名只为兼容旧脚本，不再有任何效果（--no-h2 构建下仍只打旧行为提示）。
         {
             LXValue h2d = px_dict_get(args[3], "h2_demo");
             if (h2d.type == PX_BOOL && h2d.as.b) {
                 g_px_h2_demo = 1;
-                fprintf(stderr, "[px-serve] 警告：已启用 h2 演示帧层（opts.h2_demo=true）——"
-                                "它**不接** vhost/handler 管道，仅供能力演示/回归；生产请勿开启\n");
+                fprintf(stderr, "[px-serve] 提示：opts.h2_demo 已废弃（M516 起 h2 内建，无需开启）\n");
             }
         }
 #ifndef PX_NO_QUIC
