@@ -1,10 +1,12 @@
 # HTTP/2 与 HTTP/3 的口径（M180 立 · M516 修订为 v2）
 
 - 初版：东月（dongyue）· 2026-09-22（回应晨曦 QA 清单 P0-3 / P1-4）
-- **v2 修订**：东月 · 2026-12-15（M516）—— h2 从「不做」改为「已实现（第一步 h2c 明文）」
-- 结论一句话：**h2 已支持（h2c 明文走真帧层接公共管道，与 h1.1 / H3 同一张 handler 表）；
-  h2 over TLS（ALPN h2）是第二步，单独一笔提交、门全绿且实测之后才改。H3 仍是现代协议主路线。**
-- 状态：**本文件即口径**，门 `examples/m180_h2_h3_stance/` 与 `examples/m516_h2c/` 守着。
+- **v2 修订**：东月 · 2026-12-15（M516 第一步）—— h2 从「不做」改为「已实现（h2c 明文）」
+- **v3 修订**：东月 · 2026-12-16（M517 第二步）—— ALPN 声明 `{ "h2", "http/1.1" }`（h2 over TLS）
+- 结论一句话：**h2 已支持（h2c 明文 + TLS 上 ALPN h2 两条路都走真帧层接公共管道，与 h1.1 / H3
+  同一张 handler 表）。H3 仍是现代协议主路线。**
+- 状态：**本文件即口径**，门 `examples/m180_h2_h3_stance/` · `examples/m516_h2c/` ·
+  `examples/m517_h2_alpn/` 守着。
 
 ---
 
@@ -24,7 +26,7 @@
 |---|---|
 | 明文 `Upgrade: h2c` | `101 Switching Protocols` → 原请求作 stream 1 → h2 响应帧（HEADERS + DATA）；后续流继续帧循环 |
 | 明文 h2 **prior-knowledge** 前导（`PRI * HTTP/2.0`） | 进真 h2 帧循环 → 请求经 `px_http_dispatch_h2` 进公共管道 → h2 响应帧 |
-| TLS 上声明 `ALPN h2,http/1.1` | **仍协商 `http/1.1`**（第二步之前不动 ALPN —— 铁律） |
+| TLS 上声明 `ALPN h2,http/1.1` | M516 第一步时仍协商 `http/1.1`；**M517 第二步起协商 h2**（见 §1.3） |
 | `--no-h2` 构建 | 旧行为：prior-knowledge ⇒ `505` + 说明；h2c 升级 ⇒ 忽略升级按 HTTP/1.1 服务 |
 
 | 项 | 行为 |
@@ -35,11 +37,18 @@
 | 版本自报 | `req["version"] == "HTTP/2"`（handler 可自证） |
 | 自动裁剪 | `runtime/native_mod_map.txt` 增 `px_serve=h2`（服务端程序默认带 h2；要裁用 `--no-h2`） |
 
-### 1.3 M516 第二步（待办 · 单独一笔提交）
+### 1.3 M517 第二步（已实现 · 2026-12-16）—— h2 over TLS（ALPN）
 
-- h2 over TLS：`alpn_list` 改为 `{ "h2", "http/1.1", NULL }`。
-- **铁律：必须在第一步实现 + 全量门 + 实测全绿之后才改 ALPN** —— ALPN 一旦声明 h2，
-  浏览器会真协商到 h2；实现有 bug 时客户端拿到错内容而不是降级。
+| 客户端行为 | 服务端行为 |
+|---|---|
+| TLS 上 ALPN 声明 `h2,http/1.1` | 协商 **h2** → 连接起点读 24 字节前导 → 真 h2 帧循环 → `px_http_dispatch_h2` |
+| TLS 上 ALPN 只声明 `http/1.1` | 协商 http/1.1 → 旧行为（h1.1 文本） |
+| ALPN 协商到 h2 却发 HTTP/1.1 文本 | 回 `GOAWAY(PROTOCOL_ERROR)` 后关连接（不按 h1.1 服务 · RFC 9113 §3.2） |
+| `--no-h2` 构建 | ALPN 仍只声明 http/1.1（旧行为） |
+
+- 范围：**只有 px_serve 轨**声明 h2（`tl_alpn_h2_offer` 只在 `px_conn_worker` 置位）；
+  ws_serve / sse_serve / stream 接管轨仍只声明 http/1.1（它们不解 h2 帧）。
+- 铁律已满足：第一步 h2c 全量门绿（v0.2.516 · 377/377 @ 83fe9f4c）之后才动 ALPN。
 - 不做：HPACK 动态表（一期）、server push（已废弃）、h2 优先级树（RFC 9113 已移除）。
 
 ### 1.4 收益边界（不美化）

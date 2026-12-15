@@ -3206,3 +3206,13 @@ run m513_module_size bash selfhost/check_m513_module_size.sh
 #     T5 POST body · T6 req.version=="HTTP/2" · T7 h1.1 回归 ·
 #     NC 负控（--no-h2 构建 ⇒ T1/T2 FAIL、T7 OK）。
 run m516_h2c bash examples/m516_h2c/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M517（HTTP/2 第二步 · 2026-12-16）：h2 over TLS（ALPN 声明 h2 → 真帧循环 → 公共管道）
+#   口径 v3（docs/HTTP2_DECISION.md）：px_serve 轨 ALPN = { "h2", "http/1.1" }；
+#   协商 h2 ⇒ 连接起点读前导 → px_h2_serve_alpn → 同一张 handler 表。
+#   判据：T1 ALPN h2 → 200 真实内容 · T2 只 http/1.1 → h1.1 200 · T3 h2-only → ver=HTTP/2 ·
+#     T4 ALPN h2 却发 h1.1 文本 ⇒ GOAWAY(PROTOCOL_ERROR) · T5 多流 · T6 POST ·
+#     T7 TLS h1.1 回归 · T8 curl --http2/--http1.1 独立栈 · S1/S2 只有 px_serve 轨声明 h2 ·
+#     NC 负控（--no-h2 ⇒ ALPN 只 http/1.1、T1/T4 FAIL、h1.1 OK）。
+run m517_h2_alpn bash examples/m517_h2_alpn/verify.sh

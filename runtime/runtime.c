@@ -29794,6 +29794,11 @@ static int px_sni_cb(void* p_ctx, mbedtls_ssl_context* ssl, const unsigned char*
 // tls_server 注册一律同序）→ 无死锁。
 // M245（缺陷 414）：注册**也持 hs_mu** —— 修前只持 tls_mu ⇒ 两锁互不排斥 ⇒ 注册可在两步
 //   握手之间 free 掉握手仍在引用的 cert/key ⇒ UAF（晨曦 P0 崩溃的根因）。见 bi_tls_server。
+// M517：ALPN 列表按轨选择 —— px_serve 轨声明 h2（h2 over TLS）；ws_serve / sse_serve /
+//   stream 接管轨不声明（它们的连接协议只讲 HTTP/1.1 升级 / 文本流，协商到 h2 会把
+//   对端带进 h2 帧而它们不解帧）。thread-local：握手由接受连接的线程发起。
+static __thread int tl_alpn_h2_offer = 0;
+
 static int px_conn_tls_handshake_locked(PxConn* c) {
     mbedtls_ssl_context* ssl = (mbedtls_ssl_context*)c->ssl;
     mbedtls_ssl_config* conf = (mbedtls_ssl_config*)c->conf;
@@ -29832,8 +29837,16 @@ static int px_conn_tls_handshake_locked(PxConn* c) {
     // M31.4a/M37：ALPN 声明 h2 + http/1.1（客户端可选 HTTP/2；握手后按协商协议分发）
     // M-B9b：固定 http/1.1 —— vhost handler 仅在 http/1.1 路径生效；h2 帧循环（M37）绕过 vhost，
     //         生产 Web 服务（多站点/deny/SPA/反代）必须走 handler，故 ALPN 只声明 http/1.1。
-    static const char* alpn_list[] = { "http/1.1", NULL };
-    mbedtls_ssl_conf_alpn_protocols(conf, alpn_list);
+    // M517：h2 over TLS —— px_serve 轨声明 { "h2", "http/1.1" }（M516 第一步全量门绿 +
+    //   实测之后才改，铁律）；其他轨仍只声明 http/1.1（见 tl_alpn_h2_offer 注）。
+    //   --no-h2 构建不声明 h2（旧行为：ALPN 只 http/1.1）。
+    static const char* alpn_h2_list[]  = { "h2", "http/1.1", NULL };
+    static const char* alpn_h11_list[] = { "http/1.1", NULL };
+#ifndef PX_NO_H2
+    mbedtls_ssl_conf_alpn_protocols(conf, tl_alpn_h2_offer ? alpn_h2_list : alpn_h11_list);
+#else
+    mbedtls_ssl_conf_alpn_protocols(conf, alpn_h11_list);
+#endif
     if (mbedtls_ssl_setup(ssl, conf) != 0) return -1;
     mbedtls_ssl_set_bio(ssl, &c->fd, mbedtls_net_send, mbedtls_net_recv, NULL);
     // M108-S2a：**不在本函数内推进握手状态机**（本函数持全局串行锁且无 I/O 预算）——
@@ -30068,6 +30081,13 @@ int px_conn_init(PxConn* c, int fd) {
         return -1;
     }
     c->is_tls = 1;
+#ifndef PX_NO_H2
+    // M517：记录 ALPN 协商结果 —— "h2" ⇒ 该连接在 worker 里直接进 h2 帧循环
+    {
+        const char* ap = mbedtls_ssl_get_alpn_protocol((mbedtls_ssl_context*)c->ssl);
+        if (ap && strcmp(ap, "h2") == 0) c->alpn_h2 = 1;
+    }
+#endif
     return 0;
 }
 
@@ -32953,7 +32973,10 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
     int fd_closed = 0;   // M108-S2c：槽获取失败时 fd 是否已由 px_conn_init 内部收尾
     // M98-S2a：连接槽取/建（fd→PxPend*）—— PxConn 堆化登记（跨 g_pool worker 存活，
     // TLS 会话/读缓冲不随 worker 释放而丢）；新建连接在槽内做握手 + inflight++。
+    // M517：px_serve 轨允许 ALPN 声明 h2（h2 over TLS）；ws_serve / sse_serve 轨不声明
+    tl_alpn_h2_offer = 1;
     PxPend* pend = px_pxpend_enter(fd, &fd_closed);
+    tl_alpn_h2_offer = 0;
     if (!pend) {
         // M108-S2c：槽获取失败（fd ≥ g_conn_max / 槽被占 / 分配失败）——原实现**直接 return**，
         //   fd 既无 worker、也不在 epoll、更无人 close ⇒ 客户端只见沉默（ClientHello 滞留
@@ -32981,12 +33004,9 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
     PxHttpOut out;
     px_http_out_init_conn(&out, conn);
 
-// M180（第 58 轮）：**ALPN 全线只声明 http/1.1**（口径见 docs/HTTP2_DECISION.md）——
-//   此处原有一个「ALPN 协商到 h2 ⇒ 直接进 h2 帧循环」的分支。但 TLS 站点配置的
-//   `alpn_list` 只有 "http/1.1"（见文件上方 `mbedtls_ssl_conf_alpn_protocols` 处）
-//   ⇒ 该分支**不可达**（M180 实测复核：客户端声明 `h2,http/1.1` 时协商结果是
-//   http/1.1，与晨曦 QA 的实测一致）。按口径删除死代码；h2c 演示走
-//   `opts{"h2_demo": true}`（见上）。
+// M517：ALPN 声明 h2 之后（px_serve 轨），协商到 h2 的连接在 keep-alive 循环之前直接进
+//   h2 帧循环（见下 `conn->alpn_h2` 分支）。M180 当时删除该分支的理由（h2 帧循环绕过
+//   vhost handler）已由 M516 消除：h2 走 px_http_dispatch_h2，与 h1.1 / H3 同一张 handler 表。
 
     // M98-S2a/S2b：续处理 —— route/vhost handler 帧协程完成投回（stage==2）：
     //   kind=0（route）段2 px_route_respond（归一化 + 响应 + 访问日志）；kind=1（vhost）：
@@ -33069,6 +33089,17 @@ static LXValue px_conn_worker(LXValue* args, int nargs, void* ctx) {
             return px_null();
         }
     }
+
+#ifndef PX_NO_H2
+    // M517：h2 over TLS —— ALPN 协商到 h2 的连接：连接起点直接进 h2 帧循环
+    //   （读 24 字节前导；不匹配 ⇒ GOAWAY(PROTOCOL_ERROR)，不按 HTTP/1.1 服务）。
+    if (conn->alpn_h2) {
+        px_h2_serve_alpn(conn);
+        px_pxpend_close(fd);
+        g_cur_conn = NULL;
+        return px_null();
+    }
+#endif
 
     // M29d：keep-alive 循环——同一连接连续处理多个请求，直到客户端
     // Connection: close / 空闲超时（15s）/ 出错。

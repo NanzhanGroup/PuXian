@@ -835,6 +835,8 @@ extern char g_px_alt_svc[256];
 // M516：真帧循环 → 公共管道（prior-knowledge / h2c 升级两条入口）
 void px_h2_serve_prior(void* c);
 void px_h2_serve_upgrade(void* c, LXValue req);
+// M517：h2 over TLS（ALPN 协商到 h2）：读 24 字节前导 → 帧循环；不匹配 ⇒ GOAWAY(PROTOCOL_ERROR)
+void px_h2_serve_alpn(void* c);
 // M516：h2 请求接入桥（runtime.c）——与 H3 同形，version="HTTP/2"
 void px_http_dispatch_h2(PxHttpOut* pout, LXValue req, int client_keep_alive);
 void px_http_dispatch_h2_pre(PxHttpOut* pout, LXValue req, int client_keep_alive);
@@ -903,6 +905,7 @@ LXValue bi_cron(LXValue* args, int nargs, void* ctx);
 typedef struct PxConn {
     int fd;
     int is_tls;        // 1 = TLS（已握手）
+    int alpn_h2;       // M517：ALPN 协商结果 == "h2"（仅 px_serve 轨 + 非 --no-h2 构建可能为 1）
     void* ssl;         // mbedtls_ssl_context*
     void* conf;        // mbedtls_ssl_config*
     void* ctr_drbg;    // mbedtls_ctr_drbg_context*

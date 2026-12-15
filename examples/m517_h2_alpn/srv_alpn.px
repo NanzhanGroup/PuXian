@@ -1,0 +1,21 @@
+# M517 门用服务器：h2 over TLS（ALPN h2）→ 真帧循环 → 公共管道（默认构建，不开任何开关）
+#   docroot: /tmp/m517_alpn_docroot（index.html = "ALPN-DOC-OK"；two.txt = "ALPN-TWO"）
+#   证书：/tmp/m517_alpn_cert.pem · /tmp/m517_alpn_key.pem（verify.sh 用 openssl 生成）
+#   端口可用 PX_ALPN_PORT 覆盖（负控阶段换端口，避免旧进程占用）
+var port = 18360
+let pe = env("PX_ALPN_PORT")
+if pe != null:
+    port = int(pe)
+
+def ver(req, params):
+    return {"status": 200, "body": "ver=" + req["version"]}
+
+def echo(req, params):
+    return {"status": 200, "body": "echo:" + req["body"]}
+
+route("GET", "/ver", ver)
+route("POST", "/echo", echo)
+
+assert(tls_server("/tmp/m517_alpn_cert.pem", "/tmp/m517_alpn_key.pem"))
+print("SRV-READY")
+px_serve(port, "/tmp/m517_alpn_docroot", 6500)

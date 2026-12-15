@@ -1100,6 +1100,29 @@ void px_h2_serve_prior(void* cp) {
     h2_conn_free(hc);
 }
 
+// M517：h2 over TLS —— ALPN 协商到 h2 的连接在连接起点调用：直接读 24 字节前导
+//   （不经过 HTTP/1.1 请求行解析）；不匹配（如对端发 HTTP/1.1 文本）⇒ 写
+//   GOAWAY(PROTOCOL_ERROR) 后返回（不按 HTTP/1.1 服务；RFC 9113 §3.2）。
+void px_h2_serve_alpn(void* cp) {
+    PxConn* c = (PxConn*)cp;
+    struct timeval tv = { 15, 0 };
+    setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    static const unsigned char PREFACE[24] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    unsigned char pre[24];
+    if (h2_read_n(c, pre, 24) != 0) return;
+    if (memcmp(pre, PREFACE, 24) != 0) {
+        unsigned char go[8];
+        memset(go, 0, sizeof(go));
+        go[7] = 1;   // 错误码 PROTOCOL_ERROR（RFC 9113 §7）
+        h2_write_frame(c, 7, 0, 0, go, 8);
+        return;
+    }
+    H2Conn* hc = h2_conn_new(c);
+    if (!hc) return;
+    h2_frame_loop(hc);
+    h2_conn_free(hc);
+}
+
 // h2c Upgrade：h1.1 请求已解析（req dict 齐）→ 写 101 → 读 preface/首帧 SETTINGS →
 // 原请求作为 stream 1 经公共管道 → 继续帧循环。
 void px_h2_serve_upgrade(void* cp, LXValue req) {

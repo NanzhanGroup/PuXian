@@ -3641,3 +3641,15 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m516_h2c rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m516_h2c PASS"
+      - name: m517_h2_alpn（HTTP/2 第二步 h2 over TLS · ALPN h2 → 真帧循环 → 公共管道 · M517）
+        #   口径 docs/HTTP2_DECISION.md v3：px_serve 轨 ALPN = { "h2", "http/1.1" }；
+        #   协商 h2 ⇒ 前导 → px_h2_serve_alpn → 与 h1.1/H3 同一张 handler 表。
+        #   判据：T1~T8 正控（含 curl 独立栈）+ S1/S2 范围判据（只有 px_serve 轨声明 h2）
+        #         + NC 负控（--no-h2 构建 ⇒ ALPN 只 http/1.1、T1/T4 FAIL、h1.1 OK）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m517_h2_alpn/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m517_h2_alpn rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m517_h2_alpn PASS"
