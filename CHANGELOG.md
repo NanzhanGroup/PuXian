@@ -27,6 +27,10 @@
   http/1.1 ⇒ 回退 h1.1）。
 - `docs/HTTP2_DECISION.md` 升 v3；`selfhost/gates.registry.sh` + `.github/workflows/ci.yml`
   注册 m517_h2_alpn；emitc_freeze 重定基（新增 examples/m517_h2_alpn/srv_alpn.px 一行）。
+- 补 3（m403_orphan_batch 偶发红收口）：`examples/m84_s1_http_ct/echo_server.py` 原实现先
+  `sendall` 回包再抢锁编号，串行客户端收到 T5 响应即发 U1，U1 线程先抢到锁就会把
+  req_5/req_6 编号对调（M517 全量门 shard4 实发：req_5 是 U1 的请求体）。改为**先编号落盘
+  再回包**，编号严格等于客户端发序。
 
 ## M516（2026-12-15）：HTTP/2 支持（第一步 h2c 明文 → 公共管道）
 

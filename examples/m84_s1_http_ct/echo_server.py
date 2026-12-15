@@ -41,13 +41,16 @@ def handle(conn, outdir):
     global _seq
     try:
         raw, clen = recv_full(conn)
-        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        # 编号+落盘必须在回包之前：客户端是串行的，下一请求要等本次响应才发出。
+        # 原实现先 sendall 再抢锁编号，T5 响应发出后客户端立刻发 U1，若 U1 线程先抢到锁
+        # 就会把 req_5/req_6 编号对调（2026-12-16 M517 全量门 m403_orphan_batch 实发，偶发红）。
         with _lock:
             _seq += 1
             n = _seq
-        path = os.path.join(outdir, "req_%d.txt" % n)
-        with open(path, "wb") as f:
-            f.write(raw)
+            path = os.path.join(outdir, "req_%d.txt" % n)
+            with open(path, "wb") as f:
+                f.write(raw)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
     except Exception as e:
         sys.stderr.write("handle err: %s\n" % e)
     finally:
