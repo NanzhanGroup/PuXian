@@ -1,3 +1,40 @@
+## M514（2026-12-15）：门可信度 —— 发布收据 + 骨干门变异测试（工程债 · 缺陷 1231–1232）
+
+> **一句话**：把「376/376 绿」这个布尔值换成一张能审的收据（proven / assumed / violated），
+> 再用 12 道骨干门的机械变异证明它们还会红（SILENT-PASS = 0）。
+
+**版本**：0.2.513 → **0.2.514**。
+
+### 一 缺陷 1231 · 发布收据（批 1）
+
+- 收据生成器 `/data/autodrive/mk_release_receipt.sh`（仓外）：输入全机读（gates.registry.sh @head ∩ 本轮绿；
+  ci_known_red.tsv / *EXEMPT*.tsv / loadsens-exempt.txt → assumed 带到期日+依据；红且不在账上 → violated）。
+  退出码 0 全绿 / 4 assumed 非空 / 1 violated / 2 门数不平；assumed 非空时全文禁用「全绿」字样。
+  自测 12/12；回填 M508 ff3d3891：registry=372 = proven 370 + assumed 2 + violated 0（rc=4）；
+  负控：删在册红一行 ⇒ 该门掉进 violated rc=1。
+- 仓库侧 `packaging/make_tag.sh` 4.5 段：读 `release-receipt-<tag>.md`（DY_RECEIPT_DIR 可注入），
+  tag 消息尾部追加「收据 …：proven=P assumed=A violated=V」；消息含「全绿 / N/N 绿」而收据缺失 / assumed≠0 /
+  violated≠0 ⇒ rc=3 拒打 tag。`packaging/selftest_make_tag.sh` X 段 10 条断言（含 X3 负控 assumed=1+全绿 ⇒ rc=3 零副作用）。
+- 第一张正式收据 `release-receipt-v0.2.513.md`（registry=376 = proven 375 + assumed 1 + violated 0 · rc=4）。
+- 发布通知文案引用收据（`publish_on_green.sh` 8a 段 + `publish_notify_body.sh` 第 5 参）。
+
+### 二 缺陷 1232 · 骨干门变异测试（批 2）
+
+- 新件 `selfhost/m514_mutation_suite.py`：12 道骨干门各配一个机械扰动，逐道：
+  快照 → 精确锚点扰动（old 必须恰好 1 次）→ 跑该门 → 分类 → 逐字节复原并复核 sha；
+  打印 sha_before / sha_after / sha_restored（前提自证）。
+- 12 道：bootstrap_prove · engine_parity · m155_nul_bytes · m390_px_semantics · version_golden ·
+  version_drift · emitc_freeze · ci_parity_check · m318_mem_layers · m166_iter_mutate ·
+  m123_http_conn_alive · m144_http_bigbody。
+- 实测（2026-12-15 13:13–13:25）：12/12 RED-AS-EXPECTED · SILENT-PASS 0 · TIMEOUT 0 · ERROR 0 · 694s。
+- 负控 `--negctl`：给 version_drift 门脚本 shebang 后插 exit 0 ⇒ 同一作业 SILENT-PASS（已验），门脚本复原 sha 一致。
+- 报告 `/data/autodrive/20261215-M514-batch2-report.md`，原始输出 `20261215-M514-batch2-run.txt`。
+
+### 三 判据与自证
+
+- 收据三栏判据：proven = registry ∩ 本轮绿 − assumed；assumed 到期 < 当天 ⇒ 掉进 violated（不静默消失）。
+- 变异套件退出码 0 仅当 12/12 RED-AS-EXPECTED、SILENT-PASS=0、TIMEOUT=0、ERROR=0 且负控成立。
+
 ## M513（2026-12-15）：selfhost 大模块拆分 —— bc_emit / parser / ibuiltin（工程债 · 缺陷 1230）
 
 > **一句话**：三个超长源文件（2946 + 1807 + 1657 行）按职责拆成 17 件（≤700 / ≤600 / ≤500），
