@@ -249,6 +249,40 @@ else
     TARGET_TAG_MSG="M${MILESTONE}：${_SUBJ}"
 fi
 
+# ---------- 4.5 发布收据引用 + 「全绿」闸（M514 批 1 · 2026-12-15）----------
+# 硬要求（M514-PLAN §2 · 用户 2026-12-12 06:15 批准）：
+#   · tag 消息**引用收据**（/data/autodrive/release-receipt-<tag>.md），不再写「N/N 绿」
+#   · 收据由 /data/autodrive/mk_release_receipt.sh 机器生成（不许手写）
+#   · assumed 栏为空（且 violated=0）时才允许写通过性全称（「全绿」）
+# 收据目录可注入（DY_RECEIPT_DIR）：夹具仓/CI 无此目录 ⇒ 不引用、不误伤。
+RECEIPT_DIR="${DY_RECEIPT_DIR:-/data/autodrive}"
+RECEIPT=""; R_PROVEN=""; R_ASSUMED=""; R_VIOLATED=""
+RECEIPT_NAME="release-receipt-${TAG}.md"
+if [ -r "$RECEIPT_DIR/$RECEIPT_NAME" ]; then
+    RECEIPT="$RECEIPT_DIR/$RECEIPT_NAME"
+    _rc="$(grep -m1 -oE 'registry=[0-9]+ = proven=[0-9]+ \+ assumed=[0-9]+ \+ violated=[0-9]+' "$RECEIPT" 2>/dev/null || true)"
+    R_PROVEN="$(printf '%s' "$_rc" | sed -n 's/.*proven=\([0-9]*\).*/\1/p')"
+    R_ASSUMED="$(printf '%s' "$_rc" | sed -n 's/.*assumed=\([0-9]*\).*/\1/p')"
+    R_VIOLATED="$(printf '%s' "$_rc" | sed -n 's/.*violated=\([0-9]*\).*/\1/p')"
+fi
+if [ -n "$RECEIPT" ] && [ -n "$R_PROVEN" ]; then
+    TARGET_TAG_MSG="${TARGET_TAG_MSG} ｜ 收据 ${RECEIPT_NAME}：proven=${R_PROVEN} assumed=${R_ASSUMED:-?} violated=${R_VIOLATED:-?}"
+elif [ -n "$RECEIPT" ]; then
+    # 收据存在但解析不出计数行 ⇒ 当「无收据可证」（fail-closed，不猜）
+    RECEIPT=""
+fi
+if printf '%s' "$TARGET_TAG_MSG" | grep -qE '全绿|[0-9]+/[0-9]+[[:space:]]*绿'; then
+    if [ -z "$RECEIPT" ] || [ "${R_ASSUMED:-x}" != "0" ] || [ "${R_VIOLATED:-x}" != "0" ]; then
+        echo "❌ 拒绝打 tag $TAG：tag 消息含「全绿 / N/N 绿」通过性全称，但收据不支持这个说法（M514 硬要求）" >&2
+        echo "   收据：${RECEIPT:-$RECEIPT_DIR/$RECEIPT_NAME（不存在）}" >&2
+        echo "   计数：proven=${R_PROVEN:-?} assumed=${R_ASSUMED:-?} violated=${R_VIOLATED:-?}" >&2
+        echo "   修法：① 先跑 /data/autodrive/mk_release_receipt.sh --ms $MILESTONE 生成收据；" >&2
+        echo "         ② 消息改引用收据（例：--msg 'M${MILESTONE}：…（详见 release-receipt-${TAG}.md）'）；" >&2
+        echo "         ③ assumed 非空时不得写通过性全称（硬要求：assumed 为空才允许）" >&2
+        EXIT_CODE=3 die "收据闸拒绝（M514）"
+    fi
+fi
+
 # ---------- 5. 已存在？ ----------
 EXISTS=0; OLD_SHA=""
 if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null 2>&1; then

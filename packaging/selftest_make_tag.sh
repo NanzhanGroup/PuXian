@@ -23,6 +23,8 @@ RE_TG="$(grep -oE "TAG_NAME_RE='[^']+'" "$TG" 2>/dev/null | head -1 | sed "s/^TA
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+# M514 批 1：收据闸默认读 /data/autodrive —— 自测必须隔离（否则宿主上真收据会污染夹具用例）
+export DY_RECEIPT_DIR="$TMP/receipts-none"
 
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
 export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
@@ -377,6 +379,41 @@ elif [ -n "$_gitm" ] || [ -n "$_fsm" ]; then
 else
   ok "V1 packaging/*.sh 全部 100755（git+fs 双查 · $_n 个）"
 fi
+
+# ── X 段：发布收据引用 + 「全绿」闸（M514 批 1 · 2026-12-15）──
+#   硬要求（M514-PLAN §2 · 用户 2026-12-12 06:15 批准）：
+#     · tag 消息引用收据（release-receipt-<tag>.md），不再写「N/N 绿」
+#     · assumed 非空 ⇒ 不得写通过性全称（「全绿」）
+#   正控 X1/X2/X4：不误伤（无收据的夹具 / 有收据按实引用 / 全绿收据允许全称）
+#   负控 X3：同样收据含 assumed=1，消息写 376/376 全绿 ⇒ 必须 rc=3 且**不留下 tag**
+echo "── X 发布收据引用 / 全绿闸（M514 批 1）──"
+RD="$TMP/rx-receipts"; mkdir -p "$RD"
+printf '# 发布收据 · v0.2.802\n\n- 计数：registry=376 = proven=375 + assumed=1 + violated=0\n' > "$RD/release-receipt-v0.2.802.md"
+printf '# 发布收据 · v0.2.804\n\n- 计数：registry=376 = proven=376 + assumed=0 + violated=0\n' > "$RD/release-receipt-v0.2.804.md"
+
+RX1="$(newrepo_withver x1 0.2.801)"
+out="$(PX_TAG_REPO="$RX1" DY_RECEIPT_DIR="$RD" bash "$MT" --milestone 801 --dry-run 2>&1)"; RC=$?
+chk "X1 无收据 ⇒ dry-run rc=0（不误伤）" "$RC" "0"
+case "$out" in *"收据 release-receipt"*) bad "X1 无收据却引用了收据";; *) ok "X1 无收据 ⇒ 不引用收据";; esac
+
+RX2="$(newrepo_withver x2 0.2.802)"
+out="$(PX_TAG_REPO="$RX2" DY_RECEIPT_DIR="$RD" bash "$MT" --milestone 802 --dry-run 2>&1)"; RC=$?
+chk "X2 有收据 ⇒ rc=0" "$RC" "0"
+case "$out" in *"收据 release-receipt-v0.2.802.md：proven=375 assumed=1 violated=0"*) ok "X2 消息引用收据并带三栏计数";; *) bad "X2 消息未引用收据: $(printf '%s' "$out" | grep 消息)";; esac
+
+out="$(PX_TAG_REPO="$RX2" DY_RECEIPT_DIR="$RD" bash "$MT" --milestone 802 --msg "M802：376/376 全绿" 2>&1)"; RC=$?
+chk "X3 ★负控：assumed=1 的收据 + 「全绿」消息 ⇒ rc=3" "$RC" "3"
+chk "X3 拒绝后仓库里**没有**新 tag（副作用判据）" "$(tags "$RX2")" ""
+case "$out" in *"M514"*|*"收据"*) ok "X3 报错点名收据硬要求";; *) bad "X3 报错未点名收据: $out";; esac
+
+RX4="$(newrepo_withver x4 0.2.804)"
+out="$(PX_TAG_REPO="$RX4" DY_RECEIPT_DIR="$RD" bash "$MT" --milestone 804 --msg "M804：376/376 全绿" --dry-run 2>&1)"; RC=$?
+chk "X4 收据 assumed=0/violated=0 ⇒ 「全绿」放行 rc=0（闸不误伤）" "$RC" "0"
+
+RX5="$(newrepo_withver x5 0.2.802)"
+out="$(PX_TAG_REPO="$RX5" DY_RECEIPT_DIR="$TMP/rx-none" bash "$MT" --milestone 802 --msg "M802：全绿" --dry-run 2>&1)"; RC=$?
+chk "X5 无收据 + 「全绿」消息 ⇒ rc=3（无据不得报数）" "$RC" "3"
+case "$out" in *"全绿"*) ok "X5 报错引用了违规措辞";; *) bad "X5 报错未引用违规措辞: $out";; esac
 
 echo
 echo "══ selftest_make_tag: 通过 $pass / 失败 $fail ══"
