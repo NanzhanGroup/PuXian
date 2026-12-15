@@ -271,7 +271,7 @@ elif [ -n "$RECEIPT" ]; then
     # 收据存在但解析不出计数行 ⇒ 当「无收据可证」（fail-closed，不猜）
     RECEIPT=""
 fi
-if printf '%s' "$TARGET_TAG_MSG" | grep -qE '全绿|[0-9]+/[0-9]+[[:space:]]*绿'; then
+if grep -qE '全绿|[0-9]+/[0-9]+[[:space:]]*绿' <<< "$TARGET_TAG_MSG"; then
     if [ -z "$RECEIPT" ] || [ "${R_ASSUMED:-x}" != "0" ] || [ "${R_VIOLATED:-x}" != "0" ]; then
         echo "❌ 拒绝打 tag $TAG：tag 消息含「全绿 / N/N 绿」通过性全称，但收据不支持这个说法（M514 硬要求）" >&2
         echo "   收据：${RECEIPT:-$RECEIPT_DIR/$RECEIPT_NAME（不存在）}" >&2
