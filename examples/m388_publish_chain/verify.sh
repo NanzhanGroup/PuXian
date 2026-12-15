@@ -86,6 +86,33 @@ else
     no G6 "子自测缺失：$ST"
 fi
 
+# ── G7 部署副本 == 仓库副本（2026-12-15 合并：两份曾分叉，M433 只在仓库那份） ──
+#   病史：11-22 之后仓库内 packaging/publish_on_green.sh 与生产链实际调用的
+#   /data/autodrive/publish_on_green.sh 是两份（仓库有 M433 publish_scope，生产那份没有）
+#   ⇒ 「门绿」证明的从来不是上线那份。现在两份逐字节同一件，本断言守住它不再分叉。
+#   宿主面缺席（CI runner 无 /data/autodrive）⇒ 打 SKIP 并写明原因（同 m410/m411 口径）。
+DEPLOY="${M388_DEPLOY:-/data/autodrive/publish_on_green.sh}"
+if [ -f "$DEPLOY" ]; then
+    SHA_REPO="$(sha256sum "$PUB" | awk '{print $1}')"
+    SHA_DEP="$(sha256sum "$DEPLOY" | awk '{print $1}')"
+    if [ "$SHA_REPO" = "$SHA_DEP" ]; then
+        ok G7 "部署副本 == 仓库副本（sha256 ${SHA_REPO:0:12}…）"
+    else
+        no G7 "部署副本 ≠ 仓库副本（仓库 ${SHA_REPO:0:12}… 部署 ${SHA_DEP:0:12}…）⇒ 链跑的不是门测的那份"
+    fi
+    # G7n 负控 + 前提自证：改 1 字节的副本必须判不等（比对不是恒等）
+    NEG7="$(mktemp "${TMPDIR:-/tmp}/m388_depneg.XXXXXX")"
+    cp "$PUB" "$NEG7"; printf '\n' >> "$NEG7"
+    if [ "$(sha256sum "$NEG7" | awk '{print $1}')" != "$SHA_REPO" ]; then
+        ok G7n "负控：改 1 字节的副本 sha 不等 ⇒ 比对有牙"
+    else
+        no G7n "负控不成立：改 1 字节后 sha 仍相等"
+    fi
+    rm -f "$NEG7"
+else
+    ok G7 "SKIP 宿主面缺席（$DEPLOY 不存在；CI 口径同 m410/m411）"
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "M388-VERIFY-OK"; exit 0; fi
 echo "M388-VERIFY-FAIL 失败 $FAIL 项"; exit 1

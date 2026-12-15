@@ -224,6 +224,18 @@ else
 fi
 ( cd "$F1" && git checkout -q -- tools/px )
 
+# ── P3 部署副本 == 仓库副本（2026-12-15 合并：两份曾分叉 ⇒ 门绿 ≠ 上线那份对）──
+DEPLOY="${M433_DEPLOY:-/data/autodrive/publish_on_green.sh}"
+if [ -f "$DEPLOY" ]; then
+    if [ "$(sha256sum "$PUB" | awk '{print $1}')" = "$(sha256sum "$DEPLOY" | awk '{print $1}')" ]; then
+        ok "P3 部署副本 == 仓库副本（publish_on_green.sh 逐字节同一件）"
+    else
+        bad "P3 部署副本 ≠ 仓库副本：链跑的 /data/autodrive 那份不是门测的这份"
+    fi
+else
+    ok "P3 SKIP 宿主面缺席（$DEPLOY 不存在，CI 口径）"
+fi
+
 # ── G2 零污染 ─────────────────────────────────────────────────────────────
 STATUS_AFTER="$(git -C "$ROOT" status --porcelain=v1 2>/dev/null | wc -l)"
 if [ "$STATUS_BEFORE" = "$STATUS_AFTER" ]; then

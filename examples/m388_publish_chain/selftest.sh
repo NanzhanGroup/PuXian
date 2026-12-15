@@ -183,12 +183,17 @@ chk C10c "$(cnt USER-NOTIFY "$FAKE_NOTIFY_OUT")" 0 "dry-run 不发用户通知"
 NEG="$W/neg.sh"
 cp "$PUB" "$NEG"
 # N1 回退缺陷 703 的修法（孤儿锁也 exit 0）
+# 前提自证（2026-12-15 修假红）：脚本里有多处 exit 3（缺陷 964 的 milestone-mismatch 也是
+#   4 空格缩进）⇒ 旧判据「非注释行还有没有 exit 3」恒红。改成「计数减 1 + 记下命中行号」，
+#   证明 sed 改的确实是孤儿锁那一条（CRITERIA ④）。
+N3_C3_BEFORE=$(grep -v '^[[:space:]]*#' "$PUB" | grep -c 'exit 3')
+N3_LINE_BEFORE=$(grep -n '^        exit 3$' "$PUB" | head -1 | cut -d: -f1)
 sed -i 's/^        exit 3$/        exit 0/' "$NEG"
-# 只查**非注释行** —— 注释里写着「并 exit 3」的说明文字不算实现（否则假红）
-if grep -q 'exit 3' <(grep -v '^[[:space:]]*#' "$NEG"); then
-    no N3-pre "负控未生效：回退后非注释行仍存在 exit 3（sed 未命中）"
+N3_C3_AFTER=$(grep -v '^[[:space:]]*#' "$NEG" | grep -c 'exit 3')
+if [ -n "$N3_LINE_BEFORE" ] && [ "$N3_C3_AFTER" -eq $((N3_C3_BEFORE - 1)) ]; then
+    ok N3-pre "负控 N1 扰动已生效（第 $N3_LINE_BEFORE 行 exit 3 → exit 0；计数 $N3_C3_BEFORE → $N3_C3_AFTER）"
 else
-    ok N3-pre "负控 N1 扰动已生效（实现的 exit 3 被改成 exit 0）"
+    no N3-pre "负控未生效：sed 未命中或命中多处（行=${N3_LINE_BEFORE:-无} 计数 $N3_C3_BEFORE → $N3_C3_AFTER）"
 fi
 rm -f "$DY_PUBLISH_LOCK_DIR/m397-publish.lock"
 setsid bash -c "exec 9>'$DY_PUBLISH_LOCK_DIR/m397-publish.lock'; flock 9; sleep 30" >/dev/null 2>&1 < /dev/null & O2=$!

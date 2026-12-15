@@ -27,6 +27,11 @@
 #       · head 不一致 ⇒ 拒（门测的不是这棵树）
 #       · WIP 碰 tools/px ⇒ 拒（make_tag 的版本链闸读工作树）
 #       · 其余 WIP ⇒ 只留证（$AD/m<ms>-wip-at-publish.txt），不阻断
+# ★ 2026-12-15 合并：仓库副本与生产副本（/data/autodrive/publish_on_green.sh）曾分叉
+#   （M433 publish_scope 只在仓库那份；M448/M514/缺陷 964/972/M394 只在生产那份）
+#   ⇒ 现在两份逐字节同一件（m388 G7 断言部署副本 sha == 仓库副本 sha）。
+#   部署：cp packaging/publish_on_green.sh /data/autodrive/publish_on_green.sh
+#
 # 退出码：0 已发布 / 1 判红不可发 / 2 前置条件不满足 / 3 孤儿锁（已 p1）
 # ============================================================================
 set -uo pipefail
@@ -128,7 +133,13 @@ RES="$(tr '\n' ' ' < "$STAMP" 2>/dev/null)"
 say "STAMP=$RES"
 
 # ── 2 判绿（缺陷 696：判据只认 chain_verdict.sh，不许自己 grep） ────────────
-if ! grep -q 'CHAIN-VERDICT=GREEN' "$STAMP"; then
+#   M448 · m410 R1/R2：判绿必须证明自己**扫到了东西**并打印扫描面。
+#   本段扫的是 STAMP 证据行，nverdict = 'CHAIN-VERDICT=GREEN' 命中行数；
+#   0 ⇒ 判红（与「不绿不发」同向，但把「读到了却没有绿」变成显式证据 + 零值守卫）。
+nverdict="$(grep -c 'CHAIN-VERDICT=GREEN' "$STAMP" 2>/dev/null || true)"
+[ -n "${nverdict:-}" ] || nverdict=0
+say "STAMP-SCAN nverdict=$nverdict stamp=$STAMP"
+if [ "$nverdict" -le 0 ]; then
     say "VERDICT-NOT-GREEN —— 不发布（判门段已 p1，这里不重复推用户）"
     exit 1
 fi
@@ -136,12 +147,29 @@ fi
 cd "$REPO" || die "no-repo $REPO"
 HEAD="$(git rev-parse --short=7 HEAD)"
 
+# ── 3' 里程碑号必须 == CHANGELOG 顶部（缺陷 964 · 2026-11-27 19:43 实测）───
+#   现场：M448 的代码先于 CHANGELOG 条目进树 ⇒ 链按 CHANGELOG 顶部以 --ms 447 起，
+#   收口就拿 447 去发布；v0.2.447 已存在且指向 08dce5c ≠ HEAD 31eb8ee ⇒ make_tag rc=4
+#   ⇒ 脚本发出「M447 门绿但 tag 未落到位」p0 —— 门其实 329/329 全绿，用户收到假事故。
+#   号错位是**流程时序**问题（先把内容提交了、CHANGELOG 还没写新节），不是发布事故：
+#   不推用户、不调 dy-notify，只落标记文件（dy-px-progress 会带出来）并 exit 3。
+#   负控：--ms 448 而 CHANGELOG 顶部仍是 M447 ⇒ 本段必 ABORT 且不落任何 tag。
+CL_MS="$(grep -oE '^## M[0-9]+' CHANGELOG.md 2>/dev/null | head -1 | grep -oE '[0-9]+')"
+if [ -n "${CL_MS:-}" ] && [ "$CL_MS" != "$MS" ]; then
+    say "ABORT milestone-mismatch ms=$MS changelog=M$CL_MS head=$HEAD（非发布失败：CHANGELOG 顶部还不是 M$MS）"
+    printf 'ms=%s changelog=M%s head=%s at=%s\n' "$MS" "$CL_MS" "$HEAD" "$(date '+%F %T')" \
+        > "$AD/M${MS}-MILESTONE-MISMATCH" 2>/dev/null || true
+    exit 3
+fi
+
 # ── 3 发布面 ⇄ 被测面（M433 · 缺陷 896）：唯一口径在 publish_scope_check.sh ──
 #   老的第 3/4 道是「head 一致」+「树必须干净」两段各自为政的实现：
 #   前者把「stamp 里没 head=」当放行（空值跳过），后者把主树 WIP 当不发布理由。
 #   2026-11-22 16:40 实测：306 门全绿，只因我在建补丁（ci.yml/ci_diagnose.py…）
 #   就 ABORT dirty-tree，靠人工补 tag —— 而那 5 个文件从没进过测试面。
-SCOPE_SH="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/chain/publish_scope_check.sh"
+SCOPE_SH="$SELF_DIR/chain/publish_scope_check.sh"
+# 部署副本（/data/autodrive）旁边没有 chain/ ⇒ 用 $REPO 里那份唯一实现（同一份）
+[ -r "$SCOPE_SH" ] || SCOPE_SH="$REPO/packaging/chain/publish_scope_check.sh"
 WIP_OUT="$AD/m${MS}-wip-at-publish.txt"
 SCOPE=""; SCOPE_RC=0
 if [ -r "$SCOPE_SH" ]; then
@@ -177,6 +205,43 @@ fi
 
 OUTD="${DY_PUBLISH_OUT:-/data/gatevm}/m${MS}-publish-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$OUTD" 2>/dev/null || true
+# ── 5b 发布收据（M514 批 1 · 缺陷 1231 · 2026-12-15 接进链）──────────────────
+#   病史（M514 判绿 17:49 实测）：本脚本先 make_tag 后找收据 ⇒ 收据文件还不存在，
+#   8a 段打出「RECEIPT 无」，tag 消息也就没引用收据 ⇒ M514 自己的产出空跑一次。
+#   修法：make_tag 之前**先生成收据**（唯一实现 $AD/mk_release_receipt.sh），
+#   make_tag 的收据闸才能引用它。生成器退出码口径：
+#     0  全绿（proven=全门）                      → 继续
+#     4  assumed 非空（非无保留通过）              → 继续（收据自己禁了「全绿」字样）
+#     1  violated 非空（不可发布）                → 不打 tag + p1
+#     2  前提失败（STAMP/registry/分片目录取不到） → 不打 tag + p1（宁可不出无收据的 tag）
+#   收据路径 = $AD/release-receipt-$TAG.md（与 8a 段同一文件）；dry-run 不写。
+RECEIPT_SH="${DY_RECEIPT_BIN:-$AD/mk_release_receipt.sh}"
+RECEIPT_FILE="$AD/release-receipt-${TAG}.md"
+if [ "$DRY" = "1" ]; then
+    say "RECEIPT 跳过（dry-run 不写文件）"
+elif [ ! -x "$RECEIPT_SH" ]; then
+    say "ABORT receipt-generator-missing：$RECEIPT_SH（拒绝无收据打 tag）"
+    [ -x "$NOTIFY_SH" ] && DY_NOTIFY_MUTATE=publish "$NOTIFY_SH" p1 \
+        "m${MS}-receipt-gen-missing" "M${MS} 门绿但收据生成器不在，未打 tag" "$RECEIPT_SH 不可执行" || true
+    exit 2
+else
+    DY_RECEIPT_AD="$AD" bash "$RECEIPT_SH" --ms "$MS" --repo "$REPO" --stamp "$STAMP" \
+        --out "$RECEIPT_FILE" > "$OUTD/receipt.log" 2>&1
+    RRC=$?
+    RCNT="$(grep -m1 -oE 'registry=[0-9]+ = proven=[0-9]+ \+ assumed=[0-9]+ \+ violated=[0-9]+' "$RECEIPT_FILE" 2>/dev/null || true)"
+    say "RECEIPT rc=$RRC ${RCNT:-无计数行} file=$RECEIPT_FILE"
+    case "$RRC" in
+        0|4) : ;;
+        *)
+            say "NO-GO receipt rc=$RRC（收据不支持发布）→ 不打 tag"
+            say "  receipt.log 尾：$(tail -3 "$OUTD/receipt.log" 2>/dev/null | tr '\n' ' ')"
+            [ -x "$NOTIFY_SH" ] && DY_NOTIFY_MUTATE=publish "$NOTIFY_SH" p1 \
+                "m${MS}-receipt-no-go" "M${MS} 门绿但发布收据不支持发布（rc=$RRC），未打 tag" \
+                "${RCNT:-无计数行}；日志 $OUTD/receipt.log" || true
+            exit 1 ;;
+    esac
+fi
+
 say "head=$HEAD 起 make_tag（main+tag 同一次 push）"
 
 # ── 6 打 tag（通知由本脚本统一发，禁用 make_tag 自己的 hook） ───────────────
@@ -221,6 +286,18 @@ if [ "${TAGSHA:-}" != "$HEAD" ]; then
     exit 1
 fi
 
+# ── 7b 落 RELEASE.done（缺陷 972 配套：链尾看门狗 dy-ops-chain-tail 的锚点）────────
+#   病史（2026-11-29 10:3x 实测）：M417（11-18）之后发布一律由本脚本收口，但没人写
+#   *-RELEASE.done ⇒ chain_tail 的 done 锚点一直停在 M417-RELEASE.done（10.5 天前），
+#   taken 统计「done 之后的新提交数」恒 ≥1 ⇒ 链尾判据静音 10 天（M448/M449/M450 都没被抓到）。
+#   本文件是「最近一次发布」的物理锚点，只增不改；写失败不影响发布（发布已完成）。
+{
+    printf 'M%s-RELEASE-DONE tag=%s commit=%s verdict=PUBLISH-ON-GREEN rc=0 head=%s log=%s\n' \
+        "$MS" "$TAG" "$TAGSHA" "$HEAD" "$LOG" > "$AD/M${MS}-RELEASE.done" 2>/dev/null \
+        && say "RELEASE-DONE 落盘：$AD/M${MS}-RELEASE.done" \
+        || say "WARN RELEASE-DONE 落盘失败（发布已完成，仅锚点缺失）"
+} || true
+
 # ── 8 用户通知（唯一出口；缺陷 698-②：sha 必须展开，不能写成字面 $TAGSHA） ──
 BODY=""
 if [ -n "$NOTIFY" ] && [ -r "$NOTIFY" ]; then
@@ -230,9 +307,16 @@ else
 fi
 NOTIFY_OK=0
 if [ -x "$NOTIFY_SH" ]; then
+    # ── 8a 发布收据引用（M514 批1 · 硬要求：通知文案引用收据，不写「全绿 / N/N 绿」）──
+    RECEIPT_LINE=""
+    RECEIPT_FILE="$AD/release-receipt-${TAG}.md"
+    if [ -r "$RECEIPT_FILE" ]; then
+        RECEIPT_LINE="$(grep -m1 '^- 计数：' "$RECEIPT_FILE" 2>/dev/null | sed 's/^- 计数：//')"
+    fi
+    say "RECEIPT ${RECEIPT_LINE:-无（$RECEIPT_FILE 不存在）}"
     # 正文拼装交给唯一实现（缺陷 698-②：sha 只能从参数来，不可能写成字面量）
     if [ -x "$BODY_SH" ]; then
-        bash "$BODY_SH" "$TAG" "$TAGSHA" "$BODY" "$MIRROR_URL" > "$OUTD/notify.txt" 2>/dev/null
+        bash "$BODY_SH" "$TAG" "$TAGSHA" "$BODY" "$MIRROR_URL" "$RECEIPT_LINE" > "$OUTD/notify.txt" 2>/dev/null
     else
         printf '%s\n\ntag %s → %s\n' "$BODY" "$TAG" "$TAGSHA" > "$OUTD/notify.txt"
     fi
@@ -243,17 +327,31 @@ else
     say "WARN dy-notify 不存在，跳过用户通知"
 fi
 
-# ── 9 起观察器（选配：给了 --mirror-url 才起） ─────────────────────────────
+# ── 9 起观察器（M394 · 缺陷 745：入仓唯一实现 start_release_watcher.sh）────────
+#   病史（2026-11-12 01:31 实测）：M392 判绿时这里只 say "WARN 观察器不存在" 就过去（rc 仍 0）
+#   ⇒ 11-11 刚修好的「镜像已齐，可 dnf upgrade」通报**从未生成**，而用户那条「已发布」
+#     通知恰好 3 次投递失败被放弃 ⇒ 他整晚不知道发布成功。
+#   现在：起观察器有判据了 —— 起来了才 rc=0；缺失/没起来由 starter 报 p1 并 rc=3。
+#   本条失败**不影响发布本身**（tag 已推、Release 已出），故 publish 仍返回 0 但日志留 WARN。
 if [ -n "$MIRROR_URL" ]; then
-    WATCHER="$AD/m${MS}-release-watch.sh"
-    if [ -x "$WATCHER" ]; then
-        systemctl reset-failed "m${MS}-release-watch" 2>/dev/null || true
-        systemd-run --unit="m${MS}-release-watch" --collect \
-            --description="M${MS} release watcher" "$WATCHER" >/dev/null 2>&1 &
-        sleep 4 9>&-
-        say "watcher=$(systemctl is-active "m${MS}-release-watch" 2>/dev/null || echo unknown)"
+    STARTER="$REPO/packaging/chain/start_release_watcher.sh"
+    if [ -x "$STARTER" ]; then
+        WRC=0
+        bash "$STARTER" --ms "$MS" --repo "$REPO" --ad "$AD" \
+             --mirror-url "$MIRROR_URL" --notify-bin "$NOTIFY_SH" >> "$LOG" 2>&1 || WRC=$?
+        if [ "$WRC" = 0 ]; then
+            say "watcher=$(systemctl is-active "m${MS}-release-watch" 2>/dev/null || echo unknown)（starter rc=0）"
+        else
+            say "WARN 观察器未就绪 rc=$WRC（starter 已 p1；发布本身不受影响）"
+        fi
     else
-        say "WARN 观察器不存在：$WATCHER"
+        say "WARN starter 不存在：$STARTER ⇒ 通报链断"
+        if [ -x "$NOTIFY_SH" ]; then
+            DY_NOTIFY_MUTATE=publish "$NOTIFY_SH" p1 "m${MS}-watcher-starter-missing" \
+                "M${MS} 起观察器的 starter 不在仓库里" \
+                "$STARTER 缺失 ⇒ 镜像齐时不会有「可 dnf upgrade」通报（缺陷 745 的形状）" \
+                >/dev/null 2>&1 || true
+        fi
     fi
 fi
 
