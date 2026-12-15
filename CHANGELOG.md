@@ -1,3 +1,38 @@
+## M516（2026-12-15）：HTTP/2 支持（第一步 h2c 明文 → 公共管道）
+
+> **一句话**：h2 从「不做」改为「已实现」—— prior-knowledge 与 Upgrade: h2c 都走真帧循环，
+> 请求经 px_http_dispatch_h2 进与 h1.1 / H3 同一张 handler 表（口径 docs/HTTP2_DECISION.md v2）。
+
+**版本**：0.2.514 → **0.2.516**（M515 已作废，空号保留）。
+
+### 一 运行时（runtime_h2.c 帧层重写 + runtime.c 接线）
+
+- 新增 `px_h2_serve_prior` / `px_h2_serve_upgrade`：真帧循环（SETTINGS / PING / HEADERS +
+  CONTINUATION / DATA / WINDOW_UPDATE / RST_STREAM / GOAWAY）→ 组 req dict →
+  `px_http_dispatch_h2` → PxHttpOut 的 h2 实现（HEADERS + DATA；发送流控遵守 peer
+  SETTINGS_INITIAL_WINDOW_SIZE / WINDOW_UPDATE / MAX_FRAME_SIZE，窗口为 0 时 DATA 排队等
+  WINDOW_UPDATE；多流各自独立、不串流）。
+- HPACK：多字节整数（前缀满值续读）、动态表大小更新跨字节、长度续读按 RFC 7541 §5.1 修整；
+  响应编码 = 静态表 + 字面量无索引（一期不做动态表引用）。
+- runtime.c：PRI 前导在版本 505 之前截住 → `px_h2_serve_prior`；`Upgrade: h2c` → 101 +
+  原请求作 stream 1；`px_http_dispatch_h3` 抽 `px_http_dispatch_hx` 共用，新增
+  `px_http_dispatch_h2` / `_pre`；`--no-h2` 构建保持旧行为（prior-knowledge 505 / h2c 忽略
+  升级按 HTTP/1.1 服务）。
+- `runtime/native_mod_map.txt` + `tools/gen_native_map.sh`：增 `px_serve=h2`（否则自动裁剪把
+  runtime_h2.c 裁掉）；`tools/px` 能力行改 h2=on/off（原固定写 h2=off）。
+- `opts.h2_demo` 已废弃（h2 内建）；`docs/HTTP2_DECISION.md` 升 v2。
+
+### 二 门与 Windows
+
+- 新门 `examples/m516_h2c/`：T1 prior-knowledge 200 真实内容 · T2 Upgrade 101 + stream1 200 ·
+  T3 流控 window=0 不发 DATA / WINDOW_UPDATE 补发 · T4 多流不串流 · T5 POST body ·
+  T6 req.version=="HTTP/2" · T7 h1.1 回归 · NC（--no-h2 构建 ⇒ T1/T2 FAIL、T7 OK）。
+- `examples/m180_h2_h3_stance/` 改口径 v2（A/B 走 h2 帧；--no-h2 双证旧行为；负控）。
+- `tests/win32/run_w5x_h2.sh`（wine）：六项输出与 Linux 同源产物逐字节一致，已挂
+  `tests/win32/run_all.sh`。
+- emitc_freeze 重定基（新增 examples/m516_h2c/srv_h2c.px 一行）。
+- 第二步（待办 · 单独一笔提交）：`alpn_list` 加 h2 —— 须在第一步全量门绿 + 实测之后。
+
 ## M514（2026-12-15）：门可信度 —— 发布收据 + 骨干门变异测试（工程债 · 缺陷 1231–1232）
 
 > **一句话**：把「376/376 绿」这个布尔值换成一张能审的收据（proven / assumed / violated），
