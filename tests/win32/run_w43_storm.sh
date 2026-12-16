@@ -24,16 +24,21 @@ set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 ROOT=$(pwd)
 
-PKG=""
-for d in $(ls -d dist/PuXianWin-*-x86_64 2>/dev/null | sort -V -r); do
-    if [ -f "$d/storm.cmd" ]; then PKG="$d"; break; fi
-done
-if [ -z "$PKG" ]; then
-    echo "缺 storm.cmd 的包（先跑 tools/win32/make_wintool_pkg.sh 打包，环境错）" >&2
+[ -x tools/win32/pxwin ] || { echo "缺 tools/win32/pxwin（环境错）" >&2; exit 2; }
+
+# M519：门内自给 —— 判的是「仓库里这份 storm.cmd 打出来的包」。
+#   dist 是 untracked（链的分片 worktree 里没有），且主树 dist 可能是旧包
+#   ⇒ 不再扫 dist，一律用当前 rtdir 现打一份临时包（--skip-build，含 storm.cmd 与 pxkill.exe）。
+TMP=$(mktemp -d /tmp/w43_pkg.XXXXXX) || exit 2
+trap 'rm -rf "$TMP"' EXIT
+if ! bash tools/win32/make_wintool_pkg.sh --skip-build --out "$TMP" > "$TMP/mk.log" 2>&1; then
+    echo "临时包构建失败（make_wintool_pkg.sh --out $TMP，环境错）" >&2
+    tail -20 "$TMP/mk.log" >&2
     exit 2
 fi
-[ -x tools/win32/pxwin ] || { echo "缺 tools/win32/pxwin（环境错）" >&2; exit 2; }
-echo "包：$PKG"
+PKG=$(ls -d "$TMP"/PuXianWin-*-x86_64 2>/dev/null | head -1)
+[ -n "$PKG" ] && [ -f "$PKG/storm.cmd" ] || { echo "临时包缺 storm.cmd（环境错）" >&2; exit 2; }
+echo "包：$PKG（门内自给临时包）"
 
 FAIL=0
 run() {   # $1=参数串 $2=日志后缀

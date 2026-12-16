@@ -16,12 +16,13 @@
 # 负控（--self-test 夹具 + 端到端见 M518-PLAN §八）：
 #   任一子门 FAIL ⇒ rc=1 且输出里带子门名（`❌ 红子门：<name>(rc=N)`）。
 #
-# 排除台账（未进链 · 3 门 · 记账不是遗忘）：
+# 排除台账（未进链 · 2 门 · 记账不是遗忘）：
 #   run_w21_kinds —— 700 并发正控 ok=694/700（bad=6 closed）⇒ 无零失败样本 ⇒ 本机 rc=2（ENV）
 #   run_w22_route —— 同上（ok=695/700）
-#   run_w43_storm —— 负控 taskkill 在 wine 下没开火（探活仍 10/10）⇒ 负控不成立
+#   run_w43_storm 已在 M519 进链（负控改走 Toolhelp32 的 pxkill.exe —— wine 的 taskkill 枚举不到进程）；
+#                 门内自给临时包，不依赖 untracked dist。
 #   run_w32_pkg 已在 M519 进链（门内自给临时包 + 负控常跑 + 内容判据自证）。
-#   ⇒ 剩余 3 门单独查清后，从 EXCLUDED 删一行即进链。
+#   ⇒ 剩余 2 门单独查清后，从 EXCLUDED 删一行即进链。
 #
 # 用法：bash selfhost/check_m518_win32_gates.sh [--self-test]
 # 退出码：0 = 全绿 · 1 = 有红子门（打印子门名）· 2 = ENV-UNJUDGED / 前提或台账不成立
@@ -31,7 +32,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 cd "$ROOT" || exit 2
 
-EXCLUDED="run_w21_kinds run_w22_route run_w43_storm"
+EXCLUDED="run_w21_kinds run_w22_route"
 EXPECT_SUBGATES=24
 
 # ── judge <ledger file> ─────────────────────────────────────

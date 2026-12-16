@@ -114,11 +114,12 @@ echo  c=%C% r=%R% rounds=%ROUNDS% log=%LOG% diag=%DIAG% port=%PORT%
 echo ============================================================
 if not exist "bin\pxi.exe" goto :noenv
 if not exist "bin\win_loadgen.exe" goto :noenv
+if not exist "bin\pxkill.exe" goto :noenv
 if not exist "baseline\server.px" goto :noenv
 if not exist "baseline\site\index.html" goto :noenv
 if not exist "storm" mkdir "storm"
 
-taskkill /f /im pxstorm_srv.exe >nul 2>&1
+bin\pxkill.exe pxstorm_srv.exe >nul 2>&1
 rem always refresh the copy: the image must be the one shipped in bin\
 copy /y "bin\pxi.exe" "storm\pxstorm_srv.exe" >nul
 
@@ -165,7 +166,7 @@ if /i "%MODE%"=="neg-probe" goto :killfirst
 goto :doprobe
 :killfirst
 echo [NEG] killing server before probe on purpose ...
-taskkill /f /im pxstorm_srv.exe >nul 2>&1
+bin\pxkill.exe pxstorm_srv.exe >nul 2>&1
 bin\win_loadgen.exe -p %PORT% -c 1 -r 1 -u /index.html -wait 2 -quiet >nul 2>&1
 :doprobe
 bin\win_loadgen.exe -p %PORT% -c 1 -r 10 -u /index.html -wait 10 -quiet >"storm\probe.txt" 2>&1
@@ -181,7 +182,7 @@ goto :nextrun
 :parseprobe
 for /f "usebackq delims=" %%L in ("storm\probe.txt") do echo   %%L
 for /f "usebackq tokens=1,4,5,6,9,11 delims= " %%a in ("storm\probe.txt") do call :setvals "%%a" "%%b" "%%c" "%%d" "%%e" "%%f"
-taskkill /f /im pxstorm_srv.exe >nul 2>&1
+bin\pxkill.exe pxstorm_srv.exe >nul 2>&1
 goto :afterprobe
 
 :afterprobe
@@ -298,11 +299,11 @@ exit /b 0
 
 rem ------------------------------------------------------------
 :noenv
-echo ENV ERROR: missing bin\pxi.exe / bin\win_loadgen.exe / baseline\server.px
+echo ENV ERROR: missing bin\pxi.exe / bin\win_loadgen.exe / bin\pxkill.exe / baseline\server.px
 exit /b 2
 
 :nosrv
 echo ENV ERROR: server did not become ready on port %PORT%
-taskkill /f /im pxstorm_srv.exe >nul 2>&1
+bin\pxkill.exe pxstorm_srv.exe >nul 2>&1
 if /i "%LOG%"=="file" if exist "storm\srv.log" type "storm\srv.log"
 exit /b 2
