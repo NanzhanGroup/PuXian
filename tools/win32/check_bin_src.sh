@@ -130,49 +130,60 @@ if grep -qx "_mkdir" <<< "$_imp"; then
     exit 1
 fi
 
-# ② 来源新鲜度：产物不得早于任何输入源
-NEWEST=""
-NEWEST_T=0
-while IFS= read -r f; do
-    t=$(stat -c %Y "$f")
-    if [ "$t" -gt "$NEWEST_T" ]; then NEWEST_T=$t; NEWEST="$f"; fi
-done <<< "$ORDERED"
-
 BIN_T=$(stat -c %Y "$BIN")
-if [ "$BIN_T" -lt "$NEWEST_T" ]; then
-    echo "check_bin_src FAIL: $BIN 早于输入源（产物 $(date -d "@$BIN_T" '+%F %T') < $NEWEST $(date -d "@$NEWEST_T" '+%F %T')）——源改了没重编" >&2
-    exit 1
-fi
-say "check_bin_src OK: $(basename "$BIN")（产物 $(date -d "@$BIN_T" '+%F %T') ≥ 最新源 $(date -d "@$NEWEST_T" '+%F %T') ${NEWEST#$ROOT/}）"
 
 # ③ 内容指纹（W42）：与 mtime 无关，专治「干净克隆 mtime 全相同 ⇒ 门放行」
-if [ "$USE_PROV" = 0 ]; then
-    exit 0
+#   M518 补（缺陷：全量门 wt1 里 m376 负控用 `cp -f` 复原 runtime.c 把 mtime 刷成
+#   「现在」⇒ 同 worktree 随后跑 W41 real-repo 判红，但源内容逐字节未变）。
+#   口径：**内容指纹可用且全等 ⇒ 判绿，mtime 只作无指纹时的兜底**；
+#   mtime 判据只抓「源改了没重编」，而内容变了 src_digest 必不等（更强且不受复原手法影响）。
+PROV_OK=0
+if [ "$USE_PROV" = 1 ]; then
+    [ -n "$PROV" ] || PROV="$ROOT/bootstrap/win32/PROVENANCE.tsv"
+    if [ ! -f "$PROV" ]; then
+        say "   （无内容指纹表 $PROV，只做 ①②；发版前应先跑 write_provenance.sh）"
+    else
+        TOOL="$(basename "$BIN" .exe)"
+        ROW=$(awk -F'\t' -v t="$TOOL" '$1==t {print; exit}' "$PROV")
+        if [ -z "$ROW" ]; then
+            echo "check_bin_src FAIL: $PROV 里没有工具 $TOOL 的指纹行（新增工具忘了登记）" >&2
+            exit 1
+        fi
+        P_SHA=$(printf '%s' "$ROW" | cut -f2)
+        P_SIZE=$(printf '%s' "$ROW" | cut -f3)
+        P_DIG=$(printf '%s' "$ROW" | cut -f4)
+        B_SHA=$(sha256sum "$BIN" | cut -d' ' -f1)
+        B_SIZE=$(stat -c %s "$BIN")
+        if [ "$B_SHA" != "$P_SHA" ] || [ "$B_SIZE" != "$P_SIZE" ]; then
+            echo "check_bin_src FAIL: $BIN 内容与指纹表不符（产物被换过/篡改）：sha256 ${B_SHA:0:16}… ≠ ${P_SHA:0:16}…，size $B_SIZE ≠ $P_SIZE" >&2
+            exit 1
+        fi
+        CUR_DIG=$(src_digest)
+        if [ "$CUR_DIG" != "$P_DIG" ]; then
+            echo "check_bin_src FAIL: $TOOL 的输入源内容已变（源改了没重编）：src_digest ${CUR_DIG:0:16}… ≠ ${P_DIG:0:16}…（mtime 判据看不见这种情况）" >&2
+            exit 1
+        fi
+        PROV_OK=1
+        say "   内容指纹 OK: $TOOL sha256 ${B_SHA:0:16}… / src_digest ${CUR_DIG:0:16}…（$NFILES 个输入源）"
+        if [ "$BIN_T" -lt "$(printf '%s\n' "$ORDERED" | while IFS= read -r f; do stat -c %Y "$f"; done | sort -n | tail -1)" ]; then
+            say "   注：mtime 晚于产物（源被门侧复原刷过 mtime，内容指纹已确认一致 ⇒ 不判红）"
+        fi
+    fi
 fi
-[ -n "$PROV" ] || PROV="$ROOT/bootstrap/win32/PROVENANCE.tsv"
-if [ ! -f "$PROV" ]; then
-    say "   （无内容指纹表 $PROV，只做了 ①②；发版前应先跑 write_provenance.sh）"
-    exit 0
+
+# ② 来源新鲜度（仅无内容指纹兜底时生效）：产物不得早于任何输入源
+if [ "$PROV_OK" = 0 ]; then
+    NEWEST=""
+    NEWEST_T=0
+    while IFS= read -r f; do
+        t=$(stat -c %Y "$f")
+        if [ "$t" -gt "$NEWEST_T" ]; then NEWEST_T=$t; NEWEST="$f"; fi
+    done <<< "$ORDERED"
+
+    if [ "$BIN_T" -lt "$NEWEST_T" ]; then
+        echo "check_bin_src FAIL: $BIN 早于输入源（产物 $(date -d "@$BIN_T" '+%F %T') < $NEWEST $(date -d "@$NEWEST_T" '+%F %T')）——源改了没重编" >&2
+        exit 1
+    fi
+    say "check_bin_src OK: $(basename "$BIN")（产物 $(date -d "@$BIN_T" '+%F %T') ≥ 最新源 $(date -d "@$NEWEST_T" '+%F %T') ${NEWEST#$ROOT/}）"
 fi
-TOOL="$(basename "$BIN" .exe)"
-ROW=$(awk -F'\t' -v t="$TOOL" '$1==t {print; exit}' "$PROV")
-if [ -z "$ROW" ]; then
-    echo "check_bin_src FAIL: $PROV 里没有工具 $TOOL 的指纹行（新增工具忘了登记）" >&2
-    exit 1
-fi
-P_SHA=$(printf '%s' "$ROW" | cut -f2)
-P_SIZE=$(printf '%s' "$ROW" | cut -f3)
-P_DIG=$(printf '%s' "$ROW" | cut -f4)
-B_SHA=$(sha256sum "$BIN" | cut -d' ' -f1)
-B_SIZE=$(stat -c %s "$BIN")
-if [ "$B_SHA" != "$P_SHA" ] || [ "$B_SIZE" != "$P_SIZE" ]; then
-    echo "check_bin_src FAIL: $BIN 内容与指纹表不符（产物被换过/篡改）：sha256 ${B_SHA:0:16}… ≠ ${P_SHA:0:16}…，size $B_SIZE ≠ $P_SIZE" >&2
-    exit 1
-fi
-CUR_DIG=$(src_digest)
-if [ "$CUR_DIG" != "$P_DIG" ]; then
-    echo "check_bin_src FAIL: $TOOL 的输入源内容已变（源改了没重编）：src_digest ${CUR_DIG:0:16}… ≠ ${P_DIG:0:16}…（mtime 判据看不见这种情况）" >&2
-    exit 1
-fi
-say "   内容指纹 OK: $TOOL sha256 ${B_SHA:0:16}… / src_digest ${CUR_DIG:0:16}…（$NFILES 个输入源）"
 exit 0

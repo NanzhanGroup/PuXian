@@ -46,8 +46,8 @@ NEG=1
 PXI="${PX_PXI_BIN:-$ROOT/bootstrap/pxi}"
 pass=0; fail=0; bad_gate=0
 chk() { if eval "$2"; then echo "  PASS $1"; pass=$((pass+1)); else echo "  FAIL $1"; fail=$((fail+1)); fi }
-snapshot() { cp -f "$RT" "$BAK"; }
-restore_all() { [ -f "$BAK" ] && cp -f "$BAK" "$RT"; }
+snapshot() { cp -p "$RT" "$BAK"; }
+restore_all() { [ -f "$BAK" ] && cp -p "$BAK" "$RT"; }
 trap 'restore_all; [ -n "${SPID:-}" ] && kill -9 $SPID 2>/dev/null; rm -f "$BAK"' EXIT
 
 # 监听行在 /proc/net/tcp 里 = 0.0.0.0:<PORT> 状态 0A，第 5 字段 tx:rx，rx = 当前 accept 队列长度。

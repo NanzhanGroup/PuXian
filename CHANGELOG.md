@@ -39,6 +39,16 @@
 - 宿主 `/usr/local/bin/pxwin` 0.1.0 → 0.2.0（LANG/LC_ALL + PX_* 透传）⇒ paths / w11_paths 与
   W12/W14/W18/W19-fdidx 的负控转绿；docroot 补齐 ⇒ 3 门转绿（宿主环境，不入仓）。
 
+### 二·2 首轮链红修复（12-16 19:xx · m518_win32_gates 红）
+
+- 根因有两层：① `d9eb13de` 版本位抬升改了 `selfhost/interp.px` / `golden/compiler.c` /
+  `tools/pxfmt.px` / `tools/pxlsp.px` 等输入源 ⇒ `PROVENANCE.tsv` 的 src_digest 失效
+  （a88fcc6f 的七件 exe 是 0.2.517）⇒ 重烘七件（wine 冒烟 7/7 报 0.2.518）。
+  ② 全量门 wt1 里 m376 负控用 `cp -f` 复原 runtime.c 把 mtime 刷成「现在」⇒ 同 worktree 随后
+  W41 real-repo 的 mtime 判据假红；`tools/win32/check_bin_src.sh` 改为「内容指纹可用且全等 ⇒ 判绿，
+  mtime 只作无指纹兜底」（负控仍红：夹具 stale-source / src-content-changed / tampered-exe 全过），
+  并把 `examples/m376_sigterm_drain/verify.sh` 的复原改成 `cp -p`。
+
 ### 三 不做
 
 - 不修 Windows 侧产品缺陷（只做覆盖面）：W21/W22-route 的 700 并发 bad=6~8、W43 负控未开火
