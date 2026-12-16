@@ -424,3 +424,4 @@ upstream_tests	1532	OK	chain-20261216-033244
 version_drift	0	OK	chain-20261216-033244
 version_golden	0	OK	chain-20261216-033244
 zombie_reap	26	OK	chain-20261216-054302
+m518_win32_gates	879	OK	preflight-m518-20261216

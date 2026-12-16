@@ -1,3 +1,49 @@
+## M518（2026-12-16）：Windows 轨聚合进发布链（覆盖面缺口）
+
+> **一句话**：`grep -icE "win32|w25|wine" selfhost/gates.registry.sh → 0` —— 主链「378/378 绿」
+> 只证明 Linux 轨（`tests/win32/run_all.sh` 的 24 条子门命令从来没进过链）。本轮把 run_all.sh
+> 作为**一条聚合门** `m518_win32_gates` 接进链：红时把子门名带回来，本机不可判的记
+> ENV-UNJUDGED（不记红、也不冒充绿）。
+
+**版本**：0.2.517 → **0.2.518**。
+
+### 一 门（新：m518_win32_gates · 378 → 379）
+
+- `selfhost/check_m518_win32_gates.sh`：调 `tests/win32/run_all.sh`（24 子门）并读每个子门的
+  `SUBRESULT <name>=OK|FAIL|ENV|SKIP rc=N` 台账行判决 ——
+  P1 台账 24 条完整 · P2 **rc=1 才算红**（子门 rc=2 记 ENV-UNJUDGED：不记红、也绝不冒充绿，
+  本门 rc=2 退出）· P3 跳过集 == 排除台账 · P4 正控 20 绿 + 4 跳过 ⇒ rc=0。
+  红时输出 `❌ 红子门：<name>(rc=N)`（方案 B：失败必须能把子门名带回来）。
+- **排除台账（4 门 · 未进链 · 记账不是遗忘，理由在脚本顶部）**：
+  `run_w21_kinds`（700 并发正控 ok=694/700 · bad=6 closed ⇒ 无零失败样本 ⇒ 本机 rc=2）·
+  `run_w22_route`（ok=695/700）· `run_w32_pkg`（依赖 untracked 的 dist 包，链 worktree 里没有）·
+  `run_w43_storm`（负控 taskkill 在 wine 下没开火 · 探活仍 10/10）。查清后删一行即进链。
+- `tests/win32/run_all.sh`：子门一律走 `gate()`（名字 + SUBRESULT 台账）·
+  **docroot 自给**（`probe/build/site/index.html` 是 gitignored 构建物 ⇒ 干净 worktree 里
+  W21/W22-tls/W22-route/W25/W38 五门曾一律 rc=2；现由 `probe/pxbase_site/index.html` 自动补）·
+  `RUN_ALL_SKIP="a b"` 排除子门 · `RUN_ALL_FAIL_FAST=1` 首个红即停（负控/排障档）。
+- 注册：`gates.registry.sh`（`gate_timeout m518_win32_gates 2400`）· `ci.yml` 一步
+  （CI 无 podman/wine 镜像 ⇒ 子门 rc=2 ⇒ 本步记 ENV 不判红，同 m511/m513 口径）·
+  `gate_time_baseline.tsv` 回灌 879s · 宿主 `/data/gatevm/quiet_needed.txt` +
+  `quiet_exclusive.txt`（判据前提 = 宿主空闲 + 独占 podman/wine 与 18xxx 端口）。
+- 自证：`--self-test` 9/9（正控 20 绿+4 跳过 ⇒ 0 · 单 FAIL ⇒ 1 且带子门名 · ENV ⇒ 2 ·
+  缺行 / 多跳过 / 跳过集被改 ⇒ 3 · 前提自证 2 条）。端到端负控：把 `selftest_lat_lib.sh`
+  改成 exit 1 ⇒ 聚合门 rc=1 且输出 `❌ 红子门：lat_lib_selftest(rc=1)`。
+- 正控（干净 build 态 —— 先删 `.out`/`build`/`probe/build`/`probe/w40_site`）：
+  **20 绿 + 4 跳过 · rc=0 · 879s**（/data/autodrive/m518-posctl-20261216.log）。
+
+### 二 基线抓到的（开工时已修）
+
+- `bootstrap/win32` 七件重烘（a88fcc6f）：M517 改了 runtime.c 之后没重编 ⇒ W41 判红
+  （7 个 exe 早于输入源）。
+- 宿主 `/usr/local/bin/pxwin` 0.1.0 → 0.2.0（LANG/LC_ALL + PX_* 透传）⇒ paths / w11_paths 与
+  W12/W14/W18/W19-fdidx 的负控转绿；docroot 补齐 ⇒ 3 门转绿（宿主环境，不入仓）。
+
+### 三 不做
+
+- 不修 Windows 侧产品缺陷（只做覆盖面）：W21/W22-route 的 700 并发 bad=6~8、W43 负控未开火
+  已记账，单独立项。不动 W25 QUIC（Windows QUIC 不立项）。
+
 ## M517（2026-12-16）：HTTP/2 支持第二步 —— h2 over TLS（ALPN 声明 h2）
 
 > **一句话**：第一步 h2c 全量门绿（v0.2.516 · 377/377 @ 83fe9f4c）之后按铁律动 ALPN：
