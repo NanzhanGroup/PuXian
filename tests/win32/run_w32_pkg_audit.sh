@@ -28,7 +28,11 @@
 set -u
 cd "$(dirname "$0")/../.." || exit 2
 ROOT=$(pwd)
-VER="${W32_PKG_VER:-0.0.0-gate}"
+# 版本口径（M519 · 用户令 12-17）：缺省不传 --ver，由 make_wintool_pkg.sh 从
+#   tools/px SELFHOST_VER 派生（与 Linux 主版本同一口径）；门再断言包版本 == 主版本。
+MAIN_VER=$(sed -n 's/^SELFHOST_VER="\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' "$ROOT/tools/px" | head -1)
+[ -n "$MAIN_VER" ] || { echo "run_w32: 取不到 tools/px SELFHOST_VER（判据失效）"; exit 2; }
+VER="${W32_PKG_VER:-$MAIN_VER}"
 
 # 1) 先定位「合格的最新对象目录」——包必须与它一致
 BEST=$(bash "$ROOT/tools/win32/pick_rtdir.sh" 2>/dev/null) || {
@@ -41,7 +45,10 @@ TMP=$(mktemp -d /tmp/w32_pkg.XXXXXX) || exit 2
 trap 'rm -rf "$TMP"' EXIT
 
 # 2) 门内自给：用当前 rtdir 打一份临时包（--skip-build 拷 bootstrap/win32 七件，不重编译）
-if ! bash "$ROOT/tools/win32/make_wintool_pkg.sh" --ver "$VER" --skip-build --out "$TMP" \
+#    缺省走「派生版本」路径（不传 --ver）；只有显式 W32_PKG_VER 才覆盖（负控/试验用）
+MKARGS=(--skip-build --out "$TMP")
+[ -n "${W32_PKG_VER:-}" ] && MKARGS=(--ver "$W32_PKG_VER" "${MKARGS[@]}")
+if ! bash "$ROOT/tools/win32/make_wintool_pkg.sh" "${MKARGS[@]}" \
         > "$TMP/mk.log" 2>&1; then
     echo "run_w32: 临时包构建失败（make_wintool_pkg.sh --out $TMP）"
     tail -20 "$TMP/mk.log"
@@ -52,6 +59,13 @@ PKG="$TMP/PuXianWin-$VER-x86_64"
 echo "run_w32: 审定临时包 $PKG"
 
 RC=0
+
+# 2b) 版本口径（M519）：包版本必须 == 主版本 SELFHOST_VER（缺省派生路径）
+if [ "$VER" = "$MAIN_VER" ]; then
+    echo "run_w32: 版本口径 OK（PuXianWin-$VER == tools/px SELFHOST_VER）"
+else
+    echo "run_w32: ⚠ 包版本 $VER != 主版本 $MAIN_VER（W32_PKG_VER 显式覆盖 ⇒ 仅信息）"
+fi
 
 # 3) 正控：包内容审计（逐字节 == 当前 rtdir）
 bash "$ROOT/tests/win32/audit_pkg.sh" "$PKG" --expect-dir "$BEST" || RC=1
