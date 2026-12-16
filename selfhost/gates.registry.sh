@@ -3216,3 +3216,16 @@ run m516_h2c bash examples/m516_h2c/verify.sh
 #     T7 TLS h1.1 回归 · T8 curl --http2/--http1.1 独立栈 · S1/S2 只有 px_serve 轨声明 h2 ·
 #     NC 负控（--no-h2 ⇒ ALPN 只 http/1.1、T1/T4 FAIL、h1.1 OK）。
 run m517_h2_alpn bash examples/m517_h2_alpn/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M518（2026-12-12 立项 · 2026-12-16 开工）：Windows 轨聚合进发布链（覆盖面缺口）
+#   病史：grep -icE "win32|w25|wine" gates.registry.sh → 0 ⇒ 主链「378/378 绿」只证明
+#     Linux 轨；tests/win32/run_all.sh 的 24 条子门命令从来没进过链。
+#   做法（方案 B · M518-PLAN §三）：run_all.sh 作**一条聚合门**进链（内部展开），
+#     每个子门打一行 SUBRESULT 台账（绿/红/ENV/跳过）—— 红的时候把子门名带回来。
+#   判据：P1 台账 24 条完整 · P2 rc=1 才算红（rc=2 记 ENV-UNJUDGED：不记红、也绝不冒充绿）·
+#     P3 跳过集 == 排除台账（4 门：run_w21_kinds/run_w22_route/run_w32_pkg/run_w43_storm，
+#     理由见 selfhost/check_m518_win32_gates.sh 顶部）· P4 正控 20 绿 + 4 跳过 ⇒ rc=0 ·
+#     负控（改坏子门 ⇒ rc=1 且输出带子门名 · --self-test 夹具 + 端到端）。
+gate_timeout m518_win32_gates 2400
+run m518_win32_gates bash selfhost/check_m518_win32_gates.sh

@@ -3653,3 +3653,17 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m517_h2_alpn rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m517_h2_alpn PASS"
+      - name: m518_win32_gates（Windows 轨聚合进发布链 · run_all.sh 24 子门 · M518）
+        #   tests/win32/run_all.sh 的 24 条子门命令（.px 对拍 / W12~W5X）作为一条聚合门进全量门；
+        #   排除台账 4 门（run_w21_kinds/run_w22_route/run_w32_pkg/run_w43_storm）理由见脚本顶部。
+        #   判据：P1 台账 24 条 · P2 rc=1 才算红（rc=2 记 ENV-UNJUDGED）· P3 跳过集一致 · P4 20 绿。
+        #   ⚠ CI runner 无 podman/wine 镜像 ⇒ 子门 rc=2（环境不成立）⇒ 聚合门 rc=2 ⇒ 本步记 ENV 不判红
+        #     （与 m511/m513 同一口径）；真跑在本地全量门（quiet 独占档，需 podman + wine 镜像）。
+        if: always()
+        run: |
+          set +e
+          bash selfhost/check_m518_win32_gates.sh
+          rc=$?
+          if [ $rc -eq 2 ]; then echo "⚠ m518_win32_gates ENV（环境不成立 rc=2）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m518_win32_gates rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m518_win32_gates PASS"

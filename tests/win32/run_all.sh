@@ -5,25 +5,54 @@
 #   ① run_win32_tests.sh   .px 用例：Linux 跑 + Windows 跑 → 逐字节对拍
 #   ② run_w12_lock.sh      垫片级 C 用例：flock 双实例互斥 + 负控
 #   ③ w14_coop_check.sh    协作式安全点：停顿时延正控（Linux + Windows）+ 负控
-# 退出码：0 全绿 / 1 有失败
+# 退出码：0 = 全绿 / 1 = 有代码回归 / 2 = 无红但有环境错（本机不可判，不冒充绿）
+# M518：每个子门末尾打一行机器可读台账 `SUBRESULT <name>=OK|FAIL|ENV|SKIP rc=<n>`
+#   （聚合门 selfhost/check_m518_win32_gates.sh 据此判读）；`RUN_ALL_SKIP="a b"` 排除子门；
+#   `RUN_ALL_FAIL_FAST=1` 首个子门判红即停（负控/排障档）；docroot（tests/win32/probe/build/site/index.html，
+#   gitignored）在本脚本开头自给。
 # ============================================================
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 
 rc=0
 ENVFAIL=0
+FAILED=0
+OKCNT=0
+SKIPPED=0
+SKIP_LIST=" ${RUN_ALL_SKIP:-} "
+emit() { printf 'SUBRESULT %s=%s rc=%s\n' "$1" "$2" "$3"; }
 # W24b：门返回值分三档 —— 0 绿 / 1 代码回归 / 2 环境错（本机不可判：宿主争抢使时延类判据失真）。
 #   2 不再被记成 1，但也不判绿：全绿且无 env 才 exit 0；有 env 未判 → exit 2。
+# M518：子门一律走 gate()（名字 + SUBRESULT 台账行）—— 聚合门靠它把红子门名带回来。
 gate() {   # $1=名称 $2..=命令
   local name="$1"; shift
+  case "$SKIP_LIST" in
+    *" $name "*)
+      echo "SKIP [585-SKIP-LOUD] 子门 $name（RUN_ALL_SKIP 排除 —— 台账见 selfhost/check_m518_win32_gates.sh）"
+      emit "$name" SKIP "-"
+      SKIPPED=$((SKIPPED + 1))
+      return 0 ;;
+  esac
   "$@"; local r=$?
-  [ "$r" = 0 ] && return 0
+  if [ "$r" = 0 ]; then
+    OKCNT=$((OKCNT + 1))
+    emit "$name" OK 0
+    return 0
+  fi
   if [ "$r" = 2 ]; then
     echo "⚠️  $name：环境错（rc=2）⇒ 本门未判（不记代码回归，也不记绿）"
     ENVFAIL=$((ENVFAIL + 1))
+    emit "$name" ENV 2
   else
     echo "❌ $name：判红（rc=$r）"
     rc=1
+    FAILED=$((FAILED + 1))
+    emit "$name" FAIL "$r"
+    # M518：RUN_ALL_FAIL_FAST=1 ⇒ 首个子门判红即停（负控/排障档；链上不设）
+    if [ "${RUN_ALL_FAIL_FAST:-0}" = "1" ]; then
+      echo "⛔ RUN_ALL_FAIL_FAST=1：首个子门判红即停（$name）"
+      exit 1
+    fi
   fi
   return 0
 }
@@ -34,31 +63,46 @@ if [ "${STEAL:-0}" -ge 10 ]; then
   echo "⚠️  宿主争抢偏高（steal=${STEAL}% ≥ 10%）：本轮**时延类判据**（W19 ⑥ / W20 / W21）可能假红。"
   echo "   这些脚本判红时会再采样一次并以 rc=2（环境错）退出，不记成代码回归；其余门照常跑。"
 fi
+# ── M518：docroot 自给 ──────────────────────────────────────────────
+#   tests/win32/probe/build/site/index.html 是 gitignored 的构建产物（.gitignore: tests/*/*/build/）
+#   ⇒ 干净 worktree（链的分片）里必然缺 ⇒ W21/W22-tls/W22-route/W25/W38 五门一律 rc=2「环境错」。
+#   源是同在仓的 tests/win32/probe/pxbase_site/index.html：缺了就补。
+if [ ! -f tests/win32/probe/build/site/index.html ]; then
+  if [ -f tests/win32/probe/pxbase_site/index.html ]; then
+    mkdir -p tests/win32/probe/build/site \
+      && cp tests/win32/probe/pxbase_site/index.html tests/win32/probe/build/site/index.html
+    echo "docroot 自给：tests/win32/probe/pxbase_site/index.html → tests/win32/probe/build/site/index.html"
+  else
+    echo "❌ 缺 docroot 源 tests/win32/probe/pxbase_site/index.html" >&2
+    exit 2
+  fi
+fi
+
 echo "########## ⓪ 量具自测：lat_best_of 是否真的「取最好、不放水」##########"
 # W24b：量具没自证过就不许拿来判代码（曾抓出 lat__short 两次 sed 读同一 stdin 的真 bug）
-bash tests/win32/selftest_lat_lib.sh || rc=1
+gate lat_lib_selftest bash tests/win32/selftest_lat_lib.sh
 # W29：探针的「连接级重试」也要自证 —— 必须能救回被 RST 的连接，且全失败时绝不伪造成功。
-python3 tests/win32/probe/retry_selftest.py || rc=1
+gate retry_selftest   python3 tests/win32/probe/retry_selftest.py
 
 echo "########## ① .px 用例（Linux ↔ Windows 对拍）##########"
-tests/win32/run_win32_tests.sh || rc=1
+gate win32_diff       tests/win32/run_win32_tests.sh
 
 echo
 echo "########## ② 垫片级 C 用例 ##########"
-tests/win32/run_w12_lock.sh || rc=1
+gate run_w12_lock     tests/win32/run_w12_lock.sh
 
 echo
 echo "########## ③ 协作式安全点（W14）：时延正控 + 负控 ##########"
-tests/win32/w14_coop_check.sh      || rc=1
-tests/win32/w14_coop_check.sh --win || rc=1
+gate w14_coop_linux   tests/win32/w14_coop_check.sh
+gate w14_coop_win     tests/win32/w14_coop_check.sh --win
 
 echo
 echo "########## ④ W18：epoll/套接字登记表容量边界（正控 + 负控 A/B）##########"
-tests/win32/run_w18_epcap.sh      || rc=1
+gate run_w18_epcap    tests/win32/run_w18_epcap.sh
 
 echo
 echo "########## ⑤ W19：按 fd/信号号索引的定长数组（正控 + 负控 PX_NB_LEGACY）##########"
-tests/win32/run_w19_fdidx.sh      || rc=1
+gate run_w19_fdidx    tests/win32/run_w19_fdidx.sh
 
 echo
 echo "########## ⑥ W19：keep-alive 空闲连接不占 worker（700×3 正控 + 负控 PX_EV_OFF）##########"
@@ -143,9 +187,10 @@ echo "########## ㉑ W5X（M516）：Windows HTTP/2（h2c）真帧循环 + Linux
 gate run_w5x_h2       tests/win32/run_w5x_h2.sh
 
 echo
+echo "── 子门台账：绿 $OKCNT · 红 $FAILED · 环境错 $ENVFAIL · 跳过 $SKIPPED ──"
 # rc=2 是「环境错（本机不可判）」：既不冒充代码回归，也不冒充绿灯 —— 单独计数并以 2 退出。
 if [ "$rc" = 0 ] && [ "${ENVFAIL:-0}" -gt 0 ]; then
   echo "run_all: ENV-UNJUDGED（$ENVFAIL 门环境错/本机不可判，其余全绿）"; exit 2
 fi
-if [ "$rc" = 0 ]; then echo "run_all: ALL PASS"; else echo "run_all: FAILED"; fi
+if [ "$rc" = 0 ]; then echo "run_all: ALL PASS（绿 $OKCNT · 跳过 $SKIPPED）"; else echo "run_all: FAILED（红 $FAILED）"; fi
 exit "$rc"
