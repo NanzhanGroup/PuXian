@@ -19,7 +19,8 @@
 #
 # 前置：zig（x86_64-w64-mingw32-gcc）在 PATH；已有一次 Windows 全量构建
 #       （tools/px build --target x86_64-windows --full <任意>.px）。
-# 用法：tools/win32/make_wintool_pkg.sh [--ver 0.1.0] [--skip-build]
+# 用法：tools/win32/make_wintool_pkg.sh [--ver 0.1.0] [--skip-build] [--out DIR]
+#   --out DIR  产物根目录（默认 <仓库>/dist）。M519：门自己往临时目录出包，不依赖 untracked dist。
 # ============================================================
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -27,11 +28,13 @@ ROOT="$(pwd)"
 RT="$ROOT/runtime"
 VER="0.1.0"
 SKIP_BUILD=0
+OUT="$ROOT/dist"
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --ver) VER="$2"; shift 2 ;;
         --skip-build) SKIP_BUILD=1; shift ;;
+        --out) OUT="$2"; shift 2 ;;
         -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
         *) echo "未知参数: $1" >&2; exit 2 ;;
     esac
@@ -47,11 +50,12 @@ BESTN=$(ls "$BEST"/*.o 2>/dev/null | wc -l)
 echo "运行时对象: $BEST（$BESTN 个 .o，$(stat -c %y "$BEST/runtime.o" | cut -d. -f1)）"
 
 NAME="PuXianWin-$VER-x86_64"
-DIST="$ROOT/dist"
+case "$OUT" in /*) ;; *) OUT="$ROOT/$OUT" ;; esac   # --out 相对路径按仓库根解析
+DIST="$OUT"
 PKG="$DIST/$NAME"
 ZIP="$DIST/$NAME.zip"
-rm -rf "$PKG"; mkdir -p "$PKG/bin" "$PKG/include" "$PKG/lib"
 mkdir -p "$DIST"
+rm -rf "$PKG"; mkdir -p "$PKG/bin" "$PKG/include" "$PKG/lib"
 
 # ---- 1. 两个 exe ----
 if [ "$SKIP_BUILD" = 0 ]; then

@@ -11,51 +11,110 @@
 #    目录名被按 GBK 解释、嵌套 mkdir 直接失败。两边都「绿」，只有真机露。
 #
 #  这个门只看一件事：**包里装的对象是不是当前源码编出来的**。
-#    · pick_rtdir.sh --probe 校验包内对象目录（指纹 + 不比源码旧）
+#    · pick_rtdir.sh 选出「合格的最新对象目录」（内容指纹优先，M519）
 #    · audit_pkg.sh 校验包结构与逐字节一致性
 #  判据无需 wine：静态可比对，所以本机可判（不是 rc=2）。
+#
+#  M519 改了三件事（此前这门在链里必红，只能记在 EXCLUDED 台账）：
+#   1) **门内自给**：dist/ 是 untracked（.gitignore），发布链的分片 worktree 里
+#      没有它 ⇒ 旧版一进门就「没有 dist 包」rc=1。现在门自己调
+#      make_wintool_pkg.sh --out <临时目录> 打一份当前 rtdir 的包来审。
+#   2) **负控常跑**：旧版找不到「老 runtime.o」就静默跳过（= 假绿）；
+#      现在自造一个不含 px_win_mkdir 的 runtime.o 塞进副本，审计必须变红。
+#   3) **判据自证**：pick_rtdir 的「源内容」判据两向各证一次
+#      （只刷 mtime 不得判 stale；内容改 1 字节必须判 stale）。
+#    dist/ 里若有包只打印信息（产出物不是判据对象；要严格审设 W32_AUDIT_DIST=1）。
 # ============================================================
 set -u
 cd "$(dirname "$0")/../.." || exit 2
 ROOT=$(pwd)
+VER="${W32_PKG_VER:-0.0.0-gate}"
 
-PKG=$(ls -d "$ROOT"/dist/PuXianWin-*-x86_64 2>/dev/null | sort -V | tail -1)
-if [ -z "$PKG" ]; then
-    echo "run_w32: 没有 dist/PuXianWin-* 包（先跑 make_wintool_pkg.sh）" >&2
+# 1) 先定位「合格的最新对象目录」——包必须与它一致
+BEST=$(bash "$ROOT/tools/win32/pick_rtdir.sh" 2>/dev/null) || {
+    echo "run_w32: 没有合格的 rtdir（本机没有 Windows 全量 .rtcache 或全都过期）⇒ 本机不可判"
+    exit 2
+}
+echo "run_w32: 当前合格目录 $(basename "$BEST")"
+
+TMP=$(mktemp -d /tmp/w32_pkg.XXXXXX) || exit 2
+trap 'rm -rf "$TMP"' EXIT
+
+# 2) 门内自给：用当前 rtdir 打一份临时包（--skip-build 拷 bootstrap/win32 七件，不重编译）
+if ! bash "$ROOT/tools/win32/make_wintool_pkg.sh" --ver "$VER" --skip-build --out "$TMP" \
+        > "$TMP/mk.log" 2>&1; then
+    echo "run_w32: 临时包构建失败（make_wintool_pkg.sh --out $TMP）"
+    tail -20 "$TMP/mk.log"
     exit 1
 fi
-echo "run_w32: 审计 $(basename "$PKG")"
+PKG="$TMP/PuXianWin-$VER-x86_64"
+[ -d "$PKG" ] || { echo "run_w32: make_wintool_pkg.sh 没产出 $PKG"; exit 1; }
+echo "run_w32: 审定临时包 $PKG"
 
 RC=0
 
-# 1) 先定位「合格的最新对象目录」——包必须与它一致
-BEST=$(bash "$ROOT/tools/win32/pick_rtdir.sh") || { echo "run_w32: 没有合格的对象目录"; exit 1; }
-echo "run_w32: 当前合格目录 $(basename "$BEST")"
-
-# 2) 包内容审计
+# 3) 正控：包内容审计（逐字节 == 当前 rtdir）
 bash "$ROOT/tests/win32/audit_pkg.sh" "$PKG" --expect-dir "$BEST" || RC=1
 
-# 3) 负控：故意把包里的 runtime.o 换成一个不合格的（若手边有老对象），
-#    审计必须变红 —— 证明「判据真在测东西」。没有老对象时跳过并说明。
-OLD=""
-for d in "$ROOT"/.rtcache/*/; do
-    d="${d%/}"
-    [ -f "$d/runtime.o" ] || continue
-    if ! nm -u "$d/runtime.o" 2>/dev/null | grep -q px_win_mkdir; then OLD="$d"; break; fi
-done
-if [ -n "$OLD" ]; then
-    TMP=$(mktemp -d)
-    cp -r "$PKG" "$TMP/pkg"
-    cp -f "$OLD/runtime.o" "$TMP/pkg/lib/runtime.o"
-    if bash "$ROOT/tests/win32/audit_pkg.sh" "$TMP/pkg" --expect-dir "$BEST" >/tmp/w32_neg.log 2>&1; then
-        echo "run_w32: 负控失败 —— 塞进老 runtime.o 后审计仍然 PASS（判据没在测）"
-        RC=1
-    else
-        echo "run_w32: 负控 OK（塞入 $(basename "$OLD") 的老 runtime.o ⇒ 审计变红）"
-    fi
-    rm -rf "$TMP"
+# 4) 负控（常跑，不跳）：自造「缺 px_win_mkdir 的 runtime.o」塞进副本 ⇒ 审计必须红
+#    这里故意**不给 --expect-dir**：只让「路径层指纹」这一条判据承压，证明它自己在测东西。
+NEG="$TMP/neg"
+cp -r "$PKG" "$NEG"
+if command -v cc >/dev/null 2>&1; then
+    printf 'int w32_neg_stub;\n' > "$TMP/stub.c"
+    cc -c "$TMP/stub.c" -o "$NEG/lib/runtime.o" 2>/dev/null
 else
-    echo "run_w32: 负控跳过（本机找不到「未引用 px_win_mkdir」的老对象）"
+    # 没有 C 编译器：拿包内另一个不含该引用的对象顶替（同样能证判据）
+    cp -f "$NEG/lib/vm.o" "$NEG/lib/runtime.o"
+fi
+if nm -u "$NEG/lib/runtime.o" 2>/dev/null | grep -q px_win_mkdir; then
+    echo "run_w32: 负控前提不成立 —— 换进去的 runtime.o 竟然还引用 px_win_mkdir"
+    RC=1
+elif bash "$ROOT/tests/win32/audit_pkg.sh" "$NEG" > "$TMP/neg.log" 2>&1; then
+    echo "run_w32: 负控失败 —— 塞进缺 px_win_mkdir 的 runtime.o 后审计仍 PASS（判据没在测）"
+    RC=1
+elif grep -q '未引用 px_win_mkdir' "$TMP/neg.log"; then
+    echo "run_w32: 负控 OK（缺 px_win_mkdir 的 runtime.o ⇒ 审计按指纹判红）"
+else
+    echo "run_w32: 负控红在别处（不是指纹判据），看日志："
+    tail -8 "$TMP/neg.log"
+    RC=1
 fi
 
+# 5) 判据自证（pick_rtdir 内容判据）：
+#    a) 内容没变、只把 mtime 刷成现在 ⇒ 必须仍合格（M518 的假 stale 不得复现）
+#    b) 源内容改 1 字节 ⇒ 必须判不合格
+P_TMP="$TMP/p"; mkdir -p "$P_TMP"
+cp -r "$BEST" "$P_TMP/same"
+touch "$P_TMP/same/runtime.c" "$P_TMP/same/runtime.o" "$P_TMP/same/win32_compat.c" "$P_TMP/same/win32_compat.o"
+if bash "$ROOT/tools/win32/pick_rtdir.sh" --probe "$P_TMP/same" >/dev/null 2>&1; then
+    echo "run_w32: 判据自证 a OK（内容没变、只刷 mtime ⇒ 仍合格）"
+else
+    echo "run_w32: 判据自证 a 失败 —— 内容没变、只刷 mtime 就判 stale（假 stale 复现）"
+    RC=1
+fi
+cp -r "$BEST" "$P_TMP/mut"
+printf '\n/* w32-neg-1byte */\n' >> "$P_TMP/mut/runtime.c"
+if bash "$ROOT/tools/win32/pick_rtdir.sh" --probe "$P_TMP/mut" >/dev/null 2>&1; then
+    echo "run_w32: 判据自证 b 失败 —— 源内容改 1 字节后仍判合格（内容判据没在测）"
+    RC=1
+else
+    echo "run_w32: 判据自证 b OK（源改 1 字节 ⇒ 判不合格）"
+fi
+
+# 6) dist/ 里的包：只打印（产出物不是判据对象）。要严格审设 W32_AUDIT_DIST=1
+DISDN=$(ls -d "$ROOT"/dist/PuXianWin-*-x86_64 2>/dev/null | wc -l)
+if [ "$DISDN" -gt 0 ]; then
+    DLAST=$(ls -dt "$ROOT"/dist/PuXianWin-*-x86_64 2>/dev/null | head -1)
+    if bash "$ROOT/tests/win32/audit_pkg.sh" "$DLAST" --expect-dir "$BEST" > "$TMP/dist.log" 2>&1; then
+        echo "run_w32: dist 最新包 $(basename "$DLAST") 与当前 rtdir 一致（信息）"
+    else
+        echo "run_w32: ⚠ dist 最新包 $(basename "$DLAST") 与当前 rtdir 不一致（信息；重打包用 make_wintool_pkg.sh）"
+        [ "${W32_AUDIT_DIST:-0}" = 1 ] && { echo "run_w32: W32_AUDIT_DIST=1 ⇒ 判红"; RC=1; }
+    fi
+else
+    echo "run_w32: dist/ 无包（链的分片 worktree 常见）—— 不影响判定（临时包已实审）"
+fi
+
+if [ "$RC" = 0 ]; then echo "W32 PKG-AUDIT: PASS"; else echo "W32 PKG-AUDIT: FAIL"; fi
 exit "$RC"

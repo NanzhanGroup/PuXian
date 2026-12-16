@@ -12,16 +12,16 @@
 #   P1 台账完整：SUBRESULT 行数 == EXPECT_SUBGATES（run_all.sh 的 gate 命令数；改 run_all.sh 要同步）
 #   P2 红 0：rc=1 才算红 —— 子门 rc=2 记 ENV-UNJUDGED，**不记红，也绝不冒充绿**（本门 rc=2）
 #   P3 跳过集 == EXCLUDED 台账（多一个少一个都判红 —— 防 run_all.sh 改名后静默跳过）
-#   P4 正控：20 绿 + 4 跳过 ⇒ rc=0
+#   P4 正控：绿 = EXPECT_SUBGATES − |EXCLUDED|，跳过 = |EXCLUDED| ⇒ rc=0（M519 起按 EXCLUDED 动态算）
 # 负控（--self-test 夹具 + 端到端见 M518-PLAN §八）：
 #   任一子门 FAIL ⇒ rc=1 且输出里带子门名（`❌ 红子门：<name>(rc=N)`）。
 #
-# 排除台账（未进链 · 4 门 · 记账不是遗忘）：
+# 排除台账（未进链 · 3 门 · 记账不是遗忘）：
 #   run_w21_kinds —— 700 并发正控 ok=694/700（bad=6 closed）⇒ 无零失败样本 ⇒ 本机 rc=2（ENV）
 #   run_w22_route —— 同上（ok=695/700）
-#   run_w32_pkg   —— 依赖 dist/PuXianWin-*（untracked 手工包，链 worktree 里没有）
 #   run_w43_storm —— 负控 taskkill 在 wine 下没开火（探活仍 10/10）⇒ 负控不成立
-#   ⇒ 这 4 门单独查清后，从 EXCLUDED 删一行即进链。
+#   run_w32_pkg 已在 M519 进链（门内自给临时包 + 负控常跑 + 内容判据自证）。
+#   ⇒ 剩余 3 门单独查清后，从 EXCLUDED 删一行即进链。
 #
 # 用法：bash selfhost/check_m518_win32_gates.sh [--self-test]
 # 退出码：0 = 全绿 · 1 = 有红子门（打印子门名）· 2 = ENV-UNJUDGED / 前提或台账不成立
@@ -31,11 +31,11 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 cd "$ROOT" || exit 2
 
-EXCLUDED="run_w21_kinds run_w22_route run_w32_pkg run_w43_storm"
+EXCLUDED="run_w21_kinds run_w22_route run_w43_storm"
 EXPECT_SUBGATES=24
 
 # ── judge <ledger file> ─────────────────────────────────────
-#   0 全绿（20 绿 + 4 跳过）· 1 红子门（打印名）· 2 ENV-UNJUDGED（打印名）· 3 台账不成立
+#   0 全绿（绿 EXPECT_SUBGATES−|EXCLUDED| + 跳过 |EXCLUDED|）· 1 红子门（打印名）· 2 ENV-UNJUDGED（打印名）· 3 台账不成立
 judge() {
   local f="$1" ok fail env skip total got want
   ok=$(grep -c '^SUBRESULT .*=OK rc=0$' "$f" 2>/dev/null || true)
@@ -70,10 +70,11 @@ selftest() {
   T=$(mktemp -d /tmp/m518_selftest.XXXXXX) || exit 2
   ck() { if [ "$2" = "$3" ]; then echo "  ✅ $1（$2）"; P=$((P + 1)); else echo "  ❌ $1：期望 $3 得到 $2"; F=$((F + 1)); fi; }
   mkledger() {   # $1=out $2=mutation(none|fail|env|drop|skipone|skipswap)
-    local out="$1" g
+    local out="$1" g ng
     : > "$out"
     for g in $EXCLUDED; do printf 'SUBRESULT %s=SKIP rc=-\n' "$g" >> "$out"; done
-    for g in $(seq -w 1 20); do printf 'SUBRESULT g%s=OK rc=0\n' "$g" >> "$out"; done
+    ng=$((EXPECT_SUBGATES - $(echo $EXCLUDED | wc -w)))
+    for g in $(seq -w 1 "$ng"); do printf 'SUBRESULT g%s=OK rc=0\n' "$g" >> "$out"; done
     case "${2:-none}" in
       fail)     sed -i 's/^SUBRESULT g01=OK rc=0$/SUBRESULT g01=FAIL rc=1/' "$out" ;;
       env)      sed -i 's/^SUBRESULT g01=OK rc=0$/SUBRESULT g01=ENV rc=2/' "$out" ;;
@@ -83,7 +84,7 @@ selftest() {
     esac
   }
   echo "=== M518 自证（judge 判据 + 前提） ==="
-  mkledger "$T/a" none;     out=$(judge "$T/a"); r=$?; ck "正控：20 绿 + 4 跳过 ⇒ 0" "$r" 0
+  mkledger "$T/a" none;     out=$(judge "$T/a"); r=$?; ck "正控：$((EXPECT_SUBGATES - $(echo $EXCLUDED | wc -w))) 绿 + $(echo $EXCLUDED | wc -w) 跳过 ⇒ 0" "$r" 0
   mkledger "$T/b" fail;     out=$(judge "$T/b"); r=$?; ck "负控：一个 FAIL ⇒ 1" "$r" 1
   case "$out" in *"g01(rc=1)"*) ck "负控：输出含红子门名 g01(rc=1)" yes yes ;; *) ck "负控：输出含红子门名 g01(rc=1)" "$out" "含 g01(rc=1)" ;; esac
   mkledger "$T/c" env;      out=$(judge "$T/c"); r=$?; ck "ENV 子门 ⇒ rc=2（不记红也不冒充绿）" "$r" 2
@@ -119,7 +120,7 @@ done
 
 LOG="$(mktemp /tmp/m518_win32_gates.XXXXXX)" || exit 2
 trap 'rm -f "$LOG"' EXIT
-echo "═══ M518 · Windows 轨聚合门（tests/win32/run_all.sh · 24 子门 − 4 排除台账）═══"
+echo "═══ M518 · Windows 轨聚合门（tests/win32/run_all.sh · $EXPECT_SUBGATES 子门 − $(echo $EXCLUDED | wc -w) 排除台账）═══"
 echo "排除台账（未进链 · 记账）：$EXCLUDED"
 echo "   理由见 selfhost/check_m518_win32_gates.sh 顶部 · /data/autodrive/M518-PLAN.md"
 t0=$SECONDS
@@ -129,7 +130,7 @@ el=$((SECONDS - t0))
 echo "── run_all rc=$rr · 用时 ${el}s ──"
 judge "$LOG"; jr=$?
 case "$jr" in
-  0) echo "M518-WIN32-GATES PASS（绿 20 · 跳过 4（排除台账）· 红 0 · 环境错 0 · ${el}s）"; exit 0 ;;
+  0) echo "M518-WIN32-GATES PASS（绿 $(grep -c '^SUBRESULT .*=OK rc=0$' "$LOG") · 跳过 $(grep -c '^SUBRESULT .*=SKIP rc=-$' "$LOG")（排除台账）· 红 0 · 环境错 0 · ${el}s）"; exit 0 ;;
   1) echo "M518-WIN32-GATES VERIFY-FAIL（红子门见上）"; exit 1 ;;
   2) echo "M518-WIN32-GATES ENV-UNJUDGED（有子门 rc=2 本机不可判 —— 不记红，也绝不冒充绿）"; exit 2 ;;
   *) echo "M518-WIN32-GATES PREMISE-FAIL（台账不成立，见上）"; exit 2 ;;

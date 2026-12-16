@@ -62,11 +62,20 @@ why_bad() {
         echo "win32_compat.o 未导出 px_win_path_w（老垫片）"; return
     fi
 
-    if [ -f "$SRC_RT" ] && [ "$d/runtime.o" -ot "$SRC_RT" ]; then
-        echo "runtime.o 早于 runtime/runtime.c（源改了没重编）"; return
+    # 判据 4（M519）：**内容指纹优先**，mtime 只在拿不到快照时兜底。
+    #   缓存目录里存着构建时那份源的快照（runtime.c / win32_compat.c）。
+    #   逐字节一致 ⇒ 这份对象就是当前源码编的（mtime 谁新谁旧无关 ——
+    #   cp / 检出会把源 mtime 刷成「现在」，M518 就吃过这个假 stale）；
+    #   不一致 ⇒ 真过期（源改了没重编）。
+    if [ -f "$d/runtime.c" ] && [ -f "$SRC_RT" ]; then
+        cmp -s "$d/runtime.c" "$SRC_RT" || { echo "runtime.c 内容 != 源码（源改了没重编）"; return; }
+    elif [ -f "$SRC_RT" ] && [ "$d/runtime.o" -ot "$SRC_RT" ]; then
+        echo "runtime.o 早于 runtime/runtime.c（无内容快照，mtime 兜底）"; return
     fi
-    if [ -f "$SRC_SH" ] && [ "$d/win32_compat.o" -ot "$SRC_SH" ]; then
-        echo "win32_compat.o 早于 win32_compat.c（源改了没重编）"; return
+    if [ -f "$d/win32_compat.c" ] && [ -f "$SRC_SH" ]; then
+        cmp -s "$d/win32_compat.c" "$SRC_SH" || { echo "win32_compat.c 内容 != 源码（源改了没重编）"; return; }
+    elif [ -f "$SRC_SH" ] && [ "$d/win32_compat.o" -ot "$SRC_SH" ]; then
+        echo "win32_compat.o 早于 win32_compat.c（无内容快照，mtime 兜底）"; return
     fi
 }
 
