@@ -66,6 +66,21 @@
   缺 pxwin ⇒ rc=2 · `check_m518_win32_gates.sh --self-test` 9/9 · 改前同条件复现 rc=1（gc_ms=170 gc_skips=0）。
 - 副作用面：仅 `tests/win32/w14_coop_check.sh`；回滚 `git revert <sha>`。
 
+### 二·4 远端 CI 红修复 2（12-17 01:4x · run_w40_accept 判据③ 时机敏感假红 ⇒ 确定性饱和段）
+
+- 现象（CI run 49836835695 · sha 4e5a2eb8 · step m518_win32_gates）：唯一红子门 `run_w40_accept(rc=1)`，
+  判据③「走到队列满拒绝路径」`reject=0` —— `ok=70000 connect_fail=0 bad=0 elapsed=3.6s`
+  ⇒ 700 并发全被服务完，池(32)+队列(256) 一次没顶满。
+- 定性：**假红，非代码回归** —— 同代码上一轮 CI（fd0bc1ac）`reject=2` PASS；两 sha 间 runtime 代码 0 变更。
+- 修（用户 2026-12-17 01:37 拍板 B）：判据③ 改读**确定性饱和段**（新 `tests/win32/probe/w40_sat_conn.py`）：
+  另起一台默认档服务，并发连开 340 条「连上不发请求」的连接 ⇒ 32 个 worker 钉在 px_serve 的
+  10s 读超时上 + 256 入队槽（PX_POOL_MAX）顶满 ⇒ 后续 accept 侧入队 20ms 超时 ⇒
+  日志 `accept-reject-queue-full` ≥ 1（另有 ③前提：sat_opened ≥ 289）。
+  风暴那两轮（①②）与负控（④）判据一字未动，`reject_storm` 降为信息性印迹。
+- 本机证据：`sat_opened=340 connect_fail=0` · `reject_sat=52`（饱和段）· 全门 PASS。
+- 台账：`packaging/ci_known_red.tsv` 短到期登记 `m518_win32_gates`（到期 2026-12-19 · 推送后 CI 复绿即删行）。
+- 副作用面：仅 `tests/win32/run_w40_accept.sh` + 新 `tests/win32/probe/w40_sat_conn.py`；回滚 `git revert <sha>`。
+
 ### 三 不做
 
 - 不修 Windows 侧产品缺陷（只做覆盖面）：W21/W22-route 的 700 并发 bad=6~8、W43 负控未开火

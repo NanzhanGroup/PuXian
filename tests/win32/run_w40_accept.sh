@@ -10,8 +10,12 @@
 # 判据（相对，同一二进制只切 PX_ACCEPT_PUSH_TMO_MS；不比绝对时延 —— W29/W33 纪律）：
 #   ① 两轮 `c=700 r=100` 的 ok 都 ≥ 40000（池=32 的容量基线，台架实测 ≈55000）
 #   ② 第二轮 ok ≥ 0.8×第一轮，且 elapsed ≤ 1.5×第一轮（「粘住」会让第二轮掉到 0）
-#   ③ 默认档服务端日志里 `accept-reject-queue-full` ≥ 1（确实走到队列满拒绝路径；
-#      台架实测 4 次，wine 12–17 次）。用 ≥1 而非固定数：次数随时机抖动。
+#   ③ 确定性饱和段：另起一台默认档服务，连开 32(worker)+256(队列)+余量 条
+#      「连上不发请求」的连接（px_serve timeout_ms=10000 ⇒ 每条钉住一个 worker 读请求；
+#       余下的填满 256 入队槽）⇒ accept 侧入队必须超时 ⇒ 服务端日志
+#      `accept-reject-queue-full` ≥ 1。
+#      M519：原判据③ 读的是下面 700 并发风暴那轮的日志 —— CI 4 vCPU 上一轮 ok=70000 全服务完、
+#      队列一次没顶满 ⇒ reject=0 假红（同代码另一轮 reject=2）。饱和段不靠时机：先占满再断言。
 #   ④ 负控 `PX_ACCEPT_PUSH_TMO_MS=3000`：同档拒绝次数 ≤ 1（旋钮真的在起作用）
 #
 # 为什么跑 Linux 直跑而不是 wine：本项是**平台无关**的池/accept 逻辑，
@@ -65,6 +69,14 @@ run_round "$OUT/w40_r2.txt"
 REJ=$(grep -c 'accept-reject-queue-full' "$OUT/w40_20ms.log" || true)
 stop_srv
 
+echo "── ③ 饱和段（确定性：32 worker + 256 队列 + 余量 ⇒ 必拒）──"
+start_srv "" "$OUT/w40_sat.log" || exit 2
+python3 tests/win32/probe/w40_sat_conn.py 18107 340 3 >"$OUT/w40_sat.txt" 2>&1
+cat "$OUT/w40_sat.txt"
+SAT_OPENED=$(sed -n 's/^sat .* opened=\([0-9]*\).*$/\1/p' "$OUT/w40_sat.txt" | head -1)
+REJ_SAT=$(grep -c 'accept-reject-queue-full' "$OUT/w40_sat.log" || true)
+stop_srv
+
 echo "── ④ 负控（PX_ACCEPT_PUSH_TMO_MS=3000 = 旧行为）一轮 ──"
 start_srv "PX_ACCEPT_PUSH_TMO_MS=3000" "$OUT/w40_3000ms.log" || exit 2
 run_round "$OUT/w40_neg.txt"
@@ -75,13 +87,14 @@ OK1=$(field "$OUT/w40_r1.txt" ok); OK2=$(field "$OUT/w40_r2.txt" ok)
 EL1=$(field "$OUT/w40_r1.txt" elapsed); EL2=$(field "$OUT/w40_r2.txt" elapsed)
 
 echo
-echo "PARSED ok1=$OK1 ok2=$OK2 elapsed1=$EL1 elapsed2=$EL2 reject=$REJ reject_neg=$REJ_NEG"
+echo "PARSED ok1=$OK1 ok2=$OK2 elapsed1=$EL1 elapsed2=$EL2 reject_storm=$REJ reject_sat=$REJ_SAT sat_opened=$SAT_OPENED reject_neg=$REJ_NEG"
 
 fail=0
 chk() { if eval "$2"; then echo "  PASS $1"; else echo "  FAIL $1（$3）"; fail=1; fi; }
 chk "① 两轮 ok ≥ 40000"        '[ "${OK1:-0}" -ge 40000 ] && [ "${OK2:-0}" -ge 40000 ]' "ok1=$OK1 ok2=$OK2"
 chk "② 第二轮不粘住"           '[ "${OK2:-0}" -ge $(( ${OK1:-0} * 8 / 10 )) ] && [ "$(awk "BEGIN{print (${EL2:-999}<=${EL1:-0}*1.5)?1:0}")" = 1 ]' "ok2=$OK2 el1=$EL1 el2=$EL2"
-chk "③ 走到队列满拒绝路径"     '[ "${REJ:-0}" -ge 1 ]' "reject=$REJ"
+chk "③前提 饱和段连满 289 条"    '[ "${SAT_OPENED:-0}" -ge 289 ]' "sat_opened=$SAT_OPENED（需 ≥ 32 worker + 256 队列 + 1）"
+chk "③ 走到队列满拒绝路径（饱和段）" '[ "${REJ_SAT:-0}" -ge 1 ]' "reject_sat=$REJ_SAT（风暴档 reject_storm=$REJ 仅信息）"
 chk "④ 负控旋钮生效（≤1 次）"  '[ "${REJ_NEG:-9}" -le 1 ]' "reject_neg=$REJ_NEG"
 
 if [ "$fail" = 0 ]; then echo "W40 ACCEPT-STALL: PASS"; exit 0; else echo "W40 ACCEPT-STALL: FAIL"; exit 1; fi
