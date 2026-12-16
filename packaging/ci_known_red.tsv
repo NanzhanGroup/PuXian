@@ -117,15 +117,7 @@ m511_str_slice_big	负控墙钟裕度：CI 691ms vs 旧门槛 1s（本地 1.6s�
 #   M513 修 selftest C4f/C5 已随 v0.2.513 发布，CI 复绿。
 # 处置：删除 m388_publish_chain 行。
 
-# ── 2026-12-17 01:4x 过账（临时 · 短到期 2 天 · CI 对账 dy-ops-ci-parity-gap）──
-# 依据：CI @4e5a2eb8（run 49836835695 · job 153559425663）step「m518_win32_gates（…）」红，
-#   子门 run_w40_accept rc=1 —— 唯一 FAIL 判据③「走到队列满拒绝路径」reject=0
-#   （ok=70000 connect_fail=0 bad=0 elapsed=3.6s ⇒ 700 并发全部被服务完，池 32 + 队列 256 从未顶满）。
-# 定性：**判据时机敏感假红，不是代码回归** —— 同代码上一轮 CI（fd0bc1ac）reject=2 PASS；
-#   两 sha 之间 runtime 代码 0 变更（diff 只有 tests/win32/w14_coop_check.sh + CHANGELOG.md）。
-# 已修（2026-12-17 01:37 用户拍板 B）：判据③ 改为**确定性饱和段**
-#   （tests/win32/probe/w40_sat_conn.py）：并发连开 340 条「连上不发请求」的连接 ⇒
-#   32 worker 被钉在 10s 读超时上 + 256 入队槽顶满 ⇒ 后续 accept 必超时 ⇒
-#   服务端日志 accept-reject-queue-full ≥ 1（本机实测 sat_opened=340 · reject_sat=52）。
-# 到期：2026-12-19 —— 推送后 CI 复绿即**删除本行**（删除而非延期）。
-m518_win32_gates	判据③时机敏感假红（子门 run_w40_accept reject=0）；已改确定性饱和段，等推送后 CI 复验	2026-12-19
+# ── 2026-12-17 03:34 销账（删除而非延期）──
+# 依据：CI @8ba2605f（run 49864021420）success · ci_parity_check PARITY_RC=0 nred=0；
+#   判据③ 已改确定性饱和段（tests/win32/run_w40_accept.sh + probe/w40_sat_conn.py，本机 sat_opened=340 reject_sat=52）。
+# 处置：删除 m518_win32_gates 行。
