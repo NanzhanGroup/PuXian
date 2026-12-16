@@ -11,6 +11,12 @@
 #   拔掉它必须变红，否则这个门永远绿（东月 playbook 第 6 条：判据要对着实际输出写）。
 # 用法：tests/win32/w14_coop_check.sh            （Linux 侧）
 #       tests/win32/w14_coop_check.sh --win      （Windows 产物 + wine）
+# 退出码：0 = 绿 · 1 = 代码回归（判据有牙）· 2 = 环境不成立（本机不可判，不记红也不冒充绿）
+#   W14-CI（2026-12-16）：两条环境前提 ——
+#     ① --win 缺 pxwin / x86_64-w64-mingw32-gcc ⇒ rc=2（同 run_w18 口径；此前误判红）
+#     ② 本判据只对 VM 轨（解释轨，vm.c 每 1024 tick 调 px_gc_safepoint）成立；
+#        C 轨（aarch64 宿主自动落 C 轨 / PX_BUILD_ENGINE=c）纯计算循环里没有安全点调用点
+#        ⇒ 负控 PX_GC_NO_SP 拔不掉任何东西（实测 gc_skips=0 gc_runs=1）⇒ 判据对象不存在 ⇒ rc=2。
 # ============================================================
 set -u
 cd "$(dirname "$0")/../.." || exit 1
@@ -20,6 +26,22 @@ mkdir -p "$OUT"
 
 mode="linux"
 [ "${1:-}" = "--win" ] && mode="win"
+
+if [ "$mode" = "win" ]; then
+  command -v pxwin >/dev/null 2>&1 || { echo "缺 pxwin（环境不成立）⇒ rc=2"; exit 2; }
+  command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 || { echo "缺 x86_64-w64-mingw32-gcc（环境不成立）⇒ rc=2"; exit 2; }
+fi
+# 构建轨自证（W14-CI）：engine 非 vm ⇒ C 轨纯计算循环无协作安全点，判据对象不存在
+if [ "$mode" = "win" ]; then
+  ENGINE=$(./tools/px build --print-plan --target x86_64-windows "$SRC" 2>/dev/null | sed -n 's/^plan: engine=//p' | head -1)
+else
+  ENGINE=$(./tools/px build --print-plan "$SRC" 2>/dev/null | sed -n 's/^plan: engine=//p' | head -1)
+fi
+if [ -n "$ENGINE" ] && [ "$ENGINE" != "vm" ]; then
+  echo "⚠ W14 COOP：本机 px build 走 ${ENGINE} 轨（非 VM 轨）—— C 轨纯计算循环里没有协作安全点调用点，"
+  echo "   负控 PX_GC_NO_SP 无可拔 ⇒ 判据对象不存在 ⇒ ENV（rc=2，不记红也不冒充绿）"
+  exit 2
+fi
 
 if [ "$mode" = "win" ]; then
   ./tools/px build --target x86_64-windows "$SRC" >"$OUT/w14_lat.win.build.log" 2>&1 || { echo "✗ Windows 构建失败"; tail -5 "$OUT/w14_lat.win.build.log"; exit 1; }

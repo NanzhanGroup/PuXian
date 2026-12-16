@@ -49,6 +49,23 @@
   mtime 只作无指纹兜底」（负控仍红：夹具 stale-source / src-content-changed / tampered-exe 全过），
   并把 `examples/m376_sigterm_drain/verify.sh` 的复原改成 `cp -p`。
 
+### 二·3 远端 CI 红修复（12-16 23:5x · m518_win32_gates @ 0.2.518）
+
+- 现象（CI run 49812476454 · step m518_win32_gates）：红子门 2 条 `w14_coop_linux(rc=1)` `w14_coop_win(rc=1)`。
+- 根因（本机复现）：
+  ① `w14_coop_win`：`--win` 分支没查环境前提，CI 无 pxwin / x86_64-w64-mingw32-gcc，
+     `./tools/px build --target x86_64-windows` 失败直接 exit 1 ⇒ 被记成子门红（按 run_w18 口径应为 rc=2）。
+  ② `w14_coop_linux`：判据测「协作式安全点」（`px_gc_safepoint` 只在 VM 轨解释循环调）。
+     CI 的 native-arm64 job 在 aarch64 宿主 ⇒ `tools/px build` 自动落 C 轨（`--print-plan` 的 engine=c）
+     ⇒ C 轨纯计算循环没有安全点调用点，负控 `PX_GC_NO_SP=1` 无从拔起（gc_skips=0 gc_runs=1，
+     正/负控 gc_ms 同量级；本机 `PX_BUILD_ENGINE=c` 逐字复现）⇒ 判据对象不存在却被判成代码回归 rc=1。
+- 修（`tests/win32/w14_coop_check.sh`）：① `--win` 先查 pxwin + x86_64-w64-mingw32-gcc，缺 ⇒ rc=2；
+  ② `tools/px build --print-plan` 读 engine，非 vm ⇒ rc=2（ENV-UNJUDGED，不记红也不冒充绿）。
+  VM 轨判据一字未动。
+- 证据：本机 VM 轨 PASS（正控 1ms / 负控 4999ms · gc_skips=1）· `PX_BUILD_ENGINE=c` ⇒ rc=2 ·
+  缺 pxwin ⇒ rc=2 · `check_m518_win32_gates.sh --self-test` 9/9 · 改前同条件复现 rc=1（gc_ms=170 gc_skips=0）。
+- 副作用面：仅 `tests/win32/w14_coop_check.sh`；回滚 `git revert <sha>`。
+
 ### 三 不做
 
 - 不修 Windows 侧产品缺陷（只做覆盖面）：W21/W22-route 的 700 并发 bad=6~8、W43 负控未开火
