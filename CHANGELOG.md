@@ -1,3 +1,47 @@
+## M519（2026-12-17）：Windows 轨两门收口 —— W32 发行包一致性 + W43 风暴脚本负控
+
+> **一句话**：M518 记在排除台账里的两门（W32 · W43）收口进链：W32 门内自给临时包 +
+> 源内容指纹判据 + 负控常跑；W43 负控改走 Toolhelp32 小工具（wine 的 `taskkill /im`
+> 枚举不到进程）；顺带把 Windows 发行包版本口径与主版本对齐（不再手工 0.3.x 分叉）。
+> 排除台账 4 → 2（剩 w21_kinds / w22_route）。
+
+**版本**：0.2.518 → **0.2.519**。
+
+### 一 门（W32 · 发行包审计自给）
+
+- `tools/win32/make_wintool_pkg.sh`：`--out DIR`（门往自己的临时目录出包，不依赖
+  untracked 的 `dist/`）；**缺省 `--ver` 从 `tools/px` 的 `SELFHOST_VER` 派生**
+  （用户令 12-17：Win 包版本与主版本同一口径，取不到就响亮失败，不猜号）。
+- `tools/win32/pick_rtdir.sh` 判据 4：mtime → **源内容指纹优先**（缓存目录里的
+  `runtime.c` / `win32_compat.c` 快照与仓库源码逐字节比；内容相同即合格，内容不同判过期；
+  只有无快照的老目录才退回 mtime）⇒ 根治「`cp -f` 刷 mtime 即假 stale」。
+- `tests/win32/run_w32_pkg_audit.sh`：门内自给临时包（`--skip-build`）→ `audit_pkg.sh`
+  逐字节审 · **负控常跑**（缺 `px_win_mkdir` 的 runtime.o ⇒ 必须判红；旧版找不到老对象就
+  跳过 = 假绿）· 判据自证 a/b（只刷 mtime 仍合格 / 源改 1 字节判不合格）· 断言包版本 ==
+  主版本。`dist/` 里的包只打印信息（`W32_AUDIT_DIST=1` 才严判）。
+- `selfhost/check_m518_win32_gates.sh`：`run_w32_pkg` 从 EXCLUDED 删掉（4 → 3），自证
+  夹具的绿灯数按 EXCLUDED 动态算（`--self-test` 9/9）。
+
+### 二 门（W43 · 风暴脚本负控）
+
+- **真因**（`/data/autodrive/m519-w43-diag.md`）：wine 8.0 的 `taskkill /f /im
+  pxstorm_srv.exe` 枚举不到进程（rc=128，名字还区分大小写）、`tasklist` 是空桩；
+  同刻 Toolhelp32 能枚举到 pid 并 TerminateProcess 杀掉 ⇒ (a) 测试手段问题，不是服务被拉起。
+- `tests/win32/probe/pxkill.c`（新）：Toolhelp32 枚举 + 按名（大小写不敏感）TerminateProcess，
+  等退出后返回；`make_wintool_pkg.sh` 编进包 `bin/pxkill.exe`。
+- `tools/win32/storm.cmd`：4 处 `taskkill /f /im` → `bin\pxkill.exe pxstorm_srv.exe`；
+  `:noenv` 增加 `bin\pxkill.exe` 前提。
+- `tests/win32/run_w43_storm.sh`：**门内自给临时包**（不再扫 untracked dist；判的是仓库
+  这份 storm.cmd 打出来的包）⇒ 链的分片 worktree 里可跑。三例实测：① PASS（ok1=100 ·
+  ok2=100 · probe 10/10）② PASS（`FAIL (1)` 开火）③ **PASS（负控开火）**。
+- `selfhost/check_m518_win32_gates.sh`：`run_w43_storm` 从 EXCLUDED 删掉（3 → 2）。
+
+### 三 版本口径（Win 包 = 主版本）
+
+- `make_wintool_pkg.sh` 缺省版本派生后，Windows 发行包为 `PuXianWin-0.2.519-x86_64.zip`
+  （此前手工传 `--ver 0.3.x`，与 0.2.NNN 主线分叉）；`bootstrap/win32` 七件随版本位重烘
+  （wine 冒烟 7/7 均 0.2.519）。
+
 ## M518（2026-12-16）：Windows 轨聚合进发布链（覆盖面缺口）
 
 > **一句话**：`grep -icE "win32|w25|wine" selfhost/gates.registry.sh → 0` —— 主链「378/378 绿」
