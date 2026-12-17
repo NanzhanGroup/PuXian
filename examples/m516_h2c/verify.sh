@@ -68,6 +68,28 @@ chk "T5 POST body" "grep -q '^T5 POST body: OK' $W/client.out"
 chk "T6 版本自报 HTTP/2" "grep -q '^T6 version self-report: OK' $W/client.out"
 chk "T7 h1.1 回归" "grep -q '^T7 h1.1 regression: OK' $W/client.out"
 chk "汇总标记 M516-H2C-OK" "grep -q 'M516-H2C-OK' $W/client.out"
+
+echo "=== [1b] T8 真客户端同连接两请求（HPACK 动态表 · M521/缺陷 1234）==="
+#   病史：修前 h2_hpack_decode 只认静态表 1..61，≥62 索引 ⇒ -1 ⇒ 帧循环 quit ⇒ 断连；
+#   手写客户端 h2c_client.py 只走静态/字面量 ⇒ 门自己没抓到。这里换 curl（nghttp2）独立栈。
+if curl --version 2>/dev/null | grep -q 'nghttp2'; then
+    T8OUT="$(curl -s --http2-prior-knowledge -o "$W/t8b1" -o "$W/t8b2" \
+        -w '%{http_version} %{http_code} %{num_connects}'$'\n' \
+        "http://127.0.0.1:$CP/two.txt" "http://127.0.0.1:$CP/ver")"
+    echo "$T8OUT" | sed 's/^/   /'
+    T8L1="$(printf '%s\n' "$T8OUT" | sed -n 1p)"
+    T8L2="$(printf '%s\n' "$T8OUT" | sed -n 2p)"
+    chk "T8a curl 同连接两请求：2 200 + 复用连接（第 2 条 num_connects=0）" "[ \"\$T8L1\" = '2 200 1' ] && [ \"\$T8L2\" = '2 200 0' ]"
+    chk "T8b 第一请求体正确（H2-TWO）" "grep -q 'H2-TWO' $W/t8b1"
+    chk "T8c 第二请求响应正确（ver=HTTP/2）" "grep -q 'ver=HTTP/2' $W/t8b2"
+    T8FOUR="$(curl -s --http2-prior-knowledge -o /dev/null -o /dev/null -o /dev/null -o /dev/null \
+        -w '%{http_code} ' \
+        "http://127.0.0.1:$CP/two.txt" "http://127.0.0.1:$CP/ver" "http://127.0.0.1:$CP/two.txt" "http://127.0.0.1:$CP/ver")"
+    chk "T8d 同连接 4 连请求全 200" "[ \"\$T8FOUR\" = '200 200 200 200 ' ]"
+else
+    echo "   SKIP T8（本机 curl 无 nghttp2）—— 未验到，不算绿"
+    fail=$((fail+1)); echo "  FAIL T8 curl 无 nghttp2"
+fi
 stop_srv $SRV_PID
 wait_port $CP || true
 rm -rf "$D/build"

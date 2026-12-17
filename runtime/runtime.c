@@ -19944,15 +19944,36 @@ static LXValue bi_udp_send(LXValue* args, int nargs, void* ctx) {
 
 static LXValue bi_udp_recv(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
-    if (nargs != 2 || args[0].type != PX_INT || args[1].type != PX_INT) {
-        px_error("R1002: udp_recv 需要 (sock, maxlen) 参数");
+    // M521（缺陷 1029）：可选第 3 参 opts{read_timeout_ms} —— 修前 recvfrom 永久阻塞，
+    //   无包时调用方无从收手（M464 的 udp_opt 设 SO_RCVTIMEO 是绕法，本参一步到位）。
+    if (nargs < 2 || nargs > 3 || args[0].type != PX_INT || args[1].type != PX_INT) {
+        px_error("R1002: udp_recv 需要 (sock, maxlen[, opts]) 参数");
     }
     int fd = (int)args[0].as.i;
     int maxlen = (int)args[1].as.i;
     if (maxlen < 1) px_error("R1002: udp_recv 的 maxlen 需要正整数");
+    int has_tmo = 0;
+    int64_t tmo_ms = 0;
+    if (nargs == 3 && args[2].type != PX_NULL) {
+        if (args[2].type != PX_DICT)
+            px_error("R1002: udp_recv 的 opts 需要 dict{read_timeout_ms}");
+        tmo_ms = px_opt_dur_ms(args[2], "read_timeout_ms", "udp_recv", &has_tmo);
+        if (!has_tmo) tmo_ms = px_opt_dur_ms(args[2], "timeout_ms", "udp_recv", &has_tmo);
+    }
     char* buf = xmalloc((size_t)maxlen + 1);
     struct sockaddr_in src;
     socklen_t slen = sizeof(src);
+    if (has_tmo) {
+        // 只等「读就绪」：0 = 超时 ⇒ null（与「没包」同形，旧调用方零改动）；<0 = poll 错 ⇒ null
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (px_io_poll(&pfd, 1, (int)tmo_ms) <= 0) {
+            xfree(buf);
+            return px_null();
+        }
+    }
     // M256（缺陷 456 · **静默错值**）：裸 recvfrom 被打断 ⇒ 返回 null = 「没有包」——
     //   与「真的没有包」不可区分 ⇒ 调用方静默丢包。
     int n = (int)px_io_recvfrom(fd, buf, (size_t)maxlen, 0, (struct sockaddr*)&src, &slen);
@@ -22953,11 +22974,15 @@ static int gz_stream_feed(GzStream* g, const unsigned char* in, int inlen) {
     }
     return 0;
 }
-// http_get_stream(url, chunk_handler) → bool：流式下载，分块调 handler(块文本)
+// http_get_stream(url, chunk_handler[, opts]) → bool：流式下载，分块调 handler(块文本)
 // M24：支持 https（TLS 连接）+ gzip 流式解压（边收边解，不等完整下载）
 static LXValue bi_http_get_stream(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
-    if (nargs != 2) px_error("R1002: http_get_stream 需要 (url, chunk_handler) 参数");
+    // M521（缺陷 1030）：修前是 `nargs != 2` 前置 ⇒ 下面 M37/M136 的 opts 分支（args[4]）永不可达。
+    //   口径 = 2 参向后兼容 · 第 3 参 opts 字典（与 http_serve/http_request 同一形态）。
+    if (nargs < 2 || nargs > 3) px_error("R1002: http_get_stream 需要 (url, chunk_handler[, opts]) 参数");
+    if (nargs == 3 && args[2].type != PX_DICT && args[2].type != PX_NULL)
+        px_error("R1002: http_get_stream 的 opts 需要字典，实际是 %s", px_type_name(args[2]));
     const char* url = px_arg_str(args[0], "http_get_stream", "url");
     LXValue handler = args[1];
     if (handler.type != PX_FUNC && handler.type != PX_NATIVE) px_error("R1002: http_get_stream 的 chunk_handler 必须是函数");
@@ -22967,15 +22992,15 @@ static LXValue bi_http_get_stream(LXValue* args, int nargs, void* ctx) {
     char proxy[256] = {0};
     // M136（qg-issue 87 缺陷 89）：opts.decode_gzip（默认 1 = 与既有行为/Go 透明解压一致）
     int gzip_decode = 1;
-    if (nargs >= 5 && args[4].type == PX_DICT) {
-        LXValue rv = px_dict_get(args[4], "retries");
+    if (nargs == 3 && args[2].type == PX_DICT) {
+        LXValue rv = px_dict_get(args[2], "retries");
         if (rv.type == PX_INT && rv.as.i >= 0) retries = (int)rv.as.i + 1;
         int has_tmo = 0;
-        int64_t tmo_ms = px_opt_dur_ms(args[4], "timeout_ms", "http_get_stream", &has_tmo);
+        int64_t tmo_ms = px_opt_dur_ms(args[2], "timeout_ms", "http_get_stream", &has_tmo);
         if (has_tmo && tmo_ms > 0) timeout_ms = (int)tmo_ms;
-        LXValue pv = px_dict_get(args[4], "proxy");
+        LXValue pv = px_dict_get(args[2], "proxy");
         if (pv.type == PX_STR) snprintf(proxy, sizeof(proxy), "%s", pv.as.obj->as.str.data);
-        LXValue gv = px_dict_get(args[4], "decode_gzip");
+        LXValue gv = px_dict_get(args[2], "decode_gzip");
         if (gv.type == PX_BOOL) gzip_decode = gv.as.b ? 1 : 0;
     }
     int is_https = 0;
@@ -23030,6 +23055,14 @@ static LXValue bi_http_get_stream(LXValue* args, int nargs, void* ctx) {
     if (slot.fd < 0) return px_net_conn_err(host, port, c_stage, c_errno, c_addr);
     int fd = slot.fd;
     HttpsSession* tls = slot.is_tls ? slot.tls : NULL;
+    // M521（缺陷 1030）：opts.timeout_ms 真的接到读/写超时（修前解析了却从不使用）
+    if (!tls && timeout_ms > 0) {
+        struct timeval ttv;
+        ttv.tv_sec = timeout_ms / 1000;
+        ttv.tv_usec = (timeout_ms % 1000) * 1000;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &ttv, sizeof(ttv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &ttv, sizeof(ttv));
+    }
     char req[8192];
     int rlen = snprintf(req, sizeof(req),
         "GET %s HTTP/1.1\r\nHost: %s:%d\r\nUser-Agent: PuXian/0.1\r\nConnection: close\r\n\r\n",
@@ -23089,7 +23122,7 @@ static LXValue bi_http_get_stream(LXValue* args, int nargs, void* ctx) {
     if (pending_len > 0) { pending = xmalloc(pending_len); memcpy(pending, buf + pending_off, (size_t)pending_len); }
     // M24：gzip 流式解压器
     GzStream gz;
-    int gz_active = gzip ? 1 : 0;
+    int gz_active = (gzip && gzip_decode) ? 1 : 0;   // M521（缺陷 1030）：opts.decode_gzip=false ⇒ 不透明解压
     if (gz_active) gz_stream_init(&gz);
     char* obuf = xmalloc(65536);
     int olen = 0;

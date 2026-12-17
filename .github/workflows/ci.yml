@@ -3731,3 +3731,34 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m520_read_at rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m520_read_at PASS"
+      - name: m521_stream_opts（http_get_stream 第 3 参 opts 可达 · M521 · 缺陷 1030）
+        #   修前：nargs != 2 前置 ⇒ 传 opts 即 R1002（M37/M136 的 opts 全不可达）。
+        #   修后：2/3 参；opts.timeout_ms 接读写超时 · opts.decode_gzip 接流式解压开关。
+        #   判据：C1 3 参 opts · C2 2 参回归 · C3a/C3b gzip 开关 · C4 timeout_ms 生效 · E1/E2 契约 · S1/S2 静态。
+        if: always()
+        run: |
+          set +e
+          bash examples/m521_stream_opts/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m521_stream_opts rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m521_stream_opts PASS"
+      - name: m521_udp_recv_timeout（udp_recv 第 3 参 opts{read_timeout_ms} · M521 · 缺陷 1029）
+        #   修前：udp_recv 只认 2 参、裸 recvfrom 无超时；修后 poll 等读就绪，超时返回 null。
+        #   判据：C1 超时 null + 真等待 · C2 有包源地址 · C3 timeout_ms 别名 · C4 2 参旧绕法回归 · E1 契约 · S 静态。
+        if: always()
+        run: |
+          set +e
+          bash examples/m521_udp_recv_timeout/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m521_udp_recv_timeout rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m521_udp_recv_timeout PASS"
+      - name: m521_ws_serve_host（ws_serve opts{host} · M521 · 缺陷 1026）
+        #   修前：ws_serve 恒 INADDR_ANY（全接口监听）、无 host 选项。
+        #   判据：T1 127.0.0.1 · T2 localhost · T3 默认 0.0.0.0 · T4 host=0.0.0.0 · E1 非法 host 响亮 · S 静态。
+        if: always()
+        run: |
+          set +e
+          bash examples/m521_ws_serve_host/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m521_ws_serve_host rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m521_ws_serve_host PASS"

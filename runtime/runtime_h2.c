@@ -432,48 +432,142 @@ static int h2_hpack_int(const unsigned char* data, int dlen, int* pos, int bits,
     return 0;
 }
 
+// ==================== M521（缺陷 1234）HPACK 动态表（RFC 7541 §2.3.2 / §4） ====================
+// 修前只认静态表 1..61：idx > 61 ⇒ -1；0x40 字面量增量索引不入表；0x20 大小更新只跨字节。
+// 真客户端（curl/nghttp2、Go net/http）第 1 个请求之后把 :authority / user-agent 等入表，
+// 第 2 个请求引用 ≥62 索引 ⇒ 解码 -1 ⇒ 帧循环 quit ⇒ 断连（「一连接一请求」）。
+// 以下：连接级动态表（新条目插表头 = 动态索引 62；超容按 FIFO 逐旧驱逐；0x20 真改上限）。
+#define H2_HPACK_MAX_ENTRIES 128
+#define H2_HPACK_TABLE_LIMIT 4096
+
+typedef struct {
+    char* name;
+    char* value;
+    int size;        // len(name) + len(value) + 32（RFC 7541 §4.1）
+} H2HpackEntry;
+
+typedef struct {
+    H2HpackEntry e[H2_HPACK_MAX_ENTRIES];
+    int len;         // e[0] = 最新（动态索引 62）
+    long size;       // 当前字节数
+    long max;        // 当前上限（0x20 可改；默认/上限 = limit）
+    long limit;      // 我们在 SETTINGS_HEADER_TABLE_SIZE 声明的值
+} H2HpackDyn;
+
+static void h2_hpack_dyn_clear(H2HpackDyn* d) {
+    if (!d) return;
+    for (int i = 0; i < d->len; i++) {
+        free(d->e[i].name); free(d->e[i].value);
+        d->e[i].name = NULL; d->e[i].value = NULL; d->e[i].size = 0;
+    }
+    d->len = 0;
+    d->size = 0;
+}
+static void h2_hpack_dyn_evict_oldest(H2HpackDyn* d) {
+    if (!d || d->len <= 0) return;
+    int i = d->len - 1;
+    d->size -= d->e[i].size;
+    free(d->e[i].name); free(d->e[i].value);
+    d->e[i].name = NULL; d->e[i].value = NULL; d->e[i].size = 0;
+    d->len--;
+}
+static void h2_hpack_dyn_trim(H2HpackDyn* d) {
+    while (d && d->len > 0 && d->size > d->max) h2_hpack_dyn_evict_oldest(d);
+}
+static void h2_hpack_dyn_insert(H2HpackDyn* d, const char* name, const char* value) {
+    if (!d) return;
+    long esz = (long)strlen(name) + (long)strlen(value) + 32;
+    if (esz > d->max) { h2_hpack_dyn_clear(d); return; }   // RFC 7541 §4.4：超上限 ⇒ 清空整表，不入表
+    h2_hpack_dyn_trim(d);
+    while (d->len > 0 && d->size + esz > d->max) h2_hpack_dyn_evict_oldest(d);
+    if (d->len >= H2_HPACK_MAX_ENTRIES) h2_hpack_dyn_evict_oldest(d);
+    for (int i = d->len; i > 0; i--) d->e[i] = d->e[i - 1];
+    d->e[0].name = strdup(name);
+    d->e[0].value = strdup(value);
+    d->e[0].size = (int)esz;
+    if (!d->e[0].name || !d->e[0].value) {
+        free(d->e[0].name); free(d->e[0].value);
+        d->e[0].name = NULL; d->e[0].value = NULL; d->e[0].size = 0;
+        return;
+    }
+    d->len++;
+    d->size += esz;
+}
+
+// 索引查表：1..61 静态表；>=62 动态表第 (idx-62) 项（0 = 最新）。返回 0 成功 / -1 越界。
+static int h2_hpack_lookup(H2HpackDyn* d, int idx, const char** out_name, const char** out_value) {
+    if (idx >= 1 && idx <= 61) {
+        if (out_name) *out_name = HPACK_STATIC[idx - 1][0];
+        if (out_value) *out_value = HPACK_STATIC[idx - 1][1];
+        return 0;
+    }
+    if (idx >= 62 && d) {
+        int di = idx - 62;
+        if (di < d->len) {
+            if (out_name) *out_name = d->e[di].name;
+            if (out_value) *out_value = d->e[di].value;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 // 解码一个 header block → (name, value) 数组；返回 header 数（nmax 上限）
+// M521（缺陷 1234）：dyn 为连接级动态表（NULL = 无状态，只认静态表）。
 typedef struct {
     char name[128];
     char value[512];
 } H2Header;
-static int h2_hpack_decode(const unsigned char* data, int dlen, H2Header* hdrs, int nmax) {
+static int h2_hpack_decode(H2HpackDyn* dyn, const unsigned char* data, int dlen, H2Header* hdrs, int nmax) {
     int nh = 0;
     int pos = 0;
     while (pos < dlen) {
         unsigned char b = data[pos];
         if (b & 0x80) {
-            // 索引引用（静态表）
+            // 索引引用（静态表 1..61 或动态表 >=62）
             int idx = 0;
             if (h2_hpack_int(data, dlen, &pos, 7, &idx) < 0) return -1;
-            if (idx >= 1 && idx <= 61) {
-                if (nh >= nmax) return -1;
-                snprintf(hdrs[nh].name, sizeof(hdrs[nh].name), "%s", HPACK_STATIC[idx - 1][0]);
-                snprintf(hdrs[nh].value, sizeof(hdrs[nh].value), "%s", HPACK_STATIC[idx - 1][1]);
-                nh++;
-            } else return -1;
+            const char* nm = NULL;
+            const char* vl = NULL;
+            if (h2_hpack_lookup(dyn, idx, &nm, &vl) != 0) return -1;
+            if (nh >= nmax) return -1;
+            snprintf(hdrs[nh].name, sizeof(hdrs[nh].name), "%s", nm);
+            snprintf(hdrs[nh].value, sizeof(hdrs[nh].value), "%s", vl);
+            nh++;
         } else if (b & 0x40) {
-            // 字面量增量索引：name 索引或字面量 + value 字面量
+            // 字面量增量索引：name 索引或字面量 + value 字面量 ⇒ 解码后入动态表（RFC 7541 §6.2.1）
             int nidx = 0;
             if (h2_hpack_int(data, dlen, &pos, 6, &nidx) < 0) return -1;
             if (nh >= nmax) return -1;
+            char* name = NULL;
             if (nidx == 0) {
-                char* name = NULL;
-                if (h2_hpack_str(data, dlen, &pos, &name) < 0) return -1;
-                snprintf(hdrs[nh].name, sizeof(hdrs[nh].name), "%s", name);
-                free(name);
-            } else if (nidx >= 1 && nidx <= 61) {
-                snprintf(hdrs[nh].name, sizeof(hdrs[nh].name), "%s", HPACK_STATIC[nidx - 1][0]);
-            } else return -1;
+                char* nstr = NULL;
+                if (h2_hpack_str(data, dlen, &pos, &nstr) < 0) return -1;
+                snprintf(hdrs[nh].name, sizeof(hdrs[nh].name), "%s", nstr);
+                name = nstr;   // h2_hpack_str 返回 malloc 串，所有权转给 name
+            } else {
+                const char* nm = NULL;
+                if (h2_hpack_lookup(dyn, nidx, &nm, NULL) != 0) return -1;
+                snprintf(hdrs[nh].name, sizeof(hdrs[nh].name), "%s", nm);
+                name = strdup(nm);
+                if (!name) return -1;
+            }
             char* val = NULL;
-            if (h2_hpack_str(data, dlen, &pos, &val) < 0) return -1;
+            if (h2_hpack_str(data, dlen, &pos, &val) < 0) { free(name); return -1; }
             snprintf(hdrs[nh].value, sizeof(hdrs[nh].value), "%s", val);
+            h2_hpack_dyn_insert(dyn, name, val);
+            free(name);
             free(val);
             nh++;
         } else if (b & 0x20) {
-            // 动态表大小更新（忽略值，但需正确跨过半数字节）
+            // 动态表大小更新（RFC 7541 §6.3）：改上限 + 逐旧驱逐；超我们声明的上限 ⇒ 解码错
             int sz = 0;
             if (h2_hpack_int(data, dlen, &pos, 5, &sz) < 0) return -1;
+            if (dyn) {
+                if ((long)sz > dyn->limit) return -1;
+                dyn->max = (long)sz;
+                h2_hpack_dyn_trim(dyn);
+            }
         } else {
             // 字面量无索引 / 从不索引
             int nidx = 0;
@@ -484,9 +578,11 @@ static int h2_hpack_decode(const unsigned char* data, int dlen, H2Header* hdrs, 
                 if (h2_hpack_str(data, dlen, &pos, &name) < 0) return -1;
                 snprintf(hdrs[nh].name, sizeof(hdrs[nh].name), "%s", name);
                 free(name);
-            } else if (nidx >= 1 && nidx <= 61) {
-                snprintf(hdrs[nh].name, sizeof(hdrs[nh].name), "%s", HPACK_STATIC[nidx - 1][0]);
-            } else return -1;
+            } else {
+                const char* nm = NULL;
+                if (h2_hpack_lookup(dyn, nidx, &nm, NULL) != 0) return -1;
+                snprintf(hdrs[nh].name, sizeof(hdrs[nh].name), "%s", nm);
+            }
             char* val = NULL;
             if (h2_hpack_str(data, dlen, &pos, &val) < 0) return -1;
             snprintf(hdrs[nh].value, sizeof(hdrs[nh].value), "%s", val);
@@ -634,6 +730,7 @@ struct H2Conn {
     int peer_max_frame;
     char peer[96];
     H2Stream* streams;
+    H2HpackDyn hpack;   // M521（缺陷 1234）：连接级 HPACK 动态表（跨请求共享）
 };
 
 static void h2_peer_addr(PxConn* c, char* out, int cap) {
@@ -927,9 +1024,16 @@ static H2Conn* h2_conn_new(PxConn* c) {
     hc->streams = (H2Stream*)calloc(H2_MAX_STREAMS, sizeof(H2Stream));
     if (!hc->streams) { free(hc); return NULL; }
     h2_peer_addr(c, hc->peer, (int)sizeof(hc->peer));
-    // 服务端 SETTINGS：ENABLE_PUSH=0（RFC 9113 §6.5.2；不做 server push）
-    unsigned char s[6] = { 0x00, 0x02, 0x00, 0x00, 0x00, 0x00 };
-    h2_write_frame(c, 4, 0, 0, s, 6);
+    // M521（缺陷 1234）：动态表初始化 + 服务端 SETTINGS 显式声明 HEADER_TABLE_SIZE=4096
+    //   （修前只发 ENABLE_PUSH=0，默认 4096 但未声明；显式声明后对端 0x20 超过 4096 即解码错）
+    hc->hpack.max = H2_HPACK_TABLE_LIMIT;
+    hc->hpack.limit = H2_HPACK_TABLE_LIMIT;
+    // 服务端 SETTINGS：HEADER_TABLE_SIZE=4096 + ENABLE_PUSH=0（RFC 9113 §6.5.2；不做 server push）
+    unsigned char s[12] = {
+        0x00, 0x01, 0x00, 0x00, 0x10, 0x00,
+        0x00, 0x02, 0x00, 0x00, 0x00, 0x00
+    };
+    h2_write_frame(c, 4, 0, 0, s, 12);
     return hc;
 }
 
@@ -937,6 +1041,7 @@ static void h2_conn_free(H2Conn* hc) {
     if (!hc) return;
     for (int i = 0; i < H2_MAX_STREAMS; i++)
         if (hc->streams[i].used) h2_stream_free(&hc->streams[i]);
+    h2_hpack_dyn_clear(&hc->hpack);
     free(hc->streams);
     free(hc);
 }
@@ -1023,7 +1128,7 @@ static void h2_frame_loop(H2Conn* hc) {
                 }
                 if (!hbuf) { if (quit) break; }
                 if (hbuf) {
-                    int nh = h2_hpack_decode(hbuf, hblen, st->hdrs, 32);
+                    int nh = h2_hpack_decode(&hc->hpack, hbuf, hblen, st->hdrs, 32);
                     free(hbuf);
                     if (nh < 0) { quit = 1; break; }
                     st->nh = nh;

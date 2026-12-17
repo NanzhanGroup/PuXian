@@ -1,3 +1,58 @@
+## M521（2026-12-17）：网络 / 外设 / 进程批 —— ws_serve host · udp_recv 超时 · http_get_stream opts · h2 HPACK 动态表（缺陷 1026 · 1029 · 1030 · 1234）
+
+> **一句话**：四条网络面的缺口：`ws_serve` 只能全接口监听、`udp_recv` 无超时（无包永久阻塞）、
+> `http_get_stream` 的 opts 是死代码（传即 R1002）、h2 的 HPACK 只认静态表
+> ⇒ 真客户端（curl/nghttp2、Go）同连接第二请求必断连（h2 实质「一连接一请求」）。
+
+**版本**：0.2.520 → **0.2.521**。
+
+### 一 修法
+
+- **D1026 `ws_serve` opts{host}**（`runtime/runtime_ws.c`）：与 `http_serve`（M115）同形 ——
+  IPv4 字面量 / `localhost` / `0.0.0.0`；非法 host ⇒ `R1002: ws_serve: 非法 host: ...`。
+  不传 host 时行为不变（仍 INADDR_ANY）。
+- **D1029 `udp_recv(sock, maxlen[, opts])`**（`runtime/runtime.c`）：opts 支持
+  `read_timeout_ms`（别名 `timeout_ms`）：`px_io_poll(POLLIN)` 等读就绪，超时 ⇒ `null`
+  （与「没包」同形，旧调用方零改动）；2 参向后兼容（`udp_opt` 设 SO_RCVTIMEO 的旧绕法仍有效）。
+- **D1030 `http_get_stream(url, chunk_handler[, opts])`**（`runtime/runtime.c`）：
+  修前第一行 `nargs != 2` 前置 ⇒ M37/M136 的 opts{retries,timeout_ms,proxy,decode_gzip}
+  永远不可达（传即 R1002）。现在 2/3 参、第 3 参 dict（非 dict/null ⇒ R1002 契约照旧）。
+  并把 opts 真接上线：`timeout_ms` ⇒ 明文连接 SO_RCVTIMEO/SO_SNDTIMEO；
+  `decode_gzip` ⇒ 流式解压开关（false 收原始压缩字节）。
+  （`retries` / `proxy` 仍未接入实际逻辑 —— M37 遗留，不在本轮范围。）
+- **D1234 h2 HPACK 动态表**（`runtime/runtime_h2.c`）：连接级 `H2HpackDyn` ——
+  0x40 字面量增量索引**入表**（插表头 = 动态索引 62）· 0x20 大小更新**真改上限**并逐旧驱逐 ·
+  ≥62 索引查表 · 越界 / 超声明上限（4096）⇒ 解码错；`h2_hpack_decode` 增 `H2HpackDyn*` 参数
+  （帧循环传 `&hc->hpack`），`h2_conn_free` 释放；服务端 SETTINGS 显式声明
+  `SETTINGS_HEADER_TABLE_SIZE=4096`（与 ENABLE_PUSH=0 同帧 · 6 → 12 字节）。
+  修前：真客户端把 :authority / user-agent 入表后，第 2 个请求引用 ≥62 索引 ⇒ 解码 -1 ⇒
+  帧循环 quit ⇒ 断连（晨曦实测 curl / Go 第二请求必挂）。
+
+### 二 门（新增 3 条 + 既有 2 条加段 · 382 → 385）
+
+- `m521_stream_opts`（`examples/m521_stream_opts/verify.sh`）：3 参 opts 流式下载（C1）·
+  2 参回归（C2）· gzip 默认解压不变 + decode_gzip=false 收原始字节（C3a/C3b）·
+  timeout_ms=200 对 800ms 慢响应真的超时（C4）· 4 参 / 非 dict opts 契约（E1/E2）· 静态守卫（S1/S2）。
+- `m521_udp_recv_timeout`（`examples/m521_udp_recv_timeout/verify.sh`）：无包 opts 超时 ⇒ null 且真等待
+  （C1，前提自证 dt≥150）· 有包源地址保留（C2）· timeout_ms 别名（C3）· 2 参旧绕法回归（C4）·
+  非 dict opts ⇒ R1002（E1）· 静态守卫（S1/S2）。
+- `m521_ws_serve_host`（`examples/m521_ws_serve_host/verify.sh`）：读 /proc/net/tcp 的 LISTEN 地址 ——
+  host=127.0.0.1 ⇒ 0100007F（T1）· localhost ⇒ 0100007F（T2）· 无 host ⇒ 00000000（T3）·
+  host=0.0.0.0 ⇒ 00000000（T4）· 非法 host ⇒ R1002 非法 host（E1）· 静态守卫（S1/S2）。
+- `m516_h2c` verify 加 **T8**：curl（nghttp2）同连接两请求 → 2 200 + 第 2 条 num_connects=0 +
+  响应体正确 + 4 连请求全 200；`m517_h2_alpn` verify 加 **T9**：TLS 上 curl --http2 同连接两请求。
+- 注册：`selfhost/gates.registry.sh` + `.github/workflows/ci.yml` 三步。
+- 修前件（0.2.520）实测：h2c 第二请求 `0 000`（curl rc=92）· ws_serve 传 host 无效（opts 只认 heartbeat）·
+  udp_recv 3 参 R1002 · http_get_stream 3 参 R1002 ⇒ 新门 / 新段修前必红。
+
+### 三 文档
+
+- `docs/HTTP2_DECISION.md` §1.2 HPACK 行 + §1.3「不做」改为「动态表已实现（M521 / 缺陷 1234）」。
+
+### 四 版本与重烘
+
+- 版本位 0.2.520 → 0.2.521；Linux 14 件 + win32 7 件重烘；golden/fnsha 随 bump。
+
 ## M520（2026-12-17）：读盘面「非普通文件」与越界读 —— read_bytes(目录) 静默空 / FIFO 挂死 / read_at 越界空串（缺陷 1088 · 1074 · 1102）
 
 > **一句话**：同一根因（「存在」被当成「可读」）：`read_bytes(目录)` 静默 rc=0/len=0、

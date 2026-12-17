@@ -1,0 +1,61 @@
+# m521_stream_opts —— 缺陷 1030 · http_get_stream 第 3 参 opts 可达（M521）
+#   修前：`bi_http_get_stream` 第一行 `if (nargs != 2) px_error(...)` 前置
+#         ⇒ M37/M136 声明的 opts{retries,timeout_ms,proxy,decode_gzip} 永远不可达（传即 R1002）。
+#   修后：2 参向后兼容 · 第 3 参 opts 字典；timeout_ms 接读/写超时 · decode_gzip 接流式解压开关。
+#   用法：stream_opts <port>   （打印逐条判据 C1..C4，verify.sh 逐条 grep）
+#   注：本探针用 `px build` 轨跑（http_get_stream 的 chunk_handler 回调不在 pxi Mini 子集里）。
+
+total = 0
+
+def on_chunk(c):
+    total = total + len(c)
+    return true
+
+big = ""
+for i in range(8):
+    big = big + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+def handler(req):
+    p = req.path
+    if p == "/gz":
+        return {"status": 200, "body": big, "gzip": true}
+    if p == "/slow":
+        sleep(800)
+        return {"status": 200, "body": "late"}
+    return {"status": 200, "body": "plain-ok"}
+
+def main():
+    let a = args()
+    var port = 18520
+    if len(a) > 1:
+        port = int(a[1])
+    spawn http_serve(port, handler)
+    sleep(400)
+    let base = "http://127.0.0.1:" + str(port)
+
+    # C1 3 参 opts：修前这里就 R1002（整程序退非 0）
+    total = 0
+    let r1 = http_get_stream(base + "/p", on_chunk, {"timeout_ms": 2000})
+    print("C1 " + str(r1 == true and total == 8) + " total=" + str(total))
+
+    # C2 2 参向后兼容
+    total = 0
+    let r2 = http_get_stream(base + "/p", on_chunk)
+    print("C2 " + str(r2 == true and total == 8) + " total=" + str(total))
+
+    # C3a gzip 默认解压（行为不变）
+    total = 0
+    let r3 = http_get_stream(base + "/gz", on_chunk)
+    print("C3a " + str(r3 == true and total == len(big)) + " total=" + str(total) + " big=" + str(len(big)))
+
+    # C3b opts.decode_gzip=false ⇒ 不解压（收原始压缩字节）
+    total = 0
+    let r4 = http_get_stream(base + "/gz", on_chunk, {"decode_gzip": false})
+    print("C3b " + str(r4 == true and total > 0 and total != len(big)) + " total=" + str(total))
+
+    # C4 opts.timeout_ms 真的生效：/slow 睡 800ms，timeout_ms=200 ⇒ 失败（result）+ 不等到 800ms
+    let t0 = now_ms()
+    let r5 = http_get_stream(base + "/slow", on_chunk, {"timeout_ms": 200})
+    let dt = now_ms() - t0
+    print("C4 " + str(type(r5) == "result" and dt >= 150 and dt < 700) + " dt=" + str(dt))
+    exit(0)

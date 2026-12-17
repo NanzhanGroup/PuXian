@@ -45,8 +45,9 @@
 #   - preflight-20261217-051336 = /data/gatevm/preflight-20261217-051336.times.tsv（379 行）
 #   - preflight-20261217-161700 = /data/gatevm/preflight-20261217-161700.times.tsv（382 行）
 #   - preflight-20261217-172623 = /data/gatevm/preflight-20261217-172623.times.tsv（382 行）
+#   - m521-bootstrap = /data/autodrive/m521-newgates.times.tsv（3 行）
 #   - retain（只补缺）= /data/code/puxian/selfhost/gate_time_baseline.tsv
-# 生成时间：2026-12-17 21:44:33 +0800
+# 生成时间：2026-12-17 22:41:27 +0800
 #
 # 门名	秒	状态	来源
 bootstrap_fnsha	12	OK	chain-20261217-055519
@@ -386,6 +387,9 @@ m518_win32_gates	1159	OK	chain-20261217-190834
 m520_import_nonreg	1	OK	chain-20261217-190834
 m520_io_nonreg	1	OK	chain-20261217-190834
 m520_read_at	3	OK	chain-20261217-190834
+m521_stream_opts	5	OK	m521-bootstrap
+m521_udp_recv_timeout	3	OK	m521-bootstrap
+m521_ws_serve_host	4	OK	m521-bootstrap
 m63_langfix	6	OK	chain-20261216-192955
 m64_fmt	1	OK	chain-20261216-192955
 m64_lint	0	OK	chain-20261216-192955

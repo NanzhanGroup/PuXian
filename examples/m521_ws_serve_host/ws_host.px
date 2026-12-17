@@ -1,0 +1,30 @@
+# m521_ws_serve_host —— 缺陷 1026 · ws_serve opts{host}（M521）
+#   修前：ws_serve 恒 INADDR_ANY（全接口监听），语言层表达不出「只监听回环」。
+#   修后：ws_serve(port, handler[, opts{heartbeat..., host}]) —— host 与 http_serve(M115) 同形：
+#         IPv4 字面量或 localhost；非法 host 响亮 R1002。
+# 用法：ws_host <port> <default|127.0.0.1|localhost|0.0.0.0|非法 ip>
+#   起 ws_serve 后睡 2.5s（verify.sh 在睡眠窗口里读 /proc/net/tcp 的监听地址）。
+
+def handler(conn):
+    return true
+
+def serve_default(port):
+    ws_serve(port, handler)
+
+def serve_host(port, h):
+    ws_serve(port, handler, {"host": h})
+
+def main():
+    let a = args()
+    var port = 18540
+    var mode = "default"
+    if len(a) > 1:
+        port = int(a[1])
+    if len(a) > 2:
+        mode = a[2]
+    if mode == "default":
+        spawn serve_default(port)
+    else:
+        spawn serve_host(port, mode)
+    sleep(2500)
+    exit(0)

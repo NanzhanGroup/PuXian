@@ -3245,3 +3245,19 @@ gate_timeout m520_import_nonreg 300
 run m520_import_nonreg bash examples/m520_import_nonreg/verify.sh
 gate_timeout m520_read_at 300
 run m520_read_at bash examples/m520_read_at/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M521（2026-12-17）：缺陷 1026 + 1029 + 1030 + 1234 —— 网络 / 外设 / 进程批
+#   D1026 ws_serve opts{host}（修前恒 INADDR_ANY）· D1029 udp_recv opts{read_timeout_ms}
+#     （修前裸 recvfrom 无超时）· D1030 http_get_stream 第 3 参 opts 可达
+#     （修前 nargs!=2 ⇒ 传即 R1002，M37/M136 声明的 opts 全不可达）·
+#     D1234 h2 HPACK 动态表（修前只认静态表 1..61 ⇒ 真客户端同连接第二请求必断连；
+#     门在 m516_h2c verify T8 / m517_h2_alpn verify T9 里，用 curl nghttp2 同连接两请求）。
+#   判据：见各门 verify.sh 头注（修前件必红 + 正控 + 静态守卫）。
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m521_stream_opts 300
+run m521_stream_opts bash examples/m521_stream_opts/verify.sh
+gate_timeout m521_udp_recv_timeout 300
+run m521_udp_recv_timeout bash examples/m521_udp_recv_timeout/verify.sh
+gate_timeout m521_ws_serve_host 300
+run m521_ws_serve_host bash examples/m521_ws_serve_host/verify.sh

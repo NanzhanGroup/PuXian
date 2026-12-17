@@ -523,7 +523,12 @@ LXValue bi_ws_serve(LXValue* args, int nargs, void* ctx) {
     // M194：可选实参存在即校验（`null` = 未提供）
     if (nargs >= 3 && args[2].type != PX_NULL && args[2].type != PX_DICT)
         px_error("R1002: ws_serve 的 opts 需要字典，实际是 %s", px_type_name(args[2]));
+    // M521（缺陷 1026）：opts{host} —— 修前恒 INADDR_ANY（全接口监听），语言层表达不出「只监听回环」。
+    //   与 http_serve（M115）同一形态：IPv4 字面量或 localhost；非法 host 响亮 R1002。
+    const char* bind_host = NULL;
     if (nargs >= 3 && args[2].type == PX_DICT) {
+        LXValue hv = px_dict_get(args[2], "host");
+        if (hv.type == PX_STR) bind_host = hv.as.obj->as.str.data;
         LXValue hb = px_dict_get(args[2], "heartbeat");
         if (hb.type == PX_DICT) {
             int hb_i_has = 0, hb_t_has = 0;
@@ -542,6 +547,14 @@ LXValue bi_ws_serve(LXValue* args, int nargs, void* ctx) {
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = INADDR_ANY;
+    if (bind_host && *bind_host && strcmp(bind_host, "0.0.0.0") != 0) {   // M521（缺陷 1026）
+        if (strcmp(bind_host, "localhost") == 0) {
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        } else if (inet_pton(AF_INET, bind_host, &addr.sin_addr) != 1) {
+            close(sfd);
+            px_error("R1002: ws_serve: 非法 host: %s（IPv4 或 localhost）", bind_host);
+        }
+    }
     addr.sin_port = htons((uint16_t)port);
     if (bind(sfd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
         close(sfd);

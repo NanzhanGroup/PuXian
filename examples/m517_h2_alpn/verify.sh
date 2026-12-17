@@ -84,6 +84,23 @@ else
     echo "   SKIP curl --http2（本机 curl 无 nghttp2）—— 未验到，不算绿"
 fi
 
+echo "=== [2b] T9 TLS 上真客户端同连接两请求（HPACK 动态表 · M521/缺陷 1234）==="
+#   病史：修前 h2_hpack_decode 只认静态表 1..61 ⇒ 同连接第二请求（引用 ≥62 动态索引）断连。
+if curl --version 2>/dev/null | grep -q 'nghttp2'; then
+    T9OUT="$(curl -sk --http2 -o "$W/t9b1" -o "$W/t9b2" \
+        -w '%{http_version} %{http_code} %{num_connects}'$'\n' \
+        "https://127.0.0.1:$CP/index.html" "https://127.0.0.1:$CP/ver")"
+    echo "$T9OUT" | sed 's/^/   /'
+    T9L1="$(printf '%s\n' "$T9OUT" | sed -n 1p)"
+    T9L2="$(printf '%s\n' "$T9OUT" | sed -n 2p)"
+    chk "T9a curl TLS 同连接两请求：2 200 + 复用连接（第 2 条 num_connects=0）" "[ \"\$T9L1\" = '2 200 1' ] && [ \"\$T9L2\" = '2 200 0' ]"
+    chk "T9b 第一请求体正确（ALPN-DOC-OK）" "grep -q 'ALPN-DOC-OK' $W/t9b1"
+    chk "T9c 第二请求响应正确（ver=HTTP/2）" "grep -q 'ver=HTTP/2' $W/t9b2"
+else
+    echo "   SKIP T9（本机 curl 无 nghttp2）—— 未验到，不算绿"
+    fail=$((fail+1)); echo "  FAIL T9 curl 无 nghttp2"
+fi
+
 echo "=== [3] 静态判据：只有 px_serve 轨声明 h2（ws_serve / sse_serve 轨不声明）"
 chk "S1 tl_alpn_h2_offer 置位仅 1 处（px_conn_worker 内）" "[ \$(grep -c 'tl_alpn_h2_offer = 1;' $RT) -eq 1 ]"
 chk "S2 置位紧跟 px_pxpend_enter（同一处）" "grep -B1 'PxPend\* pend = px_pxpend_enter' $RT | grep -q 'tl_alpn_h2_offer = 1;'"

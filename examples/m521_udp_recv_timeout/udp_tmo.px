@@ -1,0 +1,40 @@
+# m521_udp_recv_timeout —— 缺陷 1029 · udp_recv 第 3 参 opts{read_timeout_ms}（M521）
+#   修前：udp_recv(sock, maxlen) 裸 recvfrom 永久阻塞（无包时调用方无从收手；
+#         M464 的 udp_opt 设 SO_RCVTIMEO 是绕法）。传第 3 参即 R1002。
+#   修后：udp_recv(sock, maxlen[, opts]) · opts{read_timeout_ms | timeout_ms}
+#         poll 等读就绪：超时 ⇒ null（与「没包」同形，旧调用方零改动）；2 参向后兼容。
+#   用法：udp_tmo <port>  → 打印 C1..C4 判据行
+
+def main():
+    let a = args()
+    var port = 18530
+    if len(a) > 1:
+        port = int(a[1])
+    let s = udp_open(port)
+
+    # C1 无包 + opts 超时 ⇒ null，且真的等了（前提自证 dt>=150）
+    let t0 = now_ms()
+    let r1 = udp_recv(s, 64, {"read_timeout_ms": 200})
+    let dt = now_ms() - t0
+    print("C1 " + str(r1 == null and dt >= 150 and dt < 1500) + " dt=" + str(dt))
+
+    # C2 有包：opts 形态仍正常收（源地址保留）
+    udp_send(s, "127.0.0.1", port, "ping")
+    let r2 = udp_recv(s, 64, {"read_timeout_ms": 1000})
+    var ok2 = false
+    if r2 != null:
+        if r2["ip"] == "127.0.0.1" and r2["port"] == port:
+            ok2 = true
+    print("C2 " + str(ok2))
+
+    # C3 timeout_ms 别名
+    let t1 = now_ms()
+    let r3 = udp_recv(s, 64, {"timeout_ms": 150})
+    let dt3 = now_ms() - t1
+    print("C3 " + str(r3 == null and dt3 >= 100 and dt3 < 1500) + " dt=" + str(dt3))
+
+    # C4 2 参向后兼容（全局 udp_opt 设 SO_RCVTIMEO 的旧绕法仍返回 null）
+    udp_opt(s, {"read_timeout_ms": 150})
+    let r4 = udp_recv(s, 64)
+    print("C4 " + str(r4 == null))
+    exit(0)

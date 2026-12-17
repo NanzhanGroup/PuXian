@@ -33,7 +33,7 @@
 |---|---|
 | 流控（发送侧） | 遵守 peer `SETTINGS_INITIAL_WINDOW_SIZE` / `WINDOW_UPDATE` / `MAX_FRAME_SIZE`；窗口为 0 时 DATA 排队不超窗 |
 | 多流 | 同连接并发多 stream，各自 req 累积 / 各自响应，不串流 |
-| HPACK | 一期只用静态表 + 字面量（RFC 7541 合规；不做动态表引用） |
+| HPACK | 静态表 1..61 + 字面量 + **连接级动态表**（M521/缺陷 1234：0x40 入表 · 0x20 改上限 · ≥62 查表 + FIFO 驱逐 · 越界/超上限判解码错）。修前只认静态表 ⇒ 真客户端同连接第二请求必断连 |
 | 版本自报 | `req["version"] == "HTTP/2"`（handler 可自证） |
 | 自动裁剪 | `runtime/native_mod_map.txt` 增 `px_serve=h2`（服务端程序默认带 h2；要裁用 `--no-h2`） |
 
@@ -49,7 +49,9 @@
 - 范围：**只有 px_serve 轨**声明 h2（`tl_alpn_h2_offer` 只在 `px_conn_worker` 置位）；
   ws_serve / sse_serve / stream 接管轨仍只声明 http/1.1（它们不解 h2 帧）。
 - 铁律已满足：第一步 h2c 全量门绿（v0.2.516 · 377/377 @ 83fe9f4c）之后才动 ALPN。
-- 不做：HPACK 动态表（一期）、server push（已废弃）、h2 优先级树（RFC 9113 已移除）。
+- 不做：server push（已废弃）、h2 优先级树（RFC 9113 已移除）。
+  HPACK 动态表在 M521（12-17 · 缺陷 1234）补齐：服务端 SETTINGS 显式声明 `SETTINGS_HEADER_TABLE_SIZE=4096`，
+  客户端同连接第二请求的 ≥62 索引可正确解码（curl --http2 两请求 200 的门守着）。
 
 ### 1.4 收益边界（不美化）
 
