@@ -4,9 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>普贤 PuXian · 编译为静态单文件的编程语言</title>
-<meta name="description" content="普贤（PuXian）v0.2.475：编译为 C、产出零依赖静态二进制的编程语言。Linux 一行安装（rpm / dnf）、Windows 开发工具包、aarch64 引导包与源码 tarball。">
+<meta name="description" content="普贤（PuXian）v0.2.519：编译为 C、产出零依赖静态二进制的编程语言。Linux 一行安装（rpm / dnf）、Windows 开发工具包、aarch64 引导包与源码 tarball。">
 <meta property="og:title" content="普贤 PuXian · 编译为静态单文件的编程语言">
-<meta property="og:description" content="v0.2.475 发布：Linux rpm / Windows 开发包 / aarch64 引导包 / 源码 tarball，附校验值与镜像。">
+<meta property="og:description" content="v0.2.519 发布：Linux rpm / Windows 开发包 / aarch64 引导包 / 源码 tarball，附校验值与镜像。">
 <style>
 /* 普贤落地页 —— 自包含样式（同一份文件同时用于 soft.xiusoft.cn/puxian 与 GitHub Pages）
    规范取自 KBS「Apple 设计美学 × AI 生成 UI」：
@@ -316,7 +316,7 @@ details.log .log-body p + p { margin-top: 10px; }
 
 <header class="hero">
   <div class="wrap">
-    <p class="eyebrow">普贤 PuXian · v0.2.475</p>
+    <p class="eyebrow">普贤 PuXian · v0.2.519</p>
     <h1>编译一次，只出一个文件。</h1>
     <p class="lead">普贤是一门面向服务器与智能体的编程语言：语法接近 Python，编译后端产出 C，最终得到零依赖的静态二进制。同一份源码有三条执行路径——解释执行、字节码轨、C 轨——改一行立刻看结果，上线只带一个文件。</p>
     <div class="cta">
@@ -326,10 +326,10 @@ details.log .log-body p + p { margin-top: 10px; }
     </div>
 
     <div class="metrics">
-      <div class="metric"><b>v0.2.475</b><span>当前发布 · 558958f4</span></div>
-      <div class="metric"><b>195</b><span>registry 包（0.2.475 时点）</span></div>
+      <div class="metric"><b>v0.2.519</b><span>当前发布 · 4ee52042</span></div>
+      <div class="metric"><b>195</b><span>registry 包（0.2.519 时点）</span></div>
       <div class="metric"><b>4</b><span>RPM 仓库（el7 / el9 / openEuler ×2）</span></div>
-      <div class="metric"><b>275</b><span>页在线教程</span></div>
+      <div class="metric"><b>276</b><span>页在线教程</span></div>
     </div>
   </div>
 </header>
@@ -363,7 +363,7 @@ details.log .log-body p + p { margin-top: 10px; }
           <div class="chips">
             <span class="chip">Windows 10 / 11 x64</span>
             <span class="chip">14.2 MB</span>
-            <span class="chip ok">本版新增</span>
+            <span class="chip">内核 0.2.475</span>
           </div>
           <div class="go"><span>下载与自检</span><span class="arrow">→</span></div>
         </a>
@@ -373,7 +373,7 @@ details.log .log-body p + p { margin-top: 10px; }
           <h3>引导包</h3>
           <p>包内工具链全静态、零 glibc 依赖。当前发布线没有 aarch64 的 rpm 仓库，ARM 机器用这个包解压即可。</p>
           <div class="chips">
-            <span class="chip">27.2 MB</span>
+            <span class="chip">27.4 MB</span>
             <span class="chip">tar.gz</span>
           </div>
           <div class="go"><span>查看说明</span><span class="arrow">→</span></div>
@@ -425,8 +425,8 @@ sudo bash install-rpm.sh</code></pre>
       <div class="table-wrap" style="margin-top:28px">
         <table class="t">
           <tr><th>发行版</th><th>仓库路径</th><th>包</th></tr>
-          <tr><td>RHEL 7 系（CentOS 7 / Oracle 7）</td><td><code>rpm/7/x86_64/</code></td><td><code>puxian-0.2.475-1.m475.el7.x86_64.rpm</code></td></tr>
-          <tr><td>RHEL 9 系（Rocky / Alma / Stream 9 / Oracle 9）</td><td><code>rpm/9/x86_64/</code></td><td><code>puxian-0.2.475-1.m475.el9.x86_64.rpm</code></td></tr>
+          <tr><td>RHEL 7 系（CentOS 7 / Oracle 7）</td><td><code>rpm/7/x86_64/</code></td><td><code>puxian-0.2.519-1.m519.el7.x86_64.rpm</code></td></tr>
+          <tr><td>RHEL 9 系（Rocky / Alma / Stream 9 / Oracle 9）</td><td><code>rpm/9/x86_64/</code></td><td><code>puxian-0.2.519-1.m519.el9.x86_64.rpm</code></td></tr>
           <tr><td>openEuler 22.03 LTS</td><td><code>rpm/openeuler/22.03/x86_64/</code></td><td>同一个 el9 包</td></tr>
           <tr><td>openEuler 24.03 LTS</td><td><code>rpm/openeuler/24.03/x86_64/</code></td><td>同一个 el9 包</td></tr>
           <tr><td>其它（el8 / Fedora / 非 x86_64）</td><td>—</td><td>用源码 tarball，或 aarch64 引导包</td></tr>
@@ -437,14 +437,14 @@ sudo bash install-rpm.sh</code></pre>
         <div class="dl">
           <div>
             <p class="kicker">aarch64 · 引导包</p>
-            <h2>puxian-bootstrap-aarch64-v0.2.475.tar.gz</h2>
-            <p class="meta">约 27.2 MB · 包内工具链全静态、零 glibc 依赖</p>
+            <h2>puxian-bootstrap-aarch64-v0.2.519.tar.gz</h2>
+            <p class="meta">约 27.4 MB · 包内工具链全静态、零 glibc 依赖</p>
           </div>
-          <a class="btn btn-primary" href="/puxian/releases/puxian-bootstrap-aarch64-v0.2.475.tar.gz">⬇ 下载</a>
+          <a class="btn btn-primary" href="/puxian/releases/puxian-bootstrap-aarch64-v0.2.519.tar.gz">⬇ 下载</a>
           <p class="sha">
             <span>SHA256</span>
-            <code>fd851946fa7858caf0976052bb9fdb70a0681b1b4b9d87a05cd6d2ca8f5bfe95</code>
-            <button class="copy" type="button" data-copy="fd851946fa7858caf0976052bb9fdb70a0681b1b4b9d87a05cd6d2ca8f5bfe95">复制</button>
+            <code>d88c1ac29f8492776c5a7b09a72c6562b5f275c5052ccbb0409b300ad0bdcf25</code>
+            <button class="copy" type="button" data-copy="d88c1ac29f8492776c5a7b09a72c6562b5f275c5052ccbb0409b300ad0bdcf25">复制</button>
           </p>
         </div>
         <p class="small muted" style="margin-top:14px">解压后直接用：包内的 <code>px</code> 与 <code>pxvm</code> 都是静态链接，不依赖系统 glibc。</p>
@@ -573,14 +573,14 @@ sudo bash install-rpm.sh</code></pre>
       <div class="dl">
         <div>
           <p class="kicker">源码 tarball</p>
-          <h2>puxian-0.2.475-558958f4.tar.gz</h2>
-          <p class="meta">约 86.3 MB · 含完整工具链、运行时、registry 与构建脚本</p>
+          <h2>puxian-0.2.519-4ee52042.tar.gz</h2>
+          <p class="meta">约 86.8 MB · 含完整工具链、运行时、registry 与构建脚本</p>
         </div>
-        <a class="btn btn-ghost" href="/puxian/releases/puxian-0.2.475-558958f4.tar.gz">下载</a>
+        <a class="btn btn-ghost" href="/puxian/releases/puxian-0.2.519-4ee52042.tar.gz">下载</a>
         <p class="sha">
           <span>SHA256</span>
-          <code>501dabae199a81658f532a232510ec51e68234267e90d976161c4bfc439e0f4a</code>
-          <button class="copy" type="button" data-copy="501dabae199a81658f532a232510ec51e68234267e90d976161c4bfc439e0f4a">复制</button>
+          <code>f421c8c72d327ae3a16414e66b14825181ec45fa660fdeef4074f8bec5d17de6</code>
+          <button class="copy" type="button" data-copy="f421c8c72d327ae3a16414e66b14825181ec45fa660fdeef4074f8bec5d17de6">复制</button>
         </p>
       </div>
 
@@ -617,7 +617,7 @@ sudo bash install-rpm.sh</code></pre>
     <div class="wrap">
       <div class="section-head">
         <h2>先读哪几页</h2>
-        <p class="sub">教程站共 275 页，这五页覆盖入门到查错。</p>
+        <p class="sub">教程站共 276 页，这五页覆盖入门到查错。</p>
       </div>
       <div class="card-block">
         <div class="linkrow">
