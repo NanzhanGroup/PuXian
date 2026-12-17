@@ -1,3 +1,66 @@
+## M522（2026-12-18）：静默错数据族（10 条）—— abs(-0.0) · JSON 非有限 · hex 畸形 · pow 回绕 · 写盘 data · bytes_concat · semver 范围 · exec errno · time_parse（缺陷 1087 · 1090 · 1091 · 1092 · 1105 · 1113 · 1114 · 1116 · 1120 · 1121）
+
+> **一句话**：十条「非法输入不报错、静默给个错值」的同族病灶：非法 hex 静默 null、
+> JSON 越界给 inf / 非有限值静默 null、pow 整数回绕且大指数挂死、写盘 data 静默 str() 串化、
+> bytes_concat 静默串化、semver 范围算子被吞成 false、exec 失败只剩 127、time_parse 丢 %I/%p。
+> 修法统一：**响亮（R 码 / 报错）或按 Go 口径给对值**，不再静默。
+
+**版本**：0.2.521 → **0.2.522**。
+
+### 一 修法（runtime/runtime.c + selfhost/*.px + stdlib/semver.px）
+
+- **D1090 `abs(-0.0)`**（`selfhost/ibuiltin_num.px`）：解释轨 float 分支改为**按位清符号位**
+  （`float64_bits` / `bits_to_float64`）—— 修前 `args[0] < 0.0` 对 -0.0 为 false ⇒ 返回 -0.0
+  （`1.0/abs(-0.0)` = -inf），与编译轨 fabs（+0.0）分叉。
+- **D1091 `json_parse` 数值越界**（runtime.c json 数字解析）：strtod 后 `!isfinite` ⇒
+  `json: 数值超出可表示范围（位置 N）` —— 修前 `json_parse("1e999")` ⇒ +inf rc=0，再 stringify 产出非法 JSON。
+- **D1087 `json_stringify_go` 非有限值**（runtime.c `json_go_value_raw` PX_FLOAT）：
+  `!isfinite` ⇒ `R1006: json_stringify_go: 无法序列化非有限数值 +Inf/-Inf/NaN` ——
+  修前静默改成 `null`（与文档契约「对齐 Go encoding/json」相反；null 与「字段缺失」不可分辨）。
+- **D1092 `hex_to_bytes` 畸形输入**（runtime.c `bi_hex_to_bytes`）：奇数长度 / 非 hex 字符 ⇒
+  `R1002: hex_to_bytes: ...（带位置）` —— 修前静默 null（文档说报错；下游 sha256 null 会算出 "null" 的摘要）。
+  空串仍返回 0 字节（M129 不变）；`examples/m22_bitwise_data.px` 断言随之更新；`docs/spec.md` 同步。
+- **D1116 `pow(int,int)` 溢出 / 指数无上限**（runtime.c `bi_pow` + `selfhost/ival.px` `i_pow_i64`）：
+  `__builtin_mul_overflow` / 除法预判：**精确可表示才返回 int**，溢出或 exp>63 ⇒ 走 float 路径；
+  base ∈ {0,1,-1} 特判防大指数空转 —— 修前 pow(2,63) 符号翻转、pow(2,64)=0、pow(10,20) 乱数、pow(2,10^12) 挂死。
+- **D1120 写盘族 data 实参类型守卫**（runtime.c）：`write_file` / `write_file_opt` / `append_file` /
+  `append_file_opt` / `write_at` / `write_bytes` 的 data 只收 str|bytes，其余 ⇒ R1002（点名函数与实得类型）——
+  修前 `write_bytes(p,null)` 落 4 字节 "null" 且返回 true。
+- **D1121 `bytes_concat` 只收 bytes**（runtime.c `bi_bytes_concat` + `selfhost/ibuiltin_cont.px` 同文案）：
+  非 bytes 实参 ⇒ `R1002: bytes_concat 的实参需要 bytes，实际是 <type>` —— 修前走 bdata/blen
+  （任意值 → 文本）把 "null"/"5" 写进帧；与运算符面 `bytes + string ⇒ R1002` 同口径。
+  `examples/m23b_bytes.px` 同步（混合 bytes/str 改为显式 bytes(...)）。
+- **D1113 `std.semver` 范围语法**（`stdlib/semver.px`）：`sv_satisfies` / `sv_best` 在
+  `sv_range_parse == null` 时 panic（R2001，点名范围语法非法与支持子集）—— 修前 `return false`
+  把「语法不认识」与「版本不满足」压成同一个 false（`>=1.2.3` 也 false）；子集内（^ ~ 精确 x * 空串）不变。
+- **D1114 exec 族丢 errno**（runtime.c 子进程路径）：新增 `px_child_exec_fail(what, detail)`，
+  fork 子进程里全部 `_exit(127)` 之前写 `px: <what> 失败(<detail>): <strerror>` 到 fd 2 ——
+  覆盖 os_spawn / os_spawn_capture / os_popen；**退出码仍 127**。
+- **D1105 `time_parse` 剩余 4 项**（runtime.c `bi_time_parse`）：`%I` 独立（1..12 校验）· `%p`/`%P`
+  识别 AM/PM（大小写不敏感）· 循环后 12 小时折算（12AM⇒0、12PM⇒12、PM 且 <12 ⇒ +12）·
+  `%z` 缺偏移 ⇒ null（修前静默按本地时区）· sec>59 ⇒ null（修前闰秒 60 放行并 +1s 进位）。
+
+### 二 门（新增 9 条 · 385 → 394）
+
+- `m522_abs_negzero`（D1090）：两轨 A1/A2 + 正控 + 静态。
+- `m522_json_nonfinite`（D1087 + D1091）：越界读 / 非有限序列化 loud + 正控 8 条 + 两轨。
+- `m522_hex_loud`（D1092）：C1-C3 loud（含 sha256(null) 链）+ P1-P4 正控 + 两轨 + 静态。
+- `m522_pow_overflow`（D1116）：C1 精确区 + C2-C5 溢出组 + C6 大指数 10s + P1-P5 正控 + 两轨。
+- `m522_write_payload`（D1120）：W1-W6 loud + P1-P5 正控 + X1/X2 回读 + 两轨 + 静态。
+- `m522_bytes_concat`（D1121）：C1-C4 loud + P1-P4 正控 + 两轨 + 静态。
+- `m522_sv_range`（D1113）：C1-C6c loud + C7-C12 子集内正控 + C13 sv_cmp + C14 ^ 边界 + C15 sv_best。
+- `m522_exec_errno`（D1114）：C1-C3 带 errno + C4 rc 仍 127 + C5-C8 正控 + 两轨 + 静态。
+- `m522_time_parse`（D1105）：C1-C6 缺陷面 + C7-C12 正控 + m28 示例 + 两轨。
+- 注册：`selfhost/gates.registry.sh` + `.github/workflows/ci.yml` + 门耗时基线回灌（394 行）。
+
+### 三 文档
+
+- `docs/PUXIAN_CHEATSHEET.md` 新增「M522 十条口径」块；`docs/spec.md` hex_to_bytes 行同步。
+
+### 四 版本与重烘
+
+- 版本位 0.2.521 → 0.2.522；Linux 14 件 + win32 7 件重烘；golden/fnsha 随 bump。
+
 ## M521（2026-12-17）：网络 / 外设 / 进程批 —— ws_serve host · udp_recv 超时 · http_get_stream opts · h2 HPACK 动态表（缺陷 1026 · 1029 · 1030 · 1234）
 
 > **一句话**：四条网络面的缺口：`ws_serve` 只能全接口监听、`udp_recv` 无超时（无包永久阻塞）、

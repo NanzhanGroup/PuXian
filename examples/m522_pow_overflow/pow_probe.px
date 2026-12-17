@@ -1,0 +1,44 @@
+try:
+    print("MIN|" + type(9223372036854775807 + 1) + "|" + str(9223372036854775807 + 1))
+catch e:
+    print("MIN|err|" + e)
+try:
+    print("P62|" + type(pow(2, 62)) + "|" + str(pow(2, 62)))
+catch e:
+    print("P62|err|" + e)
+try:
+    print("P63|" + type(pow(2, 63)) + "|" + str(pow(2, 63)))
+catch e:
+    print("P63|err|" + e)
+try:
+    print("P64|" + type(pow(2, 64)) + "|" + str(pow(2, 64)))
+catch e:
+    print("P64|err|" + e)
+try:
+    print("P1019|" + type(pow(10, 19)) + "|" + str(pow(10, 19)))
+catch e:
+    print("P1019|err|" + e)
+try:
+    print("P1020|" + type(pow(10, 20)) + "|" + str(pow(10, 20)))
+catch e:
+    print("P1020|err|" + e)
+try:
+    print("P0|" + type(pow(2, 0)) + "|" + str(pow(2, 0)))
+catch e:
+    print("P0|err|" + e)
+try:
+    print("P10|" + type(pow(2, 10)) + "|" + str(pow(2, 10)))
+catch e:
+    print("P10|err|" + e)
+try:
+    print("PNEG|" + type(pow(-2, 3)) + "|" + str(pow(-2, 3)))
+catch e:
+    print("PNEG|err|" + e)
+try:
+    print("PHALF|" + type(pow(2, -1)) + "|" + str(pow(2, -1)))
+catch e:
+    print("PHALF|err|" + e)
+try:
+    print("PFINF|" + type(pow(2.0, 1024)) + "|" + str(pow(2.0, 1024)))
+catch e:
+    print("PFINF|err|" + e)

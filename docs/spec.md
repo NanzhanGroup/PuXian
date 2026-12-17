@@ -814,7 +814,7 @@ extern def h3_unhuff(data: bytes) -> str    # Huffman 解码 → str | null（�
 
 # M48：hex 纯函数进 FFI 表（字节精确断言用，双模式一致）
 extern def bytes_to_hex(data) -> str        # bytes/str → 小写 hex
-extern def hex_to_bytes(s: str) -> bytes    # hex → bytes | null（非法返回 null）
+extern def hex_to_bytes(s: str) -> bytes    # hex → bytes；非法/奇数长度 ⇒ R1002（M522 缺陷 1092 起；修前静默 null）
 
 # h3_qenc/h3_qdec 行为升级（接口不变）：
 #   - Indexed Field Line（T=1 静态表全匹配 → 单字节索引，如 [:method,GET] → 00 00 D1）

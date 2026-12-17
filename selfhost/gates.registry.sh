@@ -3261,3 +3261,32 @@ gate_timeout m521_udp_recv_timeout 300
 run m521_udp_recv_timeout bash examples/m521_udp_recv_timeout/verify.sh
 gate_timeout m521_ws_serve_host 300
 run m521_ws_serve_host bash examples/m521_ws_serve_host/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M522（2026-12-18）：缺陷 1087 + 1090 + 1091 + 1092 + 1105 + 1113 + 1114 + 1116 + 1120 + 1121
+#   静默错数据族（10 条，9 道门：1087+1091 合一道 m522_json_nonfinite）
+#   D1090 abs(-0.0) 解释轨 -0.0 · D1091 json_parse("1e999") ⇒ inf · D1087 json_stringify_go(NaN) ⇒ null ·
+#   D1092 hex_to_bytes 畸形 ⇒ null（文档说报错）· D1116 pow(int,int) 回绕/无上限 ·
+#   D1120 写盘族 data 实参静默 str() 串化 · D1121 bytes_concat 静默串化非 bytes ·
+#   D1113 std.semver 范围算子被吞 ⇒ false · D1114 exec 族丢 errno 只留 127 ·
+#   D1105 time_parse 剩余 4 项（%I/%p · %z 缺偏移 · 闰秒 60）。
+#   判据：见各门 verify.sh 头注（修前件必红 + 正控 + 静态守卫）。
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m522_abs_negzero 300
+run m522_abs_negzero bash examples/m522_abs_negzero/verify.sh
+gate_timeout m522_json_nonfinite 300
+run m522_json_nonfinite bash examples/m522_json_nonfinite/verify.sh
+gate_timeout m522_hex_loud 300
+run m522_hex_loud bash examples/m522_hex_loud/verify.sh
+gate_timeout m522_pow_overflow 300
+run m522_pow_overflow bash examples/m522_pow_overflow/verify.sh
+gate_timeout m522_write_payload 300
+run m522_write_payload bash examples/m522_write_payload/verify.sh
+gate_timeout m522_bytes_concat 300
+run m522_bytes_concat bash examples/m522_bytes_concat/verify.sh
+gate_timeout m522_sv_range 300
+run m522_sv_range bash examples/m522_sv_range/verify.sh
+gate_timeout m522_exec_errno 300
+run m522_exec_errno bash examples/m522_exec_errno/verify.sh
+gate_timeout m522_time_parse 300
+run m522_time_parse bash examples/m522_time_parse/verify.sh

@@ -10185,9 +10185,26 @@ static LXValue bi_pow(LXValue* args, int nargs, void* ctx) {
     if (args[1].type != PX_INT && args[1].type != PX_FLOAT)
         px_error("R1002: pow 参数必须是数字，实际是 %s", px_type_name(args[1]));
     if (args[0].type == PX_INT && args[1].type == PX_INT && args[1].as.i >= 0) {
-        int64_t r = 1;
-        for (int64_t i = 0; i < args[1].as.i; i++) r *= args[0].as.i;
-        return px_int(r);
+        // M522（缺陷 1116）：整数快速路径**加溢出判定** —— 修前 `for(i<exp) r *= base` 无溢出
+        //   判定、无指数上限：pow(2,63) 符号翻转、pow(2,64)=0、pow(10,20) 乱数，
+        //   且 pow(2,10^12) 十万年级循环挂死。口径：**精确可表示才返回 int**；
+        //   溢出或大指数 ⇒ 走 float 路径（与 pow(2.0,64) 同口径，不静默回绕、不挂死）。
+        //   ⚠️ 与解释轨 selfhost/ival.px i_pow_i64（同轮同口径）必须一致，否则两轨分叉。
+        int64_t base = args[0].as.i, exp = args[1].as.i;
+        if (base == 0) return px_int(exp == 0 ? 1 : 0);
+        if (base == 1) return px_int(1);
+        if (base == -1) return px_int((exp & 1) ? -1 : 1);
+        if (exp <= 63) {
+            int64_t r = 1;
+            int ovf = 0;
+            for (int64_t i = 0; i < exp; i++) {
+                int64_t t;
+                if (__builtin_mul_overflow(r, base, &t)) { ovf = 1; break; }
+                r = t;
+            }
+            if (!ovf) return px_int(r);
+        }
+        /* 溢出 / 指数 > 63：落 float 路径 */
     }
     return px_float(pow(num_val(args[0]), num_val(args[1])));
 }
@@ -10487,8 +10504,11 @@ static LXValue bi_write_file(LXValue* args, int nargs, void* ctx) {
     // M469（缺陷 1027）：写盘面必须认 PX_BYTES —— PX_STR/PX_BYTES 共享 data/len，二进制安全、内嵌 NUL 原样；
     //   修前落到 px_to_string ⇒ 写进占位符 "<bytes N>"（静默数据损坏）。同族先例 M151（缺陷 137：http/s3）。
     //   同一形状共 5 处（write_file / write_file_opt / append_file / append_file_opt / write_at）。
+    // M522（缺陷 1120）：**data 实参必须真校验类型** —— 修前 else 分支静默 px_to_string：
+    //   write_bytes(p,null) 落 "null" · (p,255) 落 "255" · write_file(p,null) 落 "null"，返回成功。
+    //   契约：docs/ERROR_CODES.md「数据语义（必须检查）· 发送体」⇒ 非 str/bytes 一律 R1002。
     if (args[1].type == PX_STR || args[1].type == PX_BYTES) { content = args[1].as.obj->as.str.data; clen = args[1].as.obj->as.str.len; }
-    else { content = px_to_string(args[1]); clen = (int)strlen(content); }
+    else px_error("R1002: write_file 的内容需要 字符串或 bytes，实际是 %s", px_type_name(args[1]));
     mode_t mode = 0666;
     int has_mode = 0;
     if (nargs == 3) {
@@ -10523,7 +10543,7 @@ static LXValue bi_write_file_opt(LXValue* args, int nargs, void* ctx) {
     const char* content;
     int clen;
     if (args[1].type == PX_STR || args[1].type == PX_BYTES) { content = args[1].as.obj->as.str.data; clen = args[1].as.obj->as.str.len; }
-    else { content = px_to_string(args[1]); clen = (int)strlen(content); }
+    else px_error("R1002: write_file_opt 的内容需要 字符串或 bytes，实际是 %s", px_type_name(args[1]));   // M522 · D1120
     mode_t mode = 0666;
     int has_mode = 0;
     if (nargs == 3) {
@@ -10567,7 +10587,7 @@ static LXValue bi_append_file(LXValue* args, int nargs, void* ctx) {
     const char* content;
     int clen;
     if (args[1].type == PX_STR || args[1].type == PX_BYTES) { content = args[1].as.obj->as.str.data; clen = args[1].as.obj->as.str.len; }
-    else { content = px_to_string(args[1]); clen = (int)strlen(content); }
+    else px_error("R1002: append_file 的内容需要 字符串或 bytes，实际是 %s", px_type_name(args[1]));   // M522 · D1120
     mode_t mode = 0666;
     int has_mode = 0;
     if (nargs == 3) {
@@ -10604,7 +10624,7 @@ static LXValue bi_append_file_opt(LXValue* args, int nargs, void* ctx) {
     const char* content;
     int clen;
     if (args[1].type == PX_STR || args[1].type == PX_BYTES) { content = args[1].as.obj->as.str.data; clen = args[1].as.obj->as.str.len; }
-    else { content = px_to_string(args[1]); clen = (int)strlen(content); }
+    else px_error("R1002: append_file_opt 的内容需要 字符串或 bytes，实际是 %s", px_type_name(args[1]));   // M522 · D1120
     mode_t mode = 0666;
     if (nargs == 3) {
         if (args[2].type != PX_INT) px_error("R1002: append_file_opt 的 mode 需要 int（八进制权限，如 0o644）");
@@ -10692,7 +10712,7 @@ static LXValue bi_write_at(LXValue* args, int nargs, void* ctx) {
     const char* content;
     int clen;
     if (args[2].type == PX_STR || args[2].type == PX_BYTES) { content = args[2].as.obj->as.str.data; clen = args[2].as.obj->as.str.len; }
-    else { content = px_to_string(args[2]); clen = (int)strlen(content); }
+    else px_error("R1002: write_at 的内容需要 字符串或 bytes，实际是 %s", px_type_name(args[2]));   // M522 · D1120
     int fd = open(path, O_WRONLY | O_CREAT, 0644);
     if (fd < 0) px_error("io: 打开文件失败 %s: %s", path, strerror(errno));
     ssize_t wr = pwrite(fd, content, (size_t)clen, (off_t)offset);
@@ -11853,7 +11873,11 @@ static LXValue bi_bytes_to_hex(LXValue* args, int nargs, void* ctx) {
     return r;
 }
 
-// hex_to_bytes(hex) → bytes 或 null（hex → 原始字节；非法/奇数长度 → null）
+// hex_to_bytes(hex) → bytes（hex → 原始字节；**非法/奇数长度 ⇒ R1002 响亮**）
+// M522（缺陷 1092）：**畸形输入必须响亮** —— 修前静默返回 null、rc=0，而文档（CHEATSHEET
+//   事实 54 / stdlib/strings.px 头注）都写着「报错」。null 还会被下一层当字符串 "null"
+//   交给 sha256/base64_encode ⇒ 静默算出「一个看起来完全正常的摘要」。
+//   ⚠️ 与解释轨（同一 runtime 函数）同源 ⇒ 两轨一起变。
 // M129（Issue 87 缺陷 34）：**空串必须返回零长度 bytes，而不是 null** ——
 //   Go 的 `hex.DecodeString("")` 返回空切片（无错误），因此 `hex_to_bytes("")` 的
 //   null 会让 `bytes_len`/`bytes_concat` 直接 R1002 杀进程；更糟的是把 null 一路
@@ -11873,7 +11897,7 @@ static LXValue bi_hex_to_bytes(LXValue* args, int nargs, void* ctx) {
         if (s[i] != ' ' && s[i] != '\t' && s[i] != '\n' && s[i] != '\r') clean[m++] = s[i];
     }
     clean[m] = 0;
-    if (m % 2 != 0) { xfree(clean); return px_null(); }
+    if (m % 2 != 0) { xfree(clean); px_error("R1002: hex_to_bytes: 奇数长度的 hex 串（%zu 位）", m); }
     if (m == 0) { xfree(clean); return px_bytes_len(NULL, 0); }
     size_t olen = m / 2;
     char* out = xmalloc(olen + 1);
@@ -11887,7 +11911,12 @@ static LXValue bi_hex_to_bytes(LXValue* args, int nargs, void* ctx) {
         if (c >= '0' && c <= '9') lo = c - '0';
         else if (c >= 'a' && c <= 'f') lo = c - 'a' + 10;
         else if (c >= 'A' && c <= 'F') lo = c - 'A' + 10;
-        if (hi < 0 || lo < 0) { xfree(clean); xfree(out); return px_null(); }
+        if (hi < 0 || lo < 0) {
+            char bc = hi < 0 ? clean[i] : clean[i + 1];
+            size_t bp = hi < 0 ? i : i + 1;
+            xfree(clean); xfree(out);
+            px_error("R1002: hex_to_bytes: 非法 hex 字符 '%c'（位置 %zu）", bc, bp);
+        }
         out[i / 2] = (char)((hi << 4) | lo);
     }
     out[olen] = 0;
@@ -14805,6 +14834,10 @@ static LXValue json_parse_value(JsonCtx* j, int depth) {
     }
     double dv = strtod(j->p, &end);
     if (end != j->p) {
+        // M522（缺陷 1091）：**数值越界必须响亮** —— 修前 json_parse("1e999") 静默给 +inf rc=0，
+        //   再 json_stringify 产出 `inf`（不是合法 JSON）；Go 在读侧就报错。
+        //   判据：strtod 结果非有限（±Inf）⇒ 报错（NaN 不可能由合规 JSON 数字词法产生）。
+        if (!isfinite(dv)) px_error("json: 数值超出可表示范围（位置 %d）", json_pos(j));
         j->p = end;
         return px_float(dv);
     }
@@ -15275,6 +15308,12 @@ static void json_go_value_raw(JOut* o, LXValue v) {
             break;
         }
         case PX_FLOAT: {
+            // M522（缺陷 1087）：**非有限值必须响亮** —— 修前 jgo_format_float 把 ±Inf/NaN
+            //   静默写成 null rc=0（文档契约「对齐 Go encoding/json」，Go 是 error）。
+            //   null 是合法且有语义的 JSON 值（缺失）⇒ 下游把 Inf 读成「字段缺失」，不可见丢数据。
+            if (!isfinite(v.as.f))
+                px_error("R1006: json_stringify_go: 无法序列化非有限数值 %s",
+                         isnan(v.as.f) ? "NaN" : (v.as.f > 0 ? "+Inf" : "-Inf"));
             char tmp[64];
             jgo_format_float(tmp, sizeof(tmp), v.as.f);
             jout_append(o, tmp);
@@ -17141,6 +17180,22 @@ static int px_spawn_posix(const char* cmd, char** argv, char** envp,
     return 0;
 }
 
+// M522（缺陷 1114）：**子进程 exec/重定向失败必须说得出真因** —— 修前一律 `_exit(127)` 静默：
+//   命令不存在(ENOENT) / 不可执行(EACCES) / cwd 不存在 三种完全不同的失败压成
+//   「rc=127 + 空 stderr」。这里写一行诊断到 fd 2（capture 路径此时 fd 2 已是 stderr 管道），
+//   退出码口径不变（仍 127）。子进程里只用 snprintf + write（不 malloc、不 px_error）。
+static void px_child_exec_fail(const char* what, const char* detail) {
+    int e = errno;
+    char buf[512];
+    int n = snprintf(buf, sizeof(buf), "px: %s 失败(%s): %s\n", what, detail ? detail : "", strerror(e));
+    if (n > 0) {
+        size_t wn = (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1;
+        ssize_t wn2 = write(2, buf, wn);
+        (void)wn2;
+    }
+    _exit(127);
+}
+
 static LXValue bi_os_spawn(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     // M83-S2（Issue 20 GAP-PGID-1）：第 3 参可选 group:bool（默认 false 保持现状）→
@@ -17229,28 +17284,28 @@ static LXValue bi_os_spawn(LXValue* args, int nargs, void* ctx) {
         //   全为 async-signal-safe 调用（无 malloc / 无 px_error）
         if (do_setsid) setsid();
         if (group) setpgid(0, 0);
-        if (cwd && chdir(cwd) != 0) _exit(127);
+        if (cwd && chdir(cwd) != 0) px_child_exec_fail("chdir", cwd);
         if (in_path) {
             int fd = open(in_path, O_RDONLY);
-            if (fd < 0) _exit(127);
-            if (dup2(fd, 0) < 0) _exit(127);
+            if (fd < 0) px_child_exec_fail("open stdin", in_path);
+            if (dup2(fd, 0) < 0) px_child_exec_fail("dup2 stdin", in_path);
             if (fd != 0) close(fd);
         }
         if (out_path) {
             int fd = open(out_path, O_CREAT | O_WRONLY | O_APPEND, 0644);
-            if (fd < 0) _exit(127);
-            if (dup2(fd, 1) < 0) _exit(127);
+            if (fd < 0) px_child_exec_fail("open stdout", out_path);
+            if (dup2(fd, 1) < 0) px_child_exec_fail("dup2 stdout", out_path);
             if (fd != 1) close(fd);
         }
         if (err_path) {
             int fd = open(err_path, O_CREAT | O_WRONLY | O_APPEND, 0644);
-            if (fd < 0) _exit(127);
-            if (dup2(fd, 2) < 0) _exit(127);
+            if (fd < 0) px_child_exec_fail("open stderr", err_path);
+            if (dup2(fd, 2) < 0) px_child_exec_fail("dup2 stderr", err_path);
             if (fd != 2) close(fd);
         }
         if (envp) execvpe(cmd, argv, envp);
         else execvp(cmd, argv);
-        _exit(127);
+        px_child_exec_fail("exec", cmd);
     }
     if (group) setpgid(pid, pid);   // M66 竞态修：父侧同调 setpgid（仅成组时）
     for (int i = 0; i <= argc; i++) free(argv[i]);
@@ -17384,25 +17439,25 @@ static int px_spawn_run_capture(const char* cmd, char** argv, const PxSpawnOpts*
         // 子进程：全为 async-signal-safe 调用（无 malloc / 无 px_error）
         if (o->group) setpgid(0, 0);
         if (inp[0] >= 0) {
-            if (dup2(inp[0], 0) < 0) _exit(127);
+            if (dup2(inp[0], 0) < 0) px_child_exec_fail("dup2 stdin", "pipe");
             close(inp[0]);
             close(inp[1]);
         } else if (o->in_path) {
             int fd = open(o->in_path, O_RDONLY);
-            if (fd < 0) _exit(127);
-            if (dup2(fd, 0) < 0) _exit(127);
+            if (fd < 0) px_child_exec_fail("open stdin", o->in_path);
+            if (dup2(fd, 0) < 0) px_child_exec_fail("dup2 stdin", o->in_path);
             if (fd != 0) close(fd);
         }
-        if (dup2(outp[1], 1) < 0) _exit(127);
-        if (merge_stderr) { if (dup2(outp[1], 2) < 0) _exit(127); }
-        else if (errp[1] >= 0) { if (dup2(errp[1], 2) < 0) _exit(127); }
+        if (dup2(outp[1], 1) < 0) px_child_exec_fail("dup2 stdout", "pipe");
+        if (merge_stderr) { if (dup2(outp[1], 2) < 0) px_child_exec_fail("dup2 stderr", "pipe"); }
+        else if (errp[1] >= 0) { if (dup2(errp[1], 2) < 0) px_child_exec_fail("dup2 stderr", "pipe"); }
         close(outp[0]);
         close(outp[1]);
         if (errp[1] >= 0) close(errp[1]);
-        if (o->cwd && chdir(o->cwd) != 0) _exit(127);
+        if (o->cwd && chdir(o->cwd) != 0) px_child_exec_fail("chdir", o->cwd);
         if (envp) execvpe(cmd, argv, envp);
         else execvp(cmd, argv);
-        _exit(127);
+        px_child_exec_fail("exec", cmd);
     }
     if (o->group) setpgid(pid, pid);   // 父侧同调：防「子还没跑到自己的 setpgid 就组杀」ESRCH 假失败
     close(outp[1]); outp[1] = -1;
@@ -17964,7 +18019,7 @@ static LXValue bi_os_popen(LXValue* args, int nargs, void* ctx) {
             if (devnull >= 0) { dup2(devnull, 2); close(devnull); }
         }
         execvp(cmd, argv);
-        _exit(127);
+        px_child_exec_fail("exec", cmd);   // M522 · D1114：os_popen 同族
     }
     setpgid(pid, pid);   // M66 竞态修：父侧同调 setpgid（同上，消除 killpg 的 ESRCH 假失败）
     close(pin[0]); close(pout[1]);
@@ -18269,10 +18324,18 @@ static LXValue bi_bytes_slice(LXValue* args, int nargs, void* ctx) {
     return px_bytes_len(args[0].as.obj->as.str.data + a, (int)(b - a));
 }
 
-// bytes_concat(a, b, ...) → bytes（Str/Bytes 混合均可，UTF-8 字节原样）
+// bytes_concat(a, b, ...) → bytes（逐实参必须是 bytes）
+// M522（缺陷 1121）：**只收 bytes，不隐式转换** —— 修前走 bdata/blen（任意值 → 文本）：
+//   bytes_concat(bytes("a"),"b") ⇒ 6162 · (…,5) ⇒ 6135 · (…,null) ⇒ 616e756c6c（把 "null" 写进帧）。
+//   与运算符面 `bytes + string ⇒ R1002`（CHEATSHEET 事实 267「不隐式转换」）相反。
+//   ⚠️ 与解释轨 selfhost/ibuiltin_cont.px 同轮同口径同文案，否则三轨分叉。
 static LXValue bi_bytes_concat(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs < 1) px_error("R1002: bytes_concat 至少需要一个参数");
+    for (int i = 0; i < nargs; i++) {
+        if (args[i].type != PX_BYTES)
+            px_error("R1002: bytes_concat 的实参需要 bytes，实际是 %s", px_type_name(args[i]));
+    }
     int total = 0;
     for (int i = 0; i < nargs; i++) total += blen(args[i]);
     char* d = xmalloc((size_t)total + 1);
@@ -18534,6 +18597,10 @@ static LXValue bi_write_bytes(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 2) px_error("R1002: write_bytes 需要 (路径, bytes) 参数");
     const char* p = px_arg_str(args[0], "write_bytes", "路径");
+    // M522（缺陷 1120）：data 实参必须真校验类型 —— 修前 bdata/blen 静默 str() 串化：
+    //   write_bytes(p,null) 落 "null" · (p,255) 落 "255" · (p,true) 落 "true"，返回 true。
+    if (args[1].type != PX_BYTES && args[1].type != PX_STR)
+        px_error("R1002: write_bytes 的内容需要 字符串或 bytes，实际是 %s", px_type_name(args[1]));
     const char* d = bdata(args[1]);
     int len = blen(args[1]);
     // M384（PX-024 / 缺陷 688）：`/dev/stdout` · `/dev/stderr` · `/dev/fd/N` 走 **fd 直写**。
@@ -35472,6 +35539,8 @@ LXValue bi_time_parse(LXValue* args, int nargs, void* ctx) {
     const char* fmt = args[1].as.obj->as.str.data;
     int si = 0, fi = 0;
     int64_t year = 1970, mon = 1, day = 1, hour = 0, minute = 0, sec = 0;
+    // M522（缺陷 1105 剩余 4 项）：%I（12 小时制）/ %p（AM/PM）状态量
+    int hour12 = 0, have_12h = 0, have_pm = 0;
     // M508（缺陷 1142）：**非空输入 + 空布局**必须失败 —— 修前直接落到下面的 1970-01-01。
     if (fmt[0] == '\0' && slen > 0) return px_null();
     int64_t parsed_z = 0;
@@ -35489,7 +35558,18 @@ LXValue bi_time_parse(LXValue* args, int nargs, void* ctx) {
                 }
                 case 'm': if (!px_read_int(s, slen, &si, 2, &mon)) return px_null(); break;
                 case 'd': if (!px_read_int(s, slen, &si, 2, &day)) return px_null(); break;
-                case 'H': case 'I': if (!px_read_int(s, slen, &si, 2, &hour)) return px_null(); break;
+                case 'H': if (!px_read_int(s, slen, &si, 2, &hour)) return px_null(); break;
+                // M522（缺陷 1105）：%I 是 12 小时制（1..12），%p 识别 AM/PM —— 修前 %I 等同 %H、
+                //   %p 落入 default ⇒「有 %p 但输入是 'PM'」⇒ null（往返恒等被破坏，实测 -43200s）
+                case 'I': if (!px_read_int(s, slen, &si, 2, &hour12)) return px_null(); have_12h = 1; break;
+                case 'p': case 'P': {
+                    if (si + 1 < slen) {
+                        char c0 = s[si], c1 = s[si + 1];
+                        if ((c0 == 'a' || c0 == 'A') && (c1 == 'm' || c1 == 'M')) { have_pm = 1; si += 2; break; }
+                        if ((c0 == 'p' || c0 == 'P') && (c1 == 'm' || c1 == 'M')) { have_pm = 2; si += 2; break; }
+                    }
+                    return px_null();
+                }
                 case 'M': if (!px_read_int(s, slen, &si, 2, &minute)) return px_null(); break;
                 case 'S': if (!px_read_int(s, slen, &si, 2, &sec)) return px_null(); break;
                 case 'z': case 'Z': {
@@ -35510,6 +35590,9 @@ LXValue bi_time_parse(LXValue* args, int nargs, void* ctx) {
                         parsed_z = 0;
                         have_z = 1;
                         si += 3;
+                    } else {
+                        // M522（缺陷 1105）：**%z 缺偏移必须失败** —— 修前静默按本地时区（实测 -8h）
+                        return px_null();
                     }
                     break;
                 }
@@ -35532,7 +35615,14 @@ LXValue bi_time_parse(LXValue* args, int nargs, void* ctx) {
     // M508（缺陷 1142 / 1206）：**输入必须被完整消费** —— 修前 `time_parse("2026-01-01junk", "%Y-%m-%d")`
     //   静默给出时间戳（Go 报 `extra text: "junk"`）；带时区后缀的串也被截断当成本地时间。
     if (si != slen) return px_null();
-    if (mon < 1 || mon > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || sec > 60) return px_null();
+    // M522（缺陷 1105）：%I/%p 折算（Go 口径：12AM⇒0 点、12PM⇒12 点、PM 且 hour<12 ⇒ +12）
+    if (have_12h) {
+        if (hour12 < 1 || hour12 > 12) return px_null();
+        hour = hour12 % 12;
+        if (have_pm == 2) hour += 12;
+    }
+    // M522：闰秒 60 也拒 —— int 秒表示不了闰秒，静默 +1s 把两个不同时刻折叠成一个（修前放行 60）
+    if (mon < 1 || mon > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || sec > 59) return px_null();
     int64_t use_off = have_z ? parsed_z : off;
     int64_t days = px_days_from_civil(year, mon, day);
     // 校验日真实存在

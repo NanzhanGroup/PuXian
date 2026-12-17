@@ -35,8 +35,12 @@ def i_builtin_num_disp(name, args, pos):
                 return Ok(0 - args[0])
             return Ok(args[0])
         if t == "float":
-            if args[0] < 0.0:
-                return Ok(-args[0])
+            # M522（缺陷 1090）：**按位清符号位**（与 C 轨 fabs 同口径）——
+            #   修前 `args[0] < 0.0` 对 -0.0 为 false ⇒ 原样返回 -0.0（1.0/abs(-0.0) = -inf），
+            #   与编译轨 +0.0 分叉。NaN 同按位清符号位（Go math.Abs 同）。
+            let fb = float64_bits(args[0])
+            if fb < 0:
+                return Ok(bits_to_float64(fb & 9223372036854775807))
             return Ok(args[0])
         return Err(i_r1002("abs 不支持类型 " + i_type_name(args[0]), pos))
     if name == "min" or name == "max":

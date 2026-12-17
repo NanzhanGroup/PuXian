@@ -25,7 +25,13 @@ print("int-hex OK")
 b = bytes_to_hex("hello")
 assert(b == "68656c6c6f")
 assert(bytes_to_str(hex_to_bytes(b)) == "hello")
-assert(hex_to_bytes("abc") == null)
+# M522（缺陷 1092）：畸形 hex ⇒ R1002 响亮（修前静默 null）
+var hex_raised = false
+try:
+    hex_to_bytes("abc")
+catch e:
+    hex_raised = true
+assert(hex_raised == true)
 print("bytes-hex OK")
 
 # popcount / bit length

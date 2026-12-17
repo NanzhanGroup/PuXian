@@ -3762,3 +3762,93 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m521_ws_serve_host rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m521_ws_serve_host PASS"
+      - name: m522_abs_negzero（abs(-0.0) 双轨一致 · M522 · 缺陷 1090）
+        #   修前：解释轨 abs(-0.0) ⇒ -0.0（1.0/abs = -inf），C 轨 +0.0；修后解释轨按位清符号位。
+        #   判据：A1/A2 两轨一致 · P1-P3 正控 · S1 静态守卫。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_abs_negzero/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_abs_negzero rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_abs_negzero PASS"
+      - name: m522_json_nonfinite（JSON 非有限数值两侧响亮 · M522 · 缺陷 1087 + 1091）
+        #   修前：json_parse("1e999") ⇒ inf；json_stringify_go(NaN) ⇒ null。修后均 R1006 响亮。
+        #   判据：C1/C1b 越界 · C2/C2b/C2c 非有限序列化带 +Inf/-Inf/NaN · P1-P8 正控 · 两轨。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_json_nonfinite/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_json_nonfinite rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_json_nonfinite PASS"
+      - name: m522_hex_loud（hex_to_bytes 畸形输入 R1002 · M522 · 缺陷 1092）
+        #   修前：hex_to_bytes("zz")/("abc") ⇒ null rc=0（文档说报错；下游算出 sha256("null")）。
+        #   判据：C1/C2/C3 loud · P1-P4 正控 · S 静态守卫。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_hex_loud/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_hex_loud rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_hex_loud PASS"
+      - name: m522_pow_overflow（pow(int,int) 溢出/大指数 · M522 · 缺陷 1116）
+        #   修前：pow(2,63) 符号翻转 · pow(2,64)=0 · pow(2,10^12) 挂死；修后溢出/大指数走 float。
+        #   判据：C1 精确区 · C2-C5 溢出组不得为错值 int · C6 10s 内有结局 · P1-P5 正控 · 两轨。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_pow_overflow/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_pow_overflow rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_pow_overflow PASS"
+      - name: m522_write_payload（写盘族 data 实参类型守卫 · M522 · 缺陷 1120）
+        #   修前：write_bytes(p,null) 落 "null"；修后 write_file/write_at/append_file/write_bytes 非 str|bytes ⇒ R1002。
+        #   判据：W1-W6 loud · P1-P5 正控 · X1/X2 回读 · 两轨。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_write_payload/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_write_payload rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_write_payload PASS"
+      - name: m522_bytes_concat（bytes_concat 只收 bytes · M522 · 缺陷 1121）
+        #   修前：bytes_concat(bytes("a"),"b"/5/null) 静默串化；修后 R1002（与 bytes+string 同口径）。
+        #   判据：C1-C4 loud · P1-P4 正控 · S 静态 · 两轨。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_bytes_concat/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_bytes_concat rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_bytes_concat PASS"
+      - name: m522_sv_range（std.semver 范围语法不认识 ⇒ panic · M522 · 缺陷 1113）
+        #   修前：sv_satisfies("1.2.3", ">=1.2.3") ⇒ false；修后 panic R2001。
+        #   判据：C1-C6c loud · C7-C12 子集内正控 · C13 sv_cmp · C14 ^ 边界 · C15 sv_best。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_sv_range/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_sv_range rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_sv_range PASS"
+      - name: m522_exec_errno（exec 族失败带 errno 诊断 · M522 · 缺陷 1114）
+        #   修前：os_capture 失败一律 rc=127 + 空 stderr；修后 stderr 带 strerror，rc 仍 127。
+        #   判据：C1-C3 带 errno · C4 rc 仍 127 · C5-C8 正控 · 两轨。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_exec_errno/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_exec_errno rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_exec_errno PASS"
+      - name: m522_time_parse（time_parse %I/%p · %z 缺偏移 · 闰秒 · M522 · 缺陷 1105）
+        #   修前：%I/%p 往返 null · %z 缺偏移静默本地 · 闰秒 60 进位；修后全部按 Go 口径。
+        #   判据：C1-C6 缺陷面 · C7-C12 正控 · 两轨。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_time_parse/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_time_parse rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_time_parse PASS"

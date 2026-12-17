@@ -1,0 +1,4 @@
+import std.semver
+print("caret_029 = " + str(sv_satisfies("0.2.9", "^0.2.3")))
+print("caret_030 = " + str(sv_satisfies("0.3.0", "^0.2.3")))
+print("best = " + str(sv_best(["1.0.0", "1.2.0", "2.0.0"], "^1.0.0")))

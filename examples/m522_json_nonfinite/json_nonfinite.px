@@ -1,0 +1,22 @@
+def sh(label, f):
+    try:
+        let v = f()
+        print(label + "|OK|" + str(v))
+    catch e:
+        print(label + "|ERR|" + str(e))
+
+def main():
+    sh("C1", fn(): json_parse("1e999"))
+    sh("C1b", fn(): json_parse("{\"a\":1e999}"))
+    sh("C2", fn(): json_stringify_go(1.0/0.0))
+    sh("C2b", fn(): json_stringify_go(0.0/0.0))
+    sh("C2c", fn(): json_stringify_go(-1.0/0.0))
+    sh("C3", fn(): json_stringify(json_parse("1e999")))
+    sh("P1", fn(): json_parse("1e308"))
+    sh("P2", fn(): json_parse("-1e-308"))
+    sh("P3", fn(): json_parse("123"))
+    sh("P4", fn(): json_stringify_go(1.5))
+    sh("P5", fn(): json_stringify_go({"a": null}))
+    sh("P6", fn(): json_stringify_go([1, 2]))
+    sh("P7", fn(): json_stringify_go(9007199254740993))
+    sh("P8", fn(): json_parse(json_stringify(json_parse("{\"a\":1.5,\"b\":2}")))["a"])

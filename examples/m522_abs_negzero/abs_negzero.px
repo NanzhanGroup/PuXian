@@ -1,0 +1,7 @@
+def main():
+    let z = -0.0
+    print("A1 " + str(abs(z)))
+    print("A2 " + str(1.0/abs(z)))
+    print("P1 " + str(abs(-2.5)))
+    print("P2 " + str(abs(3)))
+    print("P3 " + str(abs(0.0)))

@@ -31,8 +31,8 @@ def main():
     s4 = bytes_slice(c, 5, 2)         # start > end → 空
     assert(bytes_len(s4) == 0)
 
-    # bytes_concat：混合 bytes/str
-    cat = bytes_concat(bytes("ab"), "cd", bytes("ef"))
+    # bytes_concat：实参必须是 bytes（M522 缺陷 1121：不隐式转换 —— 混合 bytes/str 修前静默串化）
+    cat = bytes_concat(bytes("ab"), bytes("cd"), bytes("ef"))
     assert(bytes_to_str(cat) == "abcdef")
 
     # bytes_to_hex（复用 M22）：中文 UTF-8 3 字节 + ascii

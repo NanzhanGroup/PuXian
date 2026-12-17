@@ -155,10 +155,17 @@ def i_builtin_cont_disp(name, args, pos):
         # bytes_concat(a, b, ...) → bytes（≥1 参；解释器两两折叠，等价 C 变参）
         if len(args) < 1:
             return Err(i_r1002("bytes_concat 至少需要一个参数", pos))
-        var acc = i_cstr_arg(args[0])
-        var bci = 1
+        # M522（缺陷 1121）：与 C 轨 bi_bytes_concat 同轮同口径同文案 —— 只收 bytes；
+        #   非 bytes 实参（string/int/null/...）⇒ R1002（修前走 i_cstr_arg + bdata 文本兜底）
+        var bci = 0
         while bci < len(args):
-            acc = bytes_concat(acc, i_cstr_arg(args[bci]))
+            if i_type_name(args[bci]) != "bytes":
+                return Err(i_r1002("bytes_concat 的实参需要 bytes，实际是 " + i_type_name(args[bci]), pos))
+            bci += 1
+        var acc = args[0]
+        bci = 1
+        while bci < len(args):
+            acc = bytes_concat(acc, args[bci])
             bci += 1
         return Ok(acc)
     if name == "bytes_find":

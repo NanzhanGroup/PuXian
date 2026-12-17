@@ -1,0 +1,21 @@
+def t(label, f):
+    try:
+        let v = f()
+        print(label + "|OK|" + str(v))
+    catch e:
+        print(label + "|ERR|" + str(e))
+
+def main():
+    t("W1", fn(): write_bytes("w1.bin", null))
+    t("W2", fn(): write_bytes("w2.bin", 255))
+    t("W3", fn(): write_bytes("w3.bin", true))
+    t("W4", fn(): write_at("w4.bin", 0, null))
+    t("W5", fn(): write_file("w5.txt", null))
+    t("W6", fn(): append_file("w6.txt", null))
+    t("P1", fn(): write_bytes("p1.bin", bytes("AB")))
+    t("P2", fn(): write_bytes("p2.bin", "AB"))
+    t("P3", fn(): write_file("p3.txt", "hi"))
+    t("P4", fn(): write_file("p4.bin", bytes("hi")))
+    t("P5", fn(): write_at("p5.bin", 0, "AB"))
+    t("X1", fn(): bytes_to_hex(read_bytes("p1.bin")))
+    t("X2", fn(): read_file("p3.txt"))

@@ -1,0 +1,16 @@
+def t(label, f):
+    try:
+        let v = f()
+        print(label + "|OK|" + str(v))
+    catch e:
+        print(label + "|ERR|" + str(e))
+
+def main():
+    t("C1", fn(): bytes_to_hex(bytes_concat(bytes("a"), "b")))
+    t("C2", fn(): bytes_to_hex(bytes_concat(bytes("a"), 5)))
+    t("C3", fn(): bytes_to_hex(bytes_concat(bytes("a"), null)))
+    t("C4", fn(): bytes_to_hex(bytes("a") + "b"))
+    t("P1", fn(): bytes_to_hex(bytes_concat(bytes("a"), bytes("b"))))
+    t("P2", fn(): bytes_len(bytes_concat(bytes(""), bytes(""))))
+    t("P3", fn(): bytes_to_hex(bytes("a") + bytes("b")))
+    t("P4", fn(): bytes_to_hex(bytes_concat(bytes("a"), bytes("b"), bytes("c"))))

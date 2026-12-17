@@ -1,0 +1,24 @@
+import std.semver
+def t(label, rng):
+    try:
+        print(label + " = OK " + str(sv_satisfies("1.2.3", rng)))
+    catch e:
+        print(label + " = ERR " + str(e))
+t("c1_ge", ">=1.2.3")
+t("c2_gt", ">1.2.3")
+t("c3_lt", "<2.0.0")
+t("c4_le", "<=1.2.3")
+t("c5_eq", "=1.2.3")
+t("c6_hyphen", "1.2.3 - 2.0.0")
+t("c6b_and", ">=1.0.0 <2.0.0")
+t("c6c_or", "1.2.3 || 2.0.0")
+t("c7_exact", "1.2.3")
+t("c8_caret", "^1.2.0")
+t("c9_tilde", "~1.2.0")
+t("c10_x", "1.2.x")
+t("c11_star", "*")
+t("c12_empty", "")
+try:
+    print("c13_cmp_bad = OK " + str(sv_cmp("1.2", "1.2.3")))
+catch e:
+    print("c13_cmp_bad = ERR " + str(e))

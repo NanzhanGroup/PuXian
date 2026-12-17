@@ -545,6 +545,20 @@ print("upper=" + to_upper("px"))
 > · `bytes_find(b, sub[, start])` 的 `sub` 只收 **bytes / string**；`null`/整数/布尔 ⇒ `R1002`
 >   （修前走「任意值→文本」兜底，`bytes_find(bytes("anull"), null)` 会凭空搜 `"null"` 四字节并命中）
 
+> **M522 十条口径（静默错数据族 · 2026-12-18；改代码前先看这里）**：
+> · `abs(-0.0)` ⇒ `0.0`（解释轨修前给 -0.0，与 C 轨 +0.0 分叉；现按位清符号位）
+> · `json_parse("1e999")` 等越界数值 ⇒ **R1006**（修前静默 +inf，再序列化产出非法 JSON）
+> · `json_stringify_go(±Inf/NaN)` ⇒ **R1006**（修前静默 null —— 与 Go `encoding/json` 的 error 相反）
+> · `hex_to_bytes` 畸形输入（奇数长度 / 非 hex）⇒ **R1002**（修前静默 null；空串仍返回 0 字节）
+> · `pow(int,int)` 溢出 / 指数 > 63 ⇒ 走 float（修前回绕：pow(2,63) 为负、pow(2,64)=0；且大指数挂死）
+> · 写盘族 `write_bytes` / `write_at` / `write_file` / `append_file` 的 data 只收 str|bytes，其余 ⇒ **R1002**
+>   （修前静默 str() 串化：write_bytes(p,null) 落 "null"）
+> · `bytes_concat` 实参只收 **bytes**（str/int/null ⇒ R1002；修前静默串化）
+> · `sv_satisfies` / `sv_best` 范围语法不认识 ⇒ **panic R2001**（修前静默 false；子集 ^ ~ 精确 * x 不变）
+> · 子进程 exec / chdir / open 失败 ⇒ rc 仍 127，**stderr 带** `px: exec 失败(<cmd>): <strerror>`
+> · `time_parse`：支持 `%I`（1..12）/`%p`（AM/PM，12AM⇒0 点、12PM⇒12 点）· `%z` 必须出现在输入里 ·
+>   秒 60 拒（闰秒不折叠；尾部多余文本仍 null）
+
 ### 时间 / 定时 / 调度
 `now()`（**本地时间字符串** `YYYY-MM-DD HH:MM:SS`）`now_ms()` `now_us()` `now_sec()`（M115：Unix 秒，配 `time_format`）**`now_ns()`**（M141：**墙钟** Unix **纳秒** = `sec*1e9+nsec`；⚠️ `now_ms`/`now_us` 是 **CLOCK_MONOTONIC**（自 boot 起算），**`now_ns` 才是墙钟** —— 移植 Go 的 `time.Now().UnixNano()` / `Format("...000000000")` 必须用它，拿 `now_us()*1000` 冒充得到的是完全不同的值与数量级）**`sleep(ms)`**（⚠️ M128 实测更正：参数是**毫秒**不是秒！runtime `bi_sleep` 按 ms 换算；`sleep(1)`=1ms、`sleep(1500)`=1500ms。移植 Go `time.Sleep(30*time.Second)` 若写成 `sleep(30)` 会少睡 1000 倍。**M195 起接受小数**：`sleep(0.5)` = **真的睡 0.5 毫秒**（纳秒精度；修前走 `int_val` 截断成 0 = 不睡））`sleep_us`（微秒） `time_format(t, fmt)` `time_parse` `tz_offset` · `set_timeout(f, ms, ...)` `set_interval` `clear_timer` · `cron("分 时 日 月 周", f)`（6 字段）
 

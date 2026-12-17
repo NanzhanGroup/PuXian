@@ -257,7 +257,10 @@ def sv_range_parse(rng):
 def sv_satisfies(ver, rng):
     let r = sv_range_parse(rng)
     if r == null:
-        return false
+        # M522（缺陷 1113）：**「范围语法不认识」必须响亮** —— 修前 `return false` 把它与
+        #   「版本不满足」压成同一个 false：sv_satisfies("1.2.3", ">=1.2.3") 返回 false。
+        #   与同库 M302 口径一致（sv_cmp 对非法版本 panic）；支持范围见 docs/ECOSYSTEM.md。
+        panic("sv_satisfies: 范围语法非法: " + rng + "（支持 ^ ~ 精确 * x 通配；比较算子 >= > < <= = / || / 连字符区间尚未实现）")
     let p = sv_parse(ver)
     if p == null:
         return false
@@ -267,6 +270,9 @@ def sv_satisfies(ver, rng):
     return sv_cmp(ver, r["lo"]) >= 0 and sv_cmp(ver, r["hi"]) < 0
 # ---- 从版本列表中选满足范围且最高的版本（未满足返回 null）----
 def sv_best(versions, rng):
+    # M522（缺陷 1113）：范围语法不认识时在入口就响亮（空 versions 也不静默返回 null）
+    if sv_range_parse(rng) == null:
+        panic("sv_best: 范围语法非法: " + rng + "（支持 ^ ~ 精确 * x 通配；比较算子 >= > < <= = / || / 连字符区间尚未实现）")
     var best = null
     var i = 0
     while i < len(versions):

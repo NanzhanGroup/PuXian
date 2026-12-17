@@ -842,6 +842,37 @@ def i_bit_opname(op):
     return "按位运算"
 def i_bit_ops(op):
     return op == "BitAnd" or op == "BitOr" or op == "BitXor" or op == "Shl" or op == "Shr" or op == "ShrU"
+# M522（缺陷 1116）：pow(int,int) 精确整数幂 —— 与 C 轨 runtime.c bi_pow 同口径：
+#   精确可表示才返回 int；溢出 / 指数 > 63 返回 null（调用方走 float 路径 ⇒ 不静默回绕、不挂死）。
+#   溢出判定用除法（乘法回绕本身不可判）：|acc| * |base| > INT64_MAX ⇒ 溢出。
+#   ⚠️ 与 runtime.c 必须同轮同口径，否则两轨分叉。
+def i_pow_i64(base, exp):
+    if exp < 0:
+        return null
+    if exp == 0:
+        return 1
+    if base == 0:
+        return 0
+    if base == 1:
+        return 1
+    if base == -1:
+        if exp % 2 == 0:
+            return 1
+        return -1
+    if exp > 63:
+        return null
+    var acc = 1
+    var i = 0
+    while i < exp:
+        if base > 0:
+            if acc > 9223372036854775807 // base:
+                return null
+        else:
+            if acc > 9223372036854775807 // (0 - base):
+                return null
+        acc = acc * base
+        i += 1
+    return acc
 def i_bin_numeric(op, l, r, pos):
     let tl = i_type_name(l)
     let tr = i_type_name(r)
@@ -865,7 +896,11 @@ def i_bin_numeric(op, l, r, pos):
                 return Err(i_r1006("除零错误", pos))
             return Ok(l % r)
         if op == "Pow":
-            return Ok(l ** r)
+            # M522（缺陷 1116）：与 C 轨 bi_pow 同口径 —— 精确可表示才 int，溢出/大指数走 float 路径
+            let pvi = i_pow_i64(l, r)
+            if pvi != null:
+                return Ok(pvi)
+            return Ok(float(l) ** float(r))
         # M217（第 96 轮 · 缺陷 309）：移位计数的**唯一语义**（三轨同一真相）——
         #   · 计数 < 0   ⇒ R1003 响亮（明显错误；Python `ValueError` / Go panic 同向）
         #   · 计数 >= 64 ⇒ 掩码 `r & 63`（对齐既有 `>>>` 的 wrapping 口径与 Rust wrapping_*）

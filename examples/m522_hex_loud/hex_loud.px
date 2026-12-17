@@ -1,0 +1,15 @@
+def sh(label, f):
+    try:
+        let v = f()
+        print(label + "|OK|" + str(v))
+    catch e:
+        print(label + "|ERR|" + str(e))
+
+def main():
+    sh("C1", fn(): str(hex_to_bytes("zz")))
+    sh("C2", fn(): str(hex_to_bytes("abc")))
+    sh("C3", fn(): sha256(hex_to_bytes("abc")))
+    sh("P1", fn(): bytes_to_str(hex_to_bytes("68656c6c6f")))
+    sh("P2", fn(): bytes_len(hex_to_bytes("")))
+    sh("P3", fn(): bytes_to_hex(hex_to_bytes("41 00 42")))
+    sh("P4", fn(): bytes_to_str(hex_to_bytes("68656C6C6F")))

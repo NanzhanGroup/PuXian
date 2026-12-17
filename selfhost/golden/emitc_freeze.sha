@@ -289,7 +289,7 @@ examples/m297_quic_path_switch/srv.px src=9ed7e6345b51d66c dep=0a3fccdac1b1f115 
 examples/m298_quic_write_wait/cli_migrate.px src=fdc71dad9d7b9043 dep=b7ccf5561c8c11ea rc=0 out=804c5aba050704af49b0d42bd2f06308 err=e3b0c44298fc1c14
 examples/m298_quic_write_wait/srv.px src=9ed7e6345b51d66c dep=0287a29ed329cff6 rc=0 out=0a3a4798a694eef67f396ed7bde96ead err=e3b0c44298fc1c14
 examples/m300_stdlib_surface2/drv.px src=440f447d49654660 dep=e7de3e7bbcbe4982 rc=0 out=4f018a7bcf08343e95b2147d78fe50f4 err=e3b0c44298fc1c14
-examples/m302_stdlib_surface3/drv.px src=44cc52c23e1afe84 dep=4c351c6f23b6e5fa rc=0 out=1eaadf24453380f8c5bc12218c8c84ee err=e3b0c44298fc1c14
+examples/m302_stdlib_surface3/drv.px src=44cc52c23e1afe84 dep=62989a526d61507e rc=0 out=8a17e39ccb740aa01a0984a882ec59c4 err=e3b0c44298fc1c14
 examples/m306_onnx_quant/quant_exec.px src=ac8fbf1ea1ad5371 dep=64e0fdf520e92880 rc=0 out=14b899c69cf2fe32db76fe79a6c5439e err=e3b0c44298fc1c14
 examples/m308_onnx_ops/onnx_exec.px src=880931d77d6c137b dep=bcc7f431f574d9a7 rc=0 out=029c973027d86618da843e753e6373e2 err=e3b0c44298fc1c14
 examples/m311_real_model/run_px.px src=11e6b74d4d06130c dep=ca9c03318a982850 rc=0 out=35c06d2b95c53a9ee016a1dd1f04bf9e err=e3b0c44298fc1c14
@@ -386,6 +386,16 @@ examples/m517_h2_alpn/srv_alpn.px src=861901d91d1b2fb4 dep=a6b7b5f1808d8367 rc=0
 examples/m521_stream_opts/stream_opts.px src=fb65bc33e75998b5 dep=5fdf1b204211612f rc=0 out=e30fd9067fc4668d6d5d4d8ee1851401 err=e3b0c44298fc1c14
 examples/m521_udp_recv_timeout/udp_tmo.px src=d09ce26d19c44233 dep=de31b491ca5e390c rc=0 out=7080eb6063b320041767394697ff0417 err=e3b0c44298fc1c14
 examples/m521_ws_serve_host/ws_host.px src=535a12ed3afcfa6e dep=fd8d61210fa1b783 rc=0 out=adb09cff59ee964ce8e7ffd1b52efaf3 err=e3b0c44298fc1c14
+examples/m522_abs_negzero/abs_negzero.px src=167e37bbc20b429f dep=cb5da1ba62f4bc76 rc=0 out=2561165a06abf9f12f7c061e9677ae26 err=e3b0c44298fc1c14
+examples/m522_bytes_concat/bytes_concat.px src=67add9d1811828f0 dep=66535da02697f101 rc=0 out=a43e5087767543f376b6ab741b0e5d19 err=e3b0c44298fc1c14
+examples/m522_hex_loud/hex_loud.px src=c5974727c73f2227 dep=f19bc5cb9c9360c4 rc=0 out=791b10a2c13d314a4eb27d5478395d83 err=e3b0c44298fc1c14
+examples/m522_json_nonfinite/json_nonfinite.px src=d4e1a1f2b162f491 dep=902a7d67e3bfcd98 rc=0 out=af29e698988807897917f1ec3643b246 err=e3b0c44298fc1c14
+examples/m522_pow_overflow/pow_big.px src=0d34611dde79502e dep=ae25fa0d8e1516c0 rc=0 out=a0e8838e72f55eb82ae5bed23e3e4573 err=e3b0c44298fc1c14
+examples/m522_pow_overflow/pow_probe.px src=0b9108a411da5176 dep=ddd1723fdfd80139 rc=0 out=17ec5557cbaa611f6b163171a1a39f35 err=e3b0c44298fc1c14
+examples/m522_sv_range/sv_range.px src=26e8b4b380fe223f dep=ca0f5b91d3ae68bc rc=0 out=96d597a046a24ee29ff4dc334c9b5a28 err=e3b0c44298fc1c14
+examples/m522_sv_range/sv_range2.px src=1357cf0285e46de0 dep=01b6860aa5fe1506 rc=0 out=bb2116729b39aa552e86468b31347683 err=e3b0c44298fc1c14
+examples/m522_time_parse/time_parse.px src=c279423b48f0a12c dep=3e9067f0f7aedf8b rc=0 out=fc06a723de4d1e1d9b5f78fa2f6efc64 err=e3b0c44298fc1c14
+examples/m522_write_payload/write_payload.px src=4ea0a3e9e48752a7 dep=3986248f8d3eda33 rc=0 out=9eb794972a2a1b2c616f66da125b77ac err=e3b0c44298fc1c14
 examples/m58_hwmond/collect.px src=eaeca76c00659539 dep=5f87dd16bf786d58 rc=0 out=de0728c1fc763b012179b9e731d4356c err=e3b0c44298fc1c14
 examples/m58_hwmond/main.px src=60474f36b57eca28 dep=938ba3d1b0a04d0e rc=0 out=adeafba146de6551f789d495a6ba3f25 err=e3b0c44298fc1c14
 examples/m58_hwmond/notify.px src=55c6fe1813951024 dep=3ba790f5ad60447e rc=0 out=ecffed1071d629117dcf26d2a06fa51f err=e3b0c44298fc1c14
@@ -557,7 +567,7 @@ selfhost/cases/s10_nullable.px src=522794f4a7e3a72a dep=828672035fc841e0 rc=0 ou
 selfhost/cases/s11_generics.px src=6149d19f2979ec80 dep=bba7767ca6c5dad5 rc=0 out=b0a69ee7994301ac85b1011947feff12 err=e3b0c44298fc1c14
 selfhost/cases/s12_cffi.px src=064f9a659a8864c4 dep=787da3a16becf6f7 rc=0 out=5523f2828301e60753d8e1c70f2da67f err=e3b0c44298fc1c14
 selfhost/cases/s13_langsugar.px src=7ee402ab6bc82713 dep=3fc9674df8737bbf rc=0 out=8ef4c4ccabdfd22dba02db6863bbbb6d err=e3b0c44298fc1c14
-selfhost/cases/s14_semver.px src=9dd54216d35d6384 dep=6e4d885f103f6952 rc=0 out=583166bc49e1444989ea91572262308a err=e3b0c44298fc1c14
+selfhost/cases/s14_semver.px src=9dd54216d35d6384 dep=7d8baa2d0bacbeaa rc=0 out=fc94d5c2316260b8db91cfc0503dc01d err=e3b0c44298fc1c14
 selfhost/cases/s15_multiline.px src=cff70b7cba09d2ed dep=6d136588d8019fdc rc=0 out=99f3dd3cf3cfc641e462dd5021300211 err=e3b0c44298fc1c14
 selfhost/cases/v01_value.px src=3b49797916ac6cb9 dep=1ad4aec97d079653 rc=0 out=0bf6814b082f1312c5fde3737289f643 err=e3b0c44298fc1c14
 selfhost/cases/v02_env.px src=4a30676fd261bac7 dep=3104c79669ce6540 rc=0 out=8f04f8f4c230d23da7a16849faba89a0 err=e3b0c44298fc1c14
