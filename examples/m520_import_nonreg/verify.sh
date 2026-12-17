@@ -49,35 +49,36 @@ case "$V" in px\ *) ok "P1 二进制：$V" ;; *) bad "P1 不可用：$V"; exit 3
 
 echo "── 缺陷面：目录导入（两轨必须 rc=1）──"
 OUT=$(timeout 15 "$PX" run "$TMP/imp_dir.px" 2>&1); RC=$?
-if [ "$RC" != 0 ] && [ "$RC" != 124 ] && printf '%s' "$OUT" | grep -q '不是普通文件' && ! printf '%s' "$OUT" | grep -q '^ran'; then
+if [ "$RC" != 0 ] && [ "$RC" != 124 ] && grep -q '不是普通文件' <<< "$OUT" && ! grep -q '^ran' <<< "$OUT"; then
   ok "C1 px run  import 目录 ⇒ rc=$RC 且「不是普通文件」"
 else bad "C1 run 目录 rc=$RC out=[$(printf '%s' "$OUT" | tail -1)]"; fi
 OUT=$(timeout 30 "$PX" build "$TMP/imp_dir.px" 2>&1); RC=$?
-if [ "$RC" != 0 ] && [ "$RC" != 124 ] && printf '%s' "$OUT" | grep -q '不是普通文件' && [ ! -e "$TMP/build/imp_dir" ]; then
+if [ "$RC" != 0 ] && [ "$RC" != 124 ] && grep -q '不是普通文件' <<< "$OUT" && [ ! -e "$TMP/build/imp_dir" ]; then
   ok "C2 px build import 目录 ⇒ rc=$RC 且「不是普通文件」·不产出产物"
 else bad "C2 build 目录 rc=$RC out=[$(printf '%s' "$OUT" | tail -1)]"; fi
 
 echo "── 缺陷面：FIFO 导入（两轨 15s 内必须 rc=1，不得挂死）──"
 OUT=$(timeout 15 "$PX" run "$TMP/imp_fifo.px" 2>&1); RC=$?
-if [ "$RC" != 124 ] && [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -q '不是普通文件'; then
+if [ "$RC" != 124 ] && [ "$RC" != 0 ] && grep -q '不是普通文件' <<< "$OUT"; then
   ok "C3 px run  import FIFO ⇒ 15s 内 rc=$RC 且「不是普通文件」"
 else bad "C3 run FIFO rc=$RC out=[$(printf '%s' "$OUT" | tail -1)]"; fi
 OUT=$(timeout 30 "$PX" build "$TMP/imp_fifo.px" 2>&1); RC=$?
-if [ "$RC" != 124 ] && [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -q '不是普通文件' && [ ! -e "$TMP/build/imp_fifo" ]; then
+if [ "$RC" != 124 ] && [ "$RC" != 0 ] && grep -q '不是普通文件' <<< "$OUT" && [ ! -e "$TMP/build/imp_fifo" ]; then
   ok "C4 px build import FIFO ⇒ rc=$RC 且「不是普通文件」·不产出产物"
 else bad "C4 build FIFO rc=$RC out=[$(printf '%s' "$OUT" | tail -1)]"; fi
 
 echo "── 正控（合法导入不许误伤）──"
 OUT=$(timeout 15 "$PX" run "$TMP/imp_lib.px" 2>&1); RC=$?
-{ [ "$RC" = 0 ] && printf '%s' "$OUT" | grep -q '^ran'; } && ok "C5a px run 正常模块 rc=0 跑出 ran" || bad "C5a rc=$RC out=[$(printf '%s' "$OUT" | tail -1)]"
+{ [ "$RC" = 0 ] && grep -q '^ran' <<< "$OUT"; } && ok "C5a px run 正常模块 rc=0 跑出 ran" || bad "C5a rc=$RC out=[$(printf '%s' "$OUT" | tail -1)]"
 OUT=$(timeout 30 "$PX" build "$TMP/imp_lib.px" 2>&1); RC=$?
-if [ "$RC" = 0 ] && [ -x "$TMP/build/imp_lib" ] && "$TMP/build/imp_lib" 2>&1 | grep -q '^ran'; then
+OUT_B=""; [ -x "$TMP/build/imp_lib" ] && OUT_B=$(timeout 10 "$TMP/build/imp_lib" 2>&1)
+if [ "$RC" = 0 ] && [ -x "$TMP/build/imp_lib" ] && grep -q '^ran' <<< "$OUT_B"; then
   ok "C5b px build 正常模块 rc=0 + 产物可跑"
 else bad "C5b build rc=$RC out=[$(printf '%s' "$OUT" | tail -1)]"; fi
 OUT=$(timeout 15 "$PX" run "$TMP/imp_empty.px" 2>&1); RC=$?
-{ [ "$RC" = 0 ] && printf '%s' "$OUT" | grep -q '^ran'; } && ok "C6 0 字节模块导入照旧 rc=0" || bad "C6 rc=$RC out=[$(printf '%s' "$OUT" | tail -1)]"
+{ [ "$RC" = 0 ] && grep -q '^ran' <<< "$OUT"; } && ok "C6 0 字节模块导入照旧 rc=0" || bad "C6 rc=$RC out=[$(printf '%s' "$OUT" | tail -1)]"
 OUT=$(timeout 15 "$PX" run "$TMP/imp_missing.px" 2>&1); RC=$?
-{ [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -q 'E3005'; } && ok "C7 不存在模块照旧 E3005" || bad "C7 rc=$RC out=[$(printf '%s' "$OUT" | tail -1)]"
+{ [ "$RC" != 0 ] && grep -q 'E3005' <<< "$OUT"; } && ok "C7 不存在模块照旧 E3005" || bad "C7 rc=$RC out=[$(printf '%s' "$OUT" | tail -1)]"
 
 echo "── 静态守卫 ──"
 grep -q 'let src = read_file(path)' "$ROOT/selfhost/cg_module.px" \

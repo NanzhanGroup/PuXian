@@ -43,7 +43,7 @@ sz=$(stat -c%s "$TMP/a.txt")
 
 echo "── 缺陷面：偏移越过文件末尾必须响亮（修前件必红）──"
 runpx c1 'print(len(read_at("'"$TMP"'/a.txt", 1000, 10)))'
-if [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -q '读取越界' && printf '%s' "$OUT" | grep -q '1000' && printf '%s' "$OUT" | grep -q '5'; then
+if [ "$RC" != 0 ] && grep -q '读取越界' <<< "$OUT" && grep -q '1000' <<< "$OUT" && grep -q '5' <<< "$OUT"; then
   ok "C1 远越界(off=1000) rc=$RC · 含「读取越界」+ 偏移 + 文件末尾大小"
 else bad "C1 rc=$RC out=[$OUT1]"; fi
 
@@ -59,9 +59,9 @@ runpx c5 'print(len(read_at("'"$TMP"'/a.txt", 0, 0)))'
 
 echo "── 既有边界不许回归 ──"
 runpx c6 'print(len(read_at("'"$TMP"'/a.txt", -1, 3)))'
-{ [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -q 'io: '; } && ok "C6 负偏移 ⇒ rc=$RC + io: 前缀（环境族）" || bad "C6 rc=$RC out=[$OUT1]"
+{ [ "$RC" != 0 ] && grep -q 'io: ' <<< "$OUT"; } && ok "C6 负偏移 ⇒ rc=$RC + io: 前缀（环境族）" || bad "C6 rc=$RC out=[$OUT1]"
 runpx c7 'print(len(read_at("'"$TMP"'/a.txt", 0, -1)))'
-{ [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -q 'R1006'; } && ok "C7 负长度 ⇒ R1006" || bad "C7 rc=$RC out=[$OUT1]"
+{ [ "$RC" != 0 ] && grep -q 'R1006' <<< "$OUT"; } && ok "C7 负长度 ⇒ R1006" || bad "C7 rc=$RC out=[$OUT1]"
 runpx c8 'print(len(read_at("'"$TMP"'/nope.txt", 0, 3)))'
 [ "$RC" != 0 ] && ok "C8 文件不存在 ⇒ rc=$RC 响亮" || bad "C8 rc=$RC out=[$OUT1]"
 
@@ -71,7 +71,7 @@ printf 'print(len(read_at("%s/a.txt", 1000, 10)))\n' "$TMP" > "$TMP/b/p1.px"
 printf 'print("[" + read_at("%s/a.txt", 5, 10) + "]")\n' "$TMP" > "$TMP/b/p2.px"
 if "$PX" build "$TMP/b/p1.px" > "$TMP/b/b1.log" 2>&1 && "$PX" build "$TMP/b/p2.px" > "$TMP/b/b2.log" 2>&1; then
   OUT=$("$TMP/b/build/p1" 2>&1); RC1=$?
-  if [ "$RC1" != 0 ] && printf '%s' "$OUT" | grep -q '读取越界'; then
+  if [ "$RC1" != 0 ] && grep -q '读取越界' <<< "$OUT"; then
     ok "C9a VM 轨越界 rc=$RC1 含「读取越界」"
   else bad "C9a VM 轨 rc=$RC1 out=[$(printf '%s' "$OUT" | tail -1)]"; fi
   OUT=$("$TMP/b/build/p2" 2>&1); RC2=$?

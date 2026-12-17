@@ -47,22 +47,22 @@ case "$V" in px\ *) ok "P1 二进制：$V" ;; *) bad "P1 不可用：$V"; exit 3
 
 echo "── 缺陷面：目录 / FIFO 必须响亮（修前件必红）──"
 runpx c1 'print(bytes_len(read_bytes("'"$TMP"'/adir")))'
-if [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -q '不是普通文件' && printf '%s' "$OUT" | grep -q "$TMP/adir"; then
+if [ "$RC" != 0 ] && grep -q '不是普通文件' <<< "$OUT" && grep -q "$TMP/adir" <<< "$OUT"; then
   ok "C1 read_bytes(目录) rc=$RC 且含「不是普通文件」+路径"
 else bad "C1 read_bytes(目录) rc=$RC out=[$OUT1]"; fi
 
 runpx c2 'print(len(read_file("'"$TMP"'/adir")))'
-if [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -q '不是普通文件' && printf '%s' "$OUT" | grep -q "$TMP/adir"; then
+if [ "$RC" != 0 ] && grep -q '不是普通文件' <<< "$OUT" && grep -q "$TMP/adir" <<< "$OUT"; then
   ok "C2 read_file(目录) rc=$RC 且含「不是普通文件」+路径"
 else bad "C2 read_file(目录) rc=$RC out=[$OUT1]"; fi
 
 runpx c3 'print(bytes_len(read_bytes("'"$TMP"'/f1")))'
-if [ "$RC" != 124 ] && [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -q '不是普通文件' && printf '%s' "$OUT" | grep -q 'FIFO'; then
+if [ "$RC" != 124 ] && [ "$RC" != 0 ] && grep -q '不是普通文件' <<< "$OUT" && grep -q 'FIFO' <<< "$OUT"; then
   ok "C3 read_bytes(FIFO) 5s 内 rc=$RC（非 124）且含「不是普通文件」+FIFO"
 else bad "C3 read_bytes(FIFO) rc=$RC out=[$OUT1]"; fi
 
 runpx c4 'print(len(read_file("'"$TMP"'/f1")))'
-if [ "$RC" != 124 ] && [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -q '不是普通文件' && printf '%s' "$OUT" | grep -q 'FIFO'; then
+if [ "$RC" != 124 ] && [ "$RC" != 0 ] && grep -q '不是普通文件' <<< "$OUT" && grep -q 'FIFO' <<< "$OUT"; then
   ok "C4 read_file(FIFO) 5s 内 rc=$RC（非 124）且含「不是普通文件」+FIFO"
 else bad "C4 read_file(FIFO) rc=$RC out=[$OUT1]"; fi
 
@@ -87,7 +87,7 @@ mkdir -p "$TMP/b"
 printf 'print(bytes_len(read_bytes("%s/adir")))\n' "$TMP" > "$TMP/b/p.px"
 if "$PX" build "$TMP/b/p.px" > "$TMP/b/build.log" 2>&1 && [ -x "$TMP/b/build/p" ]; then
   OUT=$(timeout 5 "$TMP/b/build/p" 2>&1); RC=$?
-  if [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -q '不是普通文件'; then
+  if [ "$RC" != 0 ] && grep -q '不是普通文件' <<< "$OUT"; then
     ok "C9 VM 编译轨 read_bytes(目录) rc=$RC 含「不是普通文件」"
   else bad "C9 VM 轨 rc=$RC out=[$OUT]"; fi
 else
