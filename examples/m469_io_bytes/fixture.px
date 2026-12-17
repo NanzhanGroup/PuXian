@@ -42,10 +42,12 @@ def main() -> int:
     print("C7_SIZE=", file_size(d + "c7.bin"))
     print("C7_RAW=", bytes_to_hex(read_bytes(d + "c7.bin")))
 
-  # C8 控制组：int 仍走文本化（既有语义 "123"）
-    write_file(d + "c8.bin", 123)
-    print("C8_SIZE=", file_size(d + "c8.bin"))
-    print("C8_RAW=", bytes_to_hex(read_bytes(d + "c8.bin")))
+  # C8 控制组：int 不再文本化 —— M522（缺陷 1120）起写盘族只收 str|bytes，其余 ⇒ R1002
+    try:
+        write_file(d + "c8.bin", 123)
+        print("C8_RC= ok")
+    catch e:
+        print("C8_RC= " + str(e))
 
   # C9 控制组：write_bytes 行为不变
     let ok9 = write_bytes(d + "c9.bin", nul)

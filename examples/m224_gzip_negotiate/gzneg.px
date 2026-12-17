@@ -51,7 +51,7 @@ def raw_get(host, ae):
     while i < 200:
         let r = tcp_recv_ex(fd, 65536)
         if r["n"] > 0:
-            raw = bytes_concat(raw, r["data"])
+            raw = bytes_concat(raw, bytes(r["data"]))
         if r["eof"] or not r["ok"]:
             i = 200
         i += 1

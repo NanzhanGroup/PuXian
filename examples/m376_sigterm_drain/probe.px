@@ -16,7 +16,7 @@ var done = 0
 while k < 30 and done == 0:
     let r = tcp_recv_ex(fd, 4096)
     if r["n"] > 0:
-        raw = bytes_concat(raw, r["data"])
+        raw = bytes_concat(raw, bytes(r["data"]))
     if r["eof"] or not r["ok"]:
         done = 1
     k += 1

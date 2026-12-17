@@ -65,7 +65,7 @@ def o_io_read(io, want):
             to = bool(r["timeout"])
         var d = bytes("")
         if r.has("data"):
-            d = bytes_concat(bytes(""), r["data"])
+            d = bytes(r["data"])
         var er = ""
         if r.has("err"):
             er = str(r["err"])
@@ -81,7 +81,7 @@ def o_io_read(io, want):
     if t.has("timeout"):
         to2 = bool(t["timeout"])
     if t.has("data"):
-        d2 = bytes_concat(bytes(""), t["data"])
+        d2 = bytes(t["data"])
     if t.has("err"):
         er2 = str(t["err"])
     return {"ok": ok2, "eof": eof2, "timeout": to2, "data": d2, "err": er2}

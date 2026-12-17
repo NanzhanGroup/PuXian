@@ -329,7 +329,7 @@ def bc64_decode(s):
 def bc_raw(password, salt16, cost):
     if cost < 4 or cost > 31:
         return Err("bcrypt: cost 越界 " + str(cost))
-    var key = bytes_concat(password, int_to_bytes(0, 1, "little", false))
+    var key = bytes_concat(bytes(password), int_to_bytes(0, 1, "little", false))
     if bytes_len(key) > 72:
         return Err("bcrypt: password 超过 72 字节")
     var kw = bc_key_words(key)

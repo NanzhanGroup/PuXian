@@ -205,7 +205,7 @@ def o_recv_exact(fd, n):
             return [buf, "unexpected EOF"]
         if r["timeout"]:
             return [buf, "read timeout"]
-        buf = bytes_concat(buf, r["data"])
+        buf = bytes_concat(buf, bytes(r["data"]))
     return [buf, ""]
 # 发送 OP_MSG 命令；返回 Ok(回复文档) | Err
 def o_cmd(conn, cmd):

@@ -144,7 +144,8 @@ for i, v in enumerate(NEG_VER):
     add(f"N{i}", f'sv_cmp("{v}", "1.2.3")', "R2001", "neg")
     add(f"N{i}b", f'sv_satisfies("{v}", "^1.0.0")', "false")     # 谓词：false 是正当口径
 for i, r in enumerate(["abc", "^", "~", "^^1.2.3", "1.2.3.4", "01.2.3", "*x", "v1.2.3"]):
-    add(f"Nr{i}", f'sv_satisfies("1.5.0", "{r}")', "false")
+    # M522（缺陷 1113）：sv_satisfies 范围语法不认识 ⇒ panic R2001（修前静默 false）
+    add(f"Nr{i}", f'sv_satisfies("1.5.0", "{r}")', "R2001", "neg")
 
 # ─────────────────────────── I 毒值 / arity（LOCK）
 POISON = ["null", "true", "7", '"s"', "([])"]   # 5 个毒值（规模控制：38 个位置 × 5 = 190）

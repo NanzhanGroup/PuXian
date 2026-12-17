@@ -83,8 +83,11 @@ echo "── C7–C10 控制组（不得因修复而改变） ──"
 for t in C7 C8 C9 C10; do nscan=$((nscan+1)); done
 chk "C7 write_file(str) 长度"     "5"     "$(kv C7_SIZE "$O")"
 chk "C7 write_file(str) 原始字节" "48454c4c4f" "$(kv C7_RAW "$O")"
-chk "C8 write_file(int) 长度"     "3"     "$(kv C8_SIZE "$O")"
-chk "C8 write_file(int) 内容"     "313233" "$(kv C8_RAW "$O")"
+case "$(kv C8_RC "$O")" in
+    *R1002*) ok "C8 write_file(int) 响亮 R1002（M522 缺陷 1120：只收 str|bytes）";;
+    *) no "C8 write_file(int) 响亮 R1002" "含 R1002" "$(kv C8_RC "$O")";;
+esac
+[ ! -f "$W/c8.bin" ] && ok "C8 int 被拒后未落盘" || no "C8 int 被拒后未落盘" "无 c8.bin" "有 c8.bin"
 chk "C9 write_bytes 返回值"       "true"  "$(kv C9_OK  "$O")"
 chk "C9 write_bytes 长度"         "3"     "$(kv C9_SIZE "$O")"
 chk "C9 write_bytes 原始字节"     "00ff10" "$(kv C9_RAW "$O")"
@@ -114,7 +117,7 @@ fi
 
 echo "── C12 零误伤前提 ──"
 nscan=$((nscan+1))
-grep -rn --include=*.px -E '(write_file|append_file|write_at|write_file_opt|append_file_opt)\([^)]*[^_]bytes(_concat|_zeros)?\(' "$ROOT" 2>/dev/null | grep -v 'bytes_to_str' > "$W/callers.txt"
+grep -rn --include=*.px -E '(write_file|append_file|write_at|write_file_opt|append_file_opt)\([^)]*[^_]bytes(_concat|_zeros)?\(' "$ROOT" 2>/dev/null | grep -v 'bytes_to_str' | grep -v '/examples/m522_write_payload/' > "$W/callers.txt"
 CNT=$(wc -l < "$W/callers.txt")
 chk "C12 仓内 write_*(…, bytes(…)) 调用点" "0" "$CNT"
 [ "$CNT" -gt 0 ] && sed -n '1,5p' "$W/callers.txt"

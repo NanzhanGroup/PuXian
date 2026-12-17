@@ -611,22 +611,22 @@ static LXValue fn_sv_satisfies(LXValue* args, int nargs, void* ctx) {
     _v3 = px_call(px_get_global("sv_range_parse"), (LXValue[]){_v2}, 1);
     px_srcpos("sv_satisfies", 259);
     if (px_is_truthy(px_eq(_v3, px_null()))) {
-        px_srcpos("sv_satisfies", 260);
-        return px_bool(false);
-    }
-    px_srcpos("sv_satisfies", 261);
-    _v4 = px_call(px_get_global("sv_parse"), (LXValue[]){_v1}, 1);
-    px_srcpos("sv_satisfies", 262);
-    if (px_is_truthy(px_eq(_v4, px_null()))) {
         px_srcpos("sv_satisfies", 263);
-        return px_bool(false);
+        (void)(px_call(px_get_global("panic"), (LXValue[]){px_add(px_add(px_str("sv_satisfies: 范围语法非法: "), _v2), px_str("（支持 ^ ~ 精确 * x 通配；比较算子 >= > < <= = / || / 连字符区间尚未实现）"))}, 1));
     }
+    px_srcpos("sv_satisfies", 264);
+    _v4 = px_call(px_get_global("sv_parse"), (LXValue[]){_v1}, 1);
     px_srcpos("sv_satisfies", 265);
-    if (px_is_truthy(px_ne(px_index(_v4, px_str("pre")), px_str("")))) {
+    if (px_is_truthy(px_eq(_v4, px_null()))) {
         px_srcpos("sv_satisfies", 266);
         return px_bool(false);
     }
-    px_srcpos("sv_satisfies", 267);
+    px_srcpos("sv_satisfies", 268);
+    if (px_is_truthy(px_ne(px_index(_v4, px_str("pre")), px_str("")))) {
+        px_srcpos("sv_satisfies", 269);
+        return px_bool(false);
+    }
+    px_srcpos("sv_satisfies", 270);
     return ({ LXValue _t6 = px_ge(px_call(px_get_global("sv_cmp"), (LXValue[]){_v1, px_index(_v3, px_str("lo"))}, 2), px_int(0LL)); px_is_truthy(_t6) ? px_lt(px_call(px_get_global("sv_cmp"), (LXValue[]){_v1, px_index(_v3, px_str("hi"))}, 2), px_int(0LL)) : _t6; });
 px_err_5:
     if (px_err_5_proped) return px_err_5_val;
@@ -645,26 +645,31 @@ static LXValue fn_sv_best(LXValue* args, int nargs, void* ctx) {
     LXValue _v5 = px_uninit();
     LXValue px_err_6_val = px_null();
     int px_err_6_proped = 0;
-    px_srcpos("sv_best", 270);
+    px_srcpos("sv_best", 274);
+    if (px_is_truthy(px_eq(px_call(px_get_global("sv_range_parse"), (LXValue[]){_v2}, 1), px_null()))) {
+        px_srcpos("sv_best", 275);
+        (void)(px_call(px_get_global("panic"), (LXValue[]){px_add(px_add(px_str("sv_best: 范围语法非法: "), _v2), px_str("（支持 ^ ~ 精确 * x 通配；比较算子 >= > < <= = / || / 连字符区间尚未实现）"))}, 1));
+    }
+    px_srcpos("sv_best", 276);
     _v3 = px_null();
-    px_srcpos("sv_best", 271);
+    px_srcpos("sv_best", 277);
     _v4 = px_int(0LL);
-    px_srcpos("sv_best", 272);
+    px_srcpos("sv_best", 278);
     while (px_is_truthy(px_lt(_v4, px_call(px_get_global("len"), (LXValue[]){_v1}, 1)))) {
-        px_srcpos("sv_best", 273);
+        px_srcpos("sv_best", 279);
         _v5 = px_index(_v1, _v4);
-        px_srcpos("sv_best", 274);
+        px_srcpos("sv_best", 280);
         if (px_is_truthy(px_call(px_get_global("sv_satisfies"), (LXValue[]){_v5, _v2}, 2))) {
-            px_srcpos("sv_best", 275);
+            px_srcpos("sv_best", 281);
             if (px_is_truthy(({ LXValue _t7 = px_eq(_v3, px_null()); px_is_truthy(_t7) ? _t7 : px_gt(px_call(px_get_global("sv_cmp"), (LXValue[]){_v5, _v3}, 2), px_int(0LL)); }))) {
-                px_srcpos("sv_best", 276);
+                px_srcpos("sv_best", 282);
                  _v3 = _v5;
             }
         }
-        px_srcpos("sv_best", 277);
+        px_srcpos("sv_best", 283);
          _v4 = px_add(_v4, px_int(1LL));
     }
-    px_srcpos("sv_best", 278);
+    px_srcpos("sv_best", 284);
     return _v3;
 px_err_6:
     if (px_err_6_proped) return px_err_6_val;

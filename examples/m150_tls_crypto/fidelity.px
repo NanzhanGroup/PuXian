@@ -67,13 +67,16 @@ def m15_corpus():
 
 # ── 语言侧独立实现的 PBKDF2（用 hmac_sha256 单块展开）—— 用来**互证** native ──
 def m15_hi(pw, salt, iters):
+    # M522（缺陷 1121）：bytes_concat / hmac_sha256 只收 bytes —— 入口先归一（str|bytes 都收）
+    var pwb = bytes(pw)
+    var saltb = bytes(salt)
     var ctr = bytes_concat(bytes_concat(int_to_bytes(0, 1), int_to_bytes(0, 1)),
                            bytes_concat(int_to_bytes(0, 1), int_to_bytes(1, 1)))
-    var u = hex_to_bytes(hmac_sha256(pw, bytes_concat(salt, ctr)))
+    var u = hex_to_bytes(hmac_sha256(pwb, bytes_concat(saltb, ctr)))
     var t = u
     var j = 2
     while j <= iters:
-        u = hex_to_bytes(hmac_sha256(pw, u))
+        u = hex_to_bytes(hmac_sha256(pwb, u))
         var i = 0
         while i < 32:
             t = bytes_set(t, i, bytes_get(t, i) ^ bytes_get(u, i))

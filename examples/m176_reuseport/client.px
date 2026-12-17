@@ -60,7 +60,7 @@ while i < n:
             while k < 20:
                 let r = tcp_recv_ex(fd, 4096)
                 if r["n"] > 0:
-                    raw = bytes_concat(raw, r["data"])
+                    raw = bytes_concat(raw, bytes(r["data"]))
                 if r["eof"] or not r["ok"]:
                     k = 20
                 k += 1

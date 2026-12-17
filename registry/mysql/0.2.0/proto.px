@@ -51,7 +51,7 @@ def my_recv_n(fd, n):
             return [buf, "unexpected EOF (need " + str(n) + " got " + str(bytes_len(buf)) + ")"]
         if r["timeout"]:
             return [buf, "read timeout"]
-        buf = bytes_concat(buf, r["data"])
+        buf = bytes_concat(buf, bytes(r["data"]))
     return [buf, ""]
 
 # MySQL 包：3 字节小端长度 + 1 字节序列号 + payload

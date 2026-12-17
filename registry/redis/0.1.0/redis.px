@@ -27,7 +27,7 @@ def rd_recv_n(fd, n):
             return [buf, "unexpected EOF"]
         if r["timeout"]:
             return [buf, "read timeout"]
-        buf = bytes_concat(buf, r["data"])
+        buf = bytes_concat(buf, bytes(r["data"]))
     return [buf, ""]
 
 # ---- 内部：读到 \r\n（返回去尾的行 bytes）----
@@ -41,7 +41,7 @@ def rd_recv_line(fd):
             return [buf, "unexpected EOF"]
         if r["timeout"]:
             return [buf, "read timeout"]
-        buf = bytes_concat(buf, r["data"])
+        buf = bytes_concat(buf, bytes(r["data"]))
         var bl = bytes_len(buf)
         if bl >= 2 and bytes_get(buf, bl - 2) == 13 and bytes_get(buf, bl - 1) == 10:
             return [bytes_slice(buf, 0, bl - 2), ""]

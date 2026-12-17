@@ -100,7 +100,8 @@ out="$(cd "$ROOT" && ./bootstrap/pxi N0 "$W/drv.px" 2>&1 || true)"
 case "$out" in *"R2001"*"sv_cmp: 版本号非法"*) ok "[2d] sv_cmp 非法 ⇒ R2001 且指名（含 'sv_cmp: 版本号非法'）";;
   *) bad "[2d] sv_cmp 非法输入的报错不合契约：$(echo "$out" | head -1)";; esac
 out2="$(cd "$ROOT" && ./bootstrap/pxi "Nr1" "$W/drv.px" 2>&1 || true)"
-case "$out2" in "false"*) ok "[2d] 非法范围（^ 单独）⇒ satisfies 返回 false";;
+# M522（缺陷 1113）：范围语法不认识 ⇒ panic R2001（修前静默 false）
+case "$out2" in *"R2001"*"sv_satisfies: 范围语法非法"*) ok "[2d] 非法范围（^ 单独）⇒ R2001 且指名（含 'sv_satisfies: 范围语法非法'）";;
   *) bad "[2d] 非法范围口径不符：$(echo "$out2" | head -1)";; esac
 
 # ── [3] 负控 ────────────────────────────────────────────────

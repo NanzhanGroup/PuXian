@@ -28,7 +28,7 @@ def o_read_line(fd):
         if r["timeout"]:
             return [buf, "read timeout"]
         var ch = r["data"]
-        buf = bytes_concat(buf, ch)
+        buf = bytes_concat(buf, bytes(ch))
         if o_rd_u8b(ch, 0) == 10:
             return [buf, ""]
 # 发送一行命令
@@ -137,7 +137,7 @@ def imap_fetch(conn, seq, items):
                 var rr = tcp_recv_ex(conn["fd"], want)
                 if not rr["ok"]:
                     return Err("imap: literal 读失败 " + rr["err"])
-                body = bytes_concat(body, rr["data"])
+                body = bytes_concat(body, bytes(rr["data"]))
             var content = bytes_slice(body, 0, lit)
             out <- bytes_to_str(content)
     return Ok(out)

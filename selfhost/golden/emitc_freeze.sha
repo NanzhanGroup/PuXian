@@ -66,7 +66,7 @@ examples/m148_ieee_div/fidelity.px src=2e978b70cf37da2f dep=f9946a4d944dc2b1 rc=
 examples/m149_tcp_deadline/interp_smoke.px src=d1f09baedd412321 dep=130fd18c8b348cdb rc=0 out=eeed31902741e5286542fb72a056b34c err=e3b0c44298fc1c14
 examples/m149_tcp_deadline/m149_server.px src=8d5386dcaba15bbb dep=131983473694ca58 rc=0 out=d4e90fd241c836e47cefcdb66a10ce20 err=e3b0c44298fc1c14
 examples/m149_tcp_deadline/tcp_deadline.px src=2cf5891e807849ed dep=f7519472be7a0d60 rc=0 out=fe120e5457f054535fbef0b50703ff93 err=e3b0c44298fc1c14
-examples/m150_tls_crypto/fidelity.px src=0a8cdf01f7358428 dep=3799103c49d95921 rc=0 out=ab4cb3d25056e98696bfa3898fcddd1b err=e3b0c44298fc1c14
+examples/m150_tls_crypto/fidelity.px src=21c9ede98c355f35 dep=8fe50f8259d0e0f7 rc=0 out=9f4979369a1dbf15b06a61954b9ba50d err=e3b0c44298fc1c14
 examples/m150_tls_crypto/interp_smoke.px src=d307dcd70980e723 dep=cd328f722dea81b8 rc=0 out=5e4322e8c19a45514d62f60c9819d506 err=e3b0c44298fc1c14
 examples/m150_tls_crypto/tls_probe.px src=831e12fce0e093e4 dep=cea8ea5613cee149 rc=0 out=33e0440bad5958de08cd04962f7e399c err=e3b0c44298fc1c14
 examples/m151_pg_tls_bytes/px_probe.px src=db2740fac52db35b dep=47bfe72dc9163f01 rc=0 out=58ceb6c2c058416b80c133b5546ecc8c err=e3b0c44298fc1c14
@@ -147,7 +147,7 @@ examples/m172_diag_channel/main_err.px src=91145d7807cd5065 dep=5471e3e8e0490a9b
 examples/m172_diag_channel/ok.px src=67e2ec4c88799e1b dep=a5e623fc87d5f503 rc=0 out=06b5a313e2b365c4a90790500d376cc1 err=e3b0c44298fc1c14
 examples/m172_diag_channel/undef.px src=1213c5dca9618339 dep=e1522d55da86ebd6 rc=0 out=0664997a5f385196f030f936b8ee1afa err=e3b0c44298fc1c14
 examples/m173_http_proxy/pool_timeout.px src=dd39ee675816814e dep=840ffd9c34723350 rc=0 out=e84ed59a5b5d5a407d5e2499be8284cd err=e3b0c44298fc1c14
-examples/m173_http_proxy/vhost_gzip.px src=a710b39badc41c35 dep=df856db8a118a5de rc=0 out=a57f958e29199e480f806e338a34cc0a err=e3b0c44298fc1c14
+examples/m173_http_proxy/vhost_gzip.px src=fdd89238a7590335 dep=4b1d34c53395de73 rc=0 out=d224fd60b0239e5ca0f4b9d13c47a5fc err=e3b0c44298fc1c14
 examples/m174_dict_get/err_get_badkey.px src=8bbf9422e94238fc dep=eb0636c86edddc32 rc=0 out=3e0e48498b7fef87102d123159f80ec9 err=e3b0c44298fc1c14
 examples/m174_dict_get/err_missing_key.px src=d3566ae7da9fd4de dep=7566728c2f734b47 rc=0 out=a432dda488c39a774da790ef6846d69a err=e3b0c44298fc1c14
 examples/m174_dict_get/get_matrix.px src=a563314329872860 dep=8bb952e23d804d8f rc=0 out=27fb79715705130b7914efe9873235ca err=e3b0c44298fc1c14
@@ -156,7 +156,7 @@ examples/m175_bytes_stderr/popen_badopt.px src=004b0456e49bb9a5 dep=77765e43635e
 examples/m175_bytes_stderr/popen_default.px src=0ee65fa043eea79f dep=86a96cfdb6e0912d rc=0 out=69023009bd03eb685e91cd7f5a56d71b err=e3b0c44298fc1c14
 examples/m175_bytes_stderr/popen_null.px src=cce5f62a26649f0e dep=8ee454c5da276f69 rc=0 out=4c57796a70ea38fb79e3f59afad2aecf err=e3b0c44298fc1c14
 examples/m175_bytes_stderr/popen_pipe.px src=43b58031b6b14f7f dep=972c7429bd83b971 rc=0 out=a517c0595f17e100d0051ba9e1b28ffb err=e3b0c44298fc1c14
-examples/m176_reuseport/client.px src=d3c545ed623cbbc9 dep=86c71d2834bcf96f rc=0 out=9e1e195df338a4a5b31c34c64a911986 err=e3b0c44298fc1c14
+examples/m176_reuseport/client.px src=4936b32006176417 dep=4245b57a1d4ff81c rc=0 out=cc1fe7b6032f45c0375110f07a1d3cc3 err=e3b0c44298fc1c14
 examples/m176_reuseport/srv.px src=49585b4fcee06e60 dep=1be5141f2f268aeb rc=0 out=836524d0093e01cac0a58b2c250bde71 err=e3b0c44298fc1c14
 examples/m177_builtin_parity/err_min_empty.px src=a72412d2f887fb9d dep=99ae77c0f3e7e30f rc=0 out=ab4bff7506826cbbd936f704dcd729ce err=e3b0c44298fc1c14
 examples/m177_builtin_parity/err_sum_int.px src=321ec12b2688c39d dep=8a5e0eb75c05871e rc=0 out=73a3d89182c15e7d3e827762252e8bbf err=e3b0c44298fc1c14
@@ -228,8 +228,8 @@ examples/m216_float_to_int/cases.px src=9a3073cadbfe5fd3 dep=20b2dc3bd5f679fb rc
 examples/m217_shift_count/cases.px src=b73be19187b4371b dep=82f292901aa09abf rc=0 out=bdef24491545175fe87d3714752b1f73 err=e3b0c44298fc1c14
 examples/m218_logic_value/cases.px src=b943ffc534721ebe dep=6473c046f91e21c7 rc=0 out=3878f4b58d1dca7ca3024e632eae1d80 err=e3b0c44298fc1c14
 examples/m222_http_body/probe.px src=a75d9a70d35d6174 dep=af585134b53ff767 rc=0 out=da2c16dde513cb2c1076d34b69cdb785 err=e3b0c44298fc1c14
-examples/m224_gzip_negotiate/gzneg.px src=e14e6ab36ea1f9ea dep=fbfb71a9de063a00 rc=0 out=acc8747f417e872973c482be3ac85a98 err=e3b0c44298fc1c14
-examples/m224_gzip_negotiate/gzswitch.px src=4bdb95e0860bad52 dep=9ea138c0739b1631 rc=0 out=93542367b96b41762dd427da3f191bd4 err=e3b0c44298fc1c14
+examples/m224_gzip_negotiate/gzneg.px src=4724a1ff8d29110d dep=4fbb1f76b8a1e95f rc=0 out=e388cb43075c29a835ba973aa7744f3c err=e3b0c44298fc1c14
+examples/m224_gzip_negotiate/gzswitch.px src=2b977a1ed8da31a0 dep=13fdb4b0704ea56f rc=0 out=4033410092e166034d45bb66a718eab6 err=e3b0c44298fc1c14
 examples/m225_h3_conn_reuse/cli_abrupt.px src=a99ec4f6e426efda dep=52f2f4c2fac2eb59 rc=0 out=da00673485776ecf8fc0bbee5fc88bbb err=e3b0c44298fc1c14
 examples/m225_h3_conn_reuse/cli_grace.px src=94ddbf51233b0d7e dep=0cc05dbec1fdc445 rc=0 out=264922aac1735684980fea69165a70d1 err=e3b0c44298fc1c14
 examples/m225_h3_conn_reuse/srv.px src=7855a8dc01368b59 dep=ff43da1424f27a55 rc=0 out=fdeff0c8e8f1b2394706f69ba077eb76 err=e3b0c44298fc1c14
@@ -297,7 +297,7 @@ examples/m312_gc_lock_order/srv.px src=4d72d32f6e4969e6 dep=cc3875dd3dfc26dc rc=
 examples/m313_accept_nodelay/cli.px src=0ecba51d9f3b49e3 dep=83a8a4705c6b4cbe rc=0 out=8b4dc375eb9398d00f532ee7f9a35838 err=e3b0c44298fc1c14
 examples/m313_accept_nodelay/srv.px src=6e0d512b606b732a dep=8f56c205e578a58f rc=0 out=b87d11c1b043c37e8fe5664b71b628ef err=e3b0c44298fc1c14
 examples/m313_mysql_driver/mock_mysql.px src=0745809551ea63f6 dep=f9ecc9dbdcc2dc48 rc=0 out=d26ad6fef5ea615d327ecea7e7127b65 err=e3b0c44298fc1c14
-examples/m313_mysql_driver/probe.px src=bae9bd0b2174be24 dep=6bc47fe49da7a55b rc=0 out=331c90795d532513b4dad8641272e346 err=e3b0c44298fc1c14
+examples/m313_mysql_driver/probe.px src=bae9bd0b2174be24 dep=d7ddf384026e8aed rc=0 out=04262b577324475b8123d975ad1a84fa err=e3b0c44298fc1c14
 examples/m315_onnx_ort_kernel/run_px.px src=108555f9a5244ba4 dep=6c493f5341b7f477 rc=0 out=7648018b9cac55284d0c314558712ce0 err=e3b0c44298fc1c14
 examples/m316_http_dup_host/cli.px src=c1910eced3b0ee5e dep=d357e9f7b57d8bbb rc=0 out=05ae36be836b0beb205427248fa3f5b4 err=e3b0c44298fc1c14
 examples/m316_http_dup_host/cli_unix.px src=a31cc9e5350647b5 dep=5464a1009911d316 rc=0 out=8192425fd1691a09e176f97113f503f9 err=e3b0c44298fc1c14
@@ -325,7 +325,7 @@ examples/m374_data_enum_named/missingfield.px src=cc86b01d9e27df6b dep=cce668ab3
 examples/m374_data_enum_named/mixed.px src=ea41dbd0a5aed6b3 dep=258f95822880eabe rc=1 out=e3b0c44298fc1c149afbf4c8996fb924 err=a9e969712bbabbbb
 examples/m374_data_enum_named/named.px src=75da0d29d0fce409 dep=79a59da8fe1eb342 rc=0 out=e7cc26ded285be2eff6b824765bf5934 err=e3b0c44298fc1c14
 examples/m375_ws_connect_timeout/cli.px src=5f1e13036c309709 dep=404e12a1dee355ee rc=0 out=483f2a6043531e65462e94015dcf398a err=e3b0c44298fc1c14
-examples/m376_sigterm_drain/probe.px src=f89036f4d0479957 dep=67ac1684707105cb rc=0 out=fc6a5441b7cf6e39b2bbd745f6a72bce err=e3b0c44298fc1c14
+examples/m376_sigterm_drain/probe.px src=7eedebb587814f10 dep=0a8660dbd67a5e4e rc=0 out=1ecc5157cfecbf4382c00da6db708291 err=e3b0c44298fc1c14
 examples/m376_sigterm_drain/srv.px src=60a29eedda2d6ac7 dep=cdb4dc1cc71ae1a2 rc=0 out=a7a10d6f5540ce11da0d8ea906832877 err=e3b0c44298fc1c14
 examples/m384_px_defects/surface.px src=1f5fe5b1fa90354a dep=342721e8ed1ced0e rc=0 out=3f165c12f1a88dcc80858cf858cf23f9 err=e3b0c44298fc1c14
 examples/m386_px_semantics/surface.px src=12622b67cb0862e7 dep=886bfb29464ecfd5 rc=0 out=543667dce38de934dcf030bf2e57efc0 err=e3b0c44298fc1c14
@@ -369,7 +369,7 @@ examples/m463_coro_fd/ok.px src=69156879f0ac5422 dep=9d751f8b3d227bc6 rc=0 out=8
 examples/m464_udp_ex/equiv.px src=a7d033d53ce96208 dep=24217821c3d7df1a rc=0 out=34d1ada900196fe363856283dfa05ebd err=e3b0c44298fc1c14
 examples/m464_udp_ex/serve.px src=24c689d1890fd71f dep=56e4c51b86255406 rc=0 out=17abd5372031301136e68a9dddca0c41 err=e3b0c44298fc1c14
 examples/m465_ca_env/probe.px src=ab689f697a41578c dep=174d47aa67027eaf rc=0 out=cf97a8520fcca6d4f8f22241b96eeb9a err=e3b0c44298fc1c14
-examples/m469_io_bytes/fixture.px src=7552ab45ddffd32b dep=98484abf5784bd58 rc=0 out=aa947e8fa64510385541bde2b00129fb err=e3b0c44298fc1c14
+examples/m469_io_bytes/fixture.px src=1ca7a8b7580518b8 dep=91d6c75c37dbe109 rc=0 out=78af6b805330835a63b9b7738e1ccd3c err=e3b0c44298fc1c14
 examples/m510_lang_generics/p1_ok_box.px src=6c4cfa9fbc33613d dep=3a15f8f9d452bcd3 rc=0 out=3bf70036dfdc128e2e57e7347f0fba43 err=e3b0c44298fc1c14
 examples/m510_lang_generics/p2_typeann.px src=f9eb7cf081c8d219 dep=ee0b155b43ccfa4b rc=0 out=3bf70036dfdc128e2e57e7347f0fba43 err=e3b0c44298fc1c14
 examples/m510_lang_generics/p3_constraint_ok.px src=aa271b2e9d13c896 dep=8c62031be06f782e rc=0 out=693d55964023921bc03ca6a21ee8b535 err=e3b0c44298fc1c14

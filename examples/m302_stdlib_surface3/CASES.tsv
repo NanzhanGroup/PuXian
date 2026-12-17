@@ -402,14 +402,14 @@ N13	neg	sv_cmp("+1.2.3", "1.2.3")	R2001
 N13b	legal	sv_satisfies("+1.2.3", "^1.0.0")	false
 N14	neg	sv_cmp("1.2.3-alpha..1", "1.2.3")	R2001
 N14b	legal	sv_satisfies("1.2.3-alpha..1", "^1.0.0")	false
-Nr0	legal	sv_satisfies("1.5.0", "abc")	false
-Nr1	legal	sv_satisfies("1.5.0", "^")	false
-Nr2	legal	sv_satisfies("1.5.0", "~")	false
-Nr3	legal	sv_satisfies("1.5.0", "^^1.2.3")	false
-Nr4	legal	sv_satisfies("1.5.0", "1.2.3.4")	false
-Nr5	legal	sv_satisfies("1.5.0", "01.2.3")	false
-Nr6	legal	sv_satisfies("1.5.0", "*x")	false
-Nr7	legal	sv_satisfies("1.5.0", "v1.2.3")	false
+Nr0	neg	sv_satisfies("1.5.0", "abc")	R2001
+Nr1	neg	sv_satisfies("1.5.0", "^")	R2001
+Nr2	neg	sv_satisfies("1.5.0", "~")	R2001
+Nr3	neg	sv_satisfies("1.5.0", "^^1.2.3")	R2001
+Nr4	neg	sv_satisfies("1.5.0", "1.2.3.4")	R2001
+Nr5	neg	sv_satisfies("1.5.0", "01.2.3")	R2001
+Nr6	neg	sv_satisfies("1.5.0", "*x")	R2001
+Nr7	neg	sv_satisfies("1.5.0", "v1.2.3")	R2001
 Zsv_parse_b0q0	poison	sv_parse(null)	LOCK
 Zsv_parse_b0q1	poison	sv_parse(true)	LOCK
 Zsv_parse_b0q2	poison	sv_parse(7)	LOCK

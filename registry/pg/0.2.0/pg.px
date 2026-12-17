@@ -45,7 +45,7 @@ def pg_recv_n(fd, n):
             return [buf, "unexpected EOF (need " + str(n) + " got " + str(bytes_len(buf)) + ")"]
         if r["timeout"]:
             return [buf, "read timeout"]
-        buf = bytes_concat(buf, r["data"])
+        buf = bytes_concat(buf, bytes(r["data"]))
     return [buf, ""]
 # ---- 内部：读完整 PG 消息（1 字节 type + 4 字节长度 + body）----
 # 返回 [type_str, body_bytes, err]；err 空表示成功；type "" = 已读失败
