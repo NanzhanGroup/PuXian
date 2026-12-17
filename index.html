@@ -4,9 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>普贤 PuXian · 编译为静态单文件的编程语言</title>
-<meta name="description" content="普贤（PuXian）v0.2.519：编译为 C、产出零依赖静态二进制的编程语言。Linux 一行安装（rpm / dnf）、Windows 开发工具包、aarch64 引导包与源码 tarball。">
+<meta name="description" content="普贤（PuXian）v0.2.519：编译为 C、产出零依赖静态二进制的编程语言。Linux 一行安装（rpm / dnf）、aarch64 引导包、Windows 工具包与源码 tarball。">
 <meta property="og:title" content="普贤 PuXian · 编译为静态单文件的编程语言">
-<meta property="og:description" content="v0.2.519 发布：Linux rpm / Windows 开发包 / aarch64 引导包 / 源码 tarball，附校验值与镜像。">
+<meta property="og:description" content="v0.2.519 发布：Linux rpm / aarch64 引导包 / 源码 tarball，附校验值与镜像。">
 <style>
 /* 普贤落地页 —— 自包含样式（同一份文件同时用于 soft.xiusoft.cn/puxian 与 GitHub Pages）
    规范取自 KBS「Apple 设计美学 × AI 生成 UI」：
@@ -320,8 +320,8 @@ details.log .log-body p + p { margin-top: 10px; }
     <h1>编译一次，只出一个文件。</h1>
     <p class="lead">普贤是一门面向服务器与智能体的编程语言：语法接近 Python，编译后端产出 C，最终得到零依赖的静态二进制。同一份源码有三条执行路径——解释执行、字节码轨、C 轨——改一行立刻看结果，上线只带一个文件。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="#windows">下载 Windows 开发包</a>
-      <a class="btn btn-ghost" href="#linux">Linux 一行安装</a>
+      <a class="btn btn-primary" href="#linux">Linux 一行安装</a>
+      <a class="btn btn-ghost" href="#windows">Windows 工具包</a>
       <a class="btn btn-ghost" href="https://px.dzty.club/">阅读教程</a>
     </div>
 
@@ -357,7 +357,7 @@ details.log .log-body p + p { margin-top: 10px; }
         </a>
 
         <a class="tile span-4" href="#windows">
-          <span class="kicker">Windows · v0.3.17</span>
+          <span class="kicker">Windows · 上一版 0.3.17</span>
           <h3>开发工具包</h3>
           <p>含编译器、解释器、格式化、静态检查、LSP 与测试运行器，以及整份 Windows 运行时。解压即用；<code>px run</code> 不需要 C 编译器。</p>
           <div class="chips">
@@ -459,9 +459,14 @@ sudo bash install-rpm.sh</code></pre>
         <p class="sub">只有 <code>px build</code> 需要一个 C 编译器；<code>px run</code> 只需要包内的解释器。</p>
       </div>
 
+      <div class="card-block" style="margin-bottom:20px">
+        <p><strong>0.2.519 未随 Release 发布 Windows 工具包。</strong>从 0.2.519 起，Windows 工具包的版本号与主线统一（<code>PuXianWin-0.2.x-x86_64.zip</code>），不再使用 0.3.x 编号。</p>
+        <p class="small muted">目前可下载的仍是上一版 0.3.17（内核 v0.2.475）。</p>
+      </div>
+
       <div class="dl">
         <div>
-          <p class="kicker">最新版本 · 工具包 0.3.17</p>
+          <p class="kicker">上一版 · 工具包 0.3.17</p>
           <h2>PuXianWin-0.3.17-x86_64.zip</h2>
           <p class="meta">Windows 10 / 11 · x64 · 约 14.2 MB（解压 37 MB）· 内核 v0.2.475</p>
         </div>
@@ -591,7 +596,7 @@ sudo bash install-rpm.sh</code></pre>
             <li><strong>公钥</strong>：<a href="/puxian/rpm/PUXIAN-GPG-KEY.asc">rpm/PUXIAN-GPG-KEY.asc</a>，按内容校验、不绑定域名。</li>
             <li><strong>仓库元数据签名</strong>：<code>repodata/repomd.xml.asc</code>，对应 <code>repo_gpgcheck=1</code>。</li>
             <li><strong>包签名</strong>：每个 <code>.rpm</code> 内嵌，对应 <code>gpgcheck=1</code>。</li>
-            <li><strong>文件哈希</strong>：<a href="/puxian/releases/sha256sums.txt">releases/sha256sums.txt</a> 登记 tarball 与 aarch64 引导包；Windows 工包的哈希见上方下载面板，也写在 <a href="/puxian/version.json">version.json</a> 的 <code>windows_zip_sha256</code>。</li>
+            <li><strong>文件哈希</strong>：<a href="/puxian/releases/sha256sums.txt">releases/sha256sums.txt</a> 登记 tarball 与 aarch64 引导包；Windows 工具包（上一版）的哈希见上方下载面板。</li>
           </ul>
         </div>
 
@@ -600,7 +605,7 @@ sudo bash install-rpm.sh</code></pre>
           <div class="table-wrap">
             <table class="t">
               <tr><th>位置</th><th>内容</th></tr>
-              <tr><td>本站（默认）</td><td>rpm 仓库 + 全部发布包（含 Windows 与 aarch64）</td></tr>
+              <tr><td>本站（默认）</td><td>rpm 仓库 + 全部发布包（含 aarch64 与上一版 Windows 包）</td></tr>
               <tr><td>GitHub Pages</td><td>仅 rpm 仓库，不含 releases 目录</td></tr>
             </table>
           </div>
