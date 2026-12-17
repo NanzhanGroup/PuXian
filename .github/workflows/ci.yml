@@ -196,7 +196,7 @@ jobs:
     #   · run 49167761657 @ b2bd44d8：227 step 口径整轮 **122m35s**，撞 120 ⇒ job 151251169670 cancelled，
     #     step 217–219 / 223–227 全 skip（超时取消会把「配置不足」伪装成红门，对账器据此报 GAP）。
     #   · 同 job 历史：12-11 三连 96.0 / 107.8 / 108.8 min；大头是「工具自测」步 40.4 min（历史 33.4）。
-    #   ⇒ 180 覆盖「工具自测 45 min step 上限 + 其余 ~80 min」的最坏叠加（GitHub-hosted 上限 360）。
+    #   ⇒ 180 覆盖「工具自测 75 min step 上限 + 其余 ~43 min + 前置 ~28 min = ~146」的最坏叠加（GitHub-hosted 上限 360）。
     #     这是**配置容量**，不改任何门的判据。
     timeout-minutes: 180
     steps:
@@ -1338,7 +1338,12 @@ jobs:
         #   诊断 step 显示 None）。step 级超时则让**这一步**失败 ⇒ 诊断照跑。
         #   实测耗时：49650a0 那次 23 分 08 秒；f7a3d74 那次 >30 分钟（同一条门列表）
         #   ⇒ 共享 runner 的性能波动足以把它顶过 30 分钟。
-        timeout-minutes: 45
+        # 2026-12-17（CI @a4a1d7c · run 49944637198 实测）：**45 → 75**。
+        #   本步在共享 runner 上跑满 45 分钟被杀（199 条门跑到 M213 还没完）；
+        #   被杀后孤儿 verify.sh 仍持 /tmp/.px_gate_lock 约 4 秒 ⇒ 紧随其后的
+        #   if: always() 门（M226/M228）当场「拒绝并发」假红 ⇒ 对账器报 3 条 GAP。
+        #   75 = ceil(1.5×45/15)×15，且 75 + 其余 ~43 + 前置 ~28 = ~146 < job 180。
+        timeout-minutes: 75
         # ⚠️ 每条 verify **必须独立成行**：GitHub Actions 默认 shell 是 `bash -e {0}`，
         #    而 `set -e` **不**作用于 AND-OR 列表 —— `a && b` 里 a 失败只令该列表返回
         #    非零、**不会**中止脚本（实测 `bash -ec 'false && true; echo X'` 仍打印 X、
@@ -1779,6 +1784,32 @@ jobs:
             exit 1
           fi
           echo "✅ m64_fmt / m64_lint / m65_lsp / m65_mcp / m66_yaml / m66_pxml / m66_lunar / m71_mcp_build / m82_http_serve_unix / m116_builtin_semantics / m117_realworld_defects / m118_realworld_defects / m119_multiline_expr / m120_dict_strict / m122_builtin_args / m130–m134 / m137 / m138 / m139 / m140 / m141 / m142 / m143 / m144 / m145 / m146 / m147 / m148 / m149 / m150 / m151 / m153 / m154 / m155 / m158 / m160 / m161 / m162 / m163 / m164 verify / m170_gc_bridge_root / m182_hdr_root / m183_gc_root_handover / m184_num_fs_strict / m185_bytes_face / m186_native_passthrough / m187_registry_import / m188_std_face / m189_bytes_bounds / m190_arity / m191_error_codes / m192_encfamily / m193_errcodes2 / m194_arg_guards / m195_arg_guards2 / m196_msg_parity / m197_builtin_arity / m198_argface / m199_argtype / m200_ffi_globals / m201_bytes_dec / m201_interp_ffi / m202_crypto_ext / m203_iter_index_msg / m204_assign_op / m205_cli_channels / m206_gcroot / m207_gcstress / m208_vm_c_local_roots / m209_gcroot_rules / m210_param_kw / m211_conn_read_eintr / m212_gcroot_derive / m213_gcroot_precision / m214_audit_exempt / m215_int_truth / m216_float_to_int + 上游 registry-px 用例回归（**128 用例 × 双轨** · EXPECTED.tsv 对拍） + 发射冻结门（395 件 --emit-c）全 PASS（m136 需 Go，在 selfhost/m116_gates.sh 本地全门里）"
+      # 2026-12-17（CI @a4a1d7c · run 49944637198 实测）：上一步超时被杀（SIGTERM/KILL）
+      #   时其派生的孤儿 verify.sh 仍会持 /tmp/.px_gate_lock 数秒（实测 ~4s）⇒ 紧随其后的
+      #   `if: always()` 门（M226/M228）当场以 gate_lock「拒绝并发」失败（3 条假红）。
+      #   本步只做**收尾**（不判产品）：有锁 ⇒ 最多等 60s 让持有者自己退；仍活着的
+      #   就是上一步的残留孤儿 ⇒ TERM/KILL 并删锁。上一步正常结束则无锁 ⇒ 空跑。
+      - name: 门锁残留清理（上一步超时被杀后孤儿可能仍持锁 · 缺陷 1233）
+        if: always()
+        run: |
+          LOCK="${PX_GATE_LOCK:-/tmp/.px_gate_lock}"
+          [ -e "$LOCK" ] || { echo "无锁残留"; exit 0; }
+          PID="$(cat "$LOCK" 2>/dev/null || true)"
+          echo "发现锁残留 PID=$PID"
+          if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+            for _ in $(seq 1 60); do
+              kill -0 "$PID" 2>/dev/null || break
+              sleep 1
+            done
+            if kill -0 "$PID" 2>/dev/null; then
+              echo "孤儿仍存活 60s（上一步已结束）⇒ TERM/KILL PID=$PID"
+              kill -TERM "$PID" 2>/dev/null || true
+              sleep 2
+              kill -KILL "$PID" 2>/dev/null || true
+            fi
+          fi
+          rm -f "$LOCK" 2>/dev/null || sudo -n rm -f "$LOCK" 2>/dev/null || true
+          echo "门锁已清"
       # M219（第 98 轮）：M217–M219 三个门**单独成 step** ——
       #   ① **缺陷 313**：`m217_shift_count` / `m218_logic_value` 在交付时**漏注册**
       #      （CHANGELOG 写了「门 7 层」，但本文件与 selfhost/m116_gates.sh 里零命中）

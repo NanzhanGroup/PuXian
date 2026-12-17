@@ -42,6 +42,16 @@
   （此前手工传 `--ver 0.3.x`，与 0.2.NNN 主线分叉）；`bootstrap/win32` 七件随版本位重烘
   （wine 冒烟 7/7 均 0.2.519）。
 
+### 四 远端 CI 红修复（12-17 10:5x · 工具自测 45min 超时 + 孤儿持锁级联 → 缺陷 1233）
+
+- 根因（CI run 49944637198 @a4a1d7c）：`工具自测` 步跑满 45min 被 kill；孤儿 verify.sh
+  仍持 `/tmp/.px_gate_lock` 约 4s ⇒ 紧随的 `if: always()` 门 M226/M228 当场以
+  「另一扇门正在跑（拒绝并发）」失败 ⇒ 对账器 3 条未登记 GAP。
+- 修：① 该步 `timeout-minutes` 45 → 75（75 + 其余 ~43 + 前置 ~28 ≈ 146 < job 180）；
+  ② 其后新增 `if: always()` 步「门锁残留清理」（有锁等 ≤60s 自退，仍活着则 TERM/KILL 并删锁）。
+  纯 CI 配置，不改任何门判据/产品代码。
+- 回滚：`git revert <本提交>`。
+
 ## M518（2026-12-16）：Windows 轨聚合进发布链（覆盖面缺口）
 
 > **一句话**：`grep -icE "win32|w25|wine" selfhost/gates.registry.sh → 0` —— 主链「378/378 绿」
