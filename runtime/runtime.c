@@ -10378,17 +10378,32 @@ static void io_raise_errno(const char* action, const char* path) {
     px_error("io: %s失败 %s: %s (os error %d)", action, path, strerror(e), e);
 }
 
+// M520（缺陷 1088 · 1074）：读盘面的「存在但不是普通文件」拒读门槛。
+//   修前：read_bytes(目录) fopen 成功 → fread 读不到 → rc=0/len=0（静默假成功）；
+//         read_bytes/read_file(FIFO) 在 fopen 处阻塞（无写者的 FIFO，O_RDONLY 永不返回）⇒ 挂死；
+//         import 一个 FIFO 同理（cg_load_module 的 read_file 阻塞）⇒ 编译永不返回。
+//   判据：目录 / FIFO 在 open **之前** stat 判掉（FIFO 不能先 open 再 fstat —— 那一步就阻塞了）。
+//   只拒目录与 FIFO：/proc 伪文件与字符设备（/dev/null）保持可读（对齐 Go；CI 门 m117 ①c
+//   依赖 read_file("/dev/null") == ""）。
+//   返回非 NULL = 拒读原因（调用方负责响亮报错）；NULL = 放行。
+static const char* px_read_nonreg_reason(const struct stat* st) {
+    if (S_ISDIR(st->st_mode)) return "目录（directory）";
+    if (S_ISFIFO(st->st_mode)) return "管道（FIFO）";
+    return NULL;
+}
+
 static LXValue bi_read_file(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_STR) px_error("R1002: read_file 需要一个路径参数");
     const char* path = px_req_path(args[0], "read_file");
     // M509（D1196）：目录必须**响亮失败** —— fopen("rb") 在 Linux 上对目录会成功、读时才 EISDIR，
-    //   修前静默返回 ""（Go os.ReadFile 返回 "is a directory"）。read_file_opt 早有此守卫，
-    //   throwing 版没有 ⇒ 两面语义分叉。只加守卫，不改其它路径的返回值与文案格式。
-    struct stat st_dir;
-    if (stat(path, &st_dir) == 0 && S_ISDIR(st_dir.st_mode)) {
-        errno = EISDIR;
-        io_raise_errno("读取文件", path);
+    //   修前静默返回 ""（Go os.ReadFile 返回 "is a directory"）。
+    // M520（缺陷 1088）：统一走 px_read_nonreg_reason —— 目录 / FIFO 都响亮拒（FIFO 在 fopen
+    //   之前判，否则 open 阻塞挂死；DIR 文案与 M509 同貌：io: 不是普通文件（路径）: 原因）。
+    struct stat st_rd;
+    if (stat(path, &st_rd) == 0) {
+        const char* why = px_read_nonreg_reason(&st_rd);
+        if (why) px_error("io: 不是普通文件（%s）: %s", path, why);
     }
     FILE* f = fopen(path, "rb");
     if (!f) io_raise_errno("读取文件", path);
@@ -10411,13 +10426,17 @@ static LXValue bi_read_file_opt(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_STR) px_error("R1002: read_file_opt 需要一个路径参数");
     const char* path = px_req_path(args[0], "read_file_opt");
-    // 目录：fopen("rb") 在 Linux 上**会成功**，读时才 EISDIR ⇒ 必须显式判目录，
-    //   否则 Ok("") 与 Go 的 `os.ReadFile`（返回 "is a directory" 错误）静默分叉。
+    // 目录 / FIFO（M520 · 缺陷 1088）：与 read_file 同一门槛（px_read_nonreg_reason）。
+    //   修前只有目录守卫（文案 "Is a directory"）；FIFO 会在 fopen 阻塞。现统一为
+    //   「io: 不是普通文件（路径）: 原因」，与 throwing 版同文。
     struct stat st;
-    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
-        char msg[512];
-        snprintf(msg, sizeof(msg), "io: 读取文件失败 %s: Is a directory (os error %d)", path, EISDIR);
-        return px_err(px_str(msg));
+    if (stat(path, &st) == 0) {
+        const char* why = px_read_nonreg_reason(&st);
+        if (why) {
+            char msg[512];
+            snprintf(msg, sizeof(msg), "io: 不是普通文件（%s）: %s", path, why);
+            return px_err(px_str(msg));
+        }
     }
     FILE* f = fopen(path, "rb");
     if (!f) {
@@ -10642,8 +10661,15 @@ static LXValue bi_read_at(LXValue* args, int nargs, void* ctx) {
     //   pread 自己判（真空文件 pread 返回 0，仍是空串，不引入假数据）。
     //   分配面不变：want 已先过 PX_BUDGET_FILE 上限（上一条 if），不会因伪文件放大成无界分配。
     if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+        // M520（缺陷 1102）：偏移越过文件末尾（offset > size）必须响亮 —— 修前 remain 被夹成 0
+        //   ⇒ want=0 ⇒ 返回 "" rc=0（与「真的读到 0 字节」不可区分）。
+        //   offset == size（正好 EOF）或部分越界仍按截断返回（顺序读循环的合法形态，不改）。
+        if (offset > (int64_t)st.st_size) {
+            close(fd);
+            px_error("io: 读取越界 %s: 偏移 %lld 超出文件末尾 %lld", path,
+                     (long long)offset, (long long)st.st_size);
+        }
         long long remain = (long long)st.st_size - offset;
-        if (remain < 0) remain = 0;
         if (want > remain) want = remain;
     }
     if (want == 0) { close(fd); return px_str(""); }
@@ -18480,6 +18506,14 @@ static LXValue bi_read_bytes(LXValue* args, int nargs, void* ctx) {
     // M195（缺陷 225）：这是**路径**语义（不是"任意值可串化"的文本语义）——
     //   修前 `read_bytes(12345)` 会去开一个叫 "12345" 的文件（看似成功实则无意义）。
     const char* p = px_arg_str(args[0], "read_bytes", "路径");
+    // M520（缺陷 1088）：目录 / FIFO 在 fopen 之前判掉 —— 修前 fopen(目录) 成功、
+    //   fread 读不到 ⇒ rc=0 / len=0 静默假成功；fopen(FIFO, O_RDONLY) 阻塞 ⇒ 挂死。
+    //   与 read_file 共用 px_read_nonreg_reason（同文：io: 不是普通文件（路径）: 原因）。
+    struct stat st_rd;
+    if (stat(p, &st_rd) == 0) {
+        const char* why = px_read_nonreg_reason(&st_rd);
+        if (why) px_error("io: 不是普通文件（%s）: %s", p, why);
+    }
     FILE* f = fopen(p, "rb");
     if (!f) io_raise_errno("读取文件", p);
     fseek(f, 0, SEEK_END);

@@ -1774,7 +1774,7 @@ bench / lsp / mcp`）；`ast` 已有 `astdump.px`（JSON/Debug AST），`pkg` �
 ## 15. 语法与 Python 的兼容边界
 
 ### 15.1 兼容（AI 直接照 Python 写）
-缩进、注释、字符串、列表/字典/元组字面量、`for/while/if/elif/else`、`def`、默认参数、关键字参数、列表推导、切片、`break/continue`、`and/or/not`、`//`、`**`。
+缩进、注释、字符串、列表/字典/元组字面量、`for/while/if/elif/else`、`def`、默认参数、列表推导、切片、`break/continue`、`and/or/not`、`//`、`**`。（**关键字参数 ✗** —— 函数/方法调用不接受 Python 风格 `f(a=1)`：`E2001`；`f(a: 1)` 命名参数仅支持结构体构造 `T(x: 1)`（§3.7）——见 D1099。）
 
 ### 15.2 扩展（PX 独有，AI 需提示后使用）
 类型标注、`struct/enum/trait/impl`、`match/case`、协程 `spawn/chan/select`、管道 `|>`、可选链 `?.`、空合并 `??`、错误传播 `?`、可空类型 `T?`、`let/let mut`。

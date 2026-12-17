@@ -528,7 +528,7 @@ print("upper=" + to_upper("px"))
 > **M72 诊断（Issue 9/10）**：`print/println` 已**逐行实时**（管道/journald 下不再攒 8KB）；`flush()` 显式刷 stdout/stderr；`print_err(...)` 输出到 **stderr**（渲染同 print）。**编译产物运行时错误带 .px 源位置**：`运行时错误 [函数 行N]: 消息`（pxi 解释器本就带 `错误 [code] 行:列`）。**spawn 协程内运行时错误默认隔离**（打印现场后宿主继续；`PX_SPAWN_ISOLATE=0` 关 → 回退原 exit 语义）。
 
 ### 文件系统
-`read_file(path)` → str · `write_file(path, s[, mode])` · `append_file` · `exists` · `list_dir`（不存在/非目录 ⇒ **终止进程**，响亮）· `list_dir_opt(path)` → `Ok(list) | Err(msg)`（**M184 新增**安全变体 · 第三方 PX-DEF-014；`Err` 文本形如 `fs: 读取目录失败 <path>: No such file or directory (os error 2)`）· `mkdir(path[, mode])` → **bool**（M184：成功**或**已存在且确实是目录 ⇒ `true`；同名**非目录**（普通文件）或任何一层失败 ⇒ `false` —— 修前恒 `null`，`if mkdir(d):` **永远为假**。mode 作用于**所有新建层级**，对齐 Go `os.MkdirAll`）· `remove` · `read_at/write_at`（随机）· `file_size` · `fsync_file` · `truncate_file` · `read_bytes/write_bytes`（bytes 读写）
+`read_file(path)` → str · `write_file(path, s[, mode])` · `append_file` · `exists` · `list_dir`（不存在/非目录 ⇒ **终止进程**，响亮）· `list_dir_opt(path)` → `Ok(list) | Err(msg)`（**M184 新增**安全变体 · 第三方 PX-DEF-014；`Err` 文本形如 `fs: 读取目录失败 <path>: No such file or directory (os error 2)`）· `mkdir(path[, mode])` → **bool**（M184：成功**或**已存在且确实是目录 ⇒ `true`；同名**非目录**（普通文件）或任何一层失败 ⇒ `false` —— 修前恒 `null`，`if mkdir(d):` **永远为假**。mode 作用于**所有新建层级**，对齐 Go `os.MkdirAll`）· `remove` · `read_at/write_at`（随机；**read_at**：`offset > file_size` ⇒ 响亮 `io: 读取越界`，`offset == file_size` 或部分越界仍截断返回（顺序读合法形态）· M520 缺陷 1102）· `file_size` · `fsync_file` · `truncate_file` · `read_bytes/write_bytes`（bytes 读写）
 
 ### JSON / 编码
 `json_parse(s)` → dict/list/标量 · `json_stringify(v)` → str · `json_path(d, expr)` / `json_path_set` · `base64_encode/decode` · `int_to_hex/hex_to_int` · `bytes_to_hex/hex_to_bytes`

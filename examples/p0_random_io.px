@@ -29,7 +29,14 @@ def main():
     print("覆盖后:", read_at(path, 0, 12))
 
     print("=== 4. 越界读（EOF 保护）===")
-    assert(read_at(path, 100, 4) == "", "超 EOF 读返回空串")
+    # M520（缺陷 1102）：offset > 文件大小 ⇒ 响亮 io: 读取越界（不再是空串）；恰好 EOF 仍是空串
+    var oob_raised = false
+    try:
+        read_at(path, 100, 4)
+    catch e:
+        oob_raised = true
+    assert(oob_raised, "超 EOF 读必须响亮（io: 读取越界）")
+    assert(read_at(path, 12, 4) == "", "恰好 EOF 读返回空串")
     let tail = read_at(path, 10, 10)
     assert(len(tail) == 2, "读不足 length 返回实际字节数")
     print("越界读 OK（len=", len(tail), "）")

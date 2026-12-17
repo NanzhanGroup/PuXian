@@ -3229,3 +3229,19 @@ run m517_h2_alpn bash examples/m517_h2_alpn/verify.sh
 #     负控（改坏子门 ⇒ rc=1 且输出带子门名 · --self-test 夹具 + 端到端）。
 gate_timeout m518_win32_gates 2400
 run m518_win32_gates bash selfhost/check_m518_win32_gates.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M520（2026-12-17）：缺陷 1088 + 1074 + 1102 —— 读盘面「非普通文件」与「越界读」
+#   病史（修前 px 0.2.519 实测）：read_bytes(目录) ⇒ rc=0/len=0 静默假成功；
+#     read_bytes/read_file(FIFO) 与 import FIFO ⇒ 挂死（timeout 124）；
+#     read_at(p, 1000, 10)（5 字节文件）⇒ "" rc=0 零诊断。
+#   修法：runtime.c px_read_nonreg_reason（stat + S_ISDIR/S_ISFIFO，open 之前判；四个入口共用）·
+#     bi_read_at 加 offset > size 的响亮 `io: 读取越界`（offset==size 与部分越界仍截断返回）。
+#   判据：见各门 verify.sh 头注（语义 + 两轨 + 静态守卫；修前件必红）。
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m520_io_nonreg 300
+run m520_io_nonreg bash examples/m520_io_nonreg/verify.sh
+gate_timeout m520_import_nonreg 300
+run m520_import_nonreg bash examples/m520_import_nonreg/verify.sh
+gate_timeout m520_read_at 300
+run m520_read_at bash examples/m520_read_at/verify.sh

@@ -1,3 +1,48 @@
+## M520（2026-12-17）：读盘面「非普通文件」与越界读 —— read_bytes(目录) 静默空 / FIFO 挂死 / read_at 越界空串（缺陷 1088 · 1074 · 1102）
+
+> **一句话**：同一根因（「存在」被当成「可读」）：`read_bytes(目录)` 静默 rc=0/len=0、
+> `read_bytes`/`read_file` 读 FIFO 与 `import` 一个 FIFO 直接挂死（阻塞 open）、
+> `read_at(p, 1000, 10)`（5 字节文件）静默返回空串。三个读盘入口共用一道
+> 「stat 先判目录 / FIFO」的门槛 + `read_at` 的 `offset > size` 越界响亮。
+
+**版本**：0.2.519 → **0.2.520**。
+
+### 一 修法（runtime/runtime.c）
+
+- 新增 `px_read_nonreg_reason(st)`（stat + `S_ISDIR` / `S_ISFIFO`）：
+  `read_file` / `read_file_opt` / `read_bytes` 在 **open 之前**判定（FIFO 不能先 open 再 fstat
+  —— 无写者时 `open(O_RDONLY)` 永不返回），统一文案
+  `io: 不是普通文件（<path>）: 目录（directory）| 管道（FIFO）`（环境族，不带 R 码）。
+  **只拒目录与 FIFO**：字符设备（`/dev/null`）与 `/proc` 伪文件保持可读（对齐 Go；
+  CI 门 m117 ①c 依赖 `read_file("/dev/null") == ""`）。
+- `import` 非普通文件（缺陷 1074）：`cg_load_module` 的 `read_file(path)` 走同一门槛 ⇒
+  目录 / FIFO 两轨（`px run` / `px build`）都 rc=1 且 5s 内返回（修前 FIFO 两轨挂死 timeout 124）。
+- `bi_read_at`（缺陷 1102）：`offset > file_size` ⇒
+  `io: 读取越界 <path>: 偏移 <n> 超出文件末尾 <size>`（环境族，不带 R 码）。
+  `offset == file_size` 与部分越界**仍按截断返回**（顺序读循环的合法形态，不改）；
+  负偏移 / 负长度 R1006 / 文件不存在 照旧。
+- 顺带：`examples/p0_random_io.px` 的「超 EOF 读返回空串」断言改为新契约
+  （越界响亮 + 恰好 EOF 空串）。
+
+### 二 门（新增 3 条 · 379 → 382）
+
+- `m520_io_nonreg`（`examples/m520_io_nonreg/verify.sh`）：目录 / FIFO 两函数响亮
+  （C1–C4）· 正控 0 字节日志 / 含 NUL 5 字节 / `/dev/null` 仍可读（C5–C7）·
+  不存在文件两函数同文（C8）· VM 编译轨同形（C9）· 静态守卫（C10）。
+- `m520_import_nonreg`（`examples/m520_import_nonreg/verify.sh`）：目录 / FIFO 导入两轨 rc=1
+  不挂死（C1–C4）· 正常 / 0 字节 / 不存在模块照旧（C5–C7）· 静态守卫（C8）。
+- `m520_read_at`（`examples/m520_read_at/verify.sh`）：远越界响亮（C1）· 恰好 EOF / 部分越界 /
+  正常 / len=0 正控（C2–C5）· 负偏移 / 负长度 / 不存在（C6–C8）· VM 轨同形（C9）· 静态守卫（C10）。
+- 注册：`selfhost/gates.registry.sh` + `.github/workflows/ci.yml` 三步。
+- 修前件（0.2.519）实测：`read_bytes(目录)` rc=0/len=0 · `read_bytes/read_file(FIFO)` 124 ·
+  `import FIFO` 124 · `read_at(1000)` "" rc=0 ⇒ 三条门修前必红（静态守卫 & 语义断言）。
+
+### 三 文档（同批 · 缺陷 1099）
+
+- `docs/spec.md` §15.1 兼容清单删去「关键字参数」（同文件 §3.7 与实现都是 E2001 /
+  `R2001 命名参数仅支持结构体构造`）并加注脚指向结构体命名词法 `T(x: 1)`。
+- `docs/PUXIAN_CHEATSHEET.md` 的 `read_at` 条目补越界口径（M520）。
+
 ## M519（2026-12-17）：Windows 轨两门收口 —— W32 发行包一致性 + W43 风暴脚本负控
 
 > **一句话**：M518 记在排除台账里的两门（W32 · W43）收口进链：W32 门内自给临时包 +

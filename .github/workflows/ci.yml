@@ -3698,3 +3698,36 @@ jobs:
           if [ $rc -eq 2 ]; then echo "⚠ m518_win32_gates ENV（环境不成立 rc=2）"; exit 0; fi
           if [ $rc -ne 0 ]; then echo "❌ m518_win32_gates rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m518_win32_gates PASS"
+      - name: m520_io_nonreg（读盘面「非普通文件」拒读 · M520 · 缺陷 1088）
+        #   病史（px 0.2.519 实测）：read_bytes(目录) 静默 rc=0/len=0；read_bytes/read_file(FIFO) 挂死。
+        #   修法：runtime.c px_read_nonreg_reason（stat + S_ISDIR/S_ISFIFO，open 之前判）四入口共用。
+        #   判据：C1–C4 目录/FIFO 两函数响亮 · C5–C7 正控（空文件/NUL/dev/null）· C8 同文 ·
+        #         C9 VM 轨同形 · C10 静态守卫。
+        if: always()
+        run: |
+          set +e
+          bash examples/m520_io_nonreg/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m520_io_nonreg rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m520_io_nonreg PASS"
+      - name: m520_import_nonreg（import 目标非普通文件 · M520 · 缺陷 1074）
+        #   病史：import FIFO ⇒ 两轨挂死（cg_load_module 的 read_file 阻塞 open）。
+        #   判据：C1–C4 目录/FIFO 两轨 rc=1 不挂死 · C5/C6/C7 正控（正常/空/不存在模块照旧）· C8 静态守卫。
+        if: always()
+        run: |
+          set +e
+          bash examples/m520_import_nonreg/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m520_import_nonreg rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m520_import_nonreg PASS"
+      - name: m520_read_at（read_at 越界必须响亮 · M520 · 缺陷 1102）
+        #   病史：read_at(p, 1000, 10)（5 字节）⇒ "" rc=0 零诊断（remain 被夹成 0）。
+        #   口径：offset > size 响亮 `io: 读取越界`；offset == size / 部分越界仍截断返回（不改）。
+        #   判据：C1 远越界响亮 · C2–C5 正控（EOF/部分/正常/len=0）· C6–C8 既有边界 · C9 VM 轨 · C10 静态守卫。
+        if: always()
+        run: |
+          set +e
+          bash examples/m520_read_at/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m520_read_at rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m520_read_at PASS"
