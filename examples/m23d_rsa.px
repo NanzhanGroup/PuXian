@@ -26,7 +26,13 @@ def main():
     # 篡改数据验证失败
     assert(rsa_verify("tampered", sig, k.n, k.e) == false)
     # 篡改签名验证失败
-    bad_sig = sig[0:254] + "00"
+    # 篡改签名验证失败：末字节强制换成与原名不同的值
+    # （写死 "00" 时：真签名末字节恰为 00 的概率 1/256，bad_sig 会与原签名逐字节相同
+    #   ⇒ assert(rsa_verify(...)==false) 偶发假红。2026-12-17 CI 实测命中一次）
+    if sig[254:256] == "00":
+        bad_sig = sig[0:254] + "01"
+    else:
+        bad_sig = sig[0:254] + "00"
     assert(rsa_verify(msg, bad_sig, k.n, k.e) == false)
 
     # 数据过长 → null（模长 128 字节，最多 128-11=117 字节）
