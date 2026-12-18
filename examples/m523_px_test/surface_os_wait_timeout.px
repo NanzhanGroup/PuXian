@@ -1,0 +1,7 @@
+# M523 补2 · os_wait_timeout 的 .px 冒烟语料（native 覆盖面台账 M250 的约定：
+#   「被门语料触碰」= 名字出现在 examples/ 或 registry/ 的 .px 里；门脚本不算）
+def main():
+    let p = os_spawn("sleep", ["5"], false)
+    let r = os_wait_timeout(p, 200)
+    print("wait_timeout=" + str(r))
+main()

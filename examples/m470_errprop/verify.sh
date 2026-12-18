@@ -14,8 +14,9 @@
 #   iexpr.px 的 Try 节点在 **「?」 处**做顶层判据（与 cg_expr.px:783 / vm.c:1156 同一落点）·
 #   istmt.px 的 TryCatch **不捕获** __prop__（原样上抛）。
 #
-# 判据：C1..C3 三种形态**解释轨 ⇄ C 轨同文**且不含内部标记；C4..C7 正控（顶层无 try / 取 Ok /
-#   函数内传播 / panic 仍可捕获）；C8 静态守卫（修法在位 —— 修前件必红）。
+# 判据：C1..C3 三种形态**解释轨 ⇄ C 轨同文**且不含内部标记；C4..C6 正控（顶层无 try / 取 Ok /
+#   函数内传播）；C7 正控（M523 · D1081：R2xxx 不可捕获 ⇒ try 不吞 panic）；
+#   C8 静态守卫（修法在位 —— 修前件必红）。
 # ============================================================
 . "$(dirname "$0")/../../selfhost/gate_lock.sh" || { echo "❌ 门级互斥锁 source 失败" >&2; exit 2; }
 set -uo pipefail
@@ -163,9 +164,18 @@ three_track E "$TMP/E.px"
 all_same E && [ "$(cat "$TMP/E.vm.out")" = "r=Err(boom)" ] && ok "C6 两轨 r=Err(boom)" || bad "C6 期望两轨 r=Err(boom)（实得 '$(cat "$TMP/E.vm.out")'）"
 
 echo
-echo "[7/8] C7 正控 · try 仍能捕获 panic（修法不得把 try 变成不捕获）"
+echo "[7/8] C7 正控 · try 不得吞掉进程级致命（M523 · D1081 起 R2xxx 不可捕获）"
 three_track P "$TMP/P.px"
-all_same P && [ "$(cat "$TMP/P.vm.out")" = "panic-caught=R2001: p" ] && ok "C7 两轨 panic-caught=R2001: p" || bad "C7 期望两轨 panic-caught=R2001: p（实得 '$(cat "$TMP/P.vm.out")'）"
+all_same P && ok "C7 各轨 stdout+rc 一致" || bad "C7 各轨不一致（stdout/rc 分叉）"
+for t in vm ip cf; do
+  if [ "$(cat "$TMP/P.$t.rc")" != "0" ] \
+     && grep -q 'R2001' "$TMP/P.$t.err" \
+     && ! grep -q 'panic-caught' "$TMP/P.$t.out"; then
+    ok "C7 $t panic 未被 try 捕获（rc=$(cat "$TMP/P.$t.rc") · R2001 在 stderr）"
+  else
+    bad "C7 $t 期望 rc≠0 + stderr R2001 + 无 panic-caught（实得 rc=$(cat "$TMP/P.$t.rc") out='$(cat "$TMP/P.$t.out")' err='$(head -c 120 "$TMP/P.$t.err")'）"
+  fi
+done
 
 echo
 echo "[8/8] C8 静态守卫 · 修法在位（修前件必红）"

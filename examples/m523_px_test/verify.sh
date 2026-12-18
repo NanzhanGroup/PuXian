@@ -93,6 +93,14 @@ grep -q 'TIMEOUT' "$ROOT/tools/pxtest.px" >/dev/null 2>&1 \
 grep -q 'os_wait_timeout' "$ROOT/runtime/runtime.c" >/dev/null 2>&1 \
   && ok "S3 runtime.c os_wait_timeout 在位" || bad "S3 runtime 无 os_wait_timeout"
 
+# C7 · M523 补2：os_wait_timeout 的 .px 冒烟（native 覆盖面台账 m250 要求存在 .px 语料）
+"$PX" run "$ROOT/examples/m523_px_test/surface_os_wait_timeout.px" > "$TMP/owt.log" 2>&1; r=$?
+if [ "$r" = 0 ] && grep -q 'wait_timeout=-9' "$TMP/owt.log"; then
+    ok "C7 os_wait_timeout 冒烟：200ms 超时 ⇒ SIGKILL 返回 -9"
+else
+    bad "C7 os_wait_timeout 冒烟失败（rc=$r out=$(head -c 160 "$TMP/owt.log")）"
+fi
+
 echo
 echo "════ PASS=$pass FAIL=$fail ════"
 [ "$fail" -eq 0 ] && { echo "M523-PX-TEST-OK"; exit 0; }

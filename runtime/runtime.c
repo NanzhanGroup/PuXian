@@ -14729,8 +14729,10 @@ static LXValue json_parse_value(JsonCtx* j, int depth);
 static LXValue json_parse_value(JsonCtx* j, int depth) {
     // M505（缺陷 1157）：解析器同样递归 —— 深层 `[[[…]]]` 直接 SIGSEGV；这里与
     //   stdlib/go_json_scan.px 的 GJS_MAX_DEPTH（Go scanner 口径）对齐，超限响亮报错。
+    // M523 补2：JSON 嵌套深度是「长度上限」域（R1006），不是进程级栈溢出（R2003）。
+    //   D1081 起 R2xxx 不可被 try/catch 捕获 ⇒ json 深度必须走 R1006（可捕获，与渲染深度一致）。
     if (depth > PX_JSON_MAX_DEPTH)
-        px_error("R2003: json 嵌套超过 %d 层", PX_JSON_MAX_DEPTH);
+        px_error("R1006: json 嵌套超过 %d 层", PX_JSON_MAX_DEPTH);
     json_ws(j);
     if (*j->p == '{') {
         j->p++;
@@ -14908,8 +14910,9 @@ static void jout_escape(JOut* o, const char* s) { jout_escape_n(o, s, (int)strle
 static void json_stringify_value_raw(JOut* o, LXValue v, int depth);
 static void json_stringify_value_d(JOut* o, LXValue v, int depth) {
     // M505（缺陷 1131 / 1157）：深度守卫（环检测之外的另一半）—— 超限响亮报错，不 SIGSEGV
+    // M523 补2：同 json_parse（R1006 长度上限；R2xxx 自 D1081 起不可捕获）
     if (depth > PX_JSON_MAX_DEPTH)
-        px_error("R2003: json 嵌套超过 %d 层（序列化拒绝深嵌套值）", PX_JSON_MAX_DEPTH);
+        px_error("R1006: json 嵌套超过 %d 层（序列化拒绝深嵌套值）", PX_JSON_MAX_DEPTH);
     // 缺陷 125（M145）：环上**报错**（不段错误）。Go `json.Marshal` 在环上返回
     //   `json: unsupported value: encountered a cycle via ...` ⇒ 此处同族文案可诊断。
     if (px_is_container(v)) {

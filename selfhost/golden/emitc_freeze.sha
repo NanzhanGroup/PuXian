@@ -392,10 +392,11 @@ examples/m522_hex_loud/hex_loud.px src=c5974727c73f2227 dep=f19bc5cb9c9360c4 rc=
 examples/m522_json_nonfinite/json_nonfinite.px src=d4e1a1f2b162f491 dep=902a7d67e3bfcd98 rc=0 out=af29e698988807897917f1ec3643b246 err=e3b0c44298fc1c14
 examples/m522_pow_overflow/pow_big.px src=0d34611dde79502e dep=ae25fa0d8e1516c0 rc=0 out=a0e8838e72f55eb82ae5bed23e3e4573 err=e3b0c44298fc1c14
 examples/m522_pow_overflow/pow_probe.px src=0b9108a411da5176 dep=ddd1723fdfd80139 rc=0 out=17ec5557cbaa611f6b163171a1a39f35 err=e3b0c44298fc1c14
-examples/m522_sv_range/sv_range.px src=26e8b4b380fe223f dep=ca0f5b91d3ae68bc rc=0 out=96d597a046a24ee29ff4dc334c9b5a28 err=e3b0c44298fc1c14
+examples/m522_sv_range/sv_range.px src=e1ad97394976eca0 dep=7711a161974273c6 rc=0 out=247ac2fcb135676bc80785628b2a06ca err=e3b0c44298fc1c14
 examples/m522_sv_range/sv_range2.px src=1357cf0285e46de0 dep=01b6860aa5fe1506 rc=0 out=bb2116729b39aa552e86468b31347683 err=e3b0c44298fc1c14
 examples/m522_time_parse/time_parse.px src=c279423b48f0a12c dep=3e9067f0f7aedf8b rc=0 out=fc06a723de4d1e1d9b5f78fa2f6efc64 err=e3b0c44298fc1c14
 examples/m522_write_payload/write_payload.px src=4ea0a3e9e48752a7 dep=3986248f8d3eda33 rc=0 out=9eb794972a2a1b2c616f66da125b77ac err=e3b0c44298fc1c14
+examples/m523_px_test/surface_os_wait_timeout.px src=26c7d14766d1732b dep=d58c503d38cbe892 rc=0 out=867a00c770269bc7beca5a0890bf6e3e err=e3b0c44298fc1c14
 examples/m58_hwmond/collect.px src=eaeca76c00659539 dep=5f87dd16bf786d58 rc=0 out=de0728c1fc763b012179b9e731d4356c err=e3b0c44298fc1c14
 examples/m58_hwmond/main.px src=60474f36b57eca28 dep=938ba3d1b0a04d0e rc=0 out=adeafba146de6551f789d495a6ba3f25 err=e3b0c44298fc1c14
 examples/m58_hwmond/notify.px src=55c6fe1813951024 dep=3ba790f5ad60447e rc=0 out=ecffed1071d629117dcf26d2a06fa51f err=e3b0c44298fc1c14
