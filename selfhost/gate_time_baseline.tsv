@@ -457,3 +457,4 @@ upstream_tests	1695	OK	chain-20261218-214925
 version_drift	0	OK	chain-20261218-100517
 version_golden	1	OK	preflight-20261218-154329
 zombie_reap	26	OK	chain-20261218-214925
+m524_negctl_residue	1	OK	20261219-M524

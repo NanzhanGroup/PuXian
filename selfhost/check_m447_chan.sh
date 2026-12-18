@@ -190,16 +190,20 @@ fi
 if [ "$QUICK" = "1" ]; then
   echo "⏭  N1 负控跳过（--quick）"
 else
-  BAK="$TMP/runtime.c.bak"
-  cp -f "$RT" "$BAK"
-  # 只注释掉接收侧的唤醒语句（保留代码结构，模拟「修复被回退」）
+  # D1085：就地改源码走哨兵原语（gitdir/negctl-inflight/<gate>.<pid> + trap + sha256 对拍还原）
+  . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/negctl_lib.sh"
+  NEGCTL_OK=1
+  NEGCTL_ROOT="$ROOT" negctl_begin m447_chan runtime/runtime.c >/dev/null 2>&1 || NEGCTL_OK=0
+  [ "$NEGCTL_OK" = 1 ] || bad "N1 负控哨兵起不来（negctl_begin 失败）"
+  # 只注释掉接收侧的唤醒语句（保留代码结构，模拟「修复被回退」）；注入块带起止标记（NEGCTL 组）
   python3 - "$RT" <<'PYEOF'
 import sys, io
 p = sys.argv[1]
 s = open(p, encoding='utf-8', errors='replace').read()
 old = "            px_coro_wake(chan_sig_send(o));"
 assert old in s, "负控锚点缺失"
-s = s.replace(old, "            { struct PxCoro* _sink = NULL; (void)_sink; }", 1)
+B = "NEG" + "CTL-BEGIN"; E = "NEG" + "CTL-END"
+s = s.replace(old, "            /* " + B + " m447_chan */ { struct PxCoro* _sink = NULL; (void)_sink; } /* " + E + " m447_chan */", 1)
 open(p, 'w', encoding='utf-8').write(s)
 PYEOF
   if [ $? -ne 0 ]; then
@@ -214,7 +218,9 @@ PYEOF
       bad "N1 负控编译失败"
     fi
   fi
-  cp -f "$BAK" "$RT"; BAK=""
+  if [ "$NEGCTL_OK" = 1 ]; then
+    negctl_end || bad "N1 负控还原失败（sha256 对拍不等 ⇒ 哨兵保留，全量门会被拒起）"
+  fi
   # 恢复后必须重新变绿（顺带自证「恢复生效」而不是「碰巧没编进去」）
   BINR=$(build "$TMP/rep950.px" rep950r)
   if [ -n "${BINR:-}" ] && [ -x "$BINR" ]; then

@@ -207,6 +207,13 @@ ms_is_numeric() {  # 里程碑号必须纯数字：0 是，1 否
 gate_check() {  # gate_check <root> → 0 全绿 / 4 有红 / 2 环境错
     local r="$1" reg="$1/selfhost/gates.registry.sh" g rc log tsv rows t0 missing=0
 
+    # D1085：负控哨兵在 ⇒ 上次就地改源码的负控门没还原 ⇒ 拒起（防 tag/发布踩在打桩树上）
+    local _gd_s; _gd_s="$(git -C "$r" rev-parse --absolute-git-dir 2>/dev/null)"
+    if [ -n "$_gd_s" ] && [ -d "$_gd_s/negctl-inflight" ] && [ -n "$(ls -A "$_gd_s/negctl-inflight" 2>/dev/null)" ]; then
+        echo "❌ 负控哨兵在（$_gd_s/negctl-inflight 非空）—— 上次负控未还原，拒绝跑 preflight 门档" >&2
+        return 2
+    fi
+
     [ -f "$reg" ] || { echo "❌ 缺 registry：$reg" >&2; return 2; }
 
     # ① 存在性自证：名字不在 registry ⇒ 环境错，绝不「跳过继续」

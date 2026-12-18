@@ -705,6 +705,17 @@ jobs:
           if [ $rc -eq 3 ]; then echo "⚠ m524_devnull_window ENV（前提不成立 rc=3）"; exit 0; fi
           if [ $rc -ne 0 ]; then echo "❌ m524_devnull_window rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m524_devnull_window PASS"
+      - name: m524_negctl_residue（负控残留判据 · M524 · 缺陷 1085）
+        #   病史：负控门就地改源码（m447 的 _sink 占位）被 5071ec3e 提交进 runtime.c ⇒ 整轮全量门在打桩树上跑。
+        #   判据：R1 HEAD 标记（负控）· R2 工作树标记（负控）· R3 残留哨兵（死/活负控）· A1 编排锚（负控）· S1 原语回合 · G2 零污染。
+        if: always()
+        run: |
+          set +e
+          bash selfhost/check_negctl_residue.sh
+          rc=$?
+          if [ $rc -eq 3 ]; then echo "⚠ m524_negctl_residue ENV（前提不成立 rc=3）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m524_negctl_residue rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m524_negctl_residue PASS"
       - name: m444_stream（门档输出边跑边转 · M444 · 缺陷 933）
         #   病史：M443 收口跑 release_preflight --gates 42 分钟，外面日志全程 0 字节。
         #   判据 10 条：形状 3（tail 转 stderr / PREFLIGHT_STREAM_OFF / PID 收尾）·

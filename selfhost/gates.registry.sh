@@ -3342,4 +3342,6 @@ gate_timeout m524_commit_scope 300
 run m524_commit_scope bash selfhost/check_commit_scope.sh
 gate_timeout m524_devnull_window 300
 run m524_devnull_window bash selfhost/check_devnull_window.sh
+gate_timeout m524_negctl_residue 300
+run m524_negctl_residue bash selfhost/check_negctl_residue.sh
 

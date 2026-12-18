@@ -220,6 +220,15 @@ STUB
 fi
 
 echo "M${MS}-FULLGATE-START ts=$TS head=$HEAD engine=shard_run" | tee "$LOG"
+# D1085：负控哨兵在 ⇒ 上一次就地改源码的负控门没还原（或被 SIGKILL 打断）
+if [ -d "$(git rev-parse --git-dir)/negctl-inflight" ] && [ -n "$(ls -A "$(git rev-parse --git-dir)/negctl-inflight" 2>/dev/null)" ]; then
+  echo "❌ 负控哨兵在（$(git rev-parse --git-dir)/negctl-inflight 非空）—— 上次负控未还原，拒绝起全量门" | tee -a "$LOG"
+  printf 'M%s-PIPELINE-EXIT=fullgate-FAIL rc=3 red=NEGCTL-INFLIGHT ts=%s\n' "$MS" "$(date '+%F %T')" > "$EXIT_MARK"
+  [ "$NOTIFY" = 1 ] && notify_or_fallback p1 \
+    "M${MS} 全量门未起：负控哨兵在" "上一次负控门就地注入后没还原（.git/negctl-inflight 非空）⇒ 判据会读到打桩源码，已拒绝起门。"
+  exit 3
+fi
+
 # 树脏 ⇒ 判据读到的不是提交内容（门内负控还会 snapshot/restore 覆盖未提交改动）
 if [ -n "$(git status --porcelain)" ]; then
   echo "❌ 工作树不干净，拒绝起全量门（先提交）" | tee -a "$LOG"
