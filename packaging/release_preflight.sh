@@ -187,6 +187,13 @@ PRECHECK_GATES=(
     check_gate_paths                                     # 门里不许写死开发机绝对路径（M213 · 实测 21s）
     orphan_gates                                         # 有 verify.sh 就必须有运行器跑它（M249/M401）
     m421_examples_coverage                               # 示例语料必须登记 + 不许只有黑盒（M421）
+    # ── M524 · D1070：自举证明也前置（43 → 44 门，基线实测 35s · chain-20261218-214925）──
+    #   病史：preflight 43 门里没有 bootstrap_prove —— 只有第 66 行「版本位修法」的提示文案
+    #   提到它。编译器源码（selfhost/*.px）改坏「自举一致性」（pxc 编 compiler.px 与
+    #   golden/compiler.c 逐字节不一致）时，要等 3 小时全量链才被发现。
+    #   门号写法：registry 里是 run bootstrap_prove bash selfhost/bootstrap_prove.sh ⇒ 名字
+    #   bootstrap_prove；它不进 404 门分片之外的新号，直接复用既有门（基线 35s 已有一行）。
+    bootstrap_prove
 )
 
 ms_is_numeric() {  # 里程碑号必须纯数字：0 是，1 否
@@ -542,6 +549,20 @@ STUB3
                        || bad "G-P3 负控前提不成立：第 1 秒 runner 已退出，判据无效"
     [ "$off_early" = 0 ] && ok "G-P3 负控：PREFLIGHT_STREAM_OFF=1 时中途输出里没有 EARLY（判据有牙）" \
                          || bad "G-P3 负控红不了：关掉流式后中途仍能收到 EARLY"
+
+    # ── M524 · D1070：bootstrap_prove 必须在 PRECHECK_GATES 里 + 负控（registry 缺它 ⇒ rc=2）──
+    #   病史：43 门清单里没有它（只有第 66 行的修法提示文案提到）⇒ 自举一致性坏了要等
+    #   3 小时全量链才发现。本断言钉住「前置清单里看得见」，负控钉住「它真被存在性检查看管」。
+    _has_bp=0
+    for _g in "${PRECHECK_GATES[@]}"; do [ "$_g" = "bootstrap_prove" ] && _has_bp=1; done
+    [ "$_has_bp" = 1 ] && ok "G-P4 D1070：PRECHECK_GATES 含 bootstrap_prove（$NG 门）" \
+                       || bad "G-P4 PRECHECK_GATES 不含 bootstrap_prove（D1070 未修）"
+    gmkrepo "$T/g8" bootstrap_prove
+    rc="$(ga "$T/g8" 0 "$NG" "$T/g8.out")"
+    [ "$rc" = 2 ] && ok "G-N7 负控：registry 里删掉 bootstrap_prove ⇒ rc=2（清单项不是摆设）" \
+                  || bad "G-N7 rc=$rc（应 2）"
+    grep -q '门名不在 registry：bootstrap_prove' "$T/g8.out" 2>/dev/null \
+        && ok "G-N7 点名缺的那门 = bootstrap_prove" || bad "G-N7 没点名 bootstrap_prove"
 
     echo "── 自测：$((n-FAIL))/$n 通过 ──"
     [ "$FAIL" = 0 ] || exit 1
