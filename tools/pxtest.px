@@ -22,26 +22,66 @@ def pt_build_src(blocks, call_line):
     out += call_line
     out += "\n"
     return out
+# M523 · D1075-A：测试函数有返回值 ⇒ 生成 `exit(name())`（退出码 0=PASS/非0=FAIL 契约）。
+#   修前一律生成 `name()`，返回值被丢弃 ⇒ `def test_x() -> int: return 2` 报 [PASS] rc=0。
+#   判定：签名行含 "->"（显式返回类型），或函数体里有 `return <expr>`（非裸 return）。
+def pt_returns_value(blocks, name):
+    var i = 0
+    while i < len(blocks):
+        let t = trim(blocks[i])
+        if starts_with(t, "def ") or starts_with(t, "pub def "):
+            let np = pp_def_name_params(t)
+            if np[0] == name:
+                if contains(t, "->"):
+                    return true
+                var j = i + 1
+                while j < len(blocks):
+                    let l = blocks[j]
+                    if len(l) > 0 and l[0] != " " and l[0] != "\t":
+                        break
+                    let lt = trim(l)
+                    if starts_with(lt, "return ") and trim(lt[7:]) != "":
+                        return true
+                    j += 1
+                return false
+        i += 1
+    return false
+# M523 · D1075-B：单测超时上限（ms），默认 300000，PXTEST_TIMEOUT_MS 覆盖。
+def pt_timeout_ms():
+    let v = env("PXTEST_TIMEOUT_MS")
+    if v == null or v == "":
+        return 300000
+    let n = int(v)
+    if n <= 0:
+        return 300000
+    return n
 # ---------- 逐测试运行（子进程 pxi） ----------
-# 返回 [rc, us]（rc: 0=PASS 非 0=FAIL/错误；us: 含 spawn+wait 墙钟微秒）
+# 返回 [rc, us, timed_out]（rc: 0=PASS 非 0=FAIL/错误；us: spawn+wait 墙钟微秒；
+#   timed_out: true = 超时被杀（R523 · D1075-B），此时 rc=-9）
 def pt_run_one(pxi_path, blocks, name, base_dir, tmp_seq):
     let tmp_path = base_dir + "/.px_test_tmp_" + str(os_pid()) + "_" + str(tmp_seq) + ".px"
-    var src = pt_build_src(blocks, name + "()")
+    var call = name + "()"
+    if pt_returns_value(blocks, name):
+        call = "exit(" + name + "())"
+    var src = pt_build_src(blocks, call)
     var werr = write_file(tmp_path, src)
     if werr != null:
         print_err("      [错误] 写临时文件失败: " + str(werr))
-        return [-2, 0]
+        return [-2, 0, false]
     let t0 = now_us()
     var pid = os_spawn(pxi_path, [tmp_path])
     var rc = -1
+    var timed_out = false
     if pid == null:
         rc = -2
         print_err("      [错误] 无法启动解释器 '" + pxi_path + "'（设 PX_PXI 指向 bootstrap/pxi）")
     else:
-        rc = os_wait(pid)
+        rc = os_wait_timeout(pid, pt_timeout_ms())
+        if rc == -9:
+            timed_out = true
     let us = now_us() - t0
     remove(tmp_path)
-    return [rc, us]
+    return [rc, us, timed_out]
 # ---------- 主流程 ----------
 # usage 文本
 # M205（缺陷 186 tools 面）：CLI 诊断走 stderr —— usage 按场景分流（--help→stdout；参数错→stderr）
@@ -54,6 +94,7 @@ def pt_usage(to_err):
     cli_out("pxtest —— PuXian 测试运行器（自举，M64-S5）", to_err)
     cli_out("用法: pxtest <file.px> [filter] [--list] [--version]", to_err)
     cli_out("  约定：顶层 def test_xxx() 无参函数 = 测试用例；逐用例独立运行", to_err)
+    cli_out("  返回值非 0 ⇒ 失败（exit(返回值)）；单测超时默认 300000 ms，PXTEST_TIMEOUT_MS 覆盖", to_err)
     cli_out("  filter：仅运行名字含该子串的测试；--list 只列出不运行", to_err)
 # 参数解析在 main
 def pt_run(file, filt, list_only):
@@ -124,8 +165,11 @@ def pt_run(file, filt, list_only):
         seq += 1
         let rc = res[0]
         let us = res[1]
+        let timed_out = res[2]
         let ms = float(us) / 1000.0
-        if rc == 0:
+        if timed_out:
+            print("[TIMEOUT] " + name + " (" + str(ms) + " ms, 上限 " + str(pt_timeout_ms()) + " ms)")
+        elif rc == 0:
             print("[PASS] " + name + " (" + str(ms) + " ms)")
             passed += 1
         else:

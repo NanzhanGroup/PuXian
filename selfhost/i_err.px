@@ -51,6 +51,21 @@ def i_err(code, msg, pos):
 #   位置与函数名由**捕获点**给出（longjmp 已跳过了出错语句的 Err 构造时机）。
 def i_rt_raw(msg, fname, line):
     return {"__err__": "", "msg": msg, "line": line, "col": 0, "fn": fname}
+# M523 · D1081（面 A）：R2xxx 是**进程级致命**（assert / panic / 栈溢出）—— docs/ERROR_CODES.md §2.2
+#   契约「不可捕获」。try/catch 遇它必须原样上抛（不是可捕获异常）。
+#   两种载体都要认：① i_err 的 __err__="R2001"；② native px_error 经 longjmp 捕回的无码载体
+#   （i_rt_raw，__err__=""、msg="R2001: ..."）。
+def i_err_is_fatal(e):
+    if type(e) != "dict" or not e.has("__err__"):
+        return false
+    let c = e["__err__"]
+    if type(c) == "string" and len(c) >= 2 and c[0] == "R" and c[1] == "2":
+        return true
+    if c == "" and e.has("msg") and type(e["msg"]) == "string":
+        let m = e["msg"]
+        if len(m) >= 2 and m[0] == "R" and m[1] == "2":
+            return true
+    return false
 # 运行时错误前缀行（解释轨唯一出口，格式与 runtime.px_error 逐字节同形）
 def i_err_rt(e):
     var fname = "<top>"

@@ -35,6 +35,36 @@ def cli_out(s, to_err):
 def usage(to_err):
     cli_out("pxfmt —— PuXian 代码格式化器（自举，M64a）", to_err)
     cli_out("用法: pxfmt <file.px> [-w|--write] [--check] [--diff] [--version]", to_err)
+# M523 · D1079：语法闸——不可解析的输入不产出、不写盘。
+#   修前：fmt 全程只走 fmtlexer（与 compiler 的 parser 是两份实现）⇒ 语法错误文件
+#   rc=0 照输出 / -w 直接覆盖用户原件 / --check 还指引去 fmt -w。
+#   闸走 bootstrap/pxpar（解析器本体，<10ms）：rc≠0 ⇒ 诊断转 stderr + 返回 1。
+#   返回：0=可格式化 · 1=语法错误 · 2=找不到 pxpar（显式报错，不假成功）
+def pxf_dirname(path):
+    var i = len(path) - 1
+    while i >= 0:
+        if path[i] == "/":
+            if i == 0:
+                return "/"
+            return path[0:i]
+        i -= 1
+    return "."
+def pxf_parse_gate(file):
+    var bin = env("PX_PXPAR")
+    if bin == null or bin == "":
+        bin = pxf_dirname(os_self_path()) + "/pxpar"
+    let r = os_capture(bin, ["--check", file])
+    if r == null:
+        print_err("pxfmt: 无法运行语法预检（找不到 pxpar：“ + bin + ”）；拒绝格式化（未产出、未写盘）")
+        return 2
+    if r["rc"] != 0:
+        let es = trim(r["stderr"])
+        if es != "":
+            print_err(es)
+        else:
+            print_err("pxfmt: 语法错误（pxpar rc=" + str(r["rc"]) + "）；未产出、未写盘")
+        return 1
+    return 0
 def main():
     let as_ = args()
     var file = ""
@@ -52,7 +82,7 @@ def main():
         elif a == "--diff":
             diff_only = true
         elif a == "--version" or a == "-v":
-            print("pxfmt 0.2.522 (普贤 PuXian fmt · M64a 自举)")
+            print("pxfmt 0.2.523 (普贤 PuXian fmt · M64a 自举)")
             exit(0)
         elif a == "--help" or a == "-h":
             usage(false)
@@ -71,6 +101,10 @@ def main():
         print_err("错误: 无法读取文件 " + file)
         exit(1)
     let src = read_file(file)
+    # M523 · D1079：不可解析的输入不得被「格式化」——否则 -w 会用坏文件覆盖用户原件
+    let gate = pxf_parse_gate(file)
+    if gate != 0:
+        exit(gate)
     let toks = lex_tokens_keep(src)
     let formatted = fmt_format(toks)
     if diff_only:

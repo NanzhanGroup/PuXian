@@ -57,7 +57,7 @@
 | 正则 | regex_match regex_find regex_search regex_find_all regex_replace regex_split |
 | JSON | json_parse json_stringify json_path json_path_set |
 | 文件 | read_file write_file append_file exists remove mkdir list_dir file_size read_bytes write_bytes |
-| 进程 | os_spawn os_wait os_kill env |
+| 进程 | os_spawn os_wait os_wait_timeout os_kill env |
 | 容器 | range type sorted reversed map filter reduce list dict keys/values/has/get/remove/append（方法） |
 | 进制 | hex_to_int int_to_hex int_to_bytes bytes_to_int |
 | 哈希/网络 | sha256 http_get（M45：lockfile 完整性校验 + 远程依赖下载）|

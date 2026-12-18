@@ -511,7 +511,16 @@ def cg_gen_select(arms, else_branch, indent):
     let pad = cg_pad(indent)
     let n = len(arms)
     if n == 0:
-        return "select 至少需要一个 case 分支"
+        # M523 · D1073-C：只有 `case _:` 的 select（else-only）—— 修前把中文错误串
+        #   "select 至少需要一个 case 分支" 当 C 代码写出（pxc rc=0、gcc 报中文语法错）。
+        #   口径对齐 VM 轨：无 arm ⇒ 顺序执行 else 体（或空）。
+        var es = ""
+        if else_branch != null:
+            var ei0 = 0
+            while ei0 < len(else_branch):
+                es += cg_gen_stmt(else_branch[ei0], indent)
+                ei0 += 1
+        return es
     let uid = cg_uid()
     var s = ""
     # M181（缺陷 193）：select 有**重试环**（goto _sel_retry）⇒ 分支体里的声明可能从未执行
@@ -544,12 +553,8 @@ def cg_gen_select(arms, else_branch, indent):
         order_init.append(str(oi))
         oi += 1
     s += pad + "    int _ord" + str(uid) + "[" + str(n) + "] = {" + join(", ", order_init) + "};\n"
-    if n > 1:
-        var shuffle = pad + "    for (int _i" + str(uid) + " = " + str(n) + " - 1; _i" + str(uid) + " > 0; _i" + str(uid) + "--) { "
-        shuffle += "int _j" + str(uid) + " = rand() % (_i" + str(uid) + " + 1); "
-        shuffle += "int _t" + str(uid) + " = _ord" + str(uid) + "[_i" + str(uid) + "]; _ord" + str(uid) + "[_i" + str(uid) + "] = _ord" + str(uid) + "[_j" + str(uid) + "]; _ord" + str(uid) + "[_j" + str(uid) + "] = _t" + str(uid) + "; "
-        shuffle += "}\n"
-        s += shuffle
+    # M523 · D1073-B：删掉 libc rand() 洗牌（三轨口径统一 = **声明顺序优先**）。
+    #   修前 C 轨伪随机排列、VM 轨恒声明序 ⇒ 同一程序两轨可观测行为不同。
     s += pad + "    LXValue _rv" + str(uid) + " = px_null();\n"
     s += pad + "    int _picked" + str(uid) + " = -1;\n"
     s += pad + "    for (int _k" + str(uid) + " = 0; _k" + str(uid) + " < " + str(n) + "; _k" + str(uid) + "++) {\n"

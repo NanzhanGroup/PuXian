@@ -240,6 +240,9 @@ PxVmState* px_vm_unbind(void) {
 static PxFrame* vm_frame_push(PxVmState* st, const PxVMFunc* f,
                               LXValue* args, int nargs, int ret_dst) {
     int idx = st->nframes;
+    // M523 · D1081-B：VM 帧深上限（与解释轨 PX_MAX_CALL_DEPTH=30000 同值）。
+    //   修前无限递归只涨帧不设上限 ⇒ 实测挂死（8s 超时 rc=124），docs 承诺的 R2003 从未落地。
+    if (idx >= 30000) px_error("R2003: 调用深度超过上限 30000（递归过深）");
     if (idx >= st->cap) {
         int ncap = st->cap * 2;
         PxFrame* nf = (PxFrame*)malloc((size_t)ncap * sizeof(PxFrame));

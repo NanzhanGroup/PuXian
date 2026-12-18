@@ -131,6 +131,11 @@ def i_builtin_sys_disp(name, args, pos):
         if len(args) != 1:
             return Err(i_r1002("os_wait 需要 (pid) 参数", pos))
         return Ok(os_wait(args[0]))
+    if name == "os_wait_timeout":
+        # M523 · D1075-B：带超时的等待（超时 → SIGKILL → 返回 -9）
+        if len(args) != 2:
+            return Err(i_r1002("os_wait_timeout 需要 (pid, ms) 参数", pos))
+        return Ok(os_wait_timeout(args[0], args[1]))
     if name == "os_kill":
         # M66：支持 (pid, sig[, group])；pxi 传宿主同名函数（解释器自身是编译产物，宿主已注册）
         # M197（缺陷 232）：修前 1 参/0 参都落到 `os_kill(args[0])` —— 0 参撞 `R1003 索引越界`，

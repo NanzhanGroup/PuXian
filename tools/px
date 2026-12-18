@@ -93,7 +93,7 @@ RT_DIR="$PXC_HOME/runtime"
 # 0=非 Windows；1=Windows（cc 名含 mingw/windows）。rt_src_files / rt_key /
 # rt_cache_compile / 链接分支都读它，避免在多处重复判 cc 名。
 PX_TARGET_WIN=0
-SELFHOST_VER="0.2.522"
+SELFHOST_VER="0.2.523"
 SELFHOST_MILESTONE="M-B9a"   # 自举内核血统标识（M87 起用户可见版本=RELEASE_VER，此标识留内部诊断用）
 
 # 用户可见版本号（M87：对齐 go/python 单版本号心智，一行、无括号长文案）。
@@ -2280,7 +2280,8 @@ cmd_parse() {
 
 # M64a：px fmt（PuXian 自举格式化器，bootstrap/pxfmt）
 cmd_fmt() {
-    "$PXFMT_BIN" "$@"
+    # M523 · D1079：语法闸需要 pxpar —— 用绝对路径注入，不吃 cwd
+    PX_PXPAR="${PX_PXPAR:-$PXPAR_BIN}" "$PXFMT_BIN" "$@"
 }
 
 # M64b：px lint（PuXian 自举静态检查器，bootstrap/pxlint）

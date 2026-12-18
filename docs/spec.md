@@ -576,6 +576,11 @@ select:
         ...              # 默认分支（非阻塞）
 ```
 
+> **口径（M523 · D1073）**：① 多个 arm 同时就绪时**按声明顺序优先**（三轨一致；C 轨旧实现用
+> `rand()` 洗牌，已删）；② 只有 `case _:`（无 arm）的 `select` 合法：直接执行 `else` 体（不进入重试环）；
+> ③ 无 else 的 `select` 阻塞等待任一 chan 有数据后重试（C 轨 `px_select_wait` condvar；VM 轨 1ms 睡眠/协程让出）。
+> ④ 解释轨（Mini 子集）不支持并发原语。
+
 ### 7.4 锁
 v0.1 不提供锁原语，用 channel 实现互斥（Go 哲学）。`std.sync.Mutex` 后续加入标准库。
 
@@ -601,6 +606,12 @@ from std.collections import HashMap
 import "path/to/file.px"      # 相对路径导入（脚本模式）
 import "c/sqlite3"            # M42：显式 C 库 import（FFI）
 ```
+
+**选择性导入（`from m import a, b`）的边界（M523 · D1066）**：
+- 选择性过滤只作用于**本模块自身定义**；本模块内部 import 的依赖闭包仍整条合并（单层扁平 AST 模型，
+  `m` 的函数体要能调到它依赖的名字）。⇒ `bb` 若定义在 `m` 的内部 import 里，`from m import aa` 后 `bb()` 仍可调用。
+- 列出的名字在「本模块定义 ∪ 内部 import 导出」里都不存在 ⇒ 默认警告（含模块名与名字），
+  `PX_STRICT_MODULE=1` 时编译错误 E4008（修前零提示，跑到才 R1001）。
 
 #### 8.2.1 显式 C 库 import（M42）
 - `import "c/xxx"`：声明导入 C 库（路径以 `c/` 开头、不以 `.px` 结尾）→ 不加载 .px 文件，函数由 `extern def` 声明。
@@ -1645,6 +1656,7 @@ E4004 import 模块顶层非声明语句被跳过（M466；PX_STRICT_MODULE=1 �
 E4005 模块 main 不导出（M466；同上）
 E4006 顶层 return：return 只能在函数体内使用（M523 · D1067）
 E4007 循环外 break/continue：只能在 for/while 循环体内使用（M523 · D1068）
+E4008 选择性导入列出了模块里不存在的名字（M523 · D1066；默认告警，PX_STRICT_MODULE=1 时致命）
 ```
 
 ### 11.2 运行时错误（R1xxx）
@@ -1668,8 +1680,11 @@ R1011 通道已关闭        # 向已关闭通道发送 / 从已关闭且为空�
 
 R2001 panic 调用 / assert 失败（M191 起：`assert(false)` ⇒ `R2001: 断言失败`）
 R2002 协程崩溃（未捕获错误）
-R2003 栈溢出
+R2003 栈溢出（M523 起：调用深度超 30000 帧）
 ```
+
+> **R2xxx 不可被 `try/catch` 捕获**（M523 · D1081，对齐 ERROR_CODES.md §2.2）：三轨一致。
+> 协程（`spawn`）内的 R2 默认识别为隔离（该协程终止，宿主继续，退出码 1；`PX_SPAWN_ISOLATE=0` 关闭）。
 
 > R1002 / R1003 / R1008 是三条**最常被踩**的码：语义边界见 §17（语义一致性收口）与
 > [`DICT_STRICT_MIGRATION.md`](DICT_STRICT_MIGRATION.md)。

@@ -311,7 +311,7 @@ examples/m318_mem_layers/proxy.px src=98dac87c7cda4f25 dep=0f71527f33426a50 rc=0
 examples/m318_mem_layers/srv.px src=a05c52e232f91274 dep=1e8855f9180a4b30 rc=0 out=f4871cca2227921e604d586c2f9e048b err=e3b0c44298fc1c14
 examples/m319_ws_eof_spin/srv.px src=65baa1acab255d65 dep=7d8e8be50b136a05 rc=0 out=1cea0970acb77c0781c28c0b0469da2c err=e3b0c44298fc1c14
 examples/m324_tls_failclosed/probe.px src=6b89fc50ceea0621 dep=dbf778215d7f1bb7 rc=0 out=11f6dd983c77381aa80783879008cdd4 err=e3b0c44298fc1c14
-examples/m372_data_enum/main.px src=71c7d75337988ff5 dep=459eafc5e7926d42 rc=0 out=3b82f8343c2c75742221098636da25da err=e3b0c44298fc1c14
+examples/m372_data_enum/main.px src=842a78fef4161827 dep=5a4001b21d75e929 rc=0 out=52e07e5b1c616c6547899f5bef1a85f8 err=e3b0c44298fc1c14
 examples/m372_data_enum/value.px src=8cae8bff3a30e3fe dep=a9da85a7d87b48d5 rc=0 out=d152e95888a859f2e32e54e030465398 err=e3b0c44298fc1c14
 examples/m372_sni_slot/capacity.px src=424c1231b37b2107 dep=c503d899c18f8c8f rc=0 out=558c01ade4f7b5a63d5206665c002963 err=e3b0c44298fc1c14
 examples/m373_data_enum_nested/badpat.px src=70f3968bd6a29856 dep=5139d0707cb737ce rc=1 out=e3b0c44298fc1c149afbf4c8996fb924 err=1525fc7abadbb4e3
@@ -432,7 +432,7 @@ examples/m64_bench/bench.px src=4b1a2e167ee84ab6 dep=c2b5294c504ac85c rc=0 out=6
 examples/m64_doc/sample.px src=4a64f71581888c1a dep=d8cded668ee1d696 rc=0 out=33338a02585a5256209f1e6a0fba87c6 err=e3b0c44298fc1c14
 examples/m64_fmt/m64_fmt_gold.px src=b12b18039eeb3bf5 dep=0b1aeb2ee5ffd25f rc=0 out=b75f3e102080be9997cf44915db4fc1e err=e3b0c44298fc1c14
 examples/m64_fmt/m64_fmt_in.px src=d7690f1be99c4975 dep=f4af8e40f86bae4e rc=0 out=6380025b34590b4daf2d415e434a836b err=e3b0c44298fc1c14
-examples/m64_lint/bad.px src=a986c90e32939427 dep=46a179e004b6cb26 rc=0 out=978533cdf34e00918f9c688e09ae3a43 err=e3b0c44298fc1c14
+examples/m64_lint/bad.px src=a986c90e32939427 dep=46a179e004b6cb26 rc=0 out=978533cdf34e00918f9c688e09ae3a43 err=de6f85bc60c22572
 examples/m64_lint/clean.px src=544b90b539bbc912 dep=a78c78b04cd5c033 rc=0 out=423588181efd03a3d6d9b474107b773e err=e3b0c44298fc1c14
 examples/m64_lint/longline.px src=49b07080ecefbdf7 dep=07a54595ee535808 rc=0 out=547272a276659c2a32ca60c72a841573 err=e3b0c44298fc1c14
 examples/m64_test/sample.px src=6ae26081e46849ef dep=e08584bb11c25811 rc=0 out=d9717ff31617c731efd0eff3b357570c err=e3b0c44298fc1c14

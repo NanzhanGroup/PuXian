@@ -1,7 +1,7 @@
 {
  "generator": "tools/gen_native_table.sh",
  "source": "runtime/*.c px_set_global(px_native)",
- "count": 438,
+ "count": 439,
  "names": [
   "Err",
   "Ok",
@@ -254,6 +254,7 @@
   "os_spawn_capture",
   "os_spawn_capture_sep",
   "os_wait",
+  "os_wait_timeout",
   "panic",
   "pbkdf2_sha256",
   "pow",

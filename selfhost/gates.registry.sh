@@ -3290,3 +3290,31 @@ gate_timeout m522_exec_errno 300
 run m522_exec_errno bash examples/m522_exec_errno/verify.sh
 gate_timeout m522_time_parse 300
 run m522_time_parse bash examples/m522_time_parse/verify.sh
+# ══════════════════════════════════════════════════════════════════════
+# M523（2026-12-18）：语言前端 / 编译器语义（11 条，10 道门）
+#   静态检查/诊断：D1066 选择性导入 · D1083 match 穷尽 E3006 · D1084 错误码例外表 · D1082 重复顶层定义
+#   控制流：D1067 顶层 return · D1068 循环外 break/continue · D1081 R2xxx 不可捕获 + VM 栈深 · D1073 select 族
+#   性能：D1098 字符串字面量词法 O(L²) · 工具：D1075 px test · D1079 px fmt 语法闸
+#   判据：见各门 verify.sh 头注（修前件必红 + 正控 + 静态守卫）。
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m523_dup_toplevel 300
+run m523_dup_toplevel bash examples/m523_dup_toplevel/verify.sh
+gate_timeout m523_match_exhaustive 300
+run m523_match_exhaustive bash examples/m523_match_exhaustive/verify.sh
+gate_timeout m523_error_code_reachability 120
+run m523_error_code_reachability bash examples/m523_error_code_reachability/verify.sh
+gate_timeout m523_flow_static 300
+run m523_flow_static bash examples/m523_flow_static/verify.sh
+gate_timeout m523_selective_import 300
+run m523_selective_import bash examples/m523_selective_import/verify.sh
+gate_timeout m523_px_test 300
+run m523_px_test bash examples/m523_px_test/verify.sh
+gate_timeout m523_fmt_parse_gate 300
+run m523_fmt_parse_gate bash examples/m523_fmt_parse_gate/verify.sh
+gate_timeout m523_lex_scale 300
+run m523_lex_scale bash examples/m523_lex_scale/verify.sh
+gate_timeout m523_fatal_uncatchable 300
+run m523_fatal_uncatchable bash examples/m523_fatal_uncatchable/verify.sh
+gate_timeout m523_select_family 300
+run m523_select_family bash examples/m523_select_family/verify.sh
+

@@ -895,6 +895,7 @@ static LXValue bi_os_spawn(LXValue* args, int nargs, void* ctx);
 static LXValue bi_os_spawn_capture(LXValue* args, int nargs, void* ctx);
 static LXValue bi_os_spawn_capture_sep(LXValue* args, int nargs, void* ctx);   // M390 / PX-030
 static LXValue bi_os_wait(LXValue* args, int nargs, void* ctx);
+static LXValue bi_os_wait_timeout(LXValue* args, int nargs, void* ctx);   // M523 · D1075
 static LXValue bi_os_kill(LXValue* args, int nargs, void* ctx);
 static LXValue bi_os_capture(LXValue* args, int nargs, void* ctx); // M66
 // M188-FWD：字符串方法面 `.find` 的 rune 轴定位（定义在文件后段，方法表先用到）
@@ -5901,14 +5902,21 @@ void px_error(const char* fmt, ...) {
         va_end(cap);
         longjmp(g_json_opt_jb, 1);
     }
+    // M523 · D1081（面 A）：R2xxx 是**进程级致命**（assert / panic / 栈溢出）—— docs/ERROR_CODES.md §2.2
+    //   契约「不可捕获」。先把消息格式化出来判前缀：R2 ⇒ 不上交给 try 帧，走下面的打印 + exit(1)。
+    char px_err_pre[512];
+    {
+        va_list cap0;
+        va_start(cap0, fmt);
+        vsnprintf(px_err_pre, sizeof(px_err_pre), fmt, cap0);
+        va_end(cap0);
+    }
+    int px_fatal2 = (px_err_pre[0] == 'R' && px_err_pre[1] == '2');
     // M392（PX-025）：try 帧 —— 用户层捕获点。**不打印**（被捕获 = 已被处理，不是事故）。
     //   ⚠️ 必须在 fflush/打印**之前**（同 json_opt 的理由：否则 stderr 被污染，且部分 IO 已发生）。
     //   ⚠️ 先弹帧再 longjmp：handler 里再抛错要落到外层帧，不能跳回同一个 jmp_buf（死循环）。
-    if (t_try_top != NULL) {
-        va_list cap;
-        va_start(cap, fmt);
-        vsnprintf(t_try_msg, sizeof(t_try_msg), fmt, cap);
-        va_end(cap);
+    if (t_try_top != NULL && !px_fatal2) {
+        snprintf(t_try_msg, sizeof(t_try_msg), "%s", px_err_pre);
         PxTryFrame* tf = t_try_top;
         t_try_top = tf->prev;
         longjmp(tf->jb, 1);
@@ -16336,6 +16344,7 @@ void px_register_builtins(void) {
     px_set_global("os_spawn_capture", px_native("os_spawn_capture", bi_os_spawn_capture));
     px_set_global("os_spawn_capture_sep", px_native("os_spawn_capture_sep", bi_os_spawn_capture_sep));
     px_set_global("os_wait", px_native("os_wait", bi_os_wait));
+    px_set_global("os_wait_timeout", px_native("os_wait_timeout", bi_os_wait_timeout));   // M523 · D1075
     px_set_global("os_kill", px_native("os_kill", bi_os_kill));
     // M66：qg-issue 合入（unix_connect/os_capture/os_popen）
     px_set_global("unix_connect", px_native("unix_connect", bi_unix_connect));
@@ -17838,6 +17847,49 @@ static LXValue bi_os_wait(LXValue* args, int nargs, void* ctx) {
         return px_int(-1);
     }
     return px_int(px_wait_code(status));
+}
+
+// M523 · D1075-B：os_wait_timeout(pid, ms) → int 退出码（同 os_wait 口径）；超时 ⇒ SIGKILL 后返回 -9。
+//   修前无「带超时的 wait」原语 ⇒ px test 的用例死循环会把整个测试运行器永久挂住（CI 只看到 job 超时）。
+//   正常退出/信号终止的码值与 os_wait 完全一致（128+sig）；-9 专表「超时被杀」，与「被 SIGKILL 的 137」不撞。
+static LXValue bi_os_wait_timeout(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 2 || args[0].type != PX_INT || args[1].type != PX_INT)
+        px_error("R1002: os_wait_timeout 需要 (pid, ms) 参数");
+    pid_t pid = (pid_t)args[0].as.i;
+    int64_t ms = args[1].as.i;
+    if (ms < 0) ms = 0;
+    int status = 0;
+    if (px_stash_take(pid, &status)) return px_int(px_wait_code(status));
+    px_reap_claim(pid);
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (;;) {
+        pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid) return px_int(px_wait_code(status));
+        if (r < 0 && errno != EINTR) {
+            if (px_stash_take(pid, &status)) return px_int(px_wait_code(status));
+            return px_int(-1);
+        }
+        struct timespec nw;
+        clock_gettime(CLOCK_MONOTONIC, &nw);
+        int64_t el = (int64_t)(nw.tv_sec - t0.tv_sec) * 1000 + (int64_t)(nw.tv_nsec - t0.tv_nsec) / 1000000;
+        if (el >= ms) {
+            kill(pid, SIGKILL);
+            int i = 0;
+            while (i < 1000) {
+                pid_t r2 = waitpid(pid, &status, WNOHANG);
+                if (r2 == pid) return px_int(-9);
+                if (r2 < 0 && errno != EINTR) {
+                    if (px_stash_take(pid, &status)) return px_int(-9);
+                }
+                usleep(1000);
+                i += 1;
+            }
+            return px_int(-9);
+        }
+        usleep(2000);
+    }
 }
 
 static LXValue bi_os_kill(LXValue* args, int nargs, void* ctx) {

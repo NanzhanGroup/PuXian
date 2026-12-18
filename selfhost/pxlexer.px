@@ -331,7 +331,23 @@ def scan_string_tokens(interp):
         advance()
         return scan_multiline_string_tokens("'", pos_line, pos_col, interp)
     var out = []
-    var s = ""
+    # M523 · D1098 快路径：无转义/换行/插值的纯字面量 —— 原生 str_index_of_from 一次跳到收尾引号，
+    #   避开逐字符 peek/advance 的函数调用开销。有特殊字符则回落字符循环（语义不变）。
+    let q0 = str_index_of_from(g_src, quote, g_pos)
+    if q0 >= 0:
+        let seg = g_src[g_pos:q0]
+        var plain = true
+        if contains(seg, "\\") or contains(seg, "\n"):
+            plain = false
+        if interp and contains(seg, "$" + "{"):
+            plain = false
+        if plain:
+            out.append(["字符串", rust_str_debug(seg), pos_line, pos_col])
+            g_col += q0 - g_pos
+            g_pos = q0
+            advance()
+            return out
+    var parts = []   # M523 · D1098：list+join 代替 s += c（逐字符拼接是 O(L²)）
     while true:
         let c = peek()
         if c == "":
@@ -340,13 +356,13 @@ def scan_string_tokens(interp):
             advance()
             break
         if c == "\\":
-            s += scan_escape(pos_line, pos_col)
+            parts.append(scan_escape(pos_line, pos_col))
         elif c == "\n":
             err_at("E1002", "单行字符串不能跨行，请使用 \"\"\" 多行字符串", pos_line, pos_col)
         elif c == "$" and interp and peek2() == "{":
             advance()
             advance()
-            out.append(["字符串", rust_str_debug(s), pos_line, pos_col])
+            out.append(["字符串", rust_str_debug(join("", parts)), pos_line, pos_col])
             out.append(["+", "", pos_line, pos_col])
             out.append(["标识符", "str", pos_line, pos_col])
             out.append(["(", "", pos_line, pos_col])
@@ -357,15 +373,15 @@ def scan_string_tokens(interp):
                 k += 1
             out.append([")", "", pos_line, pos_col])
             out.append(["+", "", pos_line, pos_col])
-            s = ""
+            parts = []
         else:
-            s += c
+            parts.append(c)
             advance()
-    out.append(["字符串", rust_str_debug(s), pos_line, pos_col])
+    out.append(["字符串", rust_str_debug(join("", parts)), pos_line, pos_col])
     return out
 def scan_multiline_string_tokens(quote, pos_line, pos_col, interp):
     var out = []
-    var s = ""
+    var parts = []   # M523 · D1098：list+join
     while true:
         let c = peek()
         if c == "":
@@ -376,11 +392,11 @@ def scan_multiline_string_tokens(quote, pos_line, pos_col, interp):
             advance()
             break
         if c == "\\":
-            s += scan_escape(pos_line, pos_col)
+            parts.append(scan_escape(pos_line, pos_col))
         elif c == "$" and interp and peek2() == "{":
             advance()
             advance()
-            out.append(["字符串", rust_str_debug(s), pos_line, pos_col])
+            out.append(["字符串", rust_str_debug(join("", parts)), pos_line, pos_col])
             out.append(["+", "", pos_line, pos_col])
             out.append(["标识符", "str", pos_line, pos_col])
             out.append(["(", "", pos_line, pos_col])
@@ -391,11 +407,11 @@ def scan_multiline_string_tokens(quote, pos_line, pos_col, interp):
                 k += 1
             out.append([")", "", pos_line, pos_col])
             out.append(["+", "", pos_line, pos_col])
-            s = ""
+            parts = []
         else:
-            s += c
+            parts.append(c)
             advance()
-    out.append(["字符串", rust_str_debug(s), pos_line, pos_col])
+    out.append(["字符串", rust_str_debug(join("", parts)), pos_line, pos_col])
     return out
 def scan_interp_nested_string(str_pos_line, str_pos_col):
     # M118：插值内的**转义引号字符串**字面量（${d[\"k\"]} 这类写法）。
@@ -404,7 +420,7 @@ def scan_interp_nested_string(str_pos_line, str_pos_col):
     let pos_line = g_line
     let pos_col = g_col
     advance()  # 吃掉开引号（调用方已确认是转义引号）
-    var s = ""
+    var parts = []   # M523 · D1098：list+join
     while true:
         let c = peek()
         if c == "":
@@ -418,31 +434,31 @@ def scan_interp_nested_string(str_pos_line, str_pos_col):
             if n == "\\":
                 advance()
                 advance()
-                s += "\\"
+                parts.append("\\")
                 continue
             if n == "n":
                 advance()
                 advance()
-                s += "\n"
+                parts.append("\n")
                 continue
             if n == "t":
                 advance()
                 advance()
-                s += "\t"
+                parts.append("\t")
                 continue
             if n == "r":
                 advance()
                 advance()
-                s += "\r"
+                parts.append("\r")
                 continue
             advance()
-            s += c
+            parts.append(c)
             continue
         if c == "\n":
             err_at("E1002", "单行字符串不能跨行，请使用 \"\"\" 多行字符串", str_pos_line, str_pos_col)
-        s += c
+        parts.append(c)
         advance()
-    return ["字符串", rust_str_debug(s), pos_line, pos_col]
+    return ["字符串", rust_str_debug(join("", parts)), pos_line, pos_col]
 def scan_interp_expr(str_pos_line, str_pos_col):
     let toks = []
     while true:
@@ -877,12 +893,11 @@ def next_token():
 # 源码首行可声明：# px 2026
 # 当前工具链最新稳定版：px 2026；声明 edition 高于 2026 → 报错 E-EDITION
 def check_edition(src):
-    var i = 0
-    var n = len(src)
-    var line = ""
-    while i < n and src[i] != "\n":
-        line += src[i]
-        i += 1
+    # M523 · D1098：首行用原生 str_index_of + 切片取（修前 `line += src[i]` 逐字符拼接 ⇒ O(L²)）
+    var line = src
+    let nl = str_index_of(src, "\n")
+    if nl >= 0:
+        line = src[0:nl]
     let t = trim(line)
     let parts = t.split(" ")
     if len(parts) >= 3 and parts[0] == "#" and parts[1] == "px":

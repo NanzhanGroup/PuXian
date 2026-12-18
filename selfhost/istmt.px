@@ -152,6 +152,9 @@ def i_exec_stmt(stmt, env):
                 let epr = tr.err()
                 if type(epr) == "dict" and epr.has("__prop__"):
                     return Err(epr)
+                # M523 · D1081（面 A）：R2xxx（assert/panic/栈溢出）进程级致命，try 不可捕获
+                if i_err_is_fatal(epr):
+                    return Err(epr)
                 caught = true
                 errv = epr
                 break

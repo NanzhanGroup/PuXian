@@ -3852,3 +3852,94 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m522_time_parse rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m522_time_parse PASS"
+      - name: m523_dup_toplevel（重复顶层定义 · M523 · 缺陷 1082）
+        #   修前：同文件重复 def 静默取后者；lint 漏顶层 var 重名。修后构建给 E4001 警告（rc 不变）+ lint L005 覆盖。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_dup_toplevel/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_dup_toplevel rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_dup_toplevel PASS"
+      - name: m523_match_exhaustive（match 未穷尽 E3006 · M523 · 缺陷 1083）
+        #   修前：match 非穷尽无静态检查；修后 build/lint 拒 E3006（语句位+表达式位）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_match_exhaustive/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_match_exhaustive rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_match_exhaustive PASS"
+      - name: m523_error_code_reachability（错误码可达性审计 · M523 · 缺陷 1084）
+        #   文档错误码要么实现里有命中、要么在 docs/ERROR_CODE_ALLOW.tsv 登记例外。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_error_code_reachability/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_error_code_reachability rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_error_code_reachability PASS"
+      - name: m523_flow_static（顶层 return / 循环外 break/continue · M523 · 缺陷 1067 + 1068）
+        #   修前：顶层 return build rc=0 吞 main；循环外 break/continue 漏内部符号。修后 E4006 / E4007。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_flow_static/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_flow_static rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_flow_static PASS"
+      - name: m523_selective_import（选择性导入未匹配名 · M523 · 缺陷 1066）
+        #   修前：from a import Nope 零提示。修后默认告警、PX_STRICT_MODULE=1 ⇒ E4008。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_selective_import/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_selective_import rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_selective_import PASS"
+      - name: m523_px_test（px test 返回值传播 + 超时 · M523 · 缺陷 1075）
+        #   修前：return 2 仍 PASS；死循环挂死。修后 exit(返回值) + os_wait_timeout + [TIMEOUT]。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_px_test/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_px_test rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_px_test PASS"
+      - name: m523_fmt_parse_gate（px fmt 语法闸 · M523 · 缺陷 1079）
+        #   修前：fmt 对语法错误输入 rc=0 / -w 覆盖原件 / --check 误导。修后 pxpar 闸：不产出不写盘。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_fmt_parse_gate/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_fmt_parse_gate rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_fmt_parse_gate PASS"
+      - name: m523_lex_scale（字符串字面量词法 O(L²) · M523 · 缺陷 1098）
+        #   修前：40KB 字面量 3079ms vs 空行 202ms（14.9×）。修后 R40 ≤ 4.0。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_lex_scale/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_lex_scale rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_lex_scale PASS"
+      - name: m523_fatal_uncatchable（R2xxx 不可捕获 + VM 栈深 R2003 · M523 · 缺陷 1081）
+        #   修前：try{assert} 被捕获 rc=0；VM 递归挂死。修后 R2 跳过 try 帧 + VM 帧深 30000 ⇒ R2003。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_fatal_uncatchable/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_fatal_uncatchable rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_fatal_uncatchable PASS"
+      - name: m523_select_family（select 族：忙等 / rand 洗牌 / else-only · M523 · 缺陷 1073）
+        #   修前：VM 无 else select 忙等 · C 轨 rand() 洗牌 · 只有 case _ 时中文串写进 C。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_select_family/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_select_family rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_select_family PASS"
+

@@ -1,3 +1,60 @@
+## M523（2026-12-18）：语言前端 / 编译器语义（11 条）—— match 穷尽 · 错误码例外表 · 重复顶层定义 · 顶层 return · 循环外 break · R2xxx 不可捕获 · VM 栈深 · select 族 · 选择性导入 · 字符串词法 O(L²) · px test 返回值/超时 · px fmt 语法闸（缺陷 1066 · 1067 · 1068 · 1073 · 1075 · 1079 · 1081 · 1082 · 1083 · 1084 · 1098）
+
+> **一句话**：前端/编译器语义面 11 条「静默 / 分叉 / 悬空」：match 不穷尽不报、文档错误码零实现、
+> 重复顶层定义静默取后者、顶层 return 吞 main、循环外 break 漏内部符号、R2xxx 被 try 捕获、
+> VM 递归挂死、select 三轨分叉（忙等/rand 洗牌/else-only 写中文进 C）、选择性导入零提示、
+> 40KB 字面量词法 14.9×、px test 丢返回值且无超时、px fmt 对语法错误假成功并覆盖原件。
+
+**版本**：0.2.522 → **0.2.523**。
+
+### 一 修法（selfhost/*.px + tools/*.px + runtime）
+
+- **D1083 match 未穷尽 E3006**（`selfhost/cg_module.px` + `tools/lint_core.px`）：泛型递归全 AST 走查（语句位/表达式位）；
+  `case _` / guard / 非变体模式 ⇒ 不判；`Shape.Circle(r)` 类型名可消歧。`examples/m372_data_enum` 三处补 `case _:`。
+- **D1084 错误码例外表**（新 `docs/ERROR_CODE_ALLOW.tsv`）：E3001 / E4002 / E4003 / R2002 四条登记例外。
+- **D1082 重复顶层定义**（
+  `cg_module.px` `cgm_check_dup_funcs_same`：同文件重复 FuncDef（定义不同）⇒ 警告 E4001（rc 不变）；
+  lint `lc_collect_top` 补顶层 VarDecl / TypeConst 的 L005。
+- **D1067 顶层 return / D1068 循环外 break·continue**（`cg_module.px` `cgm_flow_walk/cgm_check_flow`；lint 同构）：
+  Return 且 in_func==0 ⇒ **E4006**；Break/Continue 且 loops==0 ⇒ **E4007**（FuncDef/Closure 新帧，For/While loops+1）。
+- **D1066 选择性导入**（`cg_module.px`）：`from m import x` 列了但「本模块定义 ∪ 内层 import 导出」里都不存在 ⇒
+  默认警告，`PX_STRICT_MODULE=1` ⇒ **E4008**；面 B（内层 import 仍整条合并）是扁平 AST 设计边界，写入 docs/spec.md §8.2。
+- **D1081 R2xxx 不可捕获 / VM 栈深**（`runtime/runtime.c` px_error + `selfhost/istmt.px` TryCatch + `runtime/vm.c`）：
+  `px_error` 先格式化消息，`R2` 前缀 ⇒ 跳过 try 帧（打印 + exit(1)）；解释轨 `i_err_is_fatal` 原样上抛；
+  `vm_frame_push` 加帧深上限 30000 ⇒ `R2003: 调用深度超过上限 30000（递归过深）`（与解释轨 PX_MAX_CALL_DEPTH 同值）。
+  C 逃生舷（`--c`）未加帧深守卫（边界已登记）。
+- **D1073 select 族**（`selfhost/cg_stmt.px` + `selfhost/bc_emit_ctrl.px`）：
+  A VM 无 else 重试环前加 `sleep_us(1000)`（协程由 VM CALL 拦截让出，主线程 nanosleep）→ 不再忙等；
+  B 删 `rand()` 洗牌 ⇒ 三轨统一**声明顺序优先**；C `n==0`（只有 `case _:`）直接顺序执行 else 体，
+  不再把「select 至少需要一个 case 分支」当 C 代码写出。
+- **D1098 字符串字面量词法 O(L²)**（`selfhost/pxlexer.px`）：`scan_string_tokens` / `scan_multiline_string_tokens` /
+  `scan_interp_nested_string` 改 list+join；纯字面量快路径（原生 `str_index_of_from` 跳到收尾引号）；
+  `check_edition` 首行取 `str_index_of` 切片（修前也是逐字符 `line += src[i]`）。实测 40KB 字面量 3079ms → ~400ms（R40≈2.5 ≤ 4.0）。
+- **D1075 px test 返回值 / 超时**（`tools/pxtest.px` + `runtime/runtime.c` + `selfhost/ibuiltin_sys.px` + `interp.px`）：
+  有返回值（`-> T` 或体内 `return <expr>`）⇒ 生成 `exit(name())`；runtime 新增 `os_wait_timeout(pid, ms)`
+  （超时 SIGKILL ⇒ 返回 -9；与 os_wait 同码口径），pxtest 默认 300000ms / `PXTEST_TIMEOUT_MS` 覆盖 ⇒ `[TIMEOUT]` 且计失败。
+- **D1079 px fmt 语法闸**（`tools/pxfmt.px` + `selfhost/parser.px --check` + `tools/px` cmd_fmt 注入 PX_PXPAR）：
+  三个出口前先经 `pxpar --check`；rc≠0 ⇒ 原样转发诊断 + exit 1（不产出、不写盘）；找不到 pxpar 也不假成功。
+
+### 二 门（新增 10 条 · 394 → 404）
+
+- `m523_dup_toplevel`（D1082）· `m523_match_exhaustive`（D1083）· `m523_error_code_reachability`（D1084）·
+  `m523_flow_static`（D1067 + D1068）· `m523_selective_import`（D1066）· `m523_px_test`（D1075）·
+  `m523_fmt_parse_gate`（D1079）· `m523_lex_scale`（D1098）· `m523_fatal_uncatchable`（D1081）·
+  `m523_select_family`（D1073）。
+- 注册：`selfhost/gates.registry.sh` + `.github/workflows/ci.yml` + 门耗时基线（404 行）。
+
+### 三 文档
+
+- `docs/spec.md`：错误码表 +E4006/E4007/E4008 · select 口径（声明顺序优先 / else-only）· 选择性导入边界 · R2xxx 不可捕获。
+- `docs/ERROR_CODES.md` §2.2：R2xxx 不可捕获落定 + 协程隔离口径 + C 舥边界。
+- `docs/PUXIAN_CHEATSHEET.md` / `docs/MINI_SUBSET.md`：`os_wait_timeout` · select 声明顺序。
+- `docs/native_index.json`：+os_wait_timeout（439 natives）；`tools/lint_core.px` 内置名册重生成（455 名）。
+
+### 四 版本与重烘
+
+- 版本位 0.2.522 → 0.2.523；Linux 14 件 + win32 7 件重烘；golden/fnsha 随 bump。
+
 ## M522（2026-12-18）：静默错数据族（10 条）—— abs(-0.0) · JSON 非有限 · hex 畸形 · pow 回绕 · 写盘 data · bytes_concat · semver 范围 · exec errno · time_parse（缺陷 1087 · 1090 · 1091 · 1092 · 1105 · 1113 · 1114 · 1116 · 1120 · 1121）
 
 > **一句话**：十条「非法输入不报错、静默给个错值」的同族病灶：非法 hex 静默 null、

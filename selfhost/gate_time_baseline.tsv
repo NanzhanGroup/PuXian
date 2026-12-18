@@ -444,3 +444,13 @@ upstream_tests	1524	OK	chain-20261217-234233
 version_drift	1	OK	preflight-20261218-084308
 version_golden	1	OK	preflight-20261218-031301
 zombie_reap	25	OK	chain-20261217-234233
+m523_dup_toplevel	25	OK	20261218-M523
+m523_match_exhaustive	30	OK	20261218-M523
+m523_error_code_reachability	8	OK	20261218-M523
+m523_flow_static	25	OK	20261218-M523
+m523_selective_import	12	OK	20261218-M523
+m523_px_test	12	OK	20261218-M523
+m523_fmt_parse_gate	20	OK	20261218-M523
+m523_lex_scale	15	OK	20261218-M523
+m523_fatal_uncatchable	35	OK	20261218-M523
+m523_select_family	25	OK	20261218-M523

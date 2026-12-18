@@ -308,12 +308,25 @@ def cg_load_module(module, names, base_dir, out, std_defined):
         if st[0] == "Import":
             inner_imports.append([st[1], st[2]])
         ii += 1
+    # M523 · D1066：选择性导入的「未匹配名」判定需要「本模块自身定义 ∪ 内层 import 导出」。
+    #   out0 记录进入本模块加载前的共享追加表长度 ⇒ 只快照本次加载进来的（不含别的模块，
+    #   否则「另一个模块恰好同名」会让未匹配名判定假阴性）。
+    let out0 = len(out)
     var jj = 0
     while jj < len(inner_imports):
         cg_load_module(inner_imports[jj][0], inner_imports[jj][1], mod_dir, out, std_defined)
         jj += 1
     # 提取定义类语句（选择性导入只保留列出的名字）
     let selective = len(names) > 0
+    let vis0 = []
+    if selective:
+        var vi0 = out0
+        while vi0 < len(out):
+            let vn = cg_def_name(out[vi0])
+            if vn != null:
+                vis0.append(vn)
+            vi0 += 1
+    let sel_hit = []
     # M391 · PX-029：本模块**值级**导出名表（供 `别名.名字` 限定访问）
     let exp = []
     # M466（缺陷 1061-A/C）：被丢弃的顶层语句**记账**，加载完一次性告警。
@@ -350,6 +363,7 @@ def cg_load_module(module, names, base_dir, out, std_defined):
                 if not contains(names, name):
                     ki += 1
                     continue
+                sel_hit.append(name)
             if is_std:
                 if std_defined.has(name):
                     ki += 1
@@ -362,6 +376,29 @@ def cg_load_module(module, names, base_dir, out, std_defined):
             if st[0] == "FuncDef" or st[0] == "ExternDef" or st[0] == "VarDecl" or st[0] == "Assign":
                 exp.append(name)
         ki += 1
+    # M523 · D1066-A（面 A）：选择性导入列了、但本模块（含内层 import 导出）根本不存在这个名字。
+    #   修前：零提示 ⇒ 编译成功、跑到才 R1001（「静默」家族）。默认告警；PX_STRICT_MODULE=1 ⇒ E4008。
+    #   面 B（内层 import 的导出仍整条合并）是扁平 AST 模型的设计边界，不改语义，见 docs/spec.md §8.2。
+    if selective:
+        var miss = []
+        var mi3 = 0
+        while mi3 < len(names):
+            let nm = names[mi3]
+            if not contains(sel_hit, nm) and not contains(vis0, nm):
+                miss.append(nm)
+            mi3 += 1
+        if len(miss) > 0:
+            var mss = ""
+            var mj = 0
+            while mj < len(miss):
+                if mj > 0:
+                    mss += ", "
+                mss += miss[mj]
+                mj += 1
+            let mmsg = "模块 '" + key + "' 没有这些名字（from … import … 列出但不存在）：" + mss
+            if strict_mod:
+                cgm_perr("E4008", mmsg + "；请检查拼写（选择性导入只作用于本模块与其 import 链）")
+            cgm_pwarn(mmsg)
     # M466（缺陷 1061）：丢弃告警 / 严格模式。共用本函数 ⇒ 解释轨与编译轨同口径。
     if len(dropped) > 0:
         var ds = ""

@@ -26,10 +26,20 @@ import "parse_atom.px"
 import "parse_type.px"
 # ---------- 入口 ----------
 def main():
-    let f = args()[len(args()) - 1]
+    let as_ = args()
+    var check_only = false
+    var ai = 1
+    while ai < len(as_):
+        if as_[ai] == "--check":
+            check_only = true
+        ai += 1
+    let f = as_[len(as_) - 1]
     p_toks = lex_tokens(read_file(f))
     p_pos = 0
     p_brack = 0
     let ast = parse_program()
+    # M523 · D1079：fmt 的语法闸只关心「能不能解析」⇒ --check 不 dump AST（省 8KB 序列化）
+    if check_only:
+        return
     print(dump_program(ast))
     print("语法分析成功：" + str(len(ast[1])) + " 条顶层语句")

@@ -302,7 +302,7 @@ def div_safe(a, b):
 var x = div_safe(4, 2)          # Ok(v)；is_ok()/is_err()/unwrap()/v? 解包
 # ⚠️ `?` **仅函数内可用**（顶层用即 R1004）；`!` 强制解包（Err/null ⇒ R1004）
 
-# 并发：spawn 真并发 + channel 阻塞通信 + select 随机就绪
+# 并发：spawn 真并发 + channel 阻塞通信 + select 声明顺序优先（M523）
 # ⚠️ M115 实测更正：通道收发是**方法**写法 `ch.send(v)` / `ch.recv()`；
 #    速查包旧版写的 `send(ch, v)` / `recv(ch)` **不存在**（直接报 E2001 意外的 token: send）。
 var ch = chan(2)
@@ -593,7 +593,7 @@ AES：`aes_encrypt(data, key, iv)` / `aes_decrypt`（CBC-PKCS7）· `aes_gcm_enc
 Session：`session_open()/session_id/get/set/del/destroy` · `basic_auth(user, pass)` · `route(method, pattern, fn)`（:id 参数 / * 通配）· `middleware(fn)` `rate_limit` `vhost` `sandbox_enter` · 上下文 `ctx_set/get/clear` · 消息总线 `bus_new/subscribe/publish/unsubscribe` · `event_bus` · `gen_next`（生成器取下一项）· `list(xs)`（生成器→list）
 
 ### 进程 / 系统（M66 五件套 + M42+）
-`os_pid()` · `os_exec(cmd, args)`（替换进程）· `os_spawn(cmd, args[, group|opts])` / `os_spawn_capture(cmd, args[, opts])`（group=true 子进程 setpgid 自成组，M83-S2）· `os_wait(pid)` · `os_kill(pid[, sig[, group]])`（group 组杀）· `os_capture(cmd, args[, opts])`（双管道**分离**捕获 stdout/stderr）· `os_popen(cmd, args)`（双向）· `os_rename` `os_remove_all`（防删根）· `os_random_hex(n)` `os_file_sha256(path)` · `unix_connect(sockpath)` · `signal(sig, fn)` · `gc()`
+`os_pid()` · `os_exec(cmd, args)`（替换进程）· `os_spawn(cmd, args[, group|opts])` / `os_spawn_capture(cmd, args[, opts])`（group=true 子进程 setpgid 自成组，M83-S2）· `os_wait(pid)` · `os_wait_timeout(pid, ms)`（超时 → SIGKILL → 返回 -9，M523 · D1075）· `os_kill(pid[, sig[, group]])`（group 组杀）· `os_capture(cmd, args[, opts])`（双管道**分离**捕获 stdout/stderr）· `os_popen(cmd, args)`（双向）· `os_rename` `os_remove_all`（防删根）· `os_random_hex(n)` `os_file_sha256(path)` · `unix_connect(sockpath)` · `signal(sig, fn)` · `gc()`
 > **M115 服务进程/环境补全**（ws-center / ws-ddns PuXian 化实测缺口）：`env_set(name, value)` / `env_unset(name)`（进程环境**可写**，子进程可继承）· `os_self_path()`（当前可执行文件绝对路径，守护化/自升级用）· `isatty(fd)`（TTY 判定，交互式提示只在终端弹）· `now_sec()`（Unix 秒，与 `time_format` 同轴 —— `now()` 是**本地时间字符串**，喂 `time_format` 会类型报错）。
 > **`os_spawn` opts dict（M115）**：`os_spawn(cmd, args, {"group":true, "setsid":true, "stdout":"/log/x.log", "stderr":"…", "stdin":false, "cwd":"/tmp", "env":{"K":"V"}})`（⚠️ M128 实测更正：键**必须带引号** —— `{k: v}` 的键是**表达式**，`{group:true}` 会当成变量 `group` 求值 ⇒ `R1001 未定义变量`；非字符串键 ⇒ `R1002 字典键必须是字符串`。旧文档示例是无引号写法，照抄必踩。另：`stdin` 只接受**路径**，不能直接喂字符串数据） —— 守护化不再需要 `/bin/sh -c "setsid … >>log 2>&1 &"`（旧法拿不到真实 pid）。`stdin:false` = `/dev/null`；`opts.env` **不污染父进程**；第 3 参传 bool 时语义不变（零回归）。
 >

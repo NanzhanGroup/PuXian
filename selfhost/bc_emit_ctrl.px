@@ -76,6 +76,18 @@ def bc_emit_select(stmt, func):
     if else_b != null:
         bc_emit_stmts(else_b, func)
     else:
+        # M523 · D1073-A：无 else 的重试环前加等待（修前忙等：2s 内单核 178 ticks）。
+        #   sleep_us(1000)：协程上下文由 VM CALL 拦截→让出；主线程/非协程→nanosleep 1ms。
+        let gsl = bc_g_add(g_bcm["globals"], "sleep_us")
+        let k1000 = bc_k_add(g_bcm["k_pool"], "int", 1000, 0.0, "")
+        let cs2 = bc_tmp(func)
+        let t2 = bc_tmp(func)
+        let need2 = cs2 + 2
+        while func["next_slot"] < need2:
+            bc_tmp(func)
+        bc_emit_inst(func, "GETG", cs2, gsl, 0)
+        bc_emit_inst(func, "LOADK", cs2 + 1, k1000, 0)
+        bc_emit_inst(func, "CALL", t2, cs2, 1)
         let jb = len(func["bc"])
         bc_emit_inst(func, "JMP", 0, 0, 0)
         bc_patch_off(func, jb, loop_label)
