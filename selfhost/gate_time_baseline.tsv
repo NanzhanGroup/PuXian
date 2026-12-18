@@ -408,6 +408,7 @@ m523_match_exhaustive	5	OK	chain-20261218-175620
 m523_px_test	3	OK	chain-20261218-214925
 m523_select_family	6	OK	chain-20261218-214925
 m523_selective_import	2	OK	chain-20261218-214925
+m524_commit_scope	4	OK	20261219-M524
 m524_gate_envfree	90	OK	20261219-M524
 m524_postgate_tag_scope	1	OK	20261219-M524
 m63_langfix	6	OK	chain-20261218-100517

@@ -682,6 +682,18 @@ jobs:
           if [ $rc -eq 3 ]; then echo "⚠ m524_postgate_tag_scope ENV（前提不成立 rc=3）"; exit 0; fi
           if [ $rc -ne 0 ]; then echo "❌ m524_postgate_tag_scope rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m524_postgate_tag_scope PASS"
+      - name: m524_commit_scope（提交变更面 ⊆ 声明面 · M524 · 缺陷 1104 · warn 档）
+        #   病史：M470 的 de2608af 里夹了一处与主题无关的 runtime/runtime.c 改动，没有任何门看。
+        #   判据：P1 commit_scope.py 自测 6/6 · D1 真仓回放 HEAD~20..HEAD（warn 档不判红）·
+        #         T1 提交模板 SCOPE: 段（负控）· L1 台账（宿主面，CI 跳过）· G2 零污染。
+        if: always()
+        run: |
+          set +e
+          bash selfhost/check_commit_scope.sh
+          rc=$?
+          if [ $rc -eq 3 ]; then echo "⚠ m524_commit_scope ENV（前提不成立 rc=3）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m524_commit_scope rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m524_commit_scope PASS"
       - name: m444_stream（门档输出边跑边转 · M444 · 缺陷 933）
         #   病史：M443 收口跑 release_preflight --gates 42 分钟，外面日志全程 0 字节。
         #   判据 10 条：形状 3（tail 转 stderr / PREFLIGHT_STREAM_OFF / PID 收尾）·

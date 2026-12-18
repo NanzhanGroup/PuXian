@@ -3330,9 +3330,12 @@ run m523_select_family bash examples/m523_select_family/verify.sh
 # M524（2026-12-19）：门与发布机制面（宿主 · 8 条）
 #   D1100 · 门的判据自足（不依赖运行器导出的 PX_DEFCHK；受影响 39 门门头已自带 export）
 #   D1101 · 打 tag 前的 tag 面断言（gated..HEAD 只许 baseline tsv）+ E2 拒绝 N 次即 p1
+#   D1104 · 提交的变更面 ⊆ 声明面（commit_scope.py · warn 档：台账 + 汇总，不判红）
 # ══════════════════════════════════════════════════════════════════════
 gate_timeout m524_gate_envfree 600
 run m524_gate_envfree bash selfhost/check_gate_envfree.sh
 gate_timeout m524_postgate_tag_scope 300
 run m524_postgate_tag_scope bash selfhost/check_postgate_tag_scope.sh
+gate_timeout m524_commit_scope 300
+run m524_commit_scope bash selfhost/check_commit_scope.sh
 
