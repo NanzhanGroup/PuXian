@@ -311,6 +311,9 @@ if [ "${n_errf:-0}" = 1 ]; then ok "P5b 前提自证：错误落盘已改回 /de
          GH_QUIET_FAIL=0 GH_MAX_TIME=2
   . "$TMP/gh_bad4.sh"; gh_get "/repos/X/Y/tags" "$TMP/n4.json" ) > "$TMP/n4.out" 2>&1
 if grep -qE '末次错误=.+' "$TMP/n4.out"; then ng "N4 负控 D 没红（丢错误仍报出原因 ⇒ C11 无牙）"; else ok "N4 负控 D 成立：丢错误后原因消失（C11 会红）"; fi
+# P5c（M524 · D1086 回归）：负控 D 的 errf=/dev/null 只是「把错误丢掉」的模拟，不许伤到宿主 /dev/null
+#   （旧 gh_get.sh 的 `rm -f "$errf"` 会把真 /dev/null 删掉，见 20261207-D1086-DEVNULL/PROPOSAL.md）
+if [ -c /dev/null ]; then ok "P5c 宿主 /dev/null 仍是字符设备（负控 D 未伤设备节点）"; else ng "P5c 宿主 /dev/null 被负控 D 删坏（$(stat -c '%F %a' /dev/null 2>/dev/null || echo MISSING)）"; fi
 
 printf '\n'
 if [ "$F" = 0 ]; then echo "M389 门结果：$P 通过 / 0 失败"; echo "M389-VERIFY-OK"; exit 0

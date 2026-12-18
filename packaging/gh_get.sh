@@ -96,7 +96,10 @@ _gh_call_retry() {
         code="$(_gh_call "$path" "$out" "$tok" "$errf")"
         # 末次尝试的 curl 错误（空 = curl 没报错，码是服务端给的答案）。截断 + 去 CR，防日志被撑爆。
         GH_LAST_ERR="$(tail -n 1 "$errf" 2>/dev/null | tr -d '\r' | cut -c1-200)"
-        rm -f "$errf"
+        # M524 · D1086：只删常规文件。负控（m389 N4）会把 errf 设成 /dev/null 来模拟修复前的形状；
+        # 旧写法 `rm -f "$errf"` 会把**宿主设备节点 /dev/null 删掉**（随后任意 `2>/dev/null` 又把它
+        # 重建成普通文件 0644 ⇒ 3 天 244 次 ALERT、cgo 门假红）。设备节点/目录一律不动。缺陷 1086
+        [ -f "$errf" ] && rm -f "$errf"
         if _gh_retryable "$code" && [ "$n" -lt "$GH_RETRY" ]; then
             [ "${GH_DEBUG:-0}" = "1" ] && printf 'gh_get: 第 %s/%s 次失败 code=%s%s ⇒ 退避重试\n' "$n" "$GH_RETRY" "$code" \
                 "${GH_LAST_ERR:+ err=$GH_LAST_ERR}" >&2

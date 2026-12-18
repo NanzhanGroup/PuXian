@@ -23,6 +23,11 @@
 - **D1086 /dev/null 事件窗口判据**（宿主 `devnull-guard.sh` 事件化 + `run_gates.sh` 窗口计数 + 新门 `m524_devnull_window`）：
   ALERT 追加 JSON `devnull-events.jsonl` + ps 快照外置 · 事件 ≥1 聚合 p1（dy-notify p1 devnull-integrity，每小时一条）·
   全量门窗口内事件数 >0 ⇒ FAIL++。
+  **真凶已定位（12-19 05:0x · audit 规则 98-devnull.rules 抓到）**：`examples/m389_gh_auth/verify.sh` 负控 D 把
+  `errf` 设成 `/dev/null`，而 `packaging/gh_get.sh` 的 `rm -f "$errf"` 把宿主 `/dev/null` 删掉；随后任意
+  `2>/dev/null` 重定向又把它重建成普通文件 0644 ⇒ 3 天 244 次 ALERT。修：`gh_get.sh` 只删常规文件
+  (`[ -f "$errf" ] && rm -f "$errf"`) · m389 加回归断言 P5c（负控后 `/dev/null` 必须仍是字符设备）·
+  守卫 rm/mknod 竞态加重试 5 次（防 RESTORE-FAIL）。
 - **D1104 提交变更面 ⊆ 声明面**（warn 档：`selfhost/commit_scope.py` + 新门 `m524_commit_scope` + `docs/COMMIT_TEMPLATE.md`）：
   R0 配套面 / R1 纯版本串 / R2 里程碑夹具 / R3 声明面；台账 /data/autodrive/commit-scope-ledger.tsv。
 - **D1235 发布后自动挂 Windows 发行包**（新 `packaging/chain/publish_windows_asset.sh` + `publish_on_green.sh` 7c 段 + `check_release_assets.sh` A6）：
