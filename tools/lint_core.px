@@ -871,7 +871,6 @@ def lc_walk_matches(x, tbl, diags):
         lc_check_match_exh(x, tbl, diags)
     for c in x:
         lc_walk_matches(c, tbl, diags)
-
 # ---------- E4006/E4007 · 控制流上下文（M523 · D1067/D1068）----------
 # 口径与编译器侧 cg_module.px 的 cgm_flow_walk 同构（一份判据两个入口：build / lint）：
 #   FuncDef / Closure 是新函数帧（in_func=1, loops=0）；For/While 体 loops+1。
@@ -918,7 +917,6 @@ def lc_check_flow(items, diags):
     while i < len(items):
         lc_flow_walk(items[i], 0, 0, diags)
         i += 1
-
 def lc_check_program(items, src, known, diags):
     # 1) 行级
     lc_check_lines(src, diags)

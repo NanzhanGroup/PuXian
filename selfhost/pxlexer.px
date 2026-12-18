@@ -347,7 +347,7 @@ def scan_string_tokens(interp):
             g_pos = q0
             advance()
             return out
-    var parts = []   # M523 · D1098：list+join 代替 s += c（逐字符拼接是 O(L²)）
+    var parts = []  # M523 · D1098：list+join 代替 s += c（逐字符拼接是 O(L²)）
     while true:
         let c = peek()
         if c == "":
@@ -381,7 +381,7 @@ def scan_string_tokens(interp):
     return out
 def scan_multiline_string_tokens(quote, pos_line, pos_col, interp):
     var out = []
-    var parts = []   # M523 · D1098：list+join
+    var parts = []  # M523 · D1098：list+join
     while true:
         let c = peek()
         if c == "":
@@ -420,7 +420,7 @@ def scan_interp_nested_string(str_pos_line, str_pos_col):
     let pos_line = g_line
     let pos_col = g_col
     advance()  # 吃掉开引号（调用方已确认是转义引号）
-    var parts = []   # M523 · D1098：list+join
+    var parts = []  # M523 · D1098：list+join
     while true:
         let c = peek()
         if c == "":
