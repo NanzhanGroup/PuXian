@@ -25,6 +25,7 @@
 #   约束：全程不替换 bootstrap/pxc_vm 真二进制（用 EMITC_BIN 指向 wrapper）
 #        所有注入用 trap 恢复，结束时校验工作树回到原状（本门只碰两个文件，均先备份）
 # ═══════════════════════════════════════════════════════════════════════════
+export PX_DEFCHK="${PX_DEFCHK:-warn}"  # 缺陷 1100（M524）：门判据自足，不依赖运行器/CI 顶层 env
 . "$(dirname "$0")/../../selfhost/gate_lock.sh" || { echo "❌ [M276] 门级互斥锁 source 失败（selfhost/gate_lock.sh）" >&2; exit 2; }
 set -u
 cd "$(dirname "$0")/../.." || exit 1

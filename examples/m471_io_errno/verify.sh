@@ -16,6 +16,7 @@
 # 判据：C1..C4 四条失败消息必须带 errno 文本 · C5 不同动作消息不同 ·
 #       C6/C7 正控（写通/追加成功）· C8/C9 静态守卫（helper 在位 / 旧文案清除 —— 修前件必红）。
 # ============================================================
+export PX_DEFCHK="${PX_DEFCHK:-warn}"  # 缺陷 1100（M524）：门判据自足，不依赖运行器/CI 顶层 env
 . "$(dirname "$0")/../../selfhost/gate_lock.sh" || { echo "❌ 门级互斥锁 source 失败" >&2; exit 2; }
 set -uo pipefail
 cd "$(dirname "$0")/../.."

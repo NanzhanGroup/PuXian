@@ -15,6 +15,7 @@
 #   X1 三轨（interp / vm / c）逐字节一致
 #   P  前提自证：上一版编译器（v0.2.394）必须不认 deep_copy
 # ═══════════════════════════════════════════════════════════════════════════
+export PX_DEFCHK="${PX_DEFCHK:-warn}"  # 缺陷 1100（M524）：门判据自足，不依赖运行器/CI 顶层 env
 . "$(dirname "$0")/../../selfhost/gate_lock.sh" || { echo "❌ [M276] 门级互斥锁 source 失败（selfhost/gate_lock.sh）" >&2; exit 2; }
 set -u
 cd "$(dirname "$0")/../.." || exit 1

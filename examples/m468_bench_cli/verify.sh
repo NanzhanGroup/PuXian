@@ -27,6 +27,7 @@
 #   N2 负控（编译级，约 5s，--neg-skip 跳过）：从当前 pxbench.px 桩回旧行为现场重编
 #      ⇒ C3 必须回到 rc=0+inf、C7 必须回到 R1005（判据有牙的前提自证）
 # ============================================================
+export PX_DEFCHK="${PX_DEFCHK:-warn}"  # 缺陷 1100（M524）：门判据自足，不依赖运行器/CI 顶层 env
 set -uo pipefail
 . "$(dirname "$0")/../../selfhost/gate_lock.sh" || { echo "❌ [M276] 门级互斥锁 source 失败" >&2; exit 2; }
 SELF_DIR=$(cd "$(dirname "$0")" && pwd)

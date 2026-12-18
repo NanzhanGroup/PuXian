@@ -16,6 +16,7 @@
 #       C8 文件不存在 ⇒ 响亮 · C9 VM 编译轨同形（越界响亮 + 恰好 EOF 仍空串）·
 #       C10 静态守卫（越界判据在位 —— 修前件必红）。
 # ============================================================
+export PX_DEFCHK="${PX_DEFCHK:-warn}"  # 缺陷 1100（M524）：门判据自足，不依赖运行器/CI 顶层 env
 . "$(dirname "$0")/../../selfhost/gate_lock.sh" || { echo "❌ 门级互斥锁 source 失败（selfhost/gate_lock.sh）" >&2; exit 2; }
 set -uo pipefail
 cd "$(dirname "$0")/../.."

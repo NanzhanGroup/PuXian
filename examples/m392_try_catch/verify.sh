@@ -12,6 +12,7 @@
 #   X 三轨一致       X1 interp / VM / C 三轨同一份源的输出**逐字节一致**（T1–T7 全在里面）
 #   P 前提自证       旧编译器（上一版 tag）必须拒绝本用例 ⇒ 证明用例真测到新语法
 # ═══════════════════════════════════════════════════════════════════════════
+export PX_DEFCHK="${PX_DEFCHK:-warn}"  # 缺陷 1100（M524）：门判据自足，不依赖运行器/CI 顶层 env
 . "$(dirname "$0")/../../selfhost/gate_lock.sh" || { echo "❌ [M276] 门级互斥锁 source 失败（selfhost/gate_lock.sh）" >&2; exit 2; }
 set -u
 cd "$(dirname "$0")/../.." || exit 1

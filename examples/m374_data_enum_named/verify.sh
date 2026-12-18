@@ -32,6 +32,7 @@
 #
 # 用法：verify.sh [--neg-skip]     退出码：0=全绿 · 1=有红
 # ============================================================
+export PX_DEFCHK="${PX_DEFCHK:-warn}"  # 缺陷 1100（M524）：门判据自足，不依赖运行器/CI 顶层 env
 set -u
 . "$(dirname "$0")/../../selfhost/gate_lock.sh" || { echo "❌ [M276] 门级互斥锁 source 失败" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

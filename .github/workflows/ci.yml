@@ -659,6 +659,17 @@ jobs:
           if [ $rc -eq 3 ]; then echo "⚠ m444_defchk ENV（缺 tools/px / bootstrap/pxlint / cc rc=3）"; exit 0; fi
           if [ $rc -ne 0 ]; then echo "❌ m444_defchk rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m444_defchk PASS"
+      - name: m524_gate_envfree（门的判据自足 · M524 · 缺陷 1100）
+        #   病史：PX_DEFCHK=warn 修在 run_gates.sh 与 ci.yml 顶层 env，不在门里 ⇒ 独立跑 m392 ⇒ 16/6。
+        #   判据：P1 前提 · P2 扫面 39 门门头自足 · C1 scrubbed env 抽 6 门全绿 · N1 删 export 必红 · N2 error 覆盖优先。
+        if: always()
+        run: |
+          set +e
+          bash selfhost/check_gate_envfree.sh
+          rc=$?
+          if [ $rc -eq 3 ]; then echo "⚠ m524_gate_envfree ENV（前提不成立 rc=3）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m524_gate_envfree rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m524_gate_envfree PASS"
       - name: m444_stream（门档输出边跑边转 · M444 · 缺陷 933）
         #   病史：M443 收口跑 release_preflight --gates 42 分钟，外面日志全程 0 字节。
         #   判据 10 条：形状 3（tail 转 stderr / PREFLIGHT_STREAM_OFF / PID 收尾）·

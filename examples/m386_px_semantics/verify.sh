@@ -26,6 +26,7 @@
 #       · [8 负控] file_size 不存在**仍抛错**（旧契约不许被顺手改）
 #   [9s] 静态：三个名字在 runtime.c 注册 + 名册在场 + 指纹链含 M386
 # ═══════════════════════════════════════════════════════════════════════════
+export PX_DEFCHK="${PX_DEFCHK:-warn}"  # 缺陷 1100（M524）：门判据自足，不依赖运行器/CI 顶层 env
 . "$(dirname "$0")/../../selfhost/gate_lock.sh" || { echo "❌ [M276] 门级互斥锁 source 失败（selfhost/gate_lock.sh）" >&2; exit 2; }
 set -u
 cd "$(dirname "$0")/../.." || exit 1

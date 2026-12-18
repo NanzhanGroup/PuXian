@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # M405（缺陷 780）：go 的缓存/家目录**自备** —— 门不许靠「这台机器恰好有 HOME」。
 #   分片档（netns 隔离 + 私 TMPDIR）里 HOME 可能不存在，M404 的 m103_s2c/m103_s2d 就是这么红的。
+export PX_DEFCHK="${PX_DEFCHK:-warn}"  # 缺陷 1100（M524）：门判据自足，不依赖运行器/CI 顶层 env
 export GOCACHE="${GOCACHE:-${TMPDIR:-/tmp}/px-gocache}"
 export GOPATH="${GOPATH:-${TMPDIR:-/tmp}/px-gopath}"
 export HOME="${HOME:-${TMPDIR:-/tmp}/px-home}"

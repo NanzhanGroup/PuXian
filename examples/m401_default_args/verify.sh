@@ -25,6 +25,7 @@
 #      `def f(a = b, b = 1)` 在**未提供**该形参时，C 轨/解释轨都 R1001，
 #      而 VM 轨静默给出 null（rc=0）。VM 侧修法要动字节码入口哨兵序列，独立一轮。
 # ═══════════════════════════════════════════════════════════════════════════
+export PX_DEFCHK="${PX_DEFCHK:-warn}"  # 缺陷 1100（M524）：门判据自足，不依赖运行器/CI 顶层 env
 . "$(dirname "$0")/../../selfhost/gate_lock.sh" || { echo "❌ [M276] 门级互斥锁 source 失败（selfhost/gate_lock.sh）" >&2; exit 2; }
 set -u
 cd "$(dirname "$0")/../.." || exit 1

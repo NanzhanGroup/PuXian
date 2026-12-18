@@ -17,6 +17,7 @@
 # 扫描面显式打印（nscan=0 ⇒ 本门自己判红，M410 R1/R2 口径）
 # 用法：verify.sh [--selftest] [--root <仓库根>]
 # ============================================================
+export PX_DEFCHK="${PX_DEFCHK:-warn}"  # 缺陷 1100（M524）：门判据自足，不依赖运行器/CI 顶层 env
 set -uo pipefail
 . "$(dirname "$0")/../../selfhost/gate_lock.sh" 2>/dev/null || { echo "❌ [M276] 门级互斥锁 source 失败" >&2; exit 2; }
 SELF_DIR=$(cd "$(dirname "$0")" && pwd)

@@ -3326,4 +3326,10 @@ gate_timeout m523_fatal_uncatchable 300
 run m523_fatal_uncatchable bash examples/m523_fatal_uncatchable/verify.sh
 gate_timeout m523_select_family 300
 run m523_select_family bash examples/m523_select_family/verify.sh
+# ══════════════════════════════════════════════════════════════════════
+# M524（2026-12-19）：门与发布机制面（宿主 · 8 条）
+#   D1100 · 门的判据自足（不依赖运行器导出的 PX_DEFCHK；受影响 39 门门头已自带 export）
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m524_gate_envfree 600
+run m524_gate_envfree bash selfhost/check_gate_envfree.sh
 

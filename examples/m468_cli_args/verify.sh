@@ -28,6 +28,7 @@
 #   C8 负控（--selftest）：把 C1 的守卫打桩回 `*) break ;;` ⇒ C1 必须不再报「无法识别的参数」
 # 扫描面：nscan 显式打印，为 0 判红。
 # ============================================================
+export PX_DEFCHK="${PX_DEFCHK:-warn}"  # 缺陷 1100（M524）：门判据自足，不依赖运行器/CI 顶层 env
 set -uo pipefail
 . "$(dirname "$0")/../../selfhost/gate_lock.sh" || { echo "❌ [M276] 门级互斥锁 source 失败" >&2; exit 2; }
 SELF_DIR=$(cd "$(dirname "$0")" && pwd)
