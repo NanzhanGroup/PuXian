@@ -440,6 +440,8 @@ export PX_DEFCHK="${PX_DEFCHK:-warn}"
 
 # ── 执行：门的清单全部来自注册源（单一权威名单）──
 [ -f "$REG" ] || { echo "❌ 注册源不存在：$REG"; exit 3; }
+# M524 · D1086：窗口起点（判据读「本轮窗口内的 /dev/null 事件」——守卫 ≤5s 还原，快照判据恒绿）
+RUN_START_EPOCH="$(date +%s)"
 source "$REG"
 
 # ── 收尾 ──
@@ -451,11 +453,24 @@ if [ "$DIRTY1" != "$DIRTY0" ]; then
     FAIL=$((FAIL+1))
 fi
 
-# ── 宿主设备节点完好性（M461 round3 事故 · 缺陷 1056）──
+# ── 宿主设备节点完好性（M461 round3 事故 · 缺陷 1056 · M524 D1086 换窗口判据）──
 # 现象：round3 跑到 15:57 时宿主 /dev/null 被换成**普通文件**（0644 · Birth 15:57:01），
 #       shard5 的 m150_tls_crypto 因 cgo 编译期 `gcc: open /dev/null: no such file or directory` 假红。
-# 判据（有牙）：跑完全量门后 /dev/null 必须仍是字符设备 1,3；否则本轮判红并指名修法。
-# 注：只查「类型」不查 mtime —— 只读打开不该改它；类型变了就一定是有人在 /dev 下 unlink 过。
+# 判据①（快照 · M461 原判据）：跑完后 /dev/null 必须仍是字符设备 1,3。
+#   ⚠️ M524 · D1086 实证：守卫 ≤5s 还原 ⇒ 这个判据**恒绿**（3 天 244 次 ALERT 全部静默）。
+# 判据②（窗口事件 · D1086）：守卫 devnull-guard.sh 每次 ALERT 追加一行 JSON 到
+#   devnull-events.jsonl；**本轮窗口（RUN_START_EPOCH → 现在）内事件数必须为 0** ⇒ 否则判红。
+DEVNULL_EVENTS="${DEVNULL_EVENTS:-/data/autodrive/devnull-events.jsonl}"
+if [ -f "$DEVNULL_EVENTS" ]; then
+    NDEVWIN="$(awk -v s="$RUN_START_EPOCH" 'match($0,/"epoch":[0-9]+/){e=substr($0,RSTART+8,RLENGTH-8); if (e+0>=s) n++} END{print n+0}' "$DEVNULL_EVENTS" 2>/dev/null)"
+    if [ "${NDEVWIN:-0}" -gt 0 ] 2>/dev/null; then
+        echo ""
+        echo "❌ 本轮窗口内 /dev/null 被改成非字符设备 $NDEVWIN 次（守卫已还原 ⇒ 快照看不出来；事件台账 $DEVNULL_EVENTS）"
+        awk -v s="$RUN_START_EPOCH" 'match($0,/"epoch":[0-9]+/){e=substr($0,RSTART+8,RLENGTH-8); if (e+0>=s) print "     " $0}' "$DEVNULL_EVENTS" 2>/dev/null | tail -3
+        echo "   ⇒ 本轮有门（或门拉起的工具）改坏了宿主设备节点，cgo/编译类门的结论不可信（D1086）"
+        FAIL=$((FAIL+1))
+    fi
+fi
 if [ ! -c /dev/null ]; then
     echo ""
     echo "❌ 宿主 /dev/null 不是字符设备（$(stat -c '%F %a %U:%G' /dev/null 2>/dev/null || echo MISSING)）"
