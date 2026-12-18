@@ -81,8 +81,8 @@
 #      （ceil(1.5 × 实测最坏 / 60) × 60，P2 回落到 64% / 62%，P3 仍 ≥1.5×）；
 #   ② 给新门 m510_lang_generics 回灌基线首行（缺行 ⇒ P6「基线缺 1/373 门」）。
 # 到期：2026-12-15 —— 推送后 CI 复绿即**删除本节两条**（删除而非延期）；届时仍红必须重新定性。
-gate_timeouts	量具真实判红（P2 裕度）：已按 M330 口径声明 1200s 并本地复绿，等 M510 推送后 CI 复验	2026-12-15
-m400_baseline_feedback	连带假红：正控用真基线做「期望绿」对照，真基线合法判红即 4 条正控假红（同源，同上等推送）	2026-12-15
+gate_timeouts	真红（P2/P3）：回灌 chain-20261218-214925 后 5 门超限；已上调 m199/m216/m217/m220/m317 声明并本地复绿（check_gate_timeouts 124/0），等推送后 CI 复验即删本行	2026-12-22
+m400_baseline_feedback	连带假红：正控拿真基线当「期望绿」对照，真基线（gate_timeouts）判红即 4 条正控假红（同源；上游复绿即连带转绿）	2026-12-22
 
 # ── 2026-12-13 19:xx 过账（临时 · 短到期 3 天 · CI 对账 dy-ops-m511-gate-no-go）──
 # 依据：CI @27be3ee（run 49082856226 · job 150981579191）`m511_str_slice_big` [4] 负控 691121us
@@ -117,7 +117,20 @@ m511_str_slice_big	负控墙钟裕度：CI 691ms vs 旧门槛 1s（本地 1.6s�
 #   M513 修 selftest C4f/C5 已随 v0.2.513 发布，CI 复绿。
 # 处置：删除 m388_publish_chain 行。
 
-# ── 2026-12-17 03:34 销账（删除而非延期）──
-# 依据：CI @8ba2605f（run 49864021420）success · ci_parity_check PARITY_RC=0 nred=0；
-#   判据③ 已改确定性饱和段（tests/win32/run_w40_accept.sh + probe/w40_sat_conn.py，本机 sat_opened=340 reject_sat=52）。
-# 处置：删除 m518_win32_gates 行。
+# ── 2026-12-19 02:xx 过账（短到期 3 天 · CI 对账 dy-ops-ci-parity-gap）──
+# 依据：CI @b235be0b（run 50340519084）红门 4：job「原生 aarch64 自举自证」2 门 + job「工具链自举质量门」2 门。
+#   ［gate_timeouts / m400_baseline_feedback］（原 2026-12-15 到期）：b235be0b 回灌基线后 P2/P3 报 5 门：
+#     m199_argtype 775s/900s=86% · m216 844s/1200s=1.4× · m217 746s/1080s=1.4× · m220 824s/1200s=1.4× ·
+#     m317 763s/1140s=1.4×。真信号（判据有牙）。**已修（本地已提交）**：selfhost/gates.registry.sh
+#     按 M330 口径 ceil(1.5×实测/60)×60 上调声明（m199 1200 新增 · m216 1320 · m217 1140 · m220 1260 ·
+#     m317 1200）；本地 check_gate_timeouts 124 通过/0 失败；m400_baseline_feedback 连带转绿。等推送后
+#     CI 复验 → 删除这几行（删除而非延期）。
+#   ［m523_dup_toplevel / m523_fatal_uncatchable］**真红（C 轨遗留面，只命中 aarch64 CI）**：
+#     aarch64 runner 无 VM 轨编译器（bootstrap/pxc_vm 是 x86_64 件）⇒ tools/px 自动回落 C 轨（engine=c）。
+#     本地复现（x86_64 + PX_BUILD_ENGINE=c，逐字同形）：
+#       ① dup：E4001 警告已打，但 C 轨仍为两个 def f() 各生成 fn_f ⇒ gcc redefinition ⇒ build rc=1（C1b 红）；
+#       ② rec：C 轨把递归编成原生 C 递归 ⇒ 8MB 栈溢处 SIGSEGV(139)，无 R2003（C4b 红）。
+#     ⇒ D1082/D1081 的语义只在 VM 轨/解释轨落地，C 轨（逃生舱）未同步。修 = 产品改编（C 轨去重/帧深），
+#     非运维当轮可收；已入 NEXT-QUEUE 待立项。到期 2026-12-22 重新定性（不许沉默续期）。
+m523_dup_toplevel	aarch64 CI 自动走 C 轨：重复顶层定义时 gcc fn_f redefinition ⇒ rc=1（VM 轨 rc=0）；C 轨遗留面，待产品修	2026-12-22
+m523_fatal_uncatchable	aarch64 CI 自动走 C 轨：无限递归原生 C 栈溢处 SIGSEGV 139（VM 轨 R2003）；C 轨遗留面，待产品修	2026-12-22

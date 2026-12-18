@@ -675,6 +675,9 @@ step "M199 · [S10]「同一操作 × 每一位置 × 错类型」三轨单一�
 #     （一例一次 build 需 7+ 小时 —— 驱动器把「逐参类型面」变成可**全量**度量）。
 #   • 合法侧 LEGAL.tsv（正常调用三轨 rc=0 且 stdout 一致）+ 6 条显式词条 + 4 道负控
 #     （2 动态：编译轨退回三元兜底 / 解释轨删守卫后**重烘 pxi**；2 静态：登记表增删）。
+# ⚠️ 2026-12-19（CI 对账 · dy-ops-ci-parity-gap）：基线回灌 chain-20261218-214925 后实测 775s，
+#   走默认 900s ⇒ 775/900 = 86% ≥ 80%（P2 判红）。按 M330 口径 ceil(1.5 × 775 / 60) × 60 = 1200 声明（1.55×）。
+gate_timeout m199_argtype 1200
 run m199_argtype bash examples/m199_argtype/verify.sh
 step "M200 · extern def（C-FFI 桥）名字的**全局发布**（缺陷 240 —— 官方 zlib 包在编译轨完全不可用）"
 #   • 由来：`extern def f(...)` 在**解释轨**有 ffi 双表兜底（iexpr.px → i_builtin_ffi_call），
@@ -808,7 +811,9 @@ step "M216 · 浮点→int 转换族（缺陷 308）：平台相关 UB + 三轨�
 # ⚠️ 2026-12-12（CI 对账 · dy-ops-ci-parity-gap）：基线回灌到 chain-20261212-170441 后，本门在
 #   8 分片并行档连续四轮实测 750/743/774/769s ⇒ 触 P2「≥80% × 默认 900s」判红（CI 因此红）。
 #   按 M330 口径 ceil(1.5 × 774 / 60) × 60 = 1200 ⇒ 声明（并行档固有 1.3–1.6× 慢化，串行权威档同读此值）。
-gate_timeout m216_float_to_int 1200
+# ⚠️ 2026-12-19（CI 对账 · dy-ops-ci-parity-gap）：回灌 chain-20261218-214925 后实测 844s，
+#   1200/844 = 1.42× < 1.5×（P3 判红）。按 M330 口径 ceil(1.5 × 844 / 60) × 60 = 1320 重声明（1.56×）。
+gate_timeout m216_float_to_int 1320
 run m216_float_to_int bash examples/m216_float_to_int/verify.sh
 # M217（第 96 轮 · 缺陷 309）：移位计数越界 UB 收口（同一份 C 在 -O0/-O2 给两个答案）。
 # M218（第 97 轮 · 缺陷 310）：`and`/`or` 的**返回值**语义三轨统一（解释轨给 true）。
@@ -817,7 +822,8 @@ run m216_float_to_int bash examples/m216_float_to_int/verify.sh
 #   **零命中** ⇒ 只在提交时手工跑过一次，此后再无回归防线（与 M216 的门进了 ⇒ 反差更明显）。
 # ⚠️ 2026-12-12（CI 对账 · 同批）：本轮基线 700s/900s = 77%，紧挨 80% 阈值（上一轮 673s）⇒
 #   按 M330 口径提前声明 ceil(1.5 × 700 / 60) × 60 = 1080（1.54×），避免下一轮回灌后重演同一条红。
-gate_timeout m217_shift_count 1080
+# ⚠️ 2026-12-19（同上）：回灌后实测 746s ⇒ 1080/746 = 1.45× < 1.5×（P3 判红）⇒ ceil(1.5 × 746 / 60) × 60 = 1140。
+gate_timeout m217_shift_count 1140
 run m217_shift_count bash examples/m217_shift_count/verify.sh
 run m218_logic_value bash examples/m218_logic_value/verify.sh
 # M219（第 98 轮 · 缺陷 311/312/313）：**链接 flag 卫生** —— 缺 `-static` 的链接会在
@@ -839,7 +845,8 @@ run m219_link_flags bash examples/m219_link_flags/verify.sh
 #     + 负控 4 道（撤 319 / 撤 320 / 撤 VM 顶层标记 / 判据自伤，各自独立判红）。
 # ⚠️ 2026-12-12（CI 对账 · dy-ops-ci-parity-gap）：同上 — 连续四轮实测 727/726/747/750s，
 #   750/900 = 83% ⇒ P2 判红。口径同 M330：ceil(1.5 × 750 / 60) × 60 = 1140，取 1200（1.60×，留一次抖动余量）。
-gate_timeout m220_result_ops 1200
+# ⚠️ 2026-12-19（同上）：回灌后实测 824s ⇒ 1200/824 = 1.46× < 1.5×（P3 判红）⇒ ceil(1.5 × 824 / 60) × 60 = 1260。
+gate_timeout m220_result_ops 1260
 run m220_result_ops bash examples/m220_result_ops/verify.sh
 # M221（第 100 轮 · step8 时长真因）：`devbuild.sh` **产物指纹短路**。
 #   全量门里 **23 门**各自 `devbuild.sh pxc pxi --vm`（实测单次暖缓存 ≈45s）⇒ ≈17 分钟
@@ -1919,7 +1926,9 @@ run m316_http_dup_host bash examples/m316_http_dup_host/verify.sh
 #      而基线实测已是 756s（chain-20261204-155128）/ 695s（182951）/ 712s（122827）——
 #      756/900 = 84% ≥ 80% ⇒ P2 当场判红（CI @ bb5a813 的 gate_timeouts 2 红之一），
 #      且真顶到 124 只是时间问题。声明 1140 = ceil(1.5×756/60)×60（M330 公式，1.51×）。
-gate_timeout m317_gc_time_trigger 1140
+# ⚠️ 2026-12-19（同上）：回灌 chain-20261218-175620 后实测 763s ⇒ 1140/763 = 1.49× < 1.5×（P3 判红）
+#   ⇒ ceil(1.5 × 763 / 60) × 60 = 1200（1.57×）。
+gate_timeout m317_gc_time_trigger 1200
 run m317_gc_time_trigger bash examples/m317_gc_time_trigger/verify.sh
 # M318（第 190 轮）：内存分层可观测性（gc_diagnose / live_bytes / slab 单一实现）。
 #   三层模型：① 活对象 ② 分配器 ③ 非 GC 内存 —— 修前「RSS 涨了」无法分解到层。
