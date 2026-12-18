@@ -1,3 +1,49 @@
+## M524（2026-12-19）：门与发布机制面（8 条）—— 门判据自足 · tag 面断言 · preflight 补 bootstrap_prove · 入册即回灌 · 负控哨兵 · /dev/null 事件窗口 · 提交变更面声明 · 发布后自动挂 Windows 包（缺陷 1100 · 1101 · 1070 · 1071 · 1085 · 1086 · 1104 · 1235）
+
+> **一句话**：门与发布链的 8 处机制缺口 —— 单跑门靠 run_gates 的 export 才绿（判据不自足）、
+> 判绿之后落的提交照样打 tag、preflight 43 门漏 bootstrap_prove、新门入册与耗时基线死锁、
+> 负控就地改源码不留哨兵、/dev/null 被改回被「已 RESTORED」掩盖、提交变更面无声明面、
+> 发布链从不产/不挂 Windows 包。
+
+**版本**：0.2.523 → **0.2.524**。
+
+### 一 修法（selfhost/ + packaging/ + docs/）
+
+- **D1100 门判据自足**（39 个门头 `export PX_DEFCHK="${PX_DEFCHK:-warn}"`）：
+  显式 `PX_DEFCHK=error` 仍可覆盖；独立跑 m392 从 16/6 变 22/0。
+- **D1101 tag 面断言**（新 `packaging/chain/tag_scope_check.sh` + `publish_on_green.sh` 5c 段 + `release_postupgrade.sh` E2 计数）：
+  `gated..HEAD` 只许 `selfhost/gate_time_baseline.tsv`；越界 ⇒ NO-GO tag-scope + p1 + exit 2（不打 tag 零副作用）；
+  E2 连续不采信达 `PU_E2_ALERT_N`（默认 3）⇒ 告警。
+- **D1070 preflight 补 bootstrap_prove**（`packaging/release_preflight.sh` PRECHECK_GATES 43 → 44 门）。
+- **D1071 入册即回灌**（新 `selfhost/preflight_backfill_baseline.sh`）：新门缺基线行 ⇒ 用本趟 tsv 的 OK 实测（没有则当场跑一次）
+  ⇒ 补行 ⇒ 复跑 gate_timeouts；补不全 rc=1 不写 FAIL。
+- **D1085 负控哨兵**（新 `selfhost/negctl_lib.sh` + 新门 `m524_negctl_residue`）：
+  `negctl_begin/end` = sha256 快照 + `<gitdir>/negctl-inflight/<gate>.<pid>` 哨兵 + trap → git checkout 还原 → sha256 对拍；
+  `local_full_gate.sh` / `release_preflight.sh` 起跑前查哨兵非空 ⇒ 拒起（rc=3 / rc=2）；`check_m447_chan.sh` N1 改走原语。
+- **D1086 /dev/null 事件窗口判据**（宿主 `devnull-guard.sh` 事件化 + `run_gates.sh` 窗口计数 + 新门 `m524_devnull_window`）：
+  ALERT 追加 JSON `devnull-events.jsonl` + ps 快照外置 · 事件 ≥1 聚合 p1（dy-notify p1 devnull-integrity，每小时一条）·
+  全量门窗口内事件数 >0 ⇒ FAIL++。
+- **D1104 提交变更面 ⊆ 声明面**（warn 档：`selfhost/commit_scope.py` + 新门 `m524_commit_scope` + `docs/COMMIT_TEMPLATE.md`）：
+  R0 配套面 / R1 纯版本串 / R2 里程碑夹具 / R3 声明面；台账 /data/autodrive/commit-scope-ledger.tsv。
+- **D1235 发布后自动挂 Windows 发行包**（新 `packaging/chain/publish_windows_asset.sh` + `publish_on_green.sh` 7c 段 + `check_release_assets.sh` A6）：
+  make_wintool_pkg → sha256 sidecar → sha256sums 追加 zip 行 → 删旧传新 → 回验（A6 + sha256sum -c）；
+  A6：缺 `PuXianWin-<ver>-x86_64.zip` 或不在清单 ⇒ 红。
+
+### 二 门（新增 5 条 · 404 → 409）
+
+- `m524_gate_envfree`（D1100）· `m524_postgate_tag_scope`（D1101）· `m524_commit_scope`（D1104）·
+  `m524_devnull_window`（D1086）· `m524_negctl_residue`（D1085）。
+- 注册：`selfhost/gates.registry.sh` + `.github/workflows/ci.yml` + 门耗时基线（409 行）。
+- 负控残留豁免表 `selfhost/neg_residue_exempt.txt` +3 条（negctl_lib.sh / check_negctl_residue.sh / check_m447_chan.sh，7/8）。
+
+### 三 文档
+
+- `docs/COMMIT_TEMPLATE.md`（新）：机器可读 `SCOPE:` 段写法与口径。
+
+### 四 版本与重烘
+
+- 版本位 0.2.523 → 0.2.524；Linux 14 件 + win32 7 件重烘；golden/fnsha 随 bump。
+
 ## M523（2026-12-18）：语言前端 / 编译器语义（11 条）—— match 穷尽 · 错误码例外表 · 重复顶层定义 · 顶层 return · 循环外 break · R2xxx 不可捕获 · VM 栈深 · select 族 · 选择性导入 · 字符串词法 O(L²) · px test 返回值/超时 · px fmt 语法闸（缺陷 1066 · 1067 · 1068 · 1073 · 1075 · 1079 · 1081 · 1082 · 1083 · 1084 · 1098）
 
 > **一句话**：前端/编译器语义面 11 条「静默 / 分叉 / 悬空」：match 不穷尽不报、文档错误码零实现、
