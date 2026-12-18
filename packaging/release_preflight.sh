@@ -278,6 +278,30 @@ gate_check() {  # gate_check <root> → 0 全绿 / 4 有红 / 2 环境错
     # （tail -f 被杀时最后一块可能没转出去 —— 宁可重复，不许漏）。
     echo "── 末 30 行回放（流式已在上面实时输出；本条仅为防漏）──"
     tail -30 "$log"
+    # ── ①.5 M524 · D1071：入册即回灌（新门入册 ↔ 基线回灌 死锁）─────────────
+    #   病史：新门写进 gates.registry.sh，而 gate_time_baseline.tsv 没有它那一行 ⇒
+    #   check_gate_timeouts 的 P6 判红 ⇒ preflight 不绿 ⇒ 全量链不绿 ⇒ 回灌只在判绿后跑
+    #   ⇒ 那一行永远不出现（M523 的 10 行就是人工填的）。
+    #   动作：本趟非绿 且 缺基线行 ⇒ 调 preflight_backfill_baseline.sh（用本趟 tsv 的 OK 实测，
+    #   没有的当场跑一次）⇒ 写基线 ⇒ 复跑 gate_timeouts（脏树允许：是我们自己刚写的基线）。
+    local bf_done=0
+    if [ "$rc" != 0 ] && [ -f "$r/selfhost/preflight_backfill_baseline.sh" ]; then
+        local bf_out bf_rc tsv2 log2
+        bf_out="$(bash "$r/selfhost/preflight_backfill_baseline.sh" --repo "$r" --tsv "$tsv" \
+                  --label "preflight-$(date +%Y%m%d-%H%M%S)" 2>&1)"; bf_rc=$?
+        if [ "$bf_rc" = 0 ] && printf '%s\n' "$bf_out" | grep -q '^BACKFILL added='; then
+            echo "🔄 入册即回灌（D1071）：$bf_out" >&2
+            tsv2="$tsv.re"; log2="$log.re"
+            GATE_TSV="$tsv2" bash "$runner" --only gate_timeouts --allow-dirty >"$log2" 2>&1
+            rc=$?
+            { grep -v $'^gate_timeouts\t' "$tsv" 2>/dev/null; cat "$tsv2" 2>/dev/null; } > "$tsv.mg" && mv "$tsv.mg" "$tsv"
+            tail -5 "$log2" >> "$log"
+            rm -f "$tsv2" "$log2"
+            bf_done=1
+        else
+            echo "ℹ️ 入册即回灌：无可用实测可补（$bf_out）" >&2
+        fi
+    fi
     echo "PREFLIGHT-GATES $( [ "$rc" = 0 ] && echo OK || echo FAIL ) rc=$rc 门数=${#PRECHECK_GATES[@]} 耗时=$((SECONDS-t0))s"
     if [ "$rc" != 0 ]; then
         echo "   红门明细：" >&2
@@ -298,6 +322,8 @@ gate_check() {  # gate_check <root> → 0 全绿 / 4 有红 / 2 环境错
     #   变了 ⇒ 测量期间被测物变了 ⇒ rc=2 无效测量；一致 ⇒ 有效（哪怕本来就脏）。
     local _st1
     _st1="$(git -C "$r" status --porcelain 2>/dev/null)"
+    # M524 · D1071：入册即回灌写的基线是我们自己声明的改动 ⇒ 快照基准前移到回灌之后
+    if [ "$bf_done" = 1 ]; then _st0="$_st1"; fi
     if [ "$_st1" != "$_st0" ]; then
         echo "❌ 门跑期间工作树被改动 ⇒ 本次结果**无效**（不是红、也不是绿）：" >&2
         printf '%s\n' "$_st1" | head -10 | sed 's/^/     /' >&2
@@ -563,6 +589,33 @@ STUB3
                   || bad "G-N7 rc=$rc（应 2）"
     grep -q '门名不在 registry：bootstrap_prove' "$T/g8.out" 2>/dev/null \
         && ok "G-N7 点名缺的那门 = bootstrap_prove" || bad "G-N7 没点名 bootstrap_prove"
+
+    # ── M524 · D1071：入册即回灌（静态锚点 + 负控 + helper 自测）──
+    judge_backfill_anchor() {
+        local f="$1"
+        grep -qF 'preflight_backfill_baseline.sh"' "$f" || return 1
+        grep -qF '^BACKFILL added=' "$f" || return 1
+        grep -qF -- '--only gate_timeouts --allow-dirty' "$f" || return 1
+        return 0
+    }
+    if judge_backfill_anchor "$0"; then
+        ok "G-P5 D1071：preflight 有入册即回灌分支（缺行 ⇒ backfill ⇒ 复跑 gate_timeouts）"
+    else
+        bad "G-P5 D1071：preflight 缺入册即回灌分支"
+    fi
+    NEGBF="$T/pf_neg_backfill.sh"
+    grep -vF 'preflight_backfill_baseline.sh' "$0" > "$NEGBF"
+    if judge_backfill_anchor "$NEGBF"; then
+        bad "G-N8 负控不成立：删掉回灌调用后锚点判据仍绿（没牙）"
+    else
+        ok "G-N8 负控成立：删掉回灌调用 ⇒ 锚点立刻红"
+    fi
+    _bfh="$(dirname "$0")/../selfhost/preflight_backfill_baseline.sh"
+    if [ -f "$_bfh" ] && bash "$_bfh" --self-test 2>&1 | grep -q 'PREFILL-BACKFILL-SELFTEST pass=[0-9]* fail=0'; then
+        ok "G-P6 D1071：helper 自测全过（11 例：正控 · 当场跑 · 补不全 rc=1 · 无缺门 · dry-run · 环境）"
+    else
+        bad "G-P6 D1071：helper 自测未过或文件不存在（$_bfh）"
+    fi
 
     echo "── 自测：$((n-FAIL))/$n 通过 ──"
     [ "$FAIL" = 0 ] || exit 1
