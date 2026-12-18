@@ -296,7 +296,7 @@ gate_check() {  # gate_check <root> → 0 全绿 / 4 有红 / 2 环境错
         local bf_out bf_rc tsv2 log2
         bf_out="$(bash "$r/selfhost/preflight_backfill_baseline.sh" --repo "$r" --tsv "$tsv" \
                   --label "preflight-$(date +%Y%m%d-%H%M%S)" 2>&1)"; bf_rc=$?
-        if [ "$bf_rc" = 0 ] && printf '%s\n' "$bf_out" | grep -q '^BACKFILL added='; then
+        if [ "$bf_rc" = 0 ] && grep -q '^BACKFILL added=' <<< "$bf_out"; then
             echo "🔄 入册即回灌（D1071）：$bf_out" >&2
             tsv2="$tsv.re"; log2="$log.re"
             GATE_TSV="$tsv2" bash "$runner" --only gate_timeouts --allow-dirty >"$log2" 2>&1
@@ -618,7 +618,9 @@ STUB3
         ok "G-N8 负控成立：删掉回灌调用 ⇒ 锚点立刻红"
     fi
     _bfh="$(dirname "$0")/../selfhost/preflight_backfill_baseline.sh"
-    if [ -f "$_bfh" ] && bash "$_bfh" --self-test 2>&1 | grep -q 'PREFILL-BACKFILL-SELFTEST pass=[0-9]* fail=0'; then
+    _bfst=""
+    [ -f "$_bfh" ] && _bfst="$(bash "$_bfh" --self-test 2>&1)"
+    if [ -f "$_bfh" ] && grep -q 'PREFILL-BACKFILL-SELFTEST pass=[0-9]* fail=0' <<< "$_bfst"; then
         ok "G-P6 D1071：helper 自测全过（11 例：正控 · 当场跑 · 补不全 rc=1 · 无缺门 · dry-run · 环境）"
     else
         bad "G-P6 D1071：helper 自测未过或文件不存在（$_bfh）"
