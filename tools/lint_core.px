@@ -872,6 +872,53 @@ def lc_walk_matches(x, tbl, diags):
     for c in x:
         lc_walk_matches(c, tbl, diags)
 
+# ---------- E4006/E4007 · 控制流上下文（M523 · D1067/D1068）----------
+# 口径与编译器侧 cg_module.px 的 cgm_flow_walk 同构（一份判据两个入口：build / lint）：
+#   FuncDef / Closure 是新函数帧（in_func=1, loops=0）；For/While 体 loops+1。
+def lc_flow_walk(x, in_func, loops, diags):
+    if type(x) != "list" or len(x) == 0:
+        return
+    if type(x[0]) != "string":
+        for c in x:
+            lc_flow_walk(c, in_func, loops, diags)
+        return
+    let tag = x[0]
+    if tag == "FuncDef":
+        if len(x) > 4:
+            lc_flow_walk(x[4], 1, 0, diags)
+        return
+    if tag == "Closure":
+        if len(x) > 3:
+            lc_flow_walk(x[3], 1, 0, diags)
+        return
+    if tag == "For":
+        if len(x) > 3:
+            lc_flow_walk(x[2], in_func, loops, diags)
+            lc_flow_walk(x[3], in_func, loops + 1, diags)
+        return
+    if tag == "While":
+        if len(x) > 2:
+            lc_flow_walk(x[1], in_func, loops, diags)
+            lc_flow_walk(x[2], in_func, loops + 1, diags)
+        return
+    if tag == "Return":
+        if in_func == 0:
+            lc_error(diags, "E4006", lc_stmt_pos(x), "顶层 return：return 只能在函数体内使用")
+        for c in x:
+            lc_flow_walk(c, in_func, loops, diags)
+        return
+    if tag == "Break" or tag == "Continue":
+        if loops == 0:
+            lc_error(diags, "E4007", lc_stmt_pos(x), tag + " 出现在循环外：只能在 for/while 循环体内使用")
+        return
+    for c in x:
+        lc_flow_walk(c, in_func, loops, diags)
+def lc_check_flow(items, diags):
+    var i = 0
+    while i < len(items):
+        lc_flow_walk(items[i], 0, 0, diags)
+        i += 1
+
 def lc_check_program(items, src, known, diags):
     # 1) 行级
     lc_check_lines(src, diags)
@@ -879,6 +926,7 @@ def lc_check_program(items, src, known, diags):
     let top = lc_collect_top(items, diags)
     # 2b) M523 · D1083：E3006 match 未穷尽（全 AST 走查，语句位/表达式位都走）
     lc_walk_matches(items, lc_enum_table(items), diags)
+    lc_check_flow(items, diags)  # M523 · D1067/D1068：顶层 return / 循环外 break·continue
     # M116（qg-issue 71 D1）：`def main()` **是自动入口**（编译轨/解释轨都在所有
     #   顶层语句之后自动调用一次）。顶层再显式写一行 `main()` ⇒ 整个程序跑两遍，
     #   **副作用全部翻倍**（实测：服务端日志重复、签名器 spawn 两个守护进程、文件写两次）。

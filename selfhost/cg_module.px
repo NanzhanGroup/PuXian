@@ -577,6 +577,56 @@ def cg_check_dup_funcs(extra, items):
             if nm2 != "main" and seen.has(nm2):
                 cgm_perr("E4001", "重复定义函数 '" + nm2 + "'：主文件与 import 链同名（" + seen[nm2] + "）；扁平命名空间里函数名必须唯一")
         j += 1
+# M523 · D1067/D1068：控制流上下文静态检查（顶层 return / 循环外 break·continue）
+#   修前：顶层 return 让编译轨静默吞掉 main（产物按 return 的退出码跑）；
+#   循环外 break/continue 在 run 轨是运行期 R1005、build 轨是内部符号
+#   `bc_emit_stmt_inner ... R2001`，lint 0 错误 0 警告 —— 三轨各说各话。
+#   三轨共用入口 cg_resolve_modules（build-VM / build-C / run / 编译器自举）⇒ 这里拦住。
+#   上下文口径：FuncDef 与 Closure 是新的函数帧（in_func=1, loops=0 —— 闭包写在循环里
+#   也不能 break 外层循环）；For/While 体 loops+1；其余节点保持当前上下文。
+def cgm_flow_walk(x, in_func, loops):
+    if type(x) != "list" or len(x) == 0:
+        return
+    if type(x[0]) != "string":
+        for c in x:
+            cgm_flow_walk(c, in_func, loops)
+        return
+    let tag = x[0]
+    if tag == "FuncDef":
+        if len(x) > 4:
+            cgm_flow_walk(x[4], 1, 0)
+        return
+    if tag == "Closure":
+        if len(x) > 3:
+            cgm_flow_walk(x[3], 1, 0)
+        return
+    if tag == "For":
+        if len(x) > 3:
+            cgm_flow_walk(x[2], in_func, loops)
+            cgm_flow_walk(x[3], in_func, loops + 1)
+        return
+    if tag == "While":
+        if len(x) > 2:
+            cgm_flow_walk(x[1], in_func, loops)
+            cgm_flow_walk(x[2], in_func, loops + 1)
+        return
+    if tag == "Return":
+        if in_func == 0:
+            cgm_perr("E4006", "顶层 return：return 只能在函数体内使用")
+        for c in x:
+            cgm_flow_walk(c, in_func, loops)
+        return
+    if tag == "Break" or tag == "Continue":
+        if loops == 0:
+            cgm_perr("E4007", tag + " 出现在循环外：只能在 for/while 循环体内使用")
+        return
+    for c in x:
+        cgm_flow_walk(c, in_func, loops)
+def cgm_check_flow(items):
+    var i = 0
+    while i < len(items):
+        cgm_flow_walk(items[i], 0, 0)
+        i += 1
 def cg_resolve_modules(prog, base_dir):
     let items = prog[1]
     # M391 · PX-029：每次解析一门程序前清空模块别名表 ——
@@ -602,6 +652,7 @@ def cg_resolve_modules(prog, base_dir):
         li += 1
     if len(extra) == 0:
         cgm_walk_matches(items, cgm_enum_table(items))  # M523 · D1083：E3006 match 未穷尽
+        cgm_check_flow(items)  # M523 · D1067/D1068：顶层 return / 循环外 break·continue
         return prog
     cg_check_dup_funcs(extra, items)  # M513 · D1230：E4001 跨文件同名函数
     let new_items = []
@@ -614,4 +665,5 @@ def cg_resolve_modules(prog, base_dir):
         new_items.append(items[ii])
         ii += 1
     cgm_walk_matches(new_items, cgm_enum_table(new_items))  # M523 · D1083：E3006 match 未穷尽
+    cgm_check_flow(new_items)  # M523 · D1067/D1068：顶层 return / 循环外 break·continue
     return ["Program", new_items]

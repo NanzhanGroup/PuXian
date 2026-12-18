@@ -1643,6 +1643,8 @@ E4002 不可达代码
 E4003 ? 用于非 Result/Option 函数
 E4004 import 模块顶层非声明语句被跳过（M466；PX_STRICT_MODULE=1 时致命）
 E4005 模块 main 不导出（M466；同上）
+E4006 顶层 return：return 只能在函数体内使用（M523 · D1067）
+E4007 循环外 break/continue：只能在 for/while 循环体内使用（M523 · D1068）
 ```
 
 ### 11.2 运行时错误（R1xxx）
