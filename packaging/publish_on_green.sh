@@ -242,6 +242,30 @@ else
     esac
 fi
 
+# ── 5c tag 面断言（M524 · 缺陷 1101 · 2026-12-07 实测 v0.2.469）────────────
+#   病史：判绿头 6166a26 之后又落了 96bd4f49（改 selfhost/gates.registry.sh = 代码），
+#   postgate 照常把 tag 打在含**从未过门代码**的 HEAD 上 ⇒ 发布件含未测代码；
+#   release_postupgrade 的 E2 口径（祖先 head 且中间只动基线 tsv）不采信 ⇒ 本机永不升级。
+#   修法：打 tag 之前做 tag 面断言 —— gated..HEAD 只许 selfhost/gate_time_baseline.tsv
+#   （与 release_postupgrade 的 M466 口径同源；唯一实现在 packaging/chain/tag_scope_check.sh）。
+#   越界 ⇒ 不打 tag（零副作用）+ p1 叫人重跑全量门。
+TAG_SCOPE_SH="$SELF_DIR/chain/tag_scope_check.sh"
+[ -r "$TAG_SCOPE_SH" ] || TAG_SCOPE_SH="$REPO/packaging/chain/tag_scope_check.sh"
+if [ -r "$TAG_SCOPE_SH" ]; then
+    TS_OUT="$(bash "$TAG_SCOPE_SH" --repo "$REPO" --stamp "$STAMP" 2>&1)"; TS_RC=$?
+else
+    TS_OUT="TAG-SCOPE-REJECT reason=no-tag-scope-check path=$TAG_SCOPE_SH"; TS_RC=3
+fi
+say "TAG-SCOPE $TS_OUT"
+if [ "$TS_RC" != "0" ]; then
+    say "NO-GO tag-scope（$TS_OUT）→ 不打 tag"
+    [ "$DRY" = "0" ] && [ -x "$NOTIFY_SH" ] && DY_NOTIFY_MUTATE=publish "$NOTIFY_SH" p1 \
+        "m${MS}-tag-scope" "M${MS} 门绿但判绿之后动了代码，拒绝打 tag" \
+        "$TS_OUT" \
+        "口径：packaging/chain/tag_scope_check.sh（缺陷 1101）：gated..HEAD 只许 selfhost/gate_time_baseline.tsv；请修后重跑全量门" || true
+    exit 2
+fi
+
 say "head=$HEAD 起 make_tag（main+tag 同一次 push）"
 
 # ── 6 打 tag（通知由本脚本统一发，禁用 make_tag 自己的 hook） ───────────────

@@ -124,22 +124,47 @@ chk C4d $? 2 "WIP 改 tools/px ⇒ rc=2（版本闸失真，必须拒）"
 chk C4e "$(cnt p1 "$FAKE_NOTIFY_OUT")" 1 "版本源 WIP ⇒ p1 恰好一次（出声）"
 ( cd "$REPO1" && git checkout -q -- tools/px )
 
-# ── C4f stamp 里没有 head= ⇒ 放行（2026-12-15 用户令撤销 stamp-head-missing 判据）──
-#   依据：9dc1a50「M512 收尾 · 撤销流程自我设限」——全量门是验产品的，不绑 sha。
-#   仍断言必须经过 SCOPE 检查并回显 SCOPE-OK（不静默跳过）。
+# ── C4f stamp 里没有 head= ⇒ SCOPE 放行，但 tag 面断言判不了 ⇒ 不放行（M524 · D1101）──
+#   沿革：2026-12-15 用户令（9dc1a50）撤销的是 publish_scope 的「head 一致」自我设限；
+#   D1101 是另一件事 —— 打 tag 前要能说清「判绿头之后改了什么」，STAMP 没 head= 就判不了
+#   ⇒ 按「判据失效时不放行」拒（同 make_tag 版本链闸口径）。SCOPE 仍照旧回显 SCOPE-OK。
 S4f="$W/stamp4f"; printf 'CHAIN-VERDICT=GREEN rc=0 green=264\n' > "$S4f"
 OUT4F="$(bash "$PUB" --ms 399 --repo "$REPO1" --stamp "$S4f" --dry-run 2>&1)"; RC4F=$?
 LOG4F="$DY_PUBLISH_AD/m399-publish.log"
-chk C4f "$RC4F" 0 "stamp 无 head= ⇒ rc=0（撤销 head 判据 · 用户令 2026-12-15）"
+chk C4f "$RC4F" 2 "stamp 无 head= ⇒ rc=2（tag 面断言判不了，不放行 · D1101）"
 grep -q 'SCOPE-OK' "$LOG4F" 2>/dev/null && ok C4f2 "无 head= 仍走 SCOPE-OK 留证（不是静默放行）" || no C4f2 "无 head= 没经过 SCOPE 检查"
+grep -q 'reason=no-gated-head' "$LOG4F" 2>/dev/null && ok C4f3 "日志点名 reason=no-gated-head（可审计）" || no C4f3 "日志没写 no-gated-head：$(grep TAG-SCOPE "$LOG4F" 2>/dev/null | head -1)"
 
-# ── C5 head 不一致 ⇒ 放行并留证（同上 · 撤销 head-mismatch 判据）───────────
+# ── C5 head 不一致 ⇒ publish_scope 不拦（12-15 用户令），但 tag 面断言要问：
+#    判绿头在不在 HEAD 祖先链上（deadbee 不在 ⇒ 拒 · D1101）────────────────
 S5="$W/stamp5"; stamp_green "$S5" "deadbee"
 export FAKE_NOTIFY_OUT="$W/n5.txt"; : > "$FAKE_NOTIFY_OUT"
 OUT5="$(bash "$PUB" --ms 394 --repo "$REPO1" --stamp "$S5" --dry-run 2>&1)"; RC5=$?
 LOG5="$DY_PUBLISH_AD/m394-publish.log"
-chk C5 "$RC5" 0 "stamp head≠HEAD ⇒ rc=0（撤销 head-mismatch 判据 · dry-run）"
+chk C5 "$RC5" 2 "stamp head≠HEAD 且不在祖先链 ⇒ rc=2（D1101 · 不放行）"
 grep -q 'SCOPE-OK .*tested=deadbee' "$LOG5" 2>/dev/null && ok C5b "SCOPE-OK 回显 tested=deadbee（不一致仍可见）" || no C5b "SCOPE-OK 没回显 tested=deadbee：$(grep SCOPE "$LOG5" 2>/dev/null | head -1)"
+grep -q 'reason=gated-not-ancestor' "$LOG5" 2>/dev/null && ok C5c "日志点名 reason=gated-not-ancestor" || no C5c "日志没写 gated-not-ancestor"
+
+# ── C5d/C5e（M524 · D1101 · v0.2.469 原样）：判绿头之后落提交 ——
+#    只动基线 tsv ⇒ 过；动了别的（源码）⇒ 拒打 tag ─────────────────────────
+R5C="$W/r5c"; setup_repo "$R5C"; REPO5C="$R5C/repo"
+( cd "$REPO5C" && mkdir -p selfhost && printf '# base\n' > selfhost/gate_time_baseline.tsv \
+  && git add -A && git -c user.email=t@t -c user.name=t commit -qm 'chore(基线)' \
+  && git push -q origin main ) >/dev/null 2>&1
+H5D="$(cd "$REPO5C" && git rev-parse --short=7 HEAD)"     # 判绿头 = 基线提交
+S5D="$W/stamp5d"; stamp_green "$S5D" "$H5D"
+( cd "$REPO5C" && printf '# base2\n' >> selfhost/gate_time_baseline.tsv \
+  && git add -A && git -c user.email=t@t -c user.name=t commit -qm 'chore(基线2)' \
+  && git push -q origin main ) >/dev/null 2>&1
+bash "$PUB" --ms 389 --repo "$REPO5C" --stamp "$S5D" --dry-run >/dev/null 2>&1; RC5D=$?
+chk C5d "$RC5D" 0 "判绿后只动基线 tsv ⇒ 放行 rc=0（D1101 正控）"
+( cd "$REPO5C" && printf 'x\n' > runtime_dummy.txt && git add -A \
+  && git -c user.email=t@t -c user.name=t commit -qm 'fix: 判绿后才落的源码' \
+  && git push -q origin main ) >/dev/null 2>&1
+export FAKE_NOTIFY_OUT="$W/n5e.txt"; : > "$FAKE_NOTIFY_OUT"
+bash "$PUB" --ms 388 --repo "$REPO5C" --stamp "$S5D" --dry-run >/dev/null 2>&1; RC5E=$?
+chk C5e "$RC5E" 2 "判绿后又落源码提交 ⇒ 拒打 tag rc=2（D1101 负控 · v0.2.469 原样）"
+grep -q 'NO-GO tag-scope' "$DY_PUBLISH_AD/m388-publish.log" 2>/dev/null && ok C5f "日志有 NO-GO tag-scope（可审计）" || no C5f "日志没写 NO-GO tag-scope"
 
 # ── C6 落后远端 ⇒ exit 2 ──────────────────────────────────────────────────
 ( cd "$R1" && git clone -q -b main remote.git other && cd other \

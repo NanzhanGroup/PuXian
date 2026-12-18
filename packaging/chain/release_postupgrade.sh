@@ -78,7 +78,7 @@ run_pu() {
     local repo_root head_short
     repo_root="${PU_REPO:-$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)}"
     head_short="$(cd "$repo_root" 2>/dev/null && git rev-parse --short HEAD 2>/dev/null || true)"
-    local src mtime_ok eh
+    local src mtime_ok eh e2_rej=0 e2_n=${PU_E2_ALERT_N:-3}
     while :; do
         src=""; mtime_ok=0
         [ -f "$STAMP" ] && [ "$(stat -c %Y "$STAMP" 2>/dev/null || echo 0)" -ge $((start - GRACE)) ] && mtime_ok=1
@@ -107,7 +107,17 @@ run_pu() {
                         done
                         [ "$anc" = 1 ] && src="pipeline-exit(ancestor head=$eh diff=${anames:-无})"
                     fi
-                    [ -z "$src" ] && say "① E2 不采信：head=$eh ≠ HEAD=$head_short（祖先=$anc · diff=${anames:-?}）"
+                    if [ -z "$src" ]; then
+                        say "① E2 不采信：head=$eh ≠ HEAD=$head_short（祖先=$anc · diff=${anames:-?}）"
+                        # M524 · 缺陷 1101：E2 拒绝连续 N 次（默认 3）即 p1 —— 老行为是每 2 分钟
+                        #   静默打一行、只等 6h 超时才出声（v0.2.469 就是这样静默了 6h）。
+                        e2_rej=$((e2_rej+1))
+                        if [ "$e2_rej" -eq "$e2_n" ]; then
+                            alert "m${MS}-postupgrade-e2-reject" \
+                                "M${MS} postupgrade 连续 ${e2_rej} 次不采信 E2 标记（head=$eh ≠ HEAD=$head_short）" \
+                                "祖先=$anc diff=${anames:-?} —— 判绿之后很可能有未过门的提交（缺陷 1101）；本机未升级"
+                        fi
+                    fi
                 fi
             elif [ "$mtime_ok" = 1 ]; then
                 src="pipeline-exit(mtime)"
@@ -331,6 +341,18 @@ STUB
         bash "$0" --ms 989 --stamp "$T/nostamp989" --max-hours 0 >/dev/null 2>&1
     rc=$?; [ "$rc" = 3 ] && ok "N6 负控：祖先 head 但中间改了代码 ⇒ rc=3" || bad "N6 rc=$rc（应 3）"
     grep -q 'postupgrade-timeout' "$STUB_ALERTS" 2>/dev/null && ok "N6 报出 postupgrade-timeout" || bad "N6 没报警"
+
+    # ── M524 · 缺陷 1101：E2 拒绝连续 N 次即 p1（不等 6h 超时）──
+    # N7 正控：PU_E2_ALERT_N=1 ⇒ 第 1 次不采信就报 e2-reject（与 timeout 并报）
+    : > "$STUB_ALERTS"
+    PU_REPO="$T/repo3" PU_E2_ALERT_N=1 STAMP="$T/nostamp989" PU_MIRROR_CMD="echo 0.2.989" \
+        bash "$0" --ms 989 --stamp "$T/nostamp989" --max-hours 0 >/dev/null 2>&1
+    grep -q 'postupgrade-e2-reject' "$STUB_ALERTS" 2>/dev/null && ok "N7 正控：E2 拒绝达 N 次 ⇒ p1（postupgrade-e2-reject）" || bad "N7 没报 e2-reject"
+    # N7b 负控：N 未到（默认 3 · 本轮只 1 次不采信）⇒ 不许误报 e2-reject
+    : > "$STUB_ALERTS"
+    PU_REPO="$T/repo3" STAMP="$T/nostamp989" PU_MIRROR_CMD="echo 0.2.989" \
+        bash "$0" --ms 989 --stamp "$T/nostamp989" --max-hours 0 >/dev/null 2>&1
+    grep -q 'postupgrade-e2-reject' "$STUB_ALERTS" 2>/dev/null && bad "N7b 误报：仅 1 次不采信就报了 e2-reject（默认 N=3 应等到第 3 次）" || ok "N7b 负控：不采信次数 <N ⇒ 不报 e2-reject（不误报）"
 
     # 前提自证：假 notify 真被调用
     [ -s "$STUB_ALERTS" ] && ok "前提自证：notify 真被调用（$(( $(wc -l < "$STUB_ALERTS") )) 次）" \
