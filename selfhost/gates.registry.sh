@@ -1875,7 +1875,8 @@ run selfwake_guard bash selfhost/check_no_selfwake.sh
 #   （`M311_REQUIRE_ORT=1` —— 该变量**只**在本地门里设，CI 不设）。
 # C1/C2（发布资产）：`sha256sums.txt` 此前只写主包，aarch64 包只有 sidecar
 #   ⇒ 「某个资产到底有没有被校验」没有任何判据看得见（M277 同族）。
-#   本门跑 `packaging/check_release_assets.sh --self-test`（5 条自证，含 4 种负控形态）；
+#   本门跑 `packaging/check_release_assets.sh --self-test`（7 条自证，含 6 种负控形态；
+#   M524 · D1235 加 S6/S7：缺 Windows zip / zip 不在 sha256sums ⇒ 红）；
 #   真正的**已发布物**核对在 release.yml 的 `assets-verify` job（判据作用在取回来的资产上）。
 # ═══════════════════════════════════════════════════════════════════════════
 # ═══════════════════════════════════════════════════════════════════════════

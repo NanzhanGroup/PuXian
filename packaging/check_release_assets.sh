@@ -15,6 +15,8 @@
 #   A3 若存在同名 sidecar（`<tarball>.sha256`），其哈希必须与清单条目**一致**（两套口径不许互相矛盾）；
 #   A4 aarch64 引导包**必须存在**（M277：它曾长期没进镜像而无人知）；
 #   A5 规模锚点：tarball ≥2 · 清单行 ≥2（防「空集 ⊇ 空集」的假绿）。
+#   A6 Windows 发行包 PuXianWin-<ver>-x86_64.zip 必须在位 + 在 sha256sums.txt + 哈希一致
+#      （M524 · 缺陷 1235：v0.2.476 起 43 版都没挂 zip，发布链从来不产/不挂）。
 #
 # 用法：
 #   packaging/check_release_assets.sh <含发布资产的目录> <tag>
@@ -34,7 +36,8 @@ selftest() {
     mkdir -p "$W/good"
     printf 'main content\n' > "$W/good/puxian-1.0.0-abc.tar.gz"
     printf 'arm content\n'  > "$W/good/puxian-bootstrap-aarch64-v1.0.0.tar.gz"
-    ( cd "$W/good" && sha256sum puxian-1.0.0-abc.tar.gz puxian-bootstrap-aarch64-v1.0.0.tar.gz > sha256sums.txt )
+    printf 'win content\n'  > "$W/good/PuXianWin-1.0.0-x86_64.zip"
+    ( cd "$W/good" && sha256sum puxian-1.0.0-abc.tar.gz puxian-bootstrap-aarch64-v1.0.0.tar.gz PuXianWin-1.0.0-x86_64.zip > sha256sums.txt )
     sha256sum "$W/good/puxian-bootstrap-aarch64-v1.0.0.tar.gz" | awk '{print $1"  puxian-bootstrap-aarch64-v1.0.0.tar.gz"}' > "$W/good/puxian-bootstrap-aarch64-v1.0.0.tar.gz.sha256"
 
     if bash "$0" "$W/good" v1.0.0 > "$W/s1.log" 2>&1; then sok "S1 完整资产 ⇒ 绿"
@@ -64,6 +67,19 @@ selftest() {
     ( cd "$W/noarm" && sha256sum puxian-1.0.0-abc.tar.gz > sha256sums.txt )
     if bash "$0" "$W/noarm" v1.0.0 > "$W/s5.log" 2>&1; then sno "S5 缺 aarch64 包应判红"
     else grep -q 'aarch64' "$W/s5.log" && sok "S5 缺 aarch64 引导包判红" || sno "S5 红但没指名 aarch64"; fi
+
+    # S6 缺 Windows 发行包（M524 · 缺陷 1235 形态：v0.2.476 起 43 版都没挂 zip）
+    cp -r "$W/good" "$W/nowin"
+    rm -f "$W/nowin"/PuXianWin-1.0.0-x86_64.zip
+    ( cd "$W/nowin" && sha256sum puxian-1.0.0-abc.tar.gz puxian-bootstrap-aarch64-v1.0.0.tar.gz > sha256sums.txt )
+    if bash "$0" "$W/nowin" v1.0.0 > "$W/s6.log" 2>&1; then sno "S6 缺 Windows zip 应判红"
+    else grep -q 'Windows' "$W/s6.log" && sok "S6 缺 Windows 发行包判红且指名（A6）" || sno "S6 红但没指名 Windows"; fi
+
+    # S7 zip 在位但不在 sha256sums.txt 里
+    cp -r "$W/good" "$W/winnosum"
+    ( cd "$W/winnosum" && sha256sum puxian-1.0.0-abc.tar.gz puxian-bootstrap-aarch64-v1.0.0.tar.gz > sha256sums.txt )
+    if bash "$0" "$W/winnosum" v1.0.0 > "$W/s7.log" 2>&1; then sno "S7 zip 不在清单里应判红"
+    else grep -q 'PuXianWin-1.0.0-x86_64.zip 不在 sha256sums.txt' "$W/s7.log" && sok "S7 zip 不在清单判红且指名（A6/A1）" || sno "S7 红但没指名清单"; fi
 
     echo "══ 自证：$p 通过 / $f 失败 ══"
     rm -rf "$W"
@@ -126,6 +142,25 @@ if [ -n "$(find "$DIR" -maxdepth 1 -name 'puxian-bootstrap-aarch64-*.tar.gz' -pr
     ok "aarch64 引导包在位（M277：它曾长期没进镜像而无人知）"
 else
     bad "缺 aarch64 引导包（puxian-bootstrap-aarch64-*.tar.gz）"
+fi
+
+# ── A6（M524 · 缺陷 1235）：Windows 发行包必须在位 + 在清单里 + 哈希一致 ────────
+#   病史：v0.2.476 起 43 个版本 Release 都没挂 PuXianWin zip（发布链从来不产/不挂；
+#   0.2.519 / 0.2.523 靠人工补挂）。缺它就判红，防「又忘了」。
+VER="${TAG#v}"
+WZIP="PuXianWin-${VER}-x86_64.zip"
+if [ -f "$DIR/$WZIP" ]; then
+    ok "Windows 发行包在位（$WZIP）"
+    wexp="$(awk -v n="$WZIP" '$2 == n || $2 == "*"n {print $1}' "$SUMS" | head -1)"
+    if [ -z "$wexp" ]; then
+        bad "$WZIP 不在 sha256sums.txt 里（下载者用清单核不到它）"
+    elif [ "$(sha256sum "$DIR/$WZIP" | awk '{print $1}')" = "$wexp" ]; then
+        ok "$WZIP 哈希与清单一致"
+    else
+        bad "$WZIP sha256 与清单不一致（清单 ${wexp:0:12}… ⇄ 实际）"
+    fi
+else
+    bad "缺 Windows 发行包 $WZIP（发布链没产/没挂 —— 缺陷 1235）"
 fi
 
 echo ""

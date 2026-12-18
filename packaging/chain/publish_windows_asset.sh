@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# ============================================================
+# packaging/chain/publish_windows_asset.sh —— 发布后给 Release 挂 Windows 发行包
+#   （M524 · 缺陷 1235）
+# ------------------------------------------------------------
+# 病史（2026-12-17 17:3x · 20261217-D1235-winpkg-release-gap.md）：
+#   v0.2.476 起 43 个版本 Release 都没有 PuXianWin-<ver>-x86_64.zip —— release.yml
+#   只有主包 + aarch64；0.2.519 / 0.2.523 是人工补挂的（upload.sh 在 /data/autodrive）。
+#   本脚本 = 那套人工步骤的**唯一实现**；publish_on_green.sh 的 7c 段调它。
+#
+# 步骤（幂等）：
+#   1) 包不在 ⇒ tools/win32/make_wintool_pkg.sh --ver <ver> --skip-build
+#   2) sha256sum → dist/PuXianWin-<ver>-x86_64.zip.sha256
+#   3) 取 Release（tag v0.2.<N>）→ 现有 sha256sums.txt 追加 zip 行（已有不重复）
+#   4) 删旧 sha256sums 资产 → 传 sha256sums.txt / zip / zip.sha256
+#   5) 回验：重下全部资产 → packaging/check_release_assets.sh（含 A6）+ sha256sum -c
+#
+# 用法：publish_windows_asset.sh --ms N [--repo DIR] [--dist DIR] [--dry-run] [--verify-only]
+#   token：环境变量 GH_TOKEN；没有则读 $DY_PAT_FILE（默认 /data/pat.md）
+# 退出码：0 挂好且回验绿 / 1 失败 / 2 用法错 / 3 前提不成立
+# ============================================================
+set -uo pipefail
+
+MS=""; REPO=""; DIST=""; DRY=0; VERIFY_ONLY=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --ms)          MS="${2:-}"; shift 2 ;;
+        --repo)        REPO="${2:-}"; shift 2 ;;
+        --dist)        DIST="${2:-}"; shift 2 ;;
+        --dry-run)     DRY=1; shift ;;
+        --verify-only) VERIFY_ONLY=1; shift ;;
+        -h|--help)     sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "未知参数: $1" >&2; exit 2 ;;
+    esac
+done
+[ -n "$MS" ] || { echo "--ms 必填" >&2; exit 2; }
+case "$MS" in *[!0-9]*) echo "--ms 必须纯数字：$MS" >&2; exit 2 ;; esac
+
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+[ -n "$REPO" ] || REPO="$(cd "$SELF_DIR/../.." && pwd)"
+[ -n "$DIST" ] || DIST="$REPO/dist"
+VER="0.2.$MS"; TAG="v0.2.$MS"
+GHREPO="${PX_GH_REPO:-NanzhanGroup/PuXian}"
+ZIP="PuXianWin-${VER}-x86_64.zip"
+ZIPF="$DIST/$ZIP"
+W="$(mktemp -d "${TMPDIR:-/tmp}/winasset.XXXXXX")"
+trap 'rm -rf "$W"' EXIT
+
+say() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
+die() { echo "❌ $*" >&2; exit 3; }
+command -v curl >/dev/null 2>&1 || die "缺 curl"
+command -v python3 >/dev/null 2>&1 || die "缺 python3"
+
+PAT="${GH_TOKEN:-}"
+if [ -z "$PAT" ]; then
+    pfile="${DY_PAT_FILE:-/data/pat.md}"
+    [ -r "$pfile" ] && PAT="$(tr -d '\n' < "$pfile")"
+fi
+[ -n "$PAT" ] || die "无 token（GH_TOKEN 或 $DY_PAT_FILE）"
+
+api() {  # api <path>
+    curl -sS --max-time 30 -H "Authorization: token $PAT" \
+        -H "Accept: application/vnd.github+json" \
+        "https://api.github.com/repos/$GHREPO$1"
+}
+
+# ── 0 verify-only：只回验（人排查用）───────────────────────────────────────
+if [ "$VERIFY_ONLY" = "1" ]; then
+    :
+else
+    # ── 1 打包含（缺才打）────────────────────────────────────────────────
+    if [ ! -f "$ZIPF" ]; then
+        if [ "$DRY" = "1" ]; then
+            echo "[dry] 会跑 tools/win32/make_wintool_pkg.sh --ver $VER --skip-build"
+        else
+            say "缺包 ⇒ make_wintool_pkg.sh --ver $VER --skip-build"
+            bash "$REPO/tools/win32/make_wintool_pkg.sh" --ver "$VER" --skip-build > "$W/pkg.log" 2>&1 \
+                || { tail -5 "$W/pkg.log" >&2; die "打包失败（$W/pkg.log 尾已打）"; }
+            tail -2 "$W/pkg.log" | sed 's/^/    /'
+        fi
+    fi
+    [ "$DRY" = "1" ] || [ -f "$ZIPF" ] || die "包仍不在：$ZIPF"
+fi
+
+# ── 2 sha256 sidecar ──────────────────────────────────────────────────────
+if [ "$DRY" != "1" ]; then
+    ( cd "$DIST" && sha256sum "$ZIP" > "$ZIP.sha256" ) || die "sha256 失败"
+fi
+ZIP_SHA="（无包）"
+[ -f "$ZIPF" ] && ZIP_SHA="$(sha256sum "$ZIPF" | awk '{print $1}')"
+
+if [ "$DRY" = "1" ]; then
+    echo "[dry] 将：取 Release $TAG → sha256sums.txt 追加 $ZIP（$ZIP_SHA）→ 删旧 sha256sums → 传 3 件 → 回验"
+    exit 0
+fi
+
+# ── 3 取 Release + 现有 sha256sums.txt ────────────────────────────────────
+api "/releases/tags/$TAG" > "$W/rel.json"
+python3 - "$W/rel.json" > "$W/rel.env" <<'PY' || exit 1
+import json, sys
+d = json.load(open(sys.argv[1]))
+if 'upload_url' not in d:
+    sys.exit('release json 无 upload_url：%s' % str(d)[:200])
+print("UP_URL='%s'" % d['upload_url'].split('{')[0])
+sid = ''; surl = ''
+for a in d.get('assets', []):
+    if a['name'] == 'sha256sums.txt':
+        sid = a['id']; surl = a['browser_download_url']
+print("SUM_ID='%s'" % sid)
+print("SUM_URL='%s'" % surl)
+print("NASSETS=%d" % len(d.get('assets', [])))
+PY
+. "$W/rel.env"
+[ -n "${UP_URL:-}" ] || die "取不到 upload_url"
+say "Release $TAG · 现有资产 $NASSETS 项"
+
+if [ -n "${SUM_URL:-}" ]; then
+    curl -sSL --max-time 60 -H "Authorization: token $PAT" -H "Accept: application/octet-stream" \
+        "$SUM_URL" -o "$W/sums.txt" || die "下载 sha256sums.txt 失败"
+else
+    : > "$W/sums.txt"
+fi
+# 追加 zip 行（幂等）
+if grep -q "$ZIP" "$W/sums.txt" 2>/dev/null; then
+    say "sha256sums.txt 已有 $ZIP 行"
+else
+    awk '{print $1"  "$2}' "$ZIPF.sha256" >> "$W/sums.txt"
+    say "sha256sums.txt 追加 $ZIP 行"
+fi
+
+# ── 4 删旧 sha256sums → 传 3 件 ──────────────────────────────────────────
+if [ -n "${SUM_ID:-}" ]; then
+    curl -sS --max-time 30 -X DELETE -H "Authorization: token $PAT" \
+        "https://api.github.com/repos/$GHREPO/releases/assets/$SUM_ID" -o /dev/null -w "delete sums http=%{http_code}\n" \
+        || die "删旧 sha256sums 失败"
+fi
+upload() {  # upload <file> <content-type>
+    local f="$1" ct="$2" name
+    name="$(basename "$f")"
+    curl -sS --max-time 600 -X POST -H "Authorization: token $PAT" -H "Content-Type: $ct" \
+        -H "Accept: application/vnd.github+json" --data-binary "@$f" "$UP_URL?name=$name" \
+        | python3 -c 'import sys,json;d=json.load(sys.stdin);print("uploaded",d.get("name"),d.get("size"),d.get("message") or "")'
+}
+upload "$W/sums.txt" "text/plain"
+upload "$ZIPF" "application/zip"
+upload "$ZIPF.sha256" "text/plain"
+
+# ── 5 回验：重下全部资产 → check_release_assets（含 A6）+ sha256sum -c ──────
+api "/releases/tags/$TAG" > "$W/rel2.json"
+python3 - "$W/rel2.json" > "$W/urls.txt" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for a in d.get("assets", []):
+    print(a["name"], a["browser_download_url"])
+PY
+D="$W/dl"; mkdir -p "$D"
+while read -r name url; do
+    [ -n "$name" ] || continue
+    curl -sSL --max-time 600 -o "$D/$name" "$url" || die "下载 $name 失败"
+done < "$W/urls.txt"
+ls -l "$D" | sed 's/^/    /'
+bash "$REPO/packaging/check_release_assets.sh" "$D" "$TAG" || die "check_release_assets FAIL"
+( cd "$D" && sha256sum -c sha256sums.txt ) || die "sha256sum -c FAIL"
+say "WIN-ASSET OK $TAG $ZIP $( [ -f "$ZIPF" ] && sha256sum "$ZIPF" | awk '{print substr($1,1,12)}' )"
+exit 0

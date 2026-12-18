@@ -322,6 +322,26 @@ fi
         || say "WARN RELEASE-DONE 落盘失败（发布已完成，仅锚点缺失）"
 } || true
 
+# ── 7c Windows 发行包（M524 · 缺陷 1235）──────────────────────────────────
+#   病史：v0.2.476 起 43 个版本 Release 都没挂 PuXianWin zip —— 发布链从来没这一步；
+#   0.2.519 / 0.2.523 是人工补挂的。现在：发布后自动「打包 → 传 zip/sha256/sha256sums → 回验」，
+#   唯一实现 packaging/chain/publish_windows_asset.sh。
+#   失败不撤回已推的 tag（撤不回），只 p1 叫人 —— 与观察器同档。
+WIN_SH="$REPO/packaging/chain/publish_windows_asset.sh"
+if [ -f "$WIN_SH" ]; then
+    WRC=0
+    bash "$WIN_SH" --ms "$MS" --repo "$REPO" > "$OUTD/win-asset.log" 2>&1 || WRC=$?
+    say "WIN-ASSET rc=$WRC（尾：$(tail -1 "$OUTD/win-asset.log" 2>/dev/null | cut -c1-160)）"
+    if [ "$WRC" != 0 ]; then
+        [ -x "$NOTIFY_SH" ] && DY_NOTIFY_MUTATE=publish "$NOTIFY_SH" p1 \
+            "m${MS}-win-asset" "M${MS} 已发布但 Windows 发行包没挂上（rc=$WRC）" \
+            "$(tail -3 "$OUTD/win-asset.log" 2>/dev/null | tr '\n' ' ' | cut -c1-400)" \
+            "补齐：bash packaging/chain/publish_windows_asset.sh --ms ${MS}（缺陷 1235）" || true
+    fi
+else
+    say "WARN 缺 $WIN_SH ⇒ Windows 发行包未挂（缺陷 1235 未修）"
+fi
+
 # ── 8 用户通知（唯一出口；缺陷 698-②：sha 必须展开，不能写成字面 $TAGSHA） ──
 BODY=""
 if [ -n "$NOTIFY" ] && [ -r "$NOTIFY" ]; then
