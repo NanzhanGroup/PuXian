@@ -62,9 +62,13 @@ def main():
             print("no")
         case Shape.Dot:
             print("dot")
+        case _:
+            print("other")
     match a:
         case Shape.Circle(r):
             print(r)
+        case _:
+            print("other")
     match a:
         case Shape.Circle:
             print("any circle")
@@ -73,6 +77,8 @@ def main():
     match Shape.Px(1, 2):
         case Shape.Px(x, y):
             print(x + y)
+        case _:
+            print("other")
     let c1 = Color.Circle(5.0)
     print(c1)
     let v = Vec.V

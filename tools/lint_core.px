@@ -291,7 +291,7 @@ def lc_stmt_pos(st):
         return st[1]
     if ty == "FuncDef":
         return st[5]
-    if ty == "StructDef" or ty == "TraitDef":
+    if ty == "StructDef" or ty == "TraitDef" or ty == "TypeConst":
         return st[3]
     if ty == "EnumDef":
         return st[3]
@@ -391,7 +391,7 @@ def lc_collect_top(items, diags):
     while i < len(items):
         let st = items[i]
         let ty = st[0]
-        if ty == "FuncDef" or ty == "StructDef" or ty == "EnumDef" or ty == "TraitDef":
+        if ty == "FuncDef" or ty == "StructDef" or ty == "EnumDef" or ty == "TraitDef" or ty == "TypeConst":
             let name = lc_unq(st[1])
             let pos = lc_stmt_pos(st)
             if lc_dhas(top, name):
@@ -401,9 +401,21 @@ def lc_collect_top(items, diags):
             if ty == "FuncDef":
                 if not lc_is_snake(name):
                     lc_warn(diags, "L006", pos, "函数名 '" + name + "' 应为 snake_case")
+            elif ty == "TypeConst":
+                if not lc_is_pascal(name):
+                    lc_warn(diags, "L006", pos, "类型名 '" + name + "' 应为 PascalCase")
             else:
                 if not lc_is_pascal(name):
                     lc_warn(diags, "L006", pos, "类型名 '" + name + "' 应为 PascalCase")
+        elif ty == "VarDecl":
+            # M523 · D1082：顶层 let/var/const 也是定义 ⇒ 同文件重名同属 L005
+            #   VarDecl = ["VarDecl", kind, qstr(name), ty, value, pos]（名字在 st[2]）
+            let vname = lc_unq(st[2])
+            let vpos = lc_stmt_pos(st)
+            if lc_dhas(top, vname):
+                lc_error(diags, "L005", vpos, "重复顶层定义: '" + vname + "'")
+            else:
+                lc_dset(top, vname)
         i += 1
     return top
 # ---------- 未使用 / 空体 ----------
@@ -748,11 +760,125 @@ def lc_check_expr(ctx, e, diags):
             lc_check_expr(ctx, args[i], diags)
             i += 1
 # ---------- 顶层入口：L005/L006 + 函数体 + 顶层语句 ----------
+# ---------- E3006 · match 未穷尽（M523 · D1083）----------
+# 口径与编译器侧 cg_module.px 的 cgm_* 同构（一份判据两个入口：build / lint）：
+#   有 `case _` 或带 guard ⇒ 不判；模式不是枚举变体 ⇒ 不判；
+#   全部模式名同属一个枚举且没盖全 ⇒ E3006。
+def lc_enum_table(items):
+    let tbl = lc_dnew()
+    var i = 0
+    while i < len(items):
+        let st = items[i]
+        if st[0] == "EnumDef":
+            let vs = []
+            let raw = st[2]
+            var j = 0
+            while j < len(raw):
+                vs.append(lc_unq(raw[j][1]))
+                j += 1
+            tbl[lc_unq(st[1])] = vs
+        i += 1
+    return tbl
+def lc_pat_variant(p):
+    if p == null:
+        return null
+    if type(p) != "list" or len(p) == 0:
+        return null
+    if p[0] == "PatConstructor":
+        return lc_unq(p[1])
+    if p[0] == "PatLiteral" and len(p) > 1 and type(p[1]) == "list" and len(p[1]) >= 3 and p[1][0] == "Field":
+        return lc_unq(p[1][2])
+    return null
+# 模式里写明了枚举名（`Shape.Circle(r)` / `Shape.Red`）→ 该枚举名；否则 null
+def lc_pat_enum(p):
+    if p == null or type(p) != "list" or len(p) == 0:
+        return null
+    if p[0] == "PatConstructor" and len(p) > 3 and p[3] != null and type(p[3]) == "string":
+        return lc_unq(p[3])
+    if p[0] == "PatLiteral" and len(p) > 1 and type(p[1]) == "list" and len(p[1]) >= 3 and p[1][0] == "Field" and type(p[1][1]) == "list" and len(p[1][1]) >= 3:
+        return lc_unq(p[1][1][1])
+    return null
+def lc_check_match_exh(m, tbl, diags):
+    let arms = m[2]
+    let got = lc_dnew()
+    var n = 0
+    var qhit = null
+    var qbad = false
+    var i = 0
+    while i < len(arms):
+        let arm = arms[i]
+        let p = arm[1]
+        if p != null and p[0] == "PatWildcard":
+            return
+        if arm[2] != null:
+            return
+        let v = lc_pat_variant(p)
+        if v == null:
+            return
+        let qe = lc_pat_enum(p)
+        if qe != null:
+            if qhit == null:
+                qhit = qe
+            elif qhit != qe:
+                qbad = true
+        if not lc_dhas(got, v):
+            lc_dset(got, v)
+            n += 1
+        i += 1
+    if n == 0:
+        return
+    var hit = null
+    if qhit != null and not qbad and lc_dhas(tbl, qhit):
+        hit = qhit
+    let names = tbl.keys()
+    let gks = got.keys()
+    if hit == null:
+        var k = 0
+        while k < len(names):
+            let vs = tbl[names[k]]
+            var allin = true
+            var q = 0
+            while q < len(gks):
+                var f = false
+                var w = 0
+                while w < len(vs):
+                    if vs[w] == gks[q]:
+                        f = true
+                    w += 1
+                if not f:
+                    allin = false
+                q += 1
+            if allin:
+                if hit != null:
+                    return
+                hit = names[k]
+            k += 1
+    if hit == null:
+        return
+    let vs2 = tbl[hit]
+    if n < len(vs2):
+        let missing = []
+        var a = 0
+        while a < len(vs2):
+            if not lc_dhas(got, vs2[a]):
+                missing.append(vs2[a])
+            a += 1
+        lc_error(diags, "E3006", m[3], "match 未穷尽：枚举 " + hit + " 缺变体 " + join(", ", missing) + "（补 case 或 case _:）")
+def lc_walk_matches(x, tbl, diags):
+    if type(x) != "list" or len(x) == 0:
+        return
+    if type(x[0]) == "string" and x[0] == "Match":
+        lc_check_match_exh(x, tbl, diags)
+    for c in x:
+        lc_walk_matches(c, tbl, diags)
+
 def lc_check_program(items, src, known, diags):
     # 1) 行级
     lc_check_lines(src, diags)
     # 2) 顶层定义集合 + L005 + L006
     let top = lc_collect_top(items, diags)
+    # 2b) M523 · D1083：E3006 match 未穷尽（全 AST 走查，语句位/表达式位都走）
+    lc_walk_matches(items, lc_enum_table(items), diags)
     # M116（qg-issue 71 D1）：`def main()` **是自动入口**（编译轨/解释轨都在所有
     #   顶层语句之后自动调用一次）。顶层再显式写一行 `main()` ⇒ 整个程序跑两遍，
     #   **副作用全部翻倍**（实测：服务端日志重复、签名器 spawn 两个守护进程、文件写两次）。

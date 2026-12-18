@@ -1,0 +1,6 @@
+# 错误码例外表（缺陷 D1084 · M523 立）
+# 格式：<码>\t<理由>\t<期限/owner>   （门 verify_errcodes.sh R1/R2：零命中且未登记 ⇒ 红；已登记但实现里已有命中 ⇒ STALE 红）
+E3001	渐进类型：spec §17 明写类型标注不参与运行期校验，本仓不做静态类型检查，本码无实现计划	doc-only@M523
+E4002	不可达代码实际由 lint L003（warning）承担，本码为保留号	doc-only@M523
+E4003	`?` 用于非 Result/Option 函数：语言无该运算符语义（保留码）	doc-only@M523
+R2002	协程崩溃现以 R2001 + [px-coro] 隔离说明呈现	doc-only@M523
