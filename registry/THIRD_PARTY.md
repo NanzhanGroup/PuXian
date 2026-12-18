@@ -23,8 +23,8 @@
 | barcode | 0.2.0 | 1 | `023f42635592f623` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | base58 | 0.1.0 | 1 | `da046120b39c8551` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | base58 | 0.2.0 | 1 | `c444fbe9a157bbcc` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
-| bcrypt | 0.1.0 | 1 | `80c209eeba00e825` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
-| bcrypt | 0.2.0 | 1 | `77c206cb18161167` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
+| bcrypt | 0.1.0 | 1 | `81104ac064d4d6b3` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
+| bcrypt | 0.2.0 | 1 | `236fa2a7bb856a53` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | bench | 0.1.0 | 1 | `d1cad36776de9bb6` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | bench | 0.2.0 | 1 | `2378290543cd39a8` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | big | 0.1.0 | 1 | `6f763b75b8e6cfc6` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
@@ -125,8 +125,8 @@
 | human | 0.2.0 | 1 | `63d43c1144fde6f6` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | idcard | 0.1.0 | 1 | `748ba1d2697786e9` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | idcard | 0.2.0 | 1 | `4e2006e1ca59c7b0` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
-| imap | 0.1.0 | 1 | `517e3844d2564a60` | **双轨 PASS**（本仓自建 mock 服务端，见 upstream-tests/fixtures/） | 已存在（内容一致） |  |
-| imap | 0.2.0 | 1 | `55475fd953075f51` | **双轨 PASS**（本仓自建 mock 服务端，见 upstream-tests/fixtures/） | 已存在（内容一致） |  |
+| imap | 0.1.0 | 1 | `bd15788b45d0f4b2` | **双轨 PASS**（本仓自建 mock 服务端，见 upstream-tests/fixtures/） | 已存在（内容一致） |  |
+| imap | 0.2.0 | 1 | `8eaa1f1bc4cfefb8` | **双轨 PASS**（本仓自建 mock 服务端，见 upstream-tests/fixtures/） | 已存在（内容一致） |  |
 | inflect | 0.1.0 | 1 | `bba51ab89d5088e9` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | inflect | 0.2.0 | 1 | `6bd146ee3ac61e85` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | ini | 0.1.0 | 1 | `611c76ceeac66690` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
@@ -164,8 +164,8 @@
 | mock | 0.2.0 | 1 | `3cef57731933520d` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） | 补丁：`mock.patch` |
 | money | 0.1.0 | 1 | `b0a30a180f650257` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | money | 0.2.0 | 1 | `cbc5477110b2ade0` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
-| mongodb | 0.1.0 | 1 | `530e364f8044bea9` | 文件完整 · 测试需**真实 mongod**（127.0.0.1:27017） | 已存在（内容一致） |  |
-| mongodb | 0.2.0 | 1 | `1f3100e867df1320` | 文件完整 · 测试需**真实 mongod**（127.0.0.1:27017） | 已存在（内容一致） |  |
+| mongodb | 0.1.0 | 1 | `610e014ad4310828` | 文件完整 · 测试需**真实 mongod**（127.0.0.1:27017） | 已存在（内容一致） |  |
+| mongodb | 0.2.0 | 1 | `618f48290f509fe5` | 文件完整 · 测试需**真实 mongod**（127.0.0.1:27017） | 已存在（内容一致） |  |
 | mqtt | 0.1.0 | 1 | `f1b6efc6e89deaf7` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | mqtt | 0.2.0 | 1 | `f3b50e3684fc5f11` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | msgpack | 0.1.0 | 1 | `152ea2b5b642509a` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
@@ -196,8 +196,8 @@
 | pdf | 0.2.0 | 1 | `684ab86f885892a7` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | percent | 0.1.0 | 1 | `e17fd2702f9faf59` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | percent | 0.2.0 | 1 | `85fe5eba4d28c593` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
-| pg | 0.1.0 | 1 | `342b11d554472746` | 文件完整 · 测试需**真实服务端**（PG13 / MariaDB） | 已存在（内容一致） |  |
-| pg | 0.2.0 | 1 | `512e08706f3f7cf1` | 文件完整 · 测试需**真实服务端**（PG13 / MariaDB） | 已存在（内容一致） |  |
+| pg | 0.1.0 | 1 | `cddfefe97d478118` | 文件完整 · 测试需**真实服务端**（PG13 / MariaDB） | 已存在（内容一致） |  |
+| pg | 0.2.0 | 1 | `5eacd1dcf86fe7b0` | 文件完整 · 测试需**真实服务端**（PG13 / MariaDB） | 已存在（内容一致） |  |
 | phar | 0.1.0 | 1 | `4f4f1a2e39ae5d39` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | phonetic | 0.1.0 | 1 | `6f3e89c279060f70` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | phpser | 0.1.0 | 1 | `62d5d74a18d1d015` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
@@ -228,8 +228,8 @@
 | rate | 0.2.0 | 1 | `c030797488c164f8` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | readstat | 0.1.0 | 1 | `04e4c0a1dd46f773` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | readstat | 0.2.0 | 1 | `6976e1b9a8060aa9` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
-| redis | 0.1.0 | 1 | `c1f2458ac14523a0` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
-| redis | 0.2.0 | 1 | `01e6dcf37bd44f0f` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
+| redis | 0.1.0 | 1 | `71cbb1d0a3b739ce` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
+| redis | 0.2.0 | 1 | `48b9e22dd95970b3` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | retry | 0.1.0 | 1 | `a2c85cf2e11ab74a` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | retry | 0.2.0 | 1 | `a385dd39fb7a78d7` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
 | richmd | 0.1.0 | 1 | `b80eb8d483ad6da0` | **双轨 PASS**（上游用例回归 · 逐条结果与 XFAIL 登记见 `docs/UPSTREAM_020_DEFECTS.md`） | 已存在（内容一致） |  |
@@ -350,7 +350,7 @@
 | png | 0.1.0 | 1 | `7b2874beb0e2871f` | —（本仓自研 · 无上游用例） | **本地自有**（上游无此包） |  |
 | pxml | 0.1.0 | 1 | `0a0d8c67cf30fa73` | —（本仓自研 · 无上游用例） | **本地自有**（上游无此包） |  |
 | pxml | 0.2.0 | 1 | `22d14f005799ce94` | —（本仓自研 · 无上游用例） | **本地自有**（上游无此包） |  |
-| semver | 0.1.0 | 1 | `40cc1850e0e8938f` | —（本仓自研 · 无上游用例） | **本地自有**（上游无此包） |  |
+| semver | 0.1.0 | 1 | `538688feda81253e` | —（本仓自研 · 无上游用例） | **本地自有**（上游无此包） |  |
 | smtp | 0.1.0 | 1 | `76b2817d659641f2` | —（本仓自研 · 无上游用例） | **本地自有**（上游无此包） |  |
 | webroute | 0.1.0 | 1 | `81b6823bf17210a0` | —（本仓自研 · 无上游用例） | **本地自有**（上游无此包） |  |
 | yaml | 0.1.0 | 1 | `0f535d1e3c256888` | —（本仓自研 · 无上游用例） | **本地自有**（上游无此包） |  |
