@@ -114,7 +114,10 @@ except Exception:
 if "upload_url" not in d:
     print("release-missing"); raise SystemExit
 names = {a.get("name") for a in d.get("assets", [])}
-print("ready" if "sha256sums.txt" in names else "assets-incomplete(%d,无sha256sums.txt)" % len(names))
+# 就绪判据（缺陷 1248 二段 · 2026-12-20 M525 实测）：光有 sha256sums.txt 不够 ——
+#   release.yml 逐个上传，M525 23:53 时清单已在而 aarch64 引导包还没传完 ⇒ 回验 A4/A5 判红 rc=3。
+#   必须「清单 + aarch64 引导包」都在（清单是工作流后段产物，aarch64 落后于它）。
+print("ready" if ("sha256sums.txt" in names and any(n.startswith("puxian-bootstrap-aarch64-") for n in names)) else "assets-incomplete(%d,无sha256sums.txt或aarch64)" % len(names))
 PY
 )"
         [ "$_st" = "ready" ] && { say "Release $TAG 就绪（等了 $(( $(date +%s) - _t0 ))s）"; break; }
