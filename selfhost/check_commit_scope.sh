@@ -10,8 +10,13 @@
 #
 # 本门判据：
 #   P1  commit_scope.py --self-test 6/6（真阳 1 · 正控 R0/R1/R2/R3 各 1 · SCOPE: 段识别）
-#   D1  真仓只读回放 HEAD~20..HEAD：判据跑得起来（SCOPE-SCAN 行有 commits=N ≥ 1）
-#       —— **不判红**（warn 档）：有越界也只打 WARN 行
+#   D1  真仓只读回放可用历史（满历史 = HEAD~20..HEAD；浅克隆自动退到全部可得提交）：
+#       判据跑得起来（SCOPE-SCAN 行有 commits=N ≥ 1）—— **不判红**（warn 档）
+#       病史（缺陷 1245 · CI @66dddb4）：CI checkout@v4 默认 fetch-depth=1（浅克隆），
+#       `git log HEAD~20..HEAD` 直接 fatal ⇒ commit_scope.py rc=3 ⇒ D1 判红。
+#       本地满历史恒绿、CI 恒红 = 门把「环境形态」当成了「判据失败」。
+#       修法：HEAD~20 不可达（浅克隆/历史不足）⇒ 用 `git log HEAD` 的可得提交集，
+#       并在输出里明示 SHALLOW（不冒充 20 条）。
 #   T1  提交模板 docs/COMMIT_TEMPLATE.md 有 SCOPE: 段写法；负控：删掉 SCOPE: 行 ⇒ 判据必红
 #   L1  台账：/data/autodrive/commit-scope-ledger.tsv 追加一行（目录不在 ⇒ ℹ️ 跳过，CI 口径）
 #   G2  零污染：真仓 git status 行数前后一致
@@ -42,11 +47,17 @@ else
     bad "P1 commit_scope.py 自测未通过"
 fi
 
-# ── D1 真仓只读回放 HEAD~20..HEAD（warn 档：不判红）───────────────────────
-D1_OUT="$(python3 "$PY" --repo "$ROOT" --range 'HEAD~20..HEAD' 2>&1)"; D1_RC=$?
+# ── D1 真仓只读回放（warn 档：不判红）────────────────────────────────────
+# 浅克隆（缺陷 1245）：HEAD~20 不可达 ⇒ 退到可得历史（git log HEAD），不判红也不冒充 20 条。
+if git -C "$ROOT" rev-parse --verify -q 'HEAD~20^{commit}' >/dev/null 2>&1; then
+    D1_RANGE='HEAD~20..HEAD'; D1_NOTE=''
+else
+    D1_RANGE='HEAD'; D1_NOTE=' SHALLOW/短历史（HEAD~20 不可达 ⇒ 扫可得提交）'
+fi
+D1_OUT="$(python3 "$PY" --repo "$ROOT" --range "$D1_RANGE" 2>&1)"; D1_RC=$?
 D1_LINE="$(printf '%s\n' "$D1_OUT" | grep -E '^SCOPE-SCAN ' | tail -1)"
 if [ "$D1_RC" = 0 ] && [ -n "$D1_LINE" ]; then
-    ok "D1 真仓回放 HEAD~20..HEAD：$D1_LINE"
+    ok "D1 真仓回放 $D1_RANGE：$D1_LINE$D1_NOTE"
 else
     bad "D1 真仓回放失败 rc=$D1_RC：$(printf '%s' "$D1_OUT" | tail -2 | tr '\n' ' ')"
 fi
