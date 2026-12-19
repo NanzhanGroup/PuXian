@@ -112,19 +112,24 @@ print("NASSETS=%d" % len(d.get('assets', [])))
 PY
 . "$W/rel.env"
 [ -n "${UP_URL:-}" ] || die "取不到 upload_url"
+# 防卫（缺陷 1247）：Release 已有 tarball 却没有 sha256sums.txt ⇒ 绝不能凭空造一份只有 zip 行的清单顶上去
+# （2026-12-19 v0.2.524 实际发生：资产名写成 sums.txt ⇒ 工作流的 sha256sums.txt 被删、aarch64 行丢失）
+if [ -z "${SUM_URL:-}" ] && python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));sys.exit(0 if any(a["name"].endswith(".tar.gz") for a in d.get("assets",[])) else 1)' "$W/rel.json"; then
+    die "Release $TAG 有 tarball 但缺 sha256sums.txt 资产 —— 先等发布工作流产出清单，不凭空造"
+fi
 say "Release $TAG · 现有资产 $NASSETS 项"
 
 if [ -n "${SUM_URL:-}" ]; then
     curl -sSL --max-time 60 -H "Authorization: token $PAT" -H "Accept: application/octet-stream" \
-        "$SUM_URL" -o "$W/sums.txt" || die "下载 sha256sums.txt 失败"
+        "$SUM_URL" -o "$W/sha256sums.txt" || die "下载 sha256sums.txt 失败"
 else
-    : > "$W/sums.txt"
+    : > "$W/sha256sums.txt"
 fi
 # 追加 zip 行（幂等）
-if grep -q "$ZIP" "$W/sums.txt" 2>/dev/null; then
+if grep -q "$ZIP" "$W/sha256sums.txt" 2>/dev/null; then
     say "sha256sums.txt 已有 $ZIP 行"
 else
-    awk '{print $1"  "$2}' "$ZIPF.sha256" >> "$W/sums.txt"
+    awk '{print $1"  "$2}' "$ZIPF.sha256" >> "$W/sha256sums.txt"
     say "sha256sums.txt 追加 $ZIP 行"
 fi
 
@@ -141,7 +146,7 @@ upload() {  # upload <file> <content-type>
         -H "Accept: application/vnd.github+json" --data-binary "@$f" "$UP_URL?name=$name" \
         | python3 -c 'import sys,json;d=json.load(sys.stdin);print("uploaded",d.get("name"),d.get("size"),d.get("message") or "")'
 }
-upload "$W/sums.txt" "text/plain"
+upload "$W/sha256sums.txt" "text/plain"
 upload "$ZIPF" "application/zip"
 upload "$ZIPF.sha256" "text/plain"
 
