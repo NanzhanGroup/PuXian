@@ -1,3 +1,42 @@
+## M526（2026-12-20）：晨曦转来 P0 热修批 —— /dev/stdin FIFO 豁免（D1249）· bytes_concat 收紧后的 registry/mysql 收口（D1250）· h2/h3 req["target"] 口径统一（D1251）
+
+> **一句话**：晨曦 02:00 / 02:22 两条 P0 打在现网 ——
+> ① 0.2.520 起 read_file/read_bytes 把 /dev/stdin（管道）当 FIFO 拒了 ⇒ CGI 形态全灭；
+> ② D1121（M522）bytes_concat 只收 bytes ⇒ registry/mysql 的 my_recv_n 旧式 `bytes_concat(buf, r["data"])` 报 R1002
+> （仓内 0.2.0/0.1.0 早已是 `bytes(r["data"])`，现网挂的是旧拷贝）；
+> ③ 口径统一：h2/h3 桥补 req["target"]（与 h1.1 同义）—— CF 回源 h2 上跳转不再丢 path。
+> 修复面只在 runtime/runtime.c（三处）⇒ 重烘 14 件 + win32 8 件；3 道新门。
+
+**版本**：0.2.525 → **0.2.526**。
+
+### 一 修法（runtime/runtime.c）
+
+- **D1249 /dev/stdin FIFO 豁免**：`px_read_nonreg_reason(st, path)` 加 path —— `S_ISFIFO` 且 path 是 fd 别名
+  （`/dev/stdin` · `/dev/fd/<N>` · `/proc/self/fd/<N>`，新 `px_is_fd_alias_path`）⇒ 放行；其余 FIFO（命名管道）照拒
+  （M520 原意不动）。三处调用点（read_file / read_file_opt / read_bytes）都传 path。
+  `bi_read_bytes` 改走 `px_read_all`（修前 fseek/ftell 在不可 seek 的管道上 sz<0 ⇒ 静默返回空 bytes）。
+- **D1251 h2/h3 req["target"]**：`px_http_dispatch_hx` 在 URL 解码之前（tbuf 的 `*q=0` 之后）设
+  `px_dict_set(req, "target", px_str(tbuf))` —— 与 h1.1 同义（原始未解码 path，? 截断）。
+- **D1250 裁定**：不恢复「string 隐式当 bytes」（那正是 D1121 要治的静默错数据）；仓内 registry/mysql 0.2.0/0.1.0
+  proto.px:54 已是 `bytes_concat(buf, bytes(r["data"]))`（commit 77dddfcc · 在 v0.2.522 内）⇒ 现网挂的是旧拷贝，
+  已回执晨曦换仓内版。
+
+### 二 门（3 道新门入册 · M526）
+
+- `m526_stdin_fifo`（examples/m526_stdin_fifo/verify.sh）：三轨（interp / vm / c）· 正控 7（空管道 · abc 管道 ·
+  /dev/null · /proc 伪文件 · read_bytes 管道 · /dev/fd/0 · /proc/self/fd/0）· 负控 4（命名 FIFO read_file/read_bytes
+  5s 内拒且非 124 · 目录仍拒）· 静态守卫 3。
+- `m526_http_target`（examples/m526_http_target/verify.sh）：同一服务端 h1.1 / h2c prior-knowledge / h3 三栈
+  `/target%2Fseg?x=1` 与 `/target/q?x=1` 的 req["target"] 同值（%2F 未解码 · ? 截断）·
+  N1 负控：撤掉 target 赋值行重编 ⇒ h2 500 而 h1.1 仍 200（源逐字节还原 + cmp）。
+- `m526_registry_bytes_concat`（examples/m526_registry_bytes_concat/verify.sh）：registry 静态扫 bytes_concat
+  字面量实参（350 文件 · HITS=0 · 扫描器有牙）· mysql my_recv_n 冒烟（GOT|11|hello-mysql|）· 去 bytes() 负控 R1002。
+
+### 三 重烘 / 版本
+
+- 改 runtime ⇒ 重烘 14 件 + `--check-all` 14/14；win32 8 件重建 + PROVENANCE 刷新
+- 版本 0.2.525 → 0.2.526（tools/px SELFHOST_VER）
+
 ## M525（2026-12-19）：Windows 收口批（在办）—— 真机回执三条（D1236 · D1237 · D1238）+ 控制台编码 / 启动噪声门 + pxpar.exe
 
 > **一句话**：用户真机（ACP=936）回执的三件事 —— baseline.cmd 中文注释刷假报错、pxc/pxi 中文输出全乱码、

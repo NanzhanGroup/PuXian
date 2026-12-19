@@ -3346,3 +3346,22 @@ run m524_devnull_window bash selfhost/check_devnull_window.sh
 gate_timeout m524_negctl_residue 300
 run m524_negctl_residue bash selfhost/check_negctl_residue.sh
 
+# ══════════════════════════════════════════════════════════════════════
+# M526（2026-12-20）：晨曦转来 P0 热修批（D1249 · D1250 · D1251）
+#   D1249 read_file / read_file_opt / read_bytes 的 FIFO 门槛误杀 /dev/stdin
+#         （/dev/stdin · /dev/fd/N · /proc/self/fd/N 三类 fd 别名豁免 · 命名 FIFO 照拒）
+#         ⇒ 门 m526_stdin_fifo（三轨 interp/vm/c + 正控 + 负控 + 静态守卫）
+#   D1250 bytes_concat 收紧（D1121）后的 registry/mysql 收口
+#         （静态扫 registry bytes_concat 字面量实参 + mysql my_recv_n 冒烟 + 负控）
+#         ⇒ 门 m526_registry_bytes_concat
+#   D1251 h2/h3 桥补 req["target"]（与 h1.1 同义：原始未解码 path、? 截断）
+#         ⇒ 门 m526_http_target（h1.1 / h2c / h3 三栈同值 + 撤行负控）
+#   判据：见各门 verify.sh 头注。
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m526_stdin_fifo 600
+run m526_stdin_fifo bash examples/m526_stdin_fifo/verify.sh
+gate_timeout m526_http_target 600
+run m526_http_target bash examples/m526_http_target/verify.sh
+gate_timeout m526_registry_bytes_concat 300
+run m526_registry_bytes_concat bash examples/m526_registry_bytes_concat/verify.sh
+

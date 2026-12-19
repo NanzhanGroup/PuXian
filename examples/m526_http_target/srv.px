@@ -1,0 +1,21 @@
+# ============================================================
+# examples/m526_http_target/srv.px —— 缺陷 1251 门用服务器（h1.1 + h2c + h3 三栈同进程）
+#   route GET /target/<seg> ⇒ body "target=" + req["target"]
+#     （req["target"] = 原始未解码 path、? 截断 —— h1.1 / h2 / h3 必须同值）
+#   M526T_HTTP_PORT 默认 18330（h3 在 +1）
+# ============================================================
+var hp = 18330
+var h3p = 18331
+var v = env("M526T_HTTP_PORT")
+if v != null:
+    hp = int(v)
+    h3p = hp + 1
+
+def tg(req, params):
+    return {"status": 200, "body": "target=" + str(req["target"]),
+            "headers": {"Content-Type": "text/plain; charset=utf-8"}}
+
+route("GET", "/target/:seg", tg)
+
+print("SRV starting http=" + str(hp) + " h3=" + str(h3p))
+px_serve(hp, "/tmp", 10000, {"http3": {"port": h3p}})

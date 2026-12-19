@@ -1,0 +1,21 @@
+# ============================================================
+# examples/m526_stdin_fifo/probe.px —— 缺陷 1249 探针（M526）
+#   M526_OP   = file | bytes        （默认 file）
+#   M526_PATH = 要读的路径          （默认 /dev/stdin）
+#   输出契约行：RESULT|<字节数>|<内容>
+# ============================================================
+def main():
+    var op = "file"
+    var ov = env("M526_OP")
+    if ov != null:
+        op = ov
+    var path = "/dev/stdin"
+    var pv = env("M526_PATH")
+    if pv != null:
+        path = pv
+    if op == "bytes":
+        let b = read_bytes(path)
+        print("RESULT|" + str(bytes_len(b)) + "|" + bytes_to_str(b))
+    else:
+        let s = read_file(path)
+        print("RESULT|" + str(len(s)) + "|" + s)

@@ -1,0 +1,21 @@
+# ============================================================
+# examples/m526_registry_bytes_concat/probe.px —— 缺陷 1250 冒烟探针
+#   连本地 TCP 服务器 → 调 registry/mysql/0.2.0/proto.px 的 my_recv_n(fd, 11)
+#   输出契约行：GOT|<字节数>|<内容>|<err>
+#   M526R_PORT 覆盖端口（默认 18340）
+# ============================================================
+import "../../registry/mysql/0.2.0/proto.px"
+
+def main():
+    var port = 18340
+    var pv = env("M526R_PORT")
+    if pv != null:
+        port = int(pv)
+    var d = tcp_connect_ex("127.0.0.1", port, {"timeout_ms": 5000})
+    if not d["ok"]:
+        print("FAIL|connect|" + str(d["err"]))
+        exit(2)
+    var fd = d["fd"]
+    var r = my_recv_n(fd, 11)
+    print("GOT|" + str(bytes_len(r[0])) + "|" + bytes_to_str(r[0]) + "|" + str(r[1]))
+    tcp_close(fd)

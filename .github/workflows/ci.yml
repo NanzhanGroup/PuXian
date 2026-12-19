@@ -3999,4 +3999,33 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then echo "❌ m523_select_family rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m523_select_family PASS"
+      - name: m526_stdin_fifo（read_file/read_bytes 的 /dev/stdin 管道豁免 · M526 · 缺陷 1249）
+        #   修前：stdin 是管道时 read_file("/dev/stdin") ⇒ 不是普通文件（FIFO）⇒ CGI 全灭。
+        #   判据：三轨（interp/vm/c）正控 7 · 命名 FIFO/目录负控 4 · 静态守卫 3。
+        if: always()
+        run: |
+          set +e
+          bash examples/m526_stdin_fifo/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m526_stdin_fifo rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m526_stdin_fifo PASS"
+      - name: m526_http_target（h2/h3 桥 req[target] 口径统一 · M526 · 缺陷 1251）
+        #   修前：h2/h3 的 req 无 target 键（h1.1 有）⇒ CF 回源 h2 上跳转丢 path。
+        #   判据：h1.1/h2/h3 三栈同值（%2F 未解码 + ? 截断）· 撤行负控（h2 500、h1.1 仍 200）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m526_http_target/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m526_http_target rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m526_http_target PASS"
+      - name: m526_registry_bytes_concat（bytes_concat 收紧后的 registry 收口 · M526 · 缺陷 1250）
+        #   判据：registry 静态扫 0 字面量实参（扫描器有牙）· mysql my_recv_n 冒烟 · 去 bytes() 负控 R1002。
+        if: always()
+        run: |
+          set +e
+          bash examples/m526_registry_bytes_concat/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m526_registry_bytes_concat rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m526_registry_bytes_concat PASS"
 

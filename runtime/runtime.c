@@ -10416,9 +10416,28 @@ static void io_raise_errno(const char* action, const char* path) {
 //   只拒目录与 FIFO：/proc 伪文件与字符设备（/dev/null）保持可读（对齐 Go；CI 门 m117 ①c
 //   依赖 read_file("/dev/null") == ""）。
 //   返回非 NULL = 拒读原因（调用方负责响亮报错）；NULL = 放行。
-static const char* px_read_nonreg_reason(const struct stat* st) {
+//   M526（缺陷 1249）：/dev/stdin · /dev/fd/N · /proc/self/fd/N 是**进程自有 fd 的别名**
+//     （软链 → /proc/self/fd/N）—— stdin 是管道时 stat 就是 FIFO，M520 的门槛由此把
+//     read_file("/dev/stdin") 误杀（CGI 形态全灭）。只放行这三类 fd 别名路径；
+//     其余 FIFO（命名管道）照拒 —— M520 原意不动（命名 FIFO 在 fopen 上会阻塞挂死）。
+static int px_is_fd_alias_path(const char* path) {
+    if (!path) return 0;
+    const char* rest = NULL;
+    if (strcmp(path, "/dev/stdin") == 0) return 1;
+    if (strncmp(path, "/dev/fd/", 8) == 0) rest = path + 8;
+    else if (strncmp(path, "/proc/self/fd/", 14) == 0) rest = path + 14;
+    if (!rest || !*rest) return 0;
+    for (const char* q = rest; *q; q++)
+        if (*q < '0' || *q > '9') return 0;
+    return 1;
+}
+
+static const char* px_read_nonreg_reason(const struct stat* st, const char* path) {
     if (S_ISDIR(st->st_mode)) return "目录（directory）";
-    if (S_ISFIFO(st->st_mode)) return "管道（FIFO）";
+    if (S_ISFIFO(st->st_mode)) {
+        if (px_is_fd_alias_path(path)) return NULL;   // M526（D1249）：fd 别名（/dev/stdin 等）放行
+        return "管道（FIFO）";
+    }
     return NULL;
 }
 
@@ -10432,7 +10451,7 @@ static LXValue bi_read_file(LXValue* args, int nargs, void* ctx) {
     //   之前判，否则 open 阻塞挂死；DIR 文案与 M509 同貌：io: 不是普通文件（路径）: 原因）。
     struct stat st_rd;
     if (stat(path, &st_rd) == 0) {
-        const char* why = px_read_nonreg_reason(&st_rd);
+        const char* why = px_read_nonreg_reason(&st_rd, path);
         if (why) px_error("io: 不是普通文件（%s）: %s", path, why);
     }
     FILE* f = fopen(path, "rb");
@@ -10461,7 +10480,7 @@ static LXValue bi_read_file_opt(LXValue* args, int nargs, void* ctx) {
     //   「io: 不是普通文件（路径）: 原因」，与 throwing 版同文。
     struct stat st;
     if (stat(path, &st) == 0) {
-        const char* why = px_read_nonreg_reason(&st);
+        const char* why = px_read_nonreg_reason(&st, path);
         if (why) {
             char msg[512];
             snprintf(msg, sizeof(msg), "io: 不是普通文件（%s）: %s", path, why);
@@ -18634,20 +18653,19 @@ static LXValue bi_read_bytes(LXValue* args, int nargs, void* ctx) {
     //   与 read_file 共用 px_read_nonreg_reason（同文：io: 不是普通文件（路径）: 原因）。
     struct stat st_rd;
     if (stat(p, &st_rd) == 0) {
-        const char* why = px_read_nonreg_reason(&st_rd);
+        const char* why = px_read_nonreg_reason(&st_rd, p);
         if (why) px_error("io: 不是普通文件（%s）: %s", p, why);
     }
     FILE* f = fopen(p, "rb");
     if (!f) io_raise_errno("读取文件", p);
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz < 0) { fclose(f); return px_bytes_len("", 0); }
-    char* d = xmalloc((size_t)sz + 1);
-    size_t rd = fread(d, 1, (size_t)sz, f);
-    fclose(f);
-    d[rd] = 0;
-    LXValue r = px_bytes_len(d, (int)rd);
+    // M526（D1249）：改走 px_read_all（与 read_file 同一读法）——
+    //   修前 fseek/ftell 在不可 seek 的 fd 别名（/dev/stdin 是管道）上给 sz<0 ⇒
+    //   静默返回空 bytes；px_read_all 对不可 seek 走「逐块读到 EOF」。
+    int n = 0, over = 0;
+    char* d = px_read_all(f, PX_BUDGET_FILE, &n, &over);
+    if (over) px_error("R1006: read_bytes 大小超过上限 %lld 字节（%s）",
+                       (long long)PX_BUDGET_FILE, p);
+    LXValue r = px_bytes_len(d, n);
     xfree(d);
     return r;
 }
@@ -32353,6 +32371,10 @@ static void px_http_dispatch_hx(PxHttpOut* pout, LXValue req, int client_keep_al
     char req_id[64];
     px_new_req_id(req_id, sizeof(req_id));
     g_px_ctx_n = 0;                  // M36：每请求清除线程局部上下文（同 HTTP/1.1 worker）
+    // M526（缺陷 1251）：h2/h3 补 req["target"] —— 与 h1.1 同义（原始未解码 path，? 截断后：
+    //   tbuf 在 *q=0 之后就是该值）。修前 h2/h3 没有这个键 ⇒ 依赖它的代码在 CF 回源 h2 上
+    //   回落 "/"（跳转丢 path / REQUEST_URI 变 "/?q=1"）。
+    px_dict_set(req, "target", px_str(tbuf));
     px_dict_set(req, "path", px_str(path));
     px_dict_set(req, "query", px_str(query));
     px_dict_set(req, "raw_query", px_str(raw_query));   // M136 缺陷 90
