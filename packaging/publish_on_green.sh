@@ -327,8 +327,32 @@ fi
 #   0.2.519 / 0.2.523 是人工补挂的。现在：发布后自动「打包 → 传 zip/sha256/sha256sums → 回验」，
 #   唯一实现 packaging/chain/publish_windows_asset.sh。
 #   失败不撤回已推的 tag（撤不回），只 p1 叫人 —— 与观察器同档。
+#   缺陷 1248（M525）：Release 由 release.yml 异步建（历史 ~30min），7c 立刻取 tag 必 404。
+#   ⇒ 改为 systemd 后台单元（win_asset_deferred.sh）等 Release 就绪（含 sha256sums.txt）再挂；
+#     失败由该单元自己 dy-notify p1（同 key m${MS}-win-asset）。
 WIN_SH="$REPO/packaging/chain/publish_windows_asset.sh"
-if [ -f "$WIN_SH" ]; then
+WIN_DEF="$REPO/packaging/chain/win_asset_deferred.sh"
+if [ -f "$WIN_SH" ] && [ -f "$WIN_DEF" ]; then
+    WUNIT="m${MS}-win-asset-defer"
+    systemctl reset-failed "$WUNIT" >/dev/null 2>&1 || true
+    if command -v systemd-run >/dev/null 2>&1 && \
+       systemd-run --unit="$WUNIT" --collect --quiet --setenv=DY_NOTIFY_MUTATE=publish \
+           bash "$WIN_DEF" --ms "$MS" --repo "$REPO" --log "$OUTD/win-asset.log" \
+                --notify-sh "$NOTIFY_SH" --wait-sec 4200 >/dev/null 2>&1; then
+        say "WIN-ASSET deferred: 单元 $WUNIT 等 Release 就绪后补挂（缺陷 1248）"
+    else
+        say "WARN systemd-run 起 $WUNIT 失败 ⇒ 前台直跑（Release 未建时会 rc=3）"
+        WRC=0
+        bash "$WIN_SH" --ms "$MS" --repo "$REPO" > "$OUTD/win-asset.log" 2>&1 || WRC=$?
+        say "WIN-ASSET rc=$WRC（尾：$(tail -1 "$OUTD/win-asset.log" 2>/dev/null | cut -c1-160)）"
+        if [ "$WRC" != 0 ]; then
+            [ -x "$NOTIFY_SH" ] && DY_NOTIFY_MUTATE=publish "$NOTIFY_SH" p1 \
+                "m${MS}-win-asset" "M${MS} 已发布但 Windows 发行包没挂上（rc=$WRC）" \
+                "$(tail -3 "$OUTD/win-asset.log" 2>/dev/null | tr '\n' ' ' | cut -c1-400)" \
+                "补齐：bash packaging/chain/publish_windows_asset.sh --ms ${MS} --wait-sec 4200（缺陷 1235/1248）" || true
+        fi
+    fi
+elif [ -f "$WIN_SH" ]; then
     WRC=0
     bash "$WIN_SH" --ms "$MS" --repo "$REPO" > "$OUTD/win-asset.log" 2>&1 || WRC=$?
     say "WIN-ASSET rc=$WRC（尾：$(tail -1 "$OUTD/win-asset.log" 2>/dev/null | cut -c1-160)）"

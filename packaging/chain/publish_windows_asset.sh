@@ -15,13 +15,14 @@
 #   4) 删旧 sha256sums 资产 → 传 sha256sums.txt / zip / zip.sha256
 #   5) 回验：重下全部资产 → packaging/check_release_assets.sh（含 A6）+ sha256sum -c
 #
-# 用法：publish_windows_asset.sh --ms N [--repo DIR] [--dist DIR] [--dry-run] [--verify-only]
+# 用法：publish_windows_asset.sh --ms N [--repo DIR] [--dist DIR] [--dry-run] [--verify-only] [--wait-sec N]
+#   --wait-sec N（或环境变量 PX_WIN_ASSET_WAIT_SEC，默认 0）：轮询等 Release 就绪（含 sha256sums.txt），最多 N 秒（缺陷 1248）
 #   token：环境变量 GH_TOKEN；没有则读 $DY_PAT_FILE（默认 /data/pat.md）
 # 退出码：0 挂好且回验绿 / 1 失败 / 2 用法错 / 3 前提不成立
 # ============================================================
 set -uo pipefail
 
-MS=""; REPO=""; DIST=""; DRY=0; VERIFY_ONLY=0
+MS=""; REPO=""; DIST=""; DRY=0; VERIFY_ONLY=0; WAIT_SEC="${PX_WIN_ASSET_WAIT_SEC:-0}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --ms)          MS="${2:-}"; shift 2 ;;
@@ -29,6 +30,7 @@ while [ $# -gt 0 ]; do
         --dist)        DIST="${2:-}"; shift 2 ;;
         --dry-run)     DRY=1; shift ;;
         --verify-only) VERIFY_ONLY=1; shift ;;
+        --wait-sec)    WAIT_SEC="${2:-0}"; shift 2 ;;
         -h|--help)     sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "未知参数: $1" >&2; exit 2 ;;
     esac
@@ -92,6 +94,35 @@ ZIP_SHA="（无包）"
 if [ "$DRY" = "1" ]; then
     echo "[dry] 将：取 Release $TAG → sha256sums.txt 追加 $ZIP（$ZIP_SHA）→ 删旧 sha256sums → 传 3 件 → 回验"
     exit 0
+fi
+
+# ── 2b 等 Release 就绪（缺陷 1248 · 2026-12-19 M525）────────────────────
+#   make_tag 只是推 tag；GitHub Release 由 release.yml 异步建（历史 ~30min）。
+#   M524/M525 两次 7c 段在 make_tag 后立刻取 /releases/tags/<tag> ⇒ 404（或清单未齐）⇒ rc=3。
+#   --wait-sec N > 0：轮询直到 Release 存在且已带 sha256sums.txt 资产，最多 N 秒。
+case "$WAIT_SEC" in ''|*[!0-9]*) echo "--wait-sec 必须非负整数：$WAIT_SEC" >&2; exit 2 ;; esac
+if [ "$WAIT_SEC" -gt 0 ]; then
+    _t0=$(date +%s)
+    while :; do
+        api "/releases/tags/$TAG" > "$W/rel.json"
+        _st="$(python3 - "$W/rel.json" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    print("unparsable"); raise SystemExit
+if "upload_url" not in d:
+    print("release-missing"); raise SystemExit
+names = {a.get("name") for a in d.get("assets", [])}
+print("ready" if "sha256sums.txt" in names else "assets-incomplete(%d,无sha256sums.txt)" % len(names))
+PY
+)"
+        [ "$_st" = "ready" ] && { say "Release $TAG 就绪（等了 $(( $(date +%s) - _t0 ))s）"; break; }
+        if [ $(( $(date +%s) - _t0 )) -ge "$WAIT_SEC" ]; then
+            die "等 Release $TAG 就绪超时 ${WAIT_SEC}s（state=$_st）"
+        fi
+        sleep 20
+    done
 fi
 
 # ── 3 取 Release + 现有 sha256sums.txt ────────────────────────────────────
