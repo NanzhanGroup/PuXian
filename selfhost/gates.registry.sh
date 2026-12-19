@@ -823,7 +823,7 @@ run m216_float_to_int bash examples/m216_float_to_int/verify.sh
 # ⚠️ 2026-12-12（CI 对账 · 同批）：本轮基线 700s/900s = 77%，紧挨 80% 阈值（上一轮 673s）⇒
 #   按 M330 口径提前声明 ceil(1.5 × 700 / 60) × 60 = 1080（1.54×），避免下一轮回灌后重演同一条红。
 # ⚠️ 2026-12-19（同上）：回灌后实测 746s ⇒ 1080/746 = 1.45× < 1.5×（P3 判红）⇒ ceil(1.5 × 746 / 60) × 60 = 1140。
-gate_timeout m217_shift_count 1140
+gate_timeout m217_shift_count 1200   # M525 r4（2026-12-20）：基线实测 777s（chain-20261219-170131）⇒ 1140/777=1.47× < 1.5× ⇒ ceil(1.5×777/60)×60=1200（1.54×）
 run m217_shift_count bash examples/m217_shift_count/verify.sh
 run m218_logic_value bash examples/m218_logic_value/verify.sh
 # M219（第 98 轮 · 缺陷 311/312/313）：**链接 flag 卫生** —— 缺 `-static` 的链接会在
@@ -846,7 +846,7 @@ run m219_link_flags bash examples/m219_link_flags/verify.sh
 # ⚠️ 2026-12-12（CI 对账 · dy-ops-ci-parity-gap）：同上 — 连续四轮实测 727/726/747/750s，
 #   750/900 = 83% ⇒ P2 判红。口径同 M330：ceil(1.5 × 750 / 60) × 60 = 1140，取 1200（1.60×，留一次抖动余量）。
 # ⚠️ 2026-12-19（同上）：回灌后实测 824s ⇒ 1200/824 = 1.46× < 1.5×（P3 判红）⇒ ceil(1.5 × 824 / 60) × 60 = 1260。
-gate_timeout m220_result_ops 1260
+gate_timeout m220_result_ops 1320   # M525 r4（2026-12-20）：基线实测 843s（chain-20261219-170131）⇒ 1260/843=1.49× < 1.5× ⇒ ceil(1.5×843/60)×60=1320（1.57×）
 run m220_result_ops bash examples/m220_result_ops/verify.sh
 # M221（第 100 轮 · step8 时长真因）：`devbuild.sh` **产物指纹短路**。
 #   全量门里 **23 门**各自 `devbuild.sh pxc pxi --vm`（实测单次暖缓存 ≈45s）⇒ ≈17 分钟
@@ -936,6 +936,7 @@ step "M228 · 成员运算 in / not in 三轨落地 + 「三个门」全量对�
 #   判据：81 例 × 4 门 × 3 轨 = 972 次执行 ⇒ 跨轨 0 · 跨门 0 · 与 Python 独立真值一致 ·
 #         H3 词条归属 0 违规 · RCODE.tsv 双向精确相等。
 #   ⚠️ 负控 A/B 各要完整重建一次 runtime（~6-8 min）⇒ 本地全量门**跑负控**，CI 用 --neg-skip。
+gate_timeout m228_membership 1140   # M525 r4（2026-12-20）：此前无声明走默认 900s，基线实测 720s（chain-20261219-170131）⇒ 720/900=80% 触 P2 ⇒ ceil(1.5×720/60)×60=1080 ⇒ 取 1140（1.58×）
 run m228_membership bash examples/m228_membership/verify.sh
 step "M229 · tuple/result 方法面全量对拍（M226 覆盖面补齐 · 缺陷 343/344）"
 #   主题：M226 量过 str/list/dict —— **tuple 与 result 从未被度量**。
@@ -1187,7 +1188,7 @@ step "M190 · 上游 registry-px 真实用例回归（238 用例 × 双轨 · EX
 #     （M310 D2 段2 rc=124）。此前只有宿主侧 `/data/gatevm/shard_run.sh` 硬写 1800 兜着
 #     ⇒ 同一件事实有两份真相，且**仓里那份缺失**。现在：1800 = 1.87× 实测（≥1.5× 裕度），
 #     守卫 `selfhost/check_gate_timeouts.sh` 用基线逐门盯裕度。
-gate_timeout upstream_tests 2580   # 缺陷 1057：基线再升到 1683s（chain-20261204-182951）⇒ 2460 仅 1.46× < 1.5× ⇒ 2580（1.53×）；缺陷 968 曾 2400 → 2460（当时实测 1601s）；M409 原值 2400（当时实测 1213s）
+gate_timeout upstream_tests 2640   # M525 r4（2026-12-20）：基线实测 1737s（chain-20261219-170131）⇒ 2580 只 1.49× < 1.5× ⇒ ceil(1.5×1737/60)×60=2640（1.52×）。缺陷 1057：基线再升到 1683s（chain-20261204-182951）⇒ 2460 仅 1.46× < 1.5× ⇒ 2580（1.53×）；缺陷 968 曾 2400 → 2460（当时实测 1601s）；M409 原值 2400（当时实测 1213s）
 run upstream_tests bash selfhost/run_upstream_tests.sh
 # ── M287s2：上游回归的「失败确认步 / FLAKE」自证 ─────────────────────────
 #   动机（实测）：上游 `mock_test` 的桩服务器 `mk_start_server` = `spawn mk_server_loop(...)`
