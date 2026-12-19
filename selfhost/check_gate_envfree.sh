@@ -75,7 +75,9 @@ for g in $SAMPLE; do
     v="$ROOT/examples/$g/verify.sh"
     [ -f "$v" ] || { bad "C1 抽样门不存在：$g"; continue; }
     c1_n=$((c1_n+1))
-    env -i PATH="$SANDBOX_PATH" HOME="$TMP" TMPDIR="$TMP" LC_ALL=C \
+    # PX_GATE_LOCK 指到私有锁：全量门/复跑持有全局锁时，scrubbed env 会丢掉
+    # PX_GATE_LOCK_HELD ⇒ 嵌套 verify 抢 /tmp/.px_gate_lock 被 rc=2 挡下（缺陷 1244，全量门实测）
+    env -i PATH="$SANDBOX_PATH" HOME="$TMP" TMPDIR="$TMP" LC_ALL=C PX_GATE_LOCK="$TMP/gl.$g" \
         timeout 600 bash "$v" > "$TMP/$g.log" 2>&1
     rc=$?
     if [ "$rc" = 0 ]; then
@@ -98,11 +100,13 @@ grep -v '^export PX_DEFCHK=' "$M392" > "$TMP/neg.new" && cp -f "$TMP/neg.new" "$
 if grep -q '^export PX_DEFCHK=' "$M392"; then
     bad "N1 前提失败：export 行没删掉（负控无效）"
 else
-    env -i PATH="$SANDBOX_PATH" HOME="$TMP" TMPDIR="$TMP" LC_ALL=C \
+    env -i PATH="$SANDBOX_PATH" HOME="$TMP" TMPDIR="$TMP" LC_ALL=C PX_GATE_LOCK="$TMP/gl.n1" \
         timeout 600 bash "$M392" > "$TMP/n1.log" 2>&1
     rc=$?
-    if [ "$rc" != 0 ]; then
-        ok "N1 负控：删掉门头 export ⇒ m392 scrubbed rc=$rc（判据有牙）"
+    if [ "$rc" != 0 ] && grep -q '未定义变量' "$TMP/n1.log"; then
+        ok "N1 负控：删掉门头 export ⇒ m392 scrubbed rc=$rc（判据有牙，因未定义变量诊断红）"
+    elif [ "$rc" != 0 ]; then
+        bad "N1 负控红因不对：rc=$rc 但输出无「未定义变量」（疑似锁/环境红，非 PX_DEFCHK 判据）"
     else
         bad "N1 负控失败：删掉门头 export 后 m392 仍 rc=0（本门判据是空的）"
     fi
@@ -116,10 +120,12 @@ fi
 RESTORE=""
 
 # ── N2 负控：显式 PX_DEFCHK=error 仍须拒（覆盖优先，变量真在起作用）──
-PX_DEFCHK=error timeout 600 bash "$M392" > "$TMP/n2.log" 2>&1
+PX_DEFCHK=error PX_GATE_LOCK="$TMP/gl.n2" timeout 600 bash "$M392" > "$TMP/n2.log" 2>&1
 rc=$?
-if [ "$rc" != 0 ]; then
-    ok "N2 负控：显式 PX_DEFCHK=error ⇒ m392 rc=$rc（覆盖优先）"
+if [ "$rc" != 0 ] && grep -q '未定义变量' "$TMP/n2.log"; then
+    ok "N2 负控：显式 PX_DEFCHK=error ⇒ m392 rc=$rc（覆盖优先，因未定义变量诊断红）"
+elif [ "$rc" != 0 ]; then
+    bad "N2 负控红因不对：rc=$rc 但输出无「未定义变量」（疑似锁/环境红）"
 else
     bad "N2 负控失败：PX_DEFCHK=error 下 m392 仍 rc=0（变量没在起作用）"
 fi

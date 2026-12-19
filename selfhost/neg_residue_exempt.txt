@@ -19,4 +19,4 @@ selfhost/run_gates.sh	全量运行器（注释里说明负控打桩与还原口�
 selfhost/m117_gates.sh	门运行器（同上）
 selfhost/negctl_lib.sh	D1085 负控哨兵原语（写哨兵 / 还原对拍的实现处，变量名与诊断含 NEGCTL）
 selfhost/check_negctl_residue.sh	D1085 负控残留判据门自身（判据/自证里必须引用 NEGCTL-(BEGIN|END) 标记正则）
-selfhost/check_m447_chan.sh	门运行器（就地注入负控走 negctl_lib，注入块带 NEGCTL-BEGIN/END 起止标记）
+selfhost/check_m447_chan.sh	门运行器（就地注入负控走 negctl_lib，注入块带 NEGCTL-(BEGIN/END) 起止标记）
