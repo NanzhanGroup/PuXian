@@ -122,6 +122,17 @@ title_for() {
     esac
 }
 
+# ── 呈报尾句（缺陷 1248）：GRACE-OK 是「复核轮里 judge 已判 OK」⇒ 镜像**已同步**，
+#    旧文案却写「尚未同步完成」与事实相反（2026-12-19 M524 真报：62min 后 mirror 已 200 却被告「尚未同步」）
+tail_for() {  # tail_for <OK|GRACE-OK> <waited_s>
+    local how="$1" waited="${2:-0}"
+    if [ "$how" = OK ]; then
+        printf 'tag %s · Release 资产齐全 · 镜像 el7/el9 双 200（dnf upgrade puxian 即可）· 齐活用时 %dmin' "$TAG" "$((waited/60))"
+    else
+        printf 'tag %s · Release 资产齐全 · 镜像 el7/el9 双 200（已同步，dnf upgrade puxian 即可）· 同步超出主窗口、由复核轮捕获 · 齐活用时 %dmin' "$TAG" "$((waited/60))"
+    fi
+}
+
 # ── 自测：离线，不联网、不写真实日志、不通知 ─────────────────────────────
 if [ "$SELFTEST" = 1 ]; then
     # 自测期间日志落临时文件，绝不污染真实台账
@@ -162,6 +173,21 @@ if [ "$SELFTEST" = 1 ]; then
         *)        chk "N4 OK 标题不许含已发布(737)" 0 0 ;;
     esac
     [ "$t_ok" != "$t_gr" ] && chk "N5 OK/GRACE 标题必须区分" 0 0 || chk "N5 OK/GRACE 标题必须区分" 0 1
+
+    # 缺陷 1248：GRACE-OK 尾句不得再说「尚未同步」（此刻 judge 已判 OK = 镜像已同步）
+    tl_ok="$(tail_for OK 1260)"; tl_gr="$(tail_for GRACE-OK 3720)"
+    case "$tl_gr" in
+        *尚未同步*) chk "T1 GRACE 尾句不许说尚未同步(1248)" 0 1 ;;
+        *)          chk "T1 GRACE 尾句不许说尚未同步(1248)" 0 0 ;;
+    esac
+    case "$tl_gr" in
+        *已同步*)   chk "T2 GRACE 尾句须说明已同步" 0 0 ;;
+        *)          chk "T2 GRACE 尾句须说明已同步" 0 1 ;;
+    esac
+    case "$tl_ok" in
+        *尚未同步*) chk "T3 OK 尾句同样不许说尚未同步" 0 1 ;;
+        *)          chk "T3 OK 尾句同样不许说尚未同步" 0 0 ;;
+    esac
 
     echo "SELFTEST pass=$pass fail=$fail"
     rm -f "$LOG" 2>/dev/null || true
@@ -227,11 +253,7 @@ notify_good() {  # $1=OK|GRACE-OK  $2=已等秒数
     else body="PuXian $TAG 已发布，详见仓库 CHANGELOG。"; fi
     title="$(title_for "$how")"
     local tail_txt
-    if [ "$how" = "OK" ]; then
-        tail_txt="tag $TAG · Release 资产齐全 · 镜像 el7/el9 双 200（dnf upgrade puxian 即可）· 齐活用时 $((waited/60))min"
-    else
-        tail_txt="tag $TAG · 资产齐全，镜像尚未同步完成（可先 dnf upgrade，稍后自动跟上）· 用时 $((waited/60))min"
-    fi
+    tail_txt="$(tail_for "$how" "$waited")"
     if [ "$DO_NOTIFY" != 1 ]; then say "NOTIFY-SKIP how=$how（--no-notify）"; echo "WATCH-$how" >> "$LOG"; return 0; fi
     if DY_NOTIFY_MUTATE=publish "$NOTIFY_SH" user "$title" "$body
 $tail_txt" >> "$LOG" 2>&1; then
