@@ -28,6 +28,20 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT="$(pwd)"
 RT="$ROOT/runtime"
+
+# ── 缺陷 1246（M524 发布段 WIN-ASSET rc=3 的真因）：自给 HOME/XDG_CACHE_HOME，不吃调用者的 env ──
+#   复现：`env -u HOME -u XDG_CACHE_HOME x86_64-w64-mingw32-gcc --version`
+#         ⇒ `error: unable to resolve zig cache directory: AppDataDirUnavailable`
+#   场景：publish_on_green 跑在 systemd 瞬态单元里（不带 HOME）⇒ 本脚本 5d/5e 段
+#   的 mingw 交叉编译（win_loadgen.exe / pxkill.exe）当场失败 ⇒ WIN-ASSET rc=3、
+#   Windows 发行包没挂上 Release。同族修法见 build_bootstrap_win.sh（缺陷 1061）。
+if [ -z "${HOME:-}" ]; then
+    HOME="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)"
+    [ -n "$HOME" ] || HOME=/root
+    export HOME
+fi
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+mkdir -p "$XDG_CACHE_HOME" 2>/dev/null || true
 VER=""
 SKIP_BUILD=0
 OUT="$ROOT/dist"
