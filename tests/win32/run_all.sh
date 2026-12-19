@@ -187,6 +187,13 @@ echo "########## ㉑ W5X（M516）：Windows HTTP/2（h2c）真帧循环 + Linux
 gate run_w5x_h2       tests/win32/run_w5x_h2.sh
 
 echo
+echo "########## ㉒ W62（M525）：控制台编码（D1237）· 启动噪声门（D1238）##########"
+#   D1237：CP936 控制台中文乱码 ⇒ px_win_ctor tty 时 SetConsoleOutputCP(65001) + atexit 还原；
+#          判据 = 源码静态 + 每个 exe 导入表含该 API（wine 控制台是 UTF-8，显示只能真机复核）。
+#   D1238：[PuXian/gc] 诊断默认静默、PX_GC_DEBUG=1 才打（wine 下 pxc.exe --version 双档对拍）。
+gate run_w62_conscp   tests/win32/run_w62_console_cp.sh
+
+echo
 echo "── 子门台账：绿 $OKCNT · 红 $FAILED · 环境错 $ENVFAIL · 跳过 $SKIPPED ──"
 # rc=2 是「环境错（本机不可判）」：既不冒充代码回归，也不冒充绿灯 —— 单独计数并以 2 退出。
 if [ "$rc" = 0 ] && [ "${ENVFAIL:-0}" -gt 0 ]; then

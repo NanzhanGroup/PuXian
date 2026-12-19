@@ -1576,3 +1576,34 @@ SOCKS5  7448 → 1.203.111.186
 
 - 本轮**未修改任何代码**，只做探测；服务器与客户机均无残留进程
 - 客户机未产生下载数据；`D:\Temp\mg.txt` 原样保留
+
+# W62 · 控制台编码（D1237）与启动噪声门（D1238）—— M525 · 2026-12-19
+
+## 1. 输入（用户真机回执 2026-12-18 20:24）
+
+```
+PS C:\Users\BANSHANHANFU> pxc --version
+[PuXian/gc] 鏈钩鍙版棤 SIG_GC_STOP 鎶曢€掗€氶亾…
+pxc 0.2.522 (鏅嬭搐 PuXian 路 selfhosted M-B9a)
+```
+
+- 系统 ACP=936；runtime / 垫片从不调 SetConsoleOutputCP ⇒ printf/write(2) 直出裸 UTF-8 字节，控制台按 CP936 解
+  （W50 新发现⑤ 已取证）。
+- 同一次还看到 `runtime.c:3327` 的诊断无条件 write(2) —— Windows 上 `gc_stop_channel_ok()` 恒 0 ⇒ **每次启动都打**。
+
+## 2. 修法
+
+| 编号 | 位置 | 改动 |
+|---|---|---|
+| D1237 | `runtime/win32/shim/win32_compat.c` `px_win_ctor` | `_isatty(1)||_isatty(2)` 时 `GetConsoleOutputCP()` 记原值 → `SetConsoleOutputCP(65001)` → `atexit` 还原；非 tty 不动 |
+| D1238 | `runtime/runtime.c` `gc_install_handler` | 该诊断包进 `if (g_gc_debug)`（`PX_GC_DEBUG=1` 才打） |
+
+- 重烘：rt_key `b45a325c499ece0b`；Linux 14 件 + win32 7 件重建，PROVENANCE 刷新。
+- 门：`tests/win32/run_w62_console_cp.sh`（gate `run_w62_conscp`；win32 聚合子门 24 → 25）——
+  静态 + 导入表（7 exe 须导入 `SetConsoleOutputCP`）+ wine 双档（默认静默 / PX_GC_DEBUG=1 出声）；负控/正控 3 条。
+- 修前实测 6/14（8 红）→ 修后 14/14 PASS。
+
+## 3. 边界（诚实）
+
+wine 的控制台是 UTF-8 ⇒ **真机 CP936 控制台下「显示对不对」wine 测不出**，只能真机复核（`pxc --version` 中文正常、
+退出后控制台 CP 还原回 936）。

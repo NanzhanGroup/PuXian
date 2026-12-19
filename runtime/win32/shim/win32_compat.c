@@ -576,6 +576,18 @@ int px_win_wsa_startup(void) {
     return g_wsa_state == 1 ? 0 : -1;
 }
 
+/* D1237（M525）：控制台输出代码页 —— 默认 CP936 下 pxc/pxi 的 UTF-8 中文全乱码。
+ *   只在「真连着控制台」（stdout/stderr 任一为 tty）时改 65001；退出用 atexit
+ *   还原原 CP（控制台是共享资源，不把用户窗口留在 65001）。
+ *   重定向 / 管道不改：非 tty 已 _O_BINARY，消费者（PowerShell/脚本）自己解 UTF-8。 */
+static UINT g_px_orig_console_cp = 0;
+static void px_win_console_cp_restore(void) {
+    if (g_px_orig_console_cp != 0) {
+        (void)SetConsoleOutputCP(g_px_orig_console_cp);
+        g_px_orig_console_cp = 0;
+    }
+}
+
 __attribute__((constructor)) static void px_win_ctor(void) {
     /* W10：标准流模式 —— 「重定向即二进制」，与 Linux 的字节精确语义对齐。
      *   症状（未修时）：`read(0, n)` 在管道/文件下走文本模式，CRT 把 `\r\n` 翻成 `\n`
@@ -586,6 +598,15 @@ __attribute__((constructor)) static void px_win_ctor(void) {
     if (!_isatty(0)) _setmode(0, _O_BINARY);
     if (!_isatty(1)) _setmode(1, _O_BINARY);
     if (!_isatty(2)) _setmode(2, _O_BINARY);
+    /* D1237（M525）：tty 时把控制台输出代码页切 UTF-8，退出还原（见上方注释） */
+    if (_isatty(1) || _isatty(2)) {
+        UINT cp = GetConsoleOutputCP();
+        if (cp != 0 && cp != 65001) {
+            g_px_orig_console_cp = cp;
+            SetConsoleOutputCP(65001);
+            atexit(px_win_console_cp_restore);
+        }
+    }
     px_win_wsa_startup();
     /* W11：路径层计数在退出时打印（PX_WIN_PATH_DEBUG=1 才打）—— 前提自证用：
      * 证明「>260 路径」确实走了 \\?\ 前缀分支，而不是靠 wine 的宽容侥幸通过。 */

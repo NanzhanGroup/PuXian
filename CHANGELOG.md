@@ -1,3 +1,44 @@
+## M525（2026-12-19）：Windows 收口批（在办）—— 真机回执三条（D1236 · D1237 · D1238）+ 控制台编码 / 启动噪声门
+
+> **一句话**：用户真机（ACP=936）回执的三件事 —— baseline.cmd 中文注释刷假报错、pxc/pxi 中文输出全乱码、
+> 每次启动都打一条 `[PuXian/gc]` 诊断 —— 同批修掉，各带静态 / 导入表 / wine 双档判据。
+> 余项（pxpar.exe · bootstrap/win32 8 件 · 发行包）在办。
+
+**版本**：0.2.524 → **0.2.525**。
+
+### 一 修法（runtime/ + win32 垫片 + tools/win32）
+
+- **D1236 win32 *.cmd 纯 ASCII**（278c09b0）：`tools/win32/baseline.cmd` 头部 UTF-8 注释 → 纯 ASCII 英文
+  （CP936 下乱码碎片被当命令刷 6 行假报错）· `px.cmd` 行 3 去「(普贤)」⇒ 4 个 *.cmd 全 ASCII；
+  新判据 `tests/win32/check_cmd_encoding.py`（--src 纯 ASCII / --pkg 纯 ASCII+CRLF / --self-test 7/7）
+  接进 `run_w32_pkg_audit.sh` 3b 段（src+pkg 双扫 + 2 负控常跑）。
+- **D1237 控制台输出代码页**（`runtime/win32/shim/win32_compat.c` `px_win_ctor`）：
+  `_isatty(1)||_isatty(2)` 时 `GetConsoleOutputCP()` 记原值 → `SetConsoleOutputCP(65001)` →
+  `atexit(px_win_console_cp_restore)` 还原（控制台是共享资源，不把用户窗口留在 65001）；
+  非 tty 不动（`_O_BINARY` 已是干净 UTF-8 字节流）。全部 Windows exe 都链同一垫片 ⇒ 一处改全覆盖。
+- **D1238 `[PuXian/gc]` 启动噪声**（`runtime/runtime.c` `gc_install_handler`）：无 SIG_GC_STOP 投递通道的诊断
+  包进 `if (g_gc_debug)`（`PX_GC_DEBUG=1` 才打，Windows 上 gc_stop_channel_ok() 恒 0 ⇒ 以前每次启动都刷）。
+  wine 实测：默认档 stderr 静默 · `PX_GC_DEBUG=1` 原文照打。
+- **重烘**：改 runtime ⇒ rt_key 换代 `b45a325c499ece0b`；`selfhost/rebake_bin.sh --rebake-all`（14 件）+
+  `--check-all` 14/14；win32 7 件重建 + PROVENANCE.tsv 刷新 + wine 冒烟全绿。
+
+### 二 门（win32 聚合子门新增 1 条 · 24 → 25）
+
+- `tests/win32/run_w62_console_cp.sh`（gate `run_w62_conscp`，进 `tests/win32/run_all.sh`；
+  `selfhost/check_m518_win32_gates.sh` EXPECT_SUBGATES 24 → 25）：
+  ① 静态：`px_win_ctor` 含 GetConsoleOutputCP() / SetConsoleOutputCP(65001) / atexit 还原
+     （负控：剥掉 SetConsoleOutputCP 行 ⇒ 红）
+  ② 导入表：7 个 win32 exe 都须导入 SetConsoleOutputCP（负控：stub.exe 不调该 API ⇒ 红）
+  ③ wine 双档：默认档 stderr 无 `[PuXian/gc]`（静默）· `PX_GC_DEBUG=1` 有（正控：诊断没被删）
+  ⚠️ 真机 CP936 的「显示对不对」wine 测不出（wine 控制台 UTF-8）⇒ 只能真机复核。
+- 实测：修前 6/14（8 红）→ 修后 14/14 PASS。
+
+### 三 在办（M525 余项）
+
+- pxpar.exe（Windows 轨 `px fmt` 语法闸）：`build_bootstrap_win.sh` 加 `pxpar`（源 `selfhost/parser.px`）·
+  `pxfmt` 自找 `pxpar.exe` 回退 · `bootstrap/win32` 7→8 件 · `check_pkg_bins.sh` / 发行包 / audit 清单 ·
+  win32 门补 fmt 正负控。→ 计划档 `/data/autodrive/M525-PLAN.md`。
+
 ## M524（2026-12-19）：门与发布机制面（8 条）—— 门判据自足 · tag 面断言 · preflight 补 bootstrap_prove · 入册即回灌 · 负控哨兵 · /dev/null 事件窗口 · 提交变更面声明 · 发布后自动挂 Windows 包（缺陷 1100 · 1101 · 1070 · 1071 · 1085 · 1086 · 1104 · 1235）
 
 > **一句话**：门与发布链的 8 处机制缺口 —— 单跑门靠 run_gates 的 export 才绿（判据不自足）、

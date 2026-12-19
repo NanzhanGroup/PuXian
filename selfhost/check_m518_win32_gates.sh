@@ -33,7 +33,7 @@ ROOT="$(cd "$HERE/.." && pwd)"
 cd "$ROOT" || exit 2
 
 EXCLUDED="run_w21_kinds run_w22_route"
-EXPECT_SUBGATES=24
+EXPECT_SUBGATES=25
 
 # ── judge <ledger file> ─────────────────────────────────────
 #   0 全绿（绿 EXPECT_SUBGATES−|EXCLUDED| + 跳过 |EXCLUDED|）· 1 红子门（打印名）· 2 ENV-UNJUDGED（打印名）· 3 台账不成立
