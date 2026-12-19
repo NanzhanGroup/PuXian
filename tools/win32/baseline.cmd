@@ -1,31 +1,33 @@
 @echo off
-rem ============================================================
-rem  baseline.cmd —— W33 真机时延基线（本机自建基线 + 回归比较）
+rem  baseline.cmd -- W33 real-machine latency baseline (capture + compare)
 rem ------------------------------------------------------------
-rem  为什么需要它：
-rem    Linux 服务器上只能用 wine 验（wineserver 单线程分派器，700/2000 并发
-rem    的绝对时延结构性不可判，见 docs/W25_GATE_AUDIT.md）。真机的时延基线
-rem    只能在真机上取 —— 这个脚本就是那一件“在真机上敲一次”的事。
+rem  Why it exists:
+rem    On the Linux server only wine is available (wineserver is a
+rem    single-threaded dispatcher; absolute latency at 700/2000 concurrency
+rem    is structurally unmeasurable, see docs/W25_GATE_AUDIT.md).
+rem    A real-machine latency baseline can only be taken on real hardware --
+rem    this script is that one thing you run once on the real machine.
 rem
-rem  用法：
-rem    baseline.cmd            跑一次；没有基线时自动记录，有基线时比较
-rem    baseline.cmd -record    重新记录基线（覆盖）
-rem    baseline.cmd --quick    只跑 c=1 / c=10 两档（冒烟，30 秒内）
-rem    baseline.cmd -sim-bad 1000   【仅自测】把实测值抬高 1000ms ⇒ 必须判红
-rem                                 （证明比较算术真会开火；任何机器上都可重现）
+rem  Usage:
+rem    baseline.cmd            run once; records a baseline if none, else compares
+rem    baseline.cmd -record    re-record the baseline (overwrite)
+rem    baseline.cmd --quick    only c=1 / c=10 tiers (smoke, under 30s)
+rem    baseline.cmd -sim-bad 1000   [self-test only] raise measured value by 1000ms
+rem                                 (proves the comparison arithmetic fires)
 rem
-rem  判据（相对，不看绝对毫秒）：
-rem    p50 <= 基线×tol + 10ms  （紧：最稳的指标，真回归逃不掉）
-rem    p90 <= 基线×tol + 10ms  （紧）
-rem    p99 <= 基线×3 + 50ms    （松：只拦粗尾回归；每档 c×10 个样本时
-rem                             p99 是 1/100 尾部，受调度抳动极大）
-rem    且 ok 满额、bad=0、基线本身必须是完整的一轮（base_ok 对得上）
-rem    第一次跑没有基线 ⇒ 打印 NOBASE 并写基线（这一步不判红）
+rem  Criteria (relative, not absolute milliseconds):
+rem    p50 <= baseline*tol + 10ms   (tight: steadiest metric, real regressions caught)
+rem    p90 <= baseline*tol + 10ms   (tight)
+rem    p99 <= baseline*3 + 50ms     (loose: only catches coarse tail regressions;
+rem                                  with c*10 samples per tier p99 is the 1/100 tail)
+rem    and ok full count, bad=0, and the baseline itself must be one complete round
+rem    (base_ok must match); first run with no baseline => prints NOBASE and writes
+rem    the baseline (that step is not judged red)
 rem
-rem  注意：
-rem    · 只输出 ASCII —— cmd 代码页 437/936 会把 UTF-8 中文变乱码
-rem    · 服务端用「唯一镜像名副本」跑（baseline\pxbase_srv.exe），
-rem      收尾按镜像名杀，绝不会误伤你自己开的 pxi.exe
+rem  Notes:
+rem    - ASCII only -- cmd code pages 437/936 turn UTF-8 Chinese into garbage
+rem    - the server runs from a uniquely named copy (baseline\pxbase_srv.exe);
+rem      cleanup kills by image name, so your own pxi.exe is never touched
 rem ============================================================
 setlocal
 set "VER=@PXVER@"

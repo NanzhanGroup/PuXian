@@ -70,6 +70,29 @@ fi
 # 3) 正控：包内容审计（逐字节 == 当前 rtdir）
 bash "$ROOT/tests/win32/audit_pkg.sh" "$PKG" --expect-dir "$BEST" || RC=1
 
+# 3b) D1236（M525）cmd 编码：源件 *.cmd 纯 ASCII；包内 *.cmd 纯 ASCII + CRLF。
+#     病史：baseline.cmd 头部 UTF-8 中文在 CP936 真机把行尾 CR 吃掉 ⇒ 乱码碎片当命令执行；
+#     wine 不走 GBK 双字节解码 ⇒ 容器门测不出，只能静态判。负控常跑（塞中文 / 去 CR ⇒ 必须红）。
+ENC="$ROOT/tests/win32/check_cmd_encoding.py"
+python3 "$ENC" --src "$ROOT/tools/win32" || RC=1
+python3 "$ENC" --pkg "$PKG" || RC=1
+NEG_ENC="$TMP/neg_enc"; cp -r "$PKG" "$NEG_ENC"
+printf 'rem \xe6\x99\xae\xe8\xb4\xa4\n' >> "$NEG_ENC/px.cmd"
+if python3 "$ENC" --pkg "$NEG_ENC" > "$TMP/neg_enc.log" 2>&1; then
+    echo "run_w32: 负控失败 —— 包内 px.cmd 塞 UTF-8 中文后编码门仍 PASS（判据没在测）"
+    RC=1
+else
+    echo "run_w32: 负控 OK（包内 .cmd 含非 ASCII 字节 ⇒ 编码门判红）"
+fi
+NEG_LF="$TMP/neg_lf"; cp -r "$PKG" "$NEG_LF"
+sed -i 's/\r$//' "$NEG_LF/baseline.cmd"
+if python3 "$ENC" --pkg "$NEG_LF" > "$TMP/neg_lf.log" 2>&1; then
+    echo "run_w32: 负控失败 —— 包内 baseline.cmd 去掉 CR（只剩 LF）后编码门仍 PASS"
+    RC=1
+else
+    echo "run_w32: 负控 OK（包内 .cmd 只有 LF ⇒ 编码门判红）"
+fi
+
 # 4) 负控（常跑，不跳）：自造「缺 px_win_mkdir 的 runtime.o」塞进副本 ⇒ 审计必须红
 #    这里故意**不给 --expect-dir**：只让「路径层指纹」这一条判据承压，证明它自己在测东西。
 NEG="$TMP/neg"

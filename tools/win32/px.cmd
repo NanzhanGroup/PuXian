@@ -1,6 +1,6 @@
 @echo off
 rem ============================================================
-rem  px.cmd -- PuXian (普贤) Windows development driver  v@PXVER@
+rem  px.cmd -- PuXian Windows development driver  v@PXVER@
 rem ------------------------------------------------------------
 rem  Goal (docs/PORTING_WINDOWS.md, objective B): one command to build/run .px on Windows.
 rem  This is the Windows counterpart of tools/px (bash), core paths only:
