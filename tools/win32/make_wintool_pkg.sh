@@ -116,7 +116,7 @@ fi
 #      这五个都是 .px 自举工具，直接交叉编译；bootstrap/win32 里已有现成的
 #      （由 tools/win32/build_bootstrap_win.sh 统一产出），这里复制过去即可。
 if [ -d bootstrap/win32 ]; then
-    for t in pxfmt pxlint pxlsp pxcheck pxtest; do
+    for t in pxfmt pxlint pxlsp pxcheck pxtest pxpar; do
         [ -f "bootstrap/win32/$t.exe" ] && cp -f "bootstrap/win32/$t.exe" "$PKG/bin/"
     done
 fi

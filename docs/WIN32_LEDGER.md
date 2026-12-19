@@ -1607,3 +1607,38 @@ pxc 0.2.522 (鏅嬭搐 PuXian 路 selfhosted M-B9a)
 
 wine 的控制台是 UTF-8 ⇒ **真机 CP936 控制台下「显示对不对」wine 测不出**，只能真机复核（`pxc --version` 中文正常、
 退出后控制台 CP 还原回 936）。
+
+# W63 · Windows 轨 pxpar.exe + px fmt 语法闸后端 —— M525 · 2026-12-19
+
+## 1 输入
+
+- M523 · D1079 给 `px fmt` 加了语法闸：先跑 `pxpar --check <file>`，rc≠0 ⇒ 诊断转 stderr、
+  **不产出不写盘**、exit 1；找不到 pxpar ⇒ exit 2 显式报错。
+- Linux 轨 `bootstrap/pxpar` 在（源 `selfhost/parser.px`）；**Windows 轨此前没有 pxpar.exe**，
+  且 `pxfmt` 自找路径固定 `dirname(os_self_path()) + "/pxpar"`（不带 `.exe`）
+  ⇒ Windows 上 `px fmt` 恒 exit 2（诚实失败但功能不可用）。
+
+## 2 修法
+
+| 位置 | 改动 |
+|---|---|
+| `tools/pxfmt.px` `pxf_parse_gate` | 自找路径时若 `os_self_path()` 以 `.exe` 结尾 ⇒ 找同目录 `pxpar.exe`（`ends_with(selfp, ".exe")`）；Linux 仍 `pxpar`；`PX_PXPAR` 覆盖口保留 |
+| `tools/win32/build_bootstrap_win.sh` | 新增 pxpar 段：`./tools/px build --target x86_64-windows selfhost/parser.px` → `selfhost/build/parser.exe` → `/tmp/winboot/pxpar.exe`；冒烟对 pxpar 走双档 `--check`（好 rc=0 / 坏 rc≠0；它没有 `--version`） |
+| `bootstrap/win32/` 7 → 8 件 | 新增 `pxpar.exe`（2,219,008 B）+ `PROVENANCE.tsv` 8 行 |
+| 清单同步 | `write_provenance.sh` / `check_pkg_bins.sh` TOOLS 8 个 · `check_bin_src.sh` `--src-set pxpar` → `selfhost/parser.px` · `make_wintool_pkg.sh` 1b 拷贝清单加 pxpar · `tests/win32/run_w41_binprov.sh` 夹具同步 |
+| 门 | 新 `tests/win32/run_w63_fmtparse.sh`（gate `run_w63_fmtparse`；win32 聚合子门 25 → 26） |
+
+## 3 门（9 断言 · 实测 9/9 PASS）
+
+- ① 静态：`pxf_parse_gate` 含 `.exe` 分支（负控：剥掉 `bin + ".exe"` 行 ⇒ 红）
+- ② `bootstrap/win32/pxpar.exe` 是 PE
+- ③ wine 正控：`pxfmt.exe good.px` rc=0 且 stdout 与 Linux `bootstrap/pxfmt` **逐字节一致**；
+  `-w` 写回 rc=0、写回后 `--check` rc=0
+- ④ wine 负控（语法错）：`pxfmt.exe bad.px` rc=1、stdout 空、stderr 有诊断；`-w bad.px` rc=1 且文件 sha 不变
+- ⑤ 负控（缺 pxpar）：pxfmt.exe 单独放空目录 ⇒ rc=2 且 stderr 提「找不到 pxpar」（不退回假成功）
+
+## 4 备注
+
+- 构建脚本的 pxwin 冒烟在本机自驱会话（PATH 首段有 mutate-shim，含 iptables 假桩）下会因
+  podman/netavark 取 `iptables --version` 被假桩打坏而失败（`Error: netavark: iptables: invalid version number`）；
+  门内用 `podman run --network none` 不受影响。同一环境问题也导致 15:55 那次 win32 重建冒烟报 7 ✗（非代码回归）。

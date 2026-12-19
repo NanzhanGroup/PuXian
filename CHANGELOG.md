@@ -1,8 +1,9 @@
-## M525（2026-12-19）：Windows 收口批（在办）—— 真机回执三条（D1236 · D1237 · D1238）+ 控制台编码 / 启动噪声门
+## M525（2026-12-19）：Windows 收口批（在办）—— 真机回执三条（D1236 · D1237 · D1238）+ 控制台编码 / 启动噪声门 + pxpar.exe
 
 > **一句话**：用户真机（ACP=936）回执的三件事 —— baseline.cmd 中文注释刷假报错、pxc/pxi 中文输出全乱码、
-> 每次启动都打一条 `[PuXian/gc]` 诊断 —— 同批修掉，各带静态 / 导入表 / wine 双档判据。
-> 余项（pxpar.exe · bootstrap/win32 8 件 · 发行包）在办。
+> 每次启动都打一条 `[PuXian/gc]` 诊断 —— 同批修掉，各带静态 / 导入表 / wine 双档判据；
+> 并补 Windows 轨 `pxpar.exe`（M523 语法闸在 Windows 上可用，bootstrap/win32 7 → 8 件）。
+> 余项（发行包 / 全量门 / tag）在办。
 
 **版本**：0.2.524 → **0.2.525**。
 
@@ -28,16 +29,27 @@
   `selfhost/check_m518_win32_gates.sh` EXPECT_SUBGATES 24 → 25）：
   ① 静态：`px_win_ctor` 含 GetConsoleOutputCP() / SetConsoleOutputCP(65001) / atexit 还原
      （负控：剥掉 SetConsoleOutputCP 行 ⇒ 红）
-  ② 导入表：7 个 win32 exe 都须导入 SetConsoleOutputCP（负控：stub.exe 不调该 API ⇒ 红）
+  ② 导入表：8 个 win32 exe（含 pxpar）都须导入 SetConsoleOutputCP（负控：stub.exe 不调该 API ⇒ 红）
   ③ wine 双档：默认档 stderr 无 `[PuXian/gc]`（静默）· `PX_GC_DEBUG=1` 有（正控：诊断没被删）
   ⚠️ 真机 CP936 的「显示对不对」wine 测不出（wine 控制台 UTF-8）⇒ 只能真机复核。
-- 实测：修前 6/14（8 红）→ 修后 14/14 PASS。
+- 实测：修前 6/14（8 红）→ 修后 15/15 PASS（pxpar 加入后导入表多一件）。
 
-### 三 在办（M525 余项）
+### 三 pxpar.exe（Windows 轨 `px fmt` 语法闸后端）
 
-- pxpar.exe（Windows 轨 `px fmt` 语法闸）：`build_bootstrap_win.sh` 加 `pxpar`（源 `selfhost/parser.px`）·
-  `pxfmt` 自找 `pxpar.exe` 回退 · `bootstrap/win32` 7→8 件 · `check_pkg_bins.sh` / 发行包 / audit 清单 ·
-  win32 门补 fmt 正负控。→ 计划档 `/data/autodrive/M525-PLAN.md`。
+- **`tools/pxfmt.px` `pxf_parse_gate`**：自找路径时若 `os_self_path()` 以 `.exe` 结尾 ⇒ 找同目录
+  `pxpar.exe`（Linux 仍找 `pxpar`；`PX_PXPAR` 覆盖口保留）。
+- **`bootstrap/win32` 7 → 8 件**：新 `pxpar.exe`（源 `selfhost/parser.px`，与 Linux 同源；
+  `build_bootstrap_win.sh` 增 pxpar 段，冒烟对 pxpar 走 `--check` 双档）；`PROVENANCE.tsv` 8 行；
+  `write_provenance.sh` / `check_pkg_bins.sh` / `check_bin_src.sh` / `make_wintool_pkg.sh` /
+  `run_w41_binprov.sh` 清单同步。
+- **门 `tests/win32/run_w63_fmtparse.sh`**（gate `run_w63_fmtparse`；聚合子门 25 → 26）：
+  ① 静态 `.exe` 分支（含负控）② 产物 PE ③ wine 正控（输出与 Linux pxfmt 逐字节一致；`-w` 后 `--check` rc=0）
+  ④ 语法错负控（rc=1 · stdout 空 · `-w` 不写盘）⑤ 缺 pxpar 负控（rc=2，不假成功）。实测 9/9 PASS。
+
+### 四 在办（M525 余项）
+
+- Windows 发行包（含 8 exe 的 `bin/pxpar.exe`）· 全量门 · 发布链（tag v0.2.525）。
+  → 计划档 `/data/autodrive/M525-PLAN.md`。
 
 ## M524（2026-12-19）：门与发布机制面（8 条）—— 门判据自足 · tag 面断言 · preflight 补 bootstrap_prove · 入册即回灌 · 负控哨兵 · /dev/null 事件窗口 · 提交变更面声明 · 发布后自动挂 Windows 包（缺陷 1100 · 1101 · 1070 · 1071 · 1085 · 1086 · 1104 · 1235）
 

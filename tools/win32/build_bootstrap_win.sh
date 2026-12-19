@@ -14,6 +14,7 @@
 #   pxlsp.exe   LSP 服务器（编辑器补全/悬停/诊断）
 #   pxcheck.exe 诊断子进程（pxlsp 的深度诊断后端；环境变量 PX_PXCHECK 指向它）
 #   pxtest.exe  测试运行器
+#   pxpar.exe   语法预检器（M525 · selfhost/parser.px；pxfmt 的语法闸后端）
 #
 # 前置：zig（提供 x86_64-w64-mingw32-gcc）或任意同名交叉编译器在 PATH；
 #       运行时 .rtcache 里要有 Windows 对象（脚本会自动先跑一次 --full）
@@ -99,6 +100,17 @@ for t in pxfmt pxlint pxlsp pxcheck pxtest; do
     cp -f "tools/build/$t.exe" "$STAGE/$t.exe"
 done
 
+# 3a) M525：pxpar.exe —— 语法预检器（与 Linux bootstrap/pxpar 同源 selfhost/parser.px）
+#   pxfmt.exe 的语法闸（D1079）在同目录找 pxpar(.exe)；缺它 ⇒ Windows 上 px fmt 恒 exit 2。
+if [ -z "$ONLY" ] || [ "$ONLY" = "pxpar" ]; then
+    say "→ pxpar.exe"
+    ./tools/px build --target x86_64-windows selfhost/parser.px >/tmp/winboot_pxpar.log 2>&1 \
+        || { echo "pxpar 构建失败，见 /tmp/winboot_pxpar.log" >&2; exit 6; }
+    [ -f "$ROOT/selfhost/build/parser.exe" ] \
+        || { echo "错误: 缺 $ROOT/selfhost/build/parser.exe（pxpar 未产出）" >&2; exit 6; }
+    cp -f "$ROOT/selfhost/build/parser.exe" "$STAGE/pxpar.exe"
+fi
+
 # 4) 逐个跑一遍（--version / 空诊断），确认不是在 wine 里「一跑就退」
 if [ "${CHECK:-0}" = "1" ] || true; then
     if command -v pxwin >/dev/null 2>&1; then
@@ -106,6 +118,21 @@ if [ "${CHECK:-0}" = "1" ] || true; then
         fail=0
         for f in "$STAGE"/*.exe; do
             b="$(basename "$f" .exe)"
+            if [ "$b" = "pxpar" ]; then
+                # pxpar 无 --version（与 Linux 同源 CLI 只有 --check <file>）⇒ 双档冒烟：
+                # 好文件 rc=0 · 坏文件 rc≠0（只测「一跑就退」不算，得证明闸真的在判）
+                printf 'let x = 1\n' > "$STAGE/wboot_good.px"
+                printf 'let x = = 1\n' > "$STAGE/wboot_bad.px"
+                timeout 60 pxwin "$f" --check wboot_good.px >/dev/null 2>&1; g=$?
+                timeout 60 pxwin "$f" --check wboot_bad.px >/dev/null 2>&1; bd=$?
+                rm -f "$STAGE/wboot_good.px" "$STAGE/wboot_bad.px"
+                if [ "$g" -eq 0 ] && [ "$bd" -ne 0 ]; then
+                    say "   ✓ pxpar: --check 好 rc=0 / 坏 rc=$bd"
+                else
+                    say "   ✗ pxpar: --check 好=$g 坏=$bd（应为 0 / ≠0）"; fail=$((fail+1))
+                fi
+                continue
+            fi
             out="$(timeout 60 pxwin "$f" --version 2>/dev/null | tr -d '\r' | head -1)"
             if [ -n "$out" ]; then say "   ✓ $b: $out"; else say "   ✗ $b: 无版本输出"; fail=$((fail+1)); fi
         done

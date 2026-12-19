@@ -18,7 +18,7 @@ PKG="${1:-}"
 [ -n "$PKG" ] || { echo "用法: check_pkg_bins.sh <包目录>" >&2; exit 2; }
 [ -d "$PKG/bin" ] || { echo "check_pkg_bins: 缺 $PKG/bin" >&2; exit 1; }
 
-TOOLS="pxc pxi pxfmt pxlint pxlsp pxcheck pxtest"
+TOOLS="pxc pxi pxfmt pxlint pxlsp pxcheck pxtest pxpar"
 fail=0
 for t in $TOOLS; do
     f="$PKG/bin/$t.exe"
@@ -31,5 +31,5 @@ for t in $TOOLS; do
 done
 
 [ "$fail" -eq 0 ] || { echo "check_pkg_bins FAIL: $fail 项（包内产物与源码来源不一致）" >&2; exit 1; }
-echo "check_pkg_bins OK: 7 个自举工具（垫片指纹 + 来源新鲜度）"
+echo "check_pkg_bins OK: 8 个自举工具（垫片指纹 + 来源新鲜度）"
 exit 0

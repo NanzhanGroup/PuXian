@@ -194,6 +194,13 @@ echo "########## ㉒ W62（M525）：控制台编码（D1237）· 启动噪声�
 gate run_w62_conscp   tests/win32/run_w62_console_cp.sh
 
 echo
+echo "########## ㉓ W63（M525）：Windows 轨 pxpar.exe + px fmt 语法闸 ##########"
+#   M523 · D1079 的语法闸在 Windows 上补后端：pxfmt.exe 自身为 *.exe 时找同目录 pxpar.exe；
+#   判据 = 静态 .exe 分支（含负控）+ 产物 PE + wine 正控（输出与 Linux 逐字节一致）
+#          + 语法错负控（rc=1 / 不写盘）+ 缺 pxpar 负控（rc=2 不假成功）。
+gate run_w63_fmtparse tests/win32/run_w63_fmtparse.sh
+
+echo
 echo "── 子门台账：绿 $OKCNT · 红 $FAILED · 环境错 $ENVFAIL · 跳过 $SKIPPED ──"
 # rc=2 是「环境错（本机不可判）」：既不冒充代码回归，也不冒充绿灯 —— 单独计数并以 2 退出。
 if [ "$rc" = 0 ] && [ "${ENVFAIL:-0}" -gt 0 ]; then

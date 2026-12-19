@@ -171,7 +171,7 @@ runtime/win32/shim/linux/futex.h
 | 项 | 状态 |
 |---|---|
 | Windows 侧驱动 | ✅ **已做**：`tools/win32/px.cmd`（0.2.0）提供 `build / run / fmt / lint / lsp / test / doctor / version`；`.cmd` 而非 `.ps1` 是因为 PowerShell 默认执行策略会拦下载来的脚本 |
-| 其余工具 | ✅ **已做**：`bootstrap/win32/` 下 `pxc / pxi / pxfmt / pxlint / pxlsp / pxcheck / pxtest` 七个原生 PE32+，均由 `tools/win32/build_bootstrap_win.sh` 复现；`pxfmt` 输出与 Linux 版**逐字节一致**，`pxlsp` 的 `initialize` 响应亦一致 |
+| 其余工具 | ✅ **已做**：`bootstrap/win32/` 下 `pxc / pxi / pxfmt / pxlint / pxlsp / pxcheck / pxtest / pxpar` 八个原生 PE32+（pxpar 为 M525 补：Windows 轨 `px fmt` 的语法闸后端），均由 `tools/win32/build_bootstrap_win.sh` 复现；`pxfmt` 输出与 Linux 版**逐字节一致**，`pxlsp` 的 `initialize` 响应亦一致 |
 | 发行包 | ✅ `dist/PuXianWin-0.2.0-x86_64.zip`（14.2 MB，含七个 exe + 预编运行时 + 头文件） |
 | gcc/clang on Windows | ⚠️ 仍需用户自备一个 C 编译器（zig / MSYS2 mingw 均可，`px doctor` 会点名缺什么）；我们不在包里内置 |
 | 子进程能力 | ✅ 驱动调编译器走 `posix_spawnp` → `CreateProcess`（`os_capture` / `os_spawn` 实测可用）；`fork` 仍无等价物 |

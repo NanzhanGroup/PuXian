@@ -29,7 +29,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$OUT" ] || OUT="$DIR/PROVENANCE.tsv"
 
-TOOLS="pxc pxi pxfmt pxlint pxlsp pxcheck pxtest"
+TOOLS="pxc pxi pxfmt pxlint pxlsp pxcheck pxtest pxpar"
 TMP="$OUT.tmp.$$"
 {
     printf '# PuXian bootstrap/win32 内容指纹（W42）—— 由 tools/win32/write_provenance.sh 生成，勿手改\n'

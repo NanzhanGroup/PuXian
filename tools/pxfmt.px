@@ -52,7 +52,12 @@ def pxf_dirname(path):
 def pxf_parse_gate(file):
     var bin = env("PX_PXPAR")
     if bin == null or bin == "":
-        bin = pxf_dirname(os_self_path()) + "/pxpar"
+        let selfp = os_self_path()
+        bin = pxf_dirname(selfp) + "/pxpar"
+        # M525：Windows 自举件带 .exe 后缀（os_self_path 经垫片已统一 '/' 分隔）
+        #   ⇒ 同目录找 pxpar.exe；Linux（自举件无后缀）仍找 pxpar。
+        if ends_with(selfp, ".exe"):
+            bin = bin + ".exe"
     let r = os_capture(bin, ["--check", file])
     if r == null:
         print_err("pxfmt: 无法运行语法预检（找不到 pxpar：“ + bin + ”）；拒绝格式化（未产出、未写盘）")

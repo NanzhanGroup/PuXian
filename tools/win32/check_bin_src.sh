@@ -29,7 +29,7 @@
 #   tools/win32/check_bin_src.sh --bin bootstrap/win32/pxc.exe --src-set pxc --digest-only
 # 选项：
 #   --src PATH     加入一个输入源（文件或目录；目录递归）
-#   --src-set NAME 用内置源集合：pxc / pxi / pxfmt / pxlint / pxlsp / pxcheck / pxtest
+#   --src-set NAME 用内置源集合：pxc / pxi / pxfmt / pxlint / pxlsp / pxcheck / pxtest / pxpar
 #                  内置集合 = runtime 源 + runtime/win32/shim + selfhost/*.px + 该工具源
 #   --provenance PATH  指定指纹表（默认 $ROOT/bootstrap/win32/PROVENANCE.tsv，存在即用）
 #   --no-provenance    不校验内容指纹（只做 ①②；仅供诊断，不用于门）
@@ -70,6 +70,7 @@ while [ $# -gt 0 ]; do
                 pxc) add_src "$ROOT/selfhost/golden/compiler.c" ;;
                 pxi) add_src "$ROOT/selfhost/interp.px" ;;
                 pxfmt|pxlint|pxlsp|pxcheck|pxtest) add_src "$ROOT/tools/$t.px" ;;
+                pxpar) add_src "$ROOT/selfhost/parser.px" ;;
                 *) echo "check_bin_src: 未知 --src-set $t" >&2; exit 2 ;;
             esac
             ;;
