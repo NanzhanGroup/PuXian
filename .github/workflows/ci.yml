@@ -4012,6 +4012,8 @@ jobs:
       - name: m526_http_target（h2/h3 桥 req[target] 口径统一 · M526 · 缺陷 1251）
         #   修前：h2/h3 的 req 无 target 键（h1.1 有）⇒ CF 回源 h2 上跳转丢 path。
         #   判据：h1.1/h2/h3 三栈同值（%2F 未解码 + ? 截断）· 撤行负控（h2 500、h1.1 仍 200）。
+        #   no_quic 平台（aarch64 CI）：opts.http3 ⇒ R1002（m180 口径），门自动只验 h1.1+h2c，
+        #     h3 族显式 SKIP 计数（h2/h3 共用 px_http_dispatch_hx，target 赋值同一处）。
         if: always()
         run: |
           set +e

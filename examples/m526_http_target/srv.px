@@ -18,4 +18,10 @@ def tg(req, params):
 route("GET", "/target/:seg", tg)
 
 print("SRV starting http=" + str(hp) + " h3=" + str(h3p))
-px_serve(hp, "/tmp", 10000, {"http3": {"port": h3p}})
+# M526 收尾（2026-12-20）：no_quic 平台（aarch64 等）起 opts.http3 ⇒ R1002 响亮退出
+#   （m180 口径）。门在 no_quic 平台传 M526T_NO_H3=1 ⇒ 只起 h1.1+h2c
+#   （h2/h3 共用 px_http_dispatch_hx，target 赋值同一处）。
+if env("M526T_NO_H3") != null:
+    px_serve(hp, "/tmp", 10000, {})
+else:
+    px_serve(hp, "/tmp", 10000, {"http3": {"port": h3p}})

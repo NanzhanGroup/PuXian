@@ -31,9 +31,10 @@ RT="$ROOT/runtime/runtime.c"
 W=$(mktemp -d /tmp/m526_target.XXXXXX)
 BAK="$W/runtime.c.bak"
 SRV_PID=""
-pass=0; fail=0
+pass=0; fail=0; skip=0
 ok()  { echo "  ✅ $1"; pass=$((pass+1)); }
 bad() { echo "  ❌ $1"; fail=$((fail+1)); }
+skp() { echo "  ⏭ SKIP $1"; skip=$((skip+1)); }
 
 cleanup() {
     [ -n "$SRV_PID" ] && kill -9 "$SRV_PID" 2>/dev/null
@@ -53,6 +54,18 @@ esac
 port_free() { (exec 3<>/dev/tcp/127.0.0.1/"$1") 2>/dev/null && { exec 3>&-; return 1; } || return 0; }
 for p in 18330 18332; do port_free $p || { bad "P1 端口 $p 被占"; exit 3; }; done
 
+# ── 平台能力：no_quic（aarch64 等无 QUIC 预置库的宿主自动 --no-quic）──
+#   m180 口径：--no-quic 二进制 + opts.http3 ⇒ R1002 响亮退出（aarch64 CI run 50575138799 实测）。
+#   no_quic 平台只验 h1.1 + h2c（h2/h3 共用 px_http_dispatch_hx，target 赋值同一处）；
+#   h3 族（B2/T5/T6）显式 SKIP 并计数，不静默免检。
+NO_QUIC=0
+"$PX" build --print-plan "$D/srv.px" > "$W/plan.txt" 2>&1 || true
+grep -q '^plan: no_quic=1' "$W/plan.txt" && NO_QUIC=1
+[ -n "${M526T_FORCE_NO_QUIC:-}" ] && NO_QUIC=1   # 自测钩子：x86 上模拟 no_quic 平台
+SRVPREFIX=()
+[ "$NO_QUIC" = 1 ] && SRVPREFIX=(env M526T_NO_H3=1)
+echo "── 平台能力：no_quic=$NO_QUIC（1 ⇒ h3 族 SKIP，验 h1.1+h2c）──"
+
 echo "── 静态守卫 ──"
 grep -qF 'px_dict_set(req, "target", px_str(tbuf));' "$RT" && ok "S1 runtime.c hx 桥设 target" || bad "S1 缺 target 赋值行"
 
@@ -63,10 +76,14 @@ if ( cd "$ROOT" && PX_BUILD_FEATURES=1 "$PX" build "$D/srv.px" ) > "$W/build_srv
 else
     bad "B1 srv 编译失败：$(tail -2 "$W/build_srv.log" | tr '\n' ' ')"; echo "M526-HTTP-TARGET-RED"; exit 1
 fi
+if [ "$NO_QUIC" = 1 ]; then
+    skp "B2 cli_h3 编译（no_quic 平台：c/ngtcp2 桥缺席）"
+else
 if ( cd "$ROOT" && "$PX" build "$D/cli_h3.px" ) > "$W/build_cli.log" 2>&1 && [ -x "$ROOT/$D/build/cli_h3" ]; then
     ok "B2 cli_h3 编译"
 else
     bad "B2 cli_h3 编译失败：$(tail -2 "$W/build_cli.log" | tr '\n' ' ')"; echo "M526-HTTP-TARGET-RED"; exit 1
+fi
 fi
 
 h1_body() { curl -s -m 5 --path-as-is "http://127.0.0.1:$1$2"; }
@@ -83,11 +100,16 @@ wait_listen() {   # $1=port
 }
 
 echo "── 正控：三栈同值 ──"
-M526T_HTTP_PORT=18330 "$ROOT/$D/build/srv" > "$W/srv.log" 2>&1 &
+M526T_HTTP_PORT=18330 "${SRVPREFIX[@]}" "$ROOT/$D/build/srv" > "$W/srv.log" 2>&1 &
 SRV_PID=$!
 wait_listen 18330 || { bad "服务器未监听 18330"; tail -5 "$W/srv.log"; exit 1; }
-ok "服务器就绪（h1 18330 / h3 18331）"
-grep -q 'HTTP/3 listening udp/18331' "$W/srv.log" && ok "HTTP/3 listener 在位" || bad "HTTP/3 listener 未见"
+if [ "$NO_QUIC" = 1 ]; then
+    ok "服务器就绪（h1 18330 · no_quic：无 h3）"
+    skp "HTTP/3 listener（no_quic 平台）"
+else
+    ok "服务器就绪（h1 18330 / h3 18331）"
+    grep -q 'HTTP/3 listening udp/18331' "$W/srv.log" && ok "HTTP/3 listener 在位" || bad "HTTP/3 listener 未见"
+fi
 
 B="$(h1_body 18330 '/target%2Fseg?x=1')"
 [ "$B" = "target=/target%2Fseg" ] && ok "T1 h1.1 %2F 未解码 + ? 截断" || bad "T1 h1.1 实得 [$B]"
@@ -99,10 +121,14 @@ H2V="$(curl -s -m 5 --http2-prior-knowledge --path-as-is -w '|%{http_version}' "
 B="$(h2_body 18330 '/target/q?x=1')"
 [ "$B" = "target=/target/q" ] && ok "T4 h2 query 截断" || bad "T4 h2 实得 [$B]"
 
+if [ "$NO_QUIC" = 1 ]; then
+    skp "T5/T6 h3（no_quic 平台；h3/h2 共用 px_http_dispatch_hx，T3/T4 已覆盖同一条赋值）"
+else
 "$ROOT/$D/build/cli_h3" > "$W/h3.out" 2>&1
 sed 's/^/   h3 /' "$W/h3.out"
 grep -q '^H3 /target%2Fseg?x=1 200 target=/target%2Fseg$' "$W/h3.out" && ok "T5 h3 %2F 未解码" || bad "T5 h3 缺期望行"
 grep -q '^H3 /target/q?x=1 200 target=/target/q$' "$W/h3.out" && ok "T6 h3 query 截断" || bad "T6 h3 缺期望行"
+fi
 
 kill -9 "$SRV_PID" 2>/dev/null; SRV_PID=""
 sleep 0.3
@@ -121,7 +147,7 @@ PY
 if [ $? -ne 0 ]; then bad "N1 打桩失败（锚点失配）"; else
     rm -rf "$ROOT/$D/build"
     if ( cd "$ROOT" && PX_BUILD_FEATURES=1 "$PX" build "$D/srv.px" ) > "$W/build_nc.log" 2>&1 && [ -x "$ROOT/$D/build/srv" ]; then
-        M526T_HTTP_PORT=18332 "$ROOT/$D/build/srv" > "$W/srv_nc.log" 2>&1 &
+        M526T_HTTP_PORT=18332 "${SRVPREFIX[@]}" "$ROOT/$D/build/srv" > "$W/srv_nc.log" 2>&1 &
         SRV_PID=$!
         wait_listen 18332 || { bad "N1 负控服务器未监听"; }
         NCH2="$(h2_body 18332 '/target%2Fseg?x=1')"
@@ -142,6 +168,6 @@ cp -f "$BAK" "$RT"
 if cmp -s "$BAK" "$RT"; then ok "N1c 源码逐字节还原（cmp）"; else bad "N1c 还原失败"; fi
 
 echo
-echo "════ PASS=$pass FAIL=$fail ════"
+echo "════ PASS=$pass FAIL=$fail SKIP=$skip ════"
 [ "$fail" -eq 0 ] && { echo "M526-HTTP-TARGET-OK"; exit 0; }
 echo "M526-HTTP-TARGET-RED"; exit 1
