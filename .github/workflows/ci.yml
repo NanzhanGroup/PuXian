@@ -4031,3 +4031,14 @@ jobs:
           if [ $rc -ne 0 ]; then echo "❌ m526_registry_bytes_concat rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m526_registry_bytes_concat PASS"
 
+      - name: m528_ctrack_parity（aarch64 C 轨同步 D1081/D1082 · M528）
+        #   判据：C 轨重跑 m523_dup_toplevel / m523_fatal_uncatchable · dup 夹具跑出 2（后者胜）· f(100000) 正控 · 关守负控 SIGSEGV · 静态守卫。
+        if: always()
+        run: |
+          set +e
+          bash examples/m528_ctrack_parity/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m528_ctrack_parity rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m528_ctrack_parity PASS"
+
+
