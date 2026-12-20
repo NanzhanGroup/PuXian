@@ -105,6 +105,18 @@ CI @`68913c2`（Run 50639216547 · 与 `390bd4f` 同一签名）仍红 `m420_mem
 - 证据：`bash selfhost/examples_coverage.sh` ⇒ `EXAMPLES-COVERAGE=OK units=383 ... exempt=188`。
   （`m421_examples_coverage/verify.sh` 门本体因 M528 全量链持 gate_lock 未并发跑，链结束后由正常门程复验。）
 
+### 六 补4（2026-12-21 01:5x · win32 8 件 src_digest 过期 —— aebc5419 改 runtime/runtime.c 后没重编）
+
+- **红相（起链前预检抓到的，不是等 CI 红）**：`tools/win32/check_pkg_bins.sh` 真仓段 8 项 FAIL
+  （`check_bin_src FAIL: pxc 的输入源内容已变 … src_digest 699865f8… ≠ 195b4d6a…`）⇒ `m518_win32_gates`
+  的 W41 real-repo 必红（与补1 的 W41 同族：aebc5419 改了 `runtime/runtime.c`，8 个 exe 还是改前编的）。
+- **修法**：① `./tools/px build --target x86_64-windows --full examples/hello.px` 补 Windows 全量 runtime
+  对象（aebc5419 改过 runtime.c ⇒ 旧 .o 判「比源旧」，`build_bootstrap_win.sh` 直接 rc=4「没有合格的
+  Windows 全量 runtime 对象目录」）；② `bash tools/win32/build_bootstrap_win.sh` 重编 8 件 + 重写
+  `bootstrap/win32/PROVENANCE.tsv`（wine 冒烟 8/8 ✓）。
+- **证据**：`check_pkg_bins.sh` 真仓段 rc=0 · `tests/win32/run_w41_binprov.sh` pass=7 fail=0 rc=0 ·
+  日志 `/data/autodrive/m528-win32-b2.log`。
+
 ## M527（2026-12-20）：Windows QUIC ① —— S0 预研结论（msquic 路线 B）· S1 平台层抽离（等可读 / 单调时钟）
 
 > **一句话**：Windows 侧 QUIC 走 **msquic 路线 B**（S0 定论：OpenSSL flavor 2.6.5 单件 dll，Win10 19045 可用；
