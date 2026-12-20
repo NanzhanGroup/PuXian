@@ -5755,6 +5755,8 @@ LXValue px_some(LXValue v) { return v; }
 static __thread int   t_px_cdepth = 0;       // 帧深计数（仅栈界不可知时的兜底）
 static __thread int   t_px_stk_state = 0;    // 0=未探测 1=栈界守卫启用 -1=退回帧深计数 -2=守卫关闭（测试钩子）
 static __thread char* t_px_stk_line = NULL;  // 触发线（栈低端 + margin）；低于它 ⇒ R2003
+static __thread uintptr_t t_px_stk_base = 0; // 真栈映射低端（判 &probe 是否在真栈内）
+static __thread uintptr_t t_px_stk_end = 0;  // 真栈映射高端
 
 static void px_c_stack_guard_probe(void) {
     t_px_stk_state = -1;                     // 先按「不可知」落定，任何一步失败就退回计数
@@ -5781,6 +5783,20 @@ static void px_c_stack_guard_probe(void) {
     if (margin < 64u * 1024u) margin = 64u * 1024u;
     if (margin > 1024u * 1024u) margin = 1024u * 1024u;
     if (sz <= margin * 2) return;                   // 太小（专用线程栈）⇒ 不判
+    // M528 补2（2026-12-21 CI m420_memsan_cron 实测 · gcc13/libasan）：
+    //   ASan 的 fake stack（detect_stack_use_after_return=1，gcc-13 libasan 默认开）把
+    //   **局部变量**放到堆上的假栈 ⇒ &here 不在 pthread 真栈区间 [base, base+sz) 内
+    //   （实测 delta = -9.4MB：&here 0x7f95…cff030 vs base 0x7f95…600000）
+    //   ⇒ `&probe < base+margin` 恒真 ⇒ **假 R2003**（m420 门 ASan 真跑 rc=1
+    //   asan_report=0；本机 ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=1 同形复现）。
+    //   ⇒ 探针不在真栈内就不启用栈界守卫（state 保持 -1 ⇒ px_call 退回帧深计数）。
+    {
+        volatile char here;
+        uintptr_t hp = (uintptr_t)&here, bp = (uintptr_t)base, ep = bp + sz;
+        if (hp < bp || hp >= ep) return;
+        t_px_stk_base = bp;
+        t_px_stk_end = ep;
+    }
     t_px_stk_line = (char*)base + margin;
     t_px_stk_state = 1;
 }
@@ -5789,7 +5805,10 @@ static void px_c_stack_guard_check(void) {
     if (t_px_stk_state == 0) px_c_stack_guard_probe();
     if (t_px_stk_state == 1) {
         char probe;
-        if ((uintptr_t)&probe < (uintptr_t)t_px_stk_line)
+        uintptr_t hp = (uintptr_t)&probe;
+        // 假栈帧（ASan fake stack）不在真栈区间内 ⇒ 不能拿它跟真栈触发线比（否则假 R2003）
+        if (hp < t_px_stk_base || hp >= t_px_stk_end) return;
+        if (hp < (uintptr_t)t_px_stk_line)
             px_error("R2003: 调用深度超过上限（C 轨栈深超限，递归过深）");
     }
 }

@@ -141,7 +141,9 @@ else
   bad "[5] 产物不含 ASan 符号 —— 构建没走 sanitizer 通道"
 fi
 
-ASAN_OPTIONS=detect_leaks=0 timeout 90 "$BIN" > /tmp/m420-cron-asan.$$.out 2>/tmp/m420-cron-asan.$$.err
+# M528 补2：detect_stack_use_after_return=1 显式打开 —— gcc-13 libasan 默认开（CI 实测），
+#   本机 gcc-11 默认关 ⇒ 不加它本地就复现不了 CI 的 fake-stack 假 R2003（同形负控见 §[4] 注释）。
+ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=1 timeout 90 "$BIN" > /tmp/m420-cron-asan.$$.out 2>/tmp/m420-cron-asan.$$.err
 rc=$?
 nasan=$(grep -c 'AddressSanitizer' /tmp/m420-cron-asan.$$.err || true)
 echo "  [4] run rc=$rc asan_report=$nasan"
@@ -155,7 +157,13 @@ else
     # rc!=0 但零报告 ⇒ 不是缺陷 844 回归（2026-12-20 CI 实测：示例 assert 红 ⇒ rc=1 asan_report=0）。
     # 打出 stderr/stdout，否则 CI 日志只剩一行 rc=1，下一轮还得重新猜（判据不变：依然 FAIL）。
     bad "[4] ASan 真跑退出非零、零报告（rc=$rc · 不是 AddressSanitizer 命中）"
-    tail -10 /tmp/m420-cron-asan.$$.out /tmp/m420-cron-asan.$$.err 2>/dev/null | sed 's/^/      /'
+    # ⚠ `tail -10 f1 f2` 在 GNU coreutils 里是非法上下文（多文件不许用废弃语法 -10，
+    #   报 `option used in invalid context -- 1` 到 stderr）⇒ 上一版 2>/dev/null 把报错吞了、
+    #   现场一个字没打（CI 2026-12-20 两轮都只剩 rc=1）。改用 `tail -n 10` 逐文件打。
+    for _f in /tmp/m420-cron-asan.$$.out /tmp/m420-cron-asan.$$.err; do
+      echo "      --- $_f（$(wc -c < "$_f" 2>/dev/null || echo 0) 字节）"
+      tail -n 10 "$_f" 2>/dev/null | sed 's/^/      /'
+    done
   fi
 fi
 

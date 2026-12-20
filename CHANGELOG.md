@@ -68,6 +68,32 @@ CI @`390bd4f`（Run 50630289621）红 3 步：`m518_win32_gates`（子门 run_w4
   `m420_memsan_cron/verify.sh` [4] 失败时区分「ASan 有报告」与「退出非零、零报告」并打印
   stdout/stderr（判据不变，仍 FAIL）。本地 `m420_memsan_cron` pass=5 fail=0。
 
+### 六 补2（2026-12-21 00:5x · m420 CI 红真因 = M528 栈深守卫 ASan 假 R2003，补1 的「计时边界」结论被证伪）
+
+CI @`68913c2`（Run 50639216547 · 与 `390bd4f` 同一签名）仍红 `m420_memsan_cron`：
+`[4] run rc=1 asan_report=0`，step 用时 25.8s（与绿的 38s 档不同）。补1 把等待改成 5s 轮询后
+**仍同样红** ⇒「tick 少一次」的计时边界解释不成立；真因是 **M528（513bbf95）的 C 轨栈深守卫**。
+
+- **根因（本地同形复现，非推断）**：守卫用 `pthread_getattr_np` 的真栈界判
+  `&probe < base+margin`。**ASan 的 fake stack**（`detect_stack_use_after_return=1`，
+  gcc-13 libasan 默认开，CI runner 即此）把局部变量放到堆上的假栈 ⇒ `&probe` 在真栈外
+  （实测 `delta = -9.4MB`：`&probe 0x7f95…cff030` vs `base 0x7f95…600000`）⇒ 恒判 R2003。
+  VM 轨也会调到这条路径：`runtime/vm.c:93 vm_track_func → px_srcfunc → px_c_stack_guard_check`。
+  复现（改前 `examples/build/m28_cron`）：`ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=1
+  ./m28_cron` ⇒ `运行时错误: R2003: 调用深度超过上限（C 轨栈深超限，递归过深）` rc=1；
+  debian13 + gcc-13.3 容器冷构建同形（与 CI 同签名）。本机 gcc-11 默认不开 fake stack ⇒ 本地一直绿。
+- **修法**：`runtime/runtime.c` 栈深守卫——探针不在真栈区间 `[base, base+sz)` 内就不启用
+  栈界守卫（state 留 -1 ⇒ `px_call` 退回 200000 帧深计数）；check 时同样只对真栈内的
+  `&probe` 做比较（假栈帧不判）。判据语义不变：真栈递归过深仍 R2003。
+- **门的两处修**：`m420_memsan_cron/verify.sh`
+  ① `[4]` 的 `ASAN_OPTIONS` 加 `detect_stack_use_after_return=1`（本机也能复现 CI 的假栈面，
+  改前必红 = 负控；改后绿）；
+  ② 诊断行 `tail -10 f1 f2` 是 GNU tail 非法上下文（多文件不许废弃语法 `-10`，报错被
+  `2>/dev/null` 吞掉 ⇒ 上一版现场一个字没打）⇒ 改 `tail -n 10` 逐文件打（改前容器实测
+  打出 `运行时错误: R2003 …`）。
+- 本机/容器验证：`m420_memsan_cron` pass=5 fail=0（本机 gcc-11 与 debian13+gcc-13.3 各一遍）；
+  改前同环境 pass=4 fail=1（负控有牙）。重烘 14 件 + `--check-all` 14/14。
+
 ## M527（2026-12-20）：Windows QUIC ① —— S0 预研结论（msquic 路线 B）· S1 平台层抽离（等可读 / 单调时钟）
 
 > **一句话**：Windows 侧 QUIC 走 **msquic 路线 B**（S0 定论：OpenSSL flavor 2.6.5 单件 dll，Win10 19045 可用；
