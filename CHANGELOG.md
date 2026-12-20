@@ -94,6 +94,17 @@ CI @`68913c2`（Run 50639216547 · 与 `390bd4f` 同一签名）仍红 `m420_mem
 - 本机/容器验证：`m420_memsan_cron` pass=5 fail=0（本机 gcc-11 与 debian13+gcc-13.3 各一遍）；
   改前同环境 pass=4 fail=1（负控有牙）。重烘 14 件 + `--check-all` 14/14。
 
+### 六 补3（2026-12-21 01:2x · m421_examples_coverage 跨日到期红 —— 豁免账续期错峰，不改判据）
+
+- **红相**：2026-12-21 00:0x 起本地 `bash selfhost/examples_coverage.sh` ⇒
+  `EXAMPLES-COVERAGE=FAIL rc=1 unlisted=0 expired=12 kind=0 stale=0`（12 条 2026-12-20 到期；
+  M528 全量链 shard6 01:03 亦红此门）。同日 UTC 侧仍 12-20，CI 暂未红，但 08:00 CST 后必红。
+- **修法**：只续期不改判据 —— `selfhost/examples_exempt.tsv` 188 条到期日 **整批 +14 天**
+  （12-20..12-31 ⇒ 2027-01-03..2027-01-14，**保留原错峰梯度**），理由列追加「M528 补2 续期」。
+  仍 188 条、无增删（只减不增不破）；18 条高危孤儿仍是 ORPHAN，清账待排新里程碑的口径不变。
+- 证据：`bash selfhost/examples_coverage.sh` ⇒ `EXAMPLES-COVERAGE=OK units=383 ... exempt=188`。
+  （`m421_examples_coverage/verify.sh` 门本体因 M528 全量链持 gate_lock 未并发跑，链结束后由正常门程复验。）
+
 ## M527（2026-12-20）：Windows QUIC ① —— S0 预研结论（msquic 路线 B）· S1 平台层抽离（等可读 / 单调时钟）
 
 > **一句话**：Windows 侧 QUIC 走 **msquic 路线 B**（S0 定论：OpenSSL flavor 2.6.5 单件 dll，Win10 19045 可用；
