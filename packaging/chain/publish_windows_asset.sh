@@ -167,21 +167,41 @@ else
     say "sha256sums.txt 追加 $ZIP 行"
 fi
 
-# ── 4 删旧 sha256sums → 传 3 件 ──────────────────────────────────────────
-if [ -n "${SUM_ID:-}" ]; then
-    curl -sS --max-time 30 -X DELETE -H "Authorization: token $PAT" \
-        "https://api.github.com/repos/$GHREPO/releases/assets/$SUM_ID" -o /dev/null -w "delete sums http=%{http_code}\n" \
-        || die "删旧 sha256sums 失败"
-fi
-upload() {  # upload <file> <content-type>
-    local f="$1" ct="$2" name
-    name="$(basename "$f")"
-    curl -sS --max-time 600 -X POST -H "Authorization: token $PAT" -H "Content-Type: $ct" \
-        -H "Accept: application/vnd.github+json" --data-binary "@$f" "$UP_URL?name=$name" \
-        | python3 -c 'import sys,json;d=json.load(sys.stdin);print("uploaded",d.get("name"),d.get("size"),d.get("message") or "")'
+# ── 4 删同名旧资产 → 传 3 件（缺陷 1252：逐件删同名 + 上传失败必检+重试）──────
+delete_by_name() {  # delete_by_name <name>：删 Release 上所有同名资产（幂等）
+    local nm="$1" ids id
+    ids="$(api "/releases/tags/$TAG" | python3 -c 'import sys,json
+d=json.load(sys.stdin)
+print(" ".join(str(a["id"]) for a in d.get("assets",[]) if a.get("name")==sys.argv[1]))' "$nm" 2>/dev/null)"
+    for id in $ids; do
+        curl -sS --max-time 30 -X DELETE -H "Authorization: token $PAT" \
+            "https://api.github.com/repos/$GHREPO/releases/assets/$id" -o /dev/null \
+            -w "delete $nm($id) http=%{http_code}\n" || die "删旧 $nm 失败"
+    done
 }
+upload() {  # upload <file> <content-type>；失败必须看得见（缺陷 1252：旧版只打印不判）
+    local f="$1" ct="$2" name out i
+    name="$(basename "$f")"
+    for i in 1 2 3; do
+        out="$(curl -sS --max-time 600 -X POST -H "Authorization: token $PAT" -H "Content-Type: $ct" \
+            -H "Accept: application/vnd.github+json" --data-binary "@$f" "$UP_URL?name=$name")"
+        if printf '%s' "$out" | python3 -c 'import sys,json
+try: d=json.load(sys.stdin)
+except Exception: print("uploaded <unparsable>"); raise SystemExit(1)
+print("uploaded",d.get("name"),d.get("size"),d.get("message") or "")
+raise SystemExit(0 if d.get("name") else 1)'; then
+            return 0
+        fi
+        say "上传 $name 第 $i 次失败 ⇒ 清同名资产后重试"
+        delete_by_name "$name"; sleep 3
+    done
+    die "上传 $name 失败（3 次）"
+}
+delete_by_name sha256sums.txt
 upload "$W/sha256sums.txt" "text/plain"
+delete_by_name "$ZIP"
 upload "$ZIPF" "application/zip"
+delete_by_name "$ZIP.sha256"
 upload "$ZIPF.sha256" "text/plain"
 
 # ── 5 回验：重下全部资产 → check_release_assets（含 A6）+ sha256sum -c ──────
