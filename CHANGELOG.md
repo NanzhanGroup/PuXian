@@ -1,3 +1,34 @@
+## M527（2026-12-20）：Windows QUIC ① —— S0 预研结论（msquic 路线 B）· S1 平台层抽离（等可读 / 单调时钟）
+
+> **一句话**：Windows 侧 QUIC 走 **msquic 路线 B**（S0 定论：OpenSSL flavor 2.6.5 单件 dll，Win10 19045 可用；
+> Schannel flavor 要 Win11/Server2022 不可用；wine 10.0 台架可跑 · 3 个仅台架的 workaround）；
+> S1 把 `runtime_quic.c` 的「等可读 / 单调时钟」抽成平台层（`quic_plat_wait_readable` / `quic_plat_mono_ns`），
+> 不把 `#ifdef _WIN32` 渗进 QUIC 状态机。Windows 仍 `--no-quic`，门⑭ 四条负控原样不动。
+
+**版本**：0.2.526 → **0.2.527**。
+
+### 一 S0 预研结论（`docs/QUIC_WINDOWS_MSQUIC_PLAN.md` 落档）
+
+- 许可证：msquic 两 flavor 均 **MIT**；OpenSSL flavor 另带 OpenSSL **Apache 2.0**
+- 分发形态：只带 **OpenSSL flavor 的 `msquic.dll`** 单件（4,196,136 B，OpenSSL 静态编入，无额外 DLL；**不带 Schannel flavor**）
+- 目标 Windows 版本：**Win10 19045 可用**（OpenSSL flavor）；Schannel flavor 在 Win10 `ConfigurationLoadCredential` → `0x80090331 SEC_E_ALGORITHM_MISMATCH`（要求 Win11 / Server 2022）
+- wine 台架：**wine 10.0 能跑（3/3 PASS）**（`localhost/wine-px:10.0`）；wine 8.0 跑不了（缺 `IPHLPAPI.GetCurrentThreadCompartmentId`）；
+  3 个 wine 专用 workaround 只许留在测试入口/探针，**不进产品路径**：①前缀 build 17134（跳过 port reservation）②`ProcessorCount=1`（跳过 `SIO_CPU_AFFINITY`）③`DSCP_RECV_ENABLED=1`（走 RECVTCLASS 分支）
+- 接口映射表：27 `quic_*` + 22 `h3_*` → msquic API / 语义差；边界 = msquic 后端只需实现 **`px_quic_raw_*` 家族**（`h3_*` 22 个建在 nghttp3 上，原样不动）
+- 真机证据 `/data/autodrive/M527-S0-REALMACHINE.md`（84RM-UR2N · Win10 19045）· wine 证据 `/data/autodrive/M527-S0-WINE.md`
+
+### 二 S1 平台层抽离（`runtime/runtime_quic.c`）
+
+- 新增 `quic_plat_mono_ns()`（单调时钟，Linux 侧 `clock_gettime(CLOCK_MONOTONIC)`）· `quic_plat_wait_readable(fd, timeout_ms)`（等可读，Linux 侧走 `px_io_poll`）
+- `quic_now()` 改走平台层；`quic_pump` 非托管分支裸 `poll()` → 平台层，`recvfrom` → `px_io_recvfrom`（EINTR 重试）
+- 行为不变：quic 相关 6 门（m293/m294/m295/m296/m297/m298）**6/6 绿**（732s）· 负控 NC-A（`quic_plat_wait_readable` 恒返 0）⇒ m298 红（RC=1）→ 已还原
+- `quic_plat_wait_readable` 吞 EINTR（platform 层契约：>0 就绪 / 0 超时 / -1 错误）
+
+### 三 重烘 / 版本
+
+- 改 runtime ⇒ 重烘 14 件 + `--check-all` 14/14；win32 8 件重建 + PROVENANCE 刷新
+- 版本 0.2.526 → 0.2.527（tools/px SELFHOST_VER）
+
 ## M526（2026-12-20）：晨曦转来 P0 热修批 —— /dev/stdin FIFO 豁免（D1249）· bytes_concat 收紧后的 registry/mysql 收口（D1250）· h2/h3 req["target"] 口径统一（D1251）
 
 > **一句话**：晨曦 02:00 / 02:22 两条 P0 打在现网 ——
