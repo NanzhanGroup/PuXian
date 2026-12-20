@@ -171,10 +171,25 @@ static px_quic_conn_recycle_cb g_quic_recycle = NULL;
 // M53：server 托管全局锁（cid 路由表 + 收包队列 push/pop + conn 清理互斥）
 static pthread_mutex_t g_quic_srv_mu = PTHREAD_MUTEX_INITIALIZER;
 
-static uint64_t quic_now(void) {
+// ---------- M527 S1：QUIC 平台层（等可读 / 单调时钟）----------
+// 口径（docs/QUIC_WINDOWS_MSQUIC_PLAN.md §4）：QUIC 状态机只调本层两个函数；
+//   平台差异收在实现里，不许把 `#ifdef _WIN32` 渗进状态机（QUIC_WINDOWS_GAP 陷阱 8）。
+//   Linux 侧：等可读走 runtime 平台包装 px_io_poll（EINTR 重试 + 超时预算 + GC 安全点，
+//   与 M256 同口径——本文件其余两处早已用 px_io_poll）；时钟走 clock_gettime(CLOCK_MONOTONIC)。
+static uint64_t quic_plat_mono_ns(void) {
     struct timespec tp;
     clock_gettime(CLOCK_MONOTONIC, &tp);
     return (uint64_t)tp.tv_sec * NGTCP2_SECONDS + (uint64_t)tp.tv_nsec;
+}
+
+// 等 fd 可读：>0 就绪 / 0 超时 / -1 错误（EINTR 已在本层吞掉续等）
+static int quic_plat_wait_readable(int fd, int timeout_ms) {
+    struct pollfd pfd = { .fd = fd, .events = POLLIN };
+    return px_io_poll(&pfd, 1, timeout_ms);
+}
+
+static uint64_t quic_now(void) {
+    return quic_plat_mono_ns();
 }
 
 // M295（缺陷 508）：槽位分配失败时的统一记账 + **限流**报告（首次 + 每 1000 次）。
@@ -593,7 +608,6 @@ static int quic_q_pop(quic_conn* qc, uint8_t** pkt, int* plen,
                       struct sockaddr_storage* from, int timeout_ms);
 
 static int quic_pump(quic_conn* qc, int64_t timeout_ms, int data_mode, int64_t want_sid) {
-    struct pollfd pfd = { .fd = qc->fd, .events = POLLIN };
     int64_t deadline = quic_now() + (uint64_t)timeout_ms * NGTCP2_MILLISECONDS;
     // M53：托管 conn（owner_listener>0）由收包路由线程投包 → 走队列取包；
     // 普通 conn（demo accept/connect）保持原 poll+recvfrom 单 fd 语义。
@@ -650,13 +664,13 @@ static int quic_pump(quic_conn* qc, int64_t timeout_ms, int data_mode, int64_t w
             }
             // dv==0 超时 → 继续（deadline 判超时）
         } else {
-            int pr = poll(&pfd, 1, ms);
-            if (pr < 0) { if (errno == EINTR) continue; fprintf(stderr, "[quic] pump poll err=%s\n", strerror(errno)); return -2; }
+            int pr = quic_plat_wait_readable(qc->fd, ms);   // M527 S1：平台层（EINTR 已吞）
+            if (pr < 0) { fprintf(stderr, "[quic] pump poll err=%s\n", strerror(errno)); return -2; }
             if (pr == 0) return -1;  // 超时
             socklen_t fromlen = sizeof(from);
-            ssize_t rl = recvfrom(qc->fd, pkt, sizeof(pkt), 0,
-                                  (struct sockaddr*)&from, &fromlen);
-            if (rl <= 0) { if (errno == EINTR || errno == EAGAIN) continue; fprintf(stderr, "[quic] pump recvfrom err=%s\n", strerror(errno)); return -2; }
+            ssize_t rl = px_io_recvfrom(qc->fd, pkt, sizeof(pkt), 0,   // M527 S1：平台层（EINTR 重试）
+                                        (struct sockaddr*)&from, &fromlen);
+            if (rl <= 0) { if (errno == EAGAIN) continue; fprintf(stderr, "[quic] pump recvfrom err=%s\n", strerror(errno)); return -2; }
             plen = (int)rl;
             got_pkt = 1;
         }
