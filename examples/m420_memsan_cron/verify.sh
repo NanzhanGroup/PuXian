@@ -148,8 +148,15 @@ echo "  [4] run rc=$rc asan_report=$nasan"
 if [ "$rc" -eq 0 ] && [ "$nasan" -eq 0 ]; then
   ok "[4] ASan 运行零报告（cron 线程不再越界读 malloc 块）"
 else
-  bad "[4] ASan 运行有报告（缺陷 844 回归）"
-  grep -A4 'AddressSanitizer' /tmp/m420-cron-asan.$$.err | head -12 | sed 's/^/      /'
+  if [ "$nasan" -gt 0 ]; then
+    bad "[4] ASan 运行有报告（缺陷 844 回归 · rc=$rc asan_report=$nasan）"
+    grep -A4 'AddressSanitizer' /tmp/m420-cron-asan.$$.err | head -12 | sed 's/^/      /'
+  else
+    # rc!=0 但零报告 ⇒ 不是缺陷 844 回归（2026-12-20 CI 实测：示例 assert 红 ⇒ rc=1 asan_report=0）。
+    # 打出 stderr/stdout，否则 CI 日志只剩一行 rc=1，下一轮还得重新猜（判据不变：依然 FAIL）。
+    bad "[4] ASan 真跑退出非零、零报告（rc=$rc · 不是 AddressSanitizer 命中）"
+    tail -10 /tmp/m420-cron-asan.$$.out /tmp/m420-cron-asan.$$.err 2>/dev/null | sed 's/^/      /'
+  fi
 fi
 
 rm -f /tmp/m420-asan-syms.$$ /tmp/m420-asan-pos.$$ /tmp/m420-asan-pos.$$.c /tmp/m420-asan-pos.$$.err

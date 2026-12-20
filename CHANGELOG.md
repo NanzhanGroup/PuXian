@@ -51,6 +51,23 @@
 - **销账**：CI（aarch64 native-arm64 job）复绿后删 `packaging/ci_known_red.tsv` 的
   `m523_dup_toplevel` / `m523_fatal_uncatchable` 两行（删除而非延期）
 
+### 五 补1（2026-12-20 22:5x · CI 对账 dy-ops-ci-parity-gap 后的两处收口）
+
+CI @`390bd4f`（Run 50630289621）红 3 步：`m518_win32_gates`（子门 run_w41_binprov）·
+`门注册一致性`（m528_ctrack_parity 漏登记，`f4bb5ecd` 已修）· `m420_memsan_cron`。
+
+- **W41 real-repo 红（真红 · 本地同形复现）**：根因 = 重烘顺序 —— win32 8 件在 20:51 构建，
+  `golden/compiler.c` 在 20:56 才被 `--update-golden` 重定基（270 行差）⇒ pxc.exe 的输入源
+  （src_digest 只 pxc 含 golden/compiler.c）过期：`195b4d6a… ≠ 730be16b…`。
+  修：重编 win32 8 件（实测仅 pxc.exe 变：4538880 → 4539904 字节）+ 重写 PROVENANCE.tsv；
+  `tests/win32/run_w41_binprov.sh` pass=7 fail=0。
+- **m420_memsan_cron 红（CI-only 计时边界 · 本地同形复现判据签名）**：`run rc=1 asan_report=0`
+  —— 不是 AddressSanitizer 命中；`examples/m28_cron.px` 原写法固定 `sleep(2500)`，恰好是
+  1s tick 的 2.5 倍（本机 5/5 实测 n1 恒 = 2，零余量）⇒ tick 线程晚半步就只剩 1 次 ⇒ assert 红。
+  修：`m28_cron.px` 改成「轮询到 5s 上限，计数 ≥ 2 即走」（正常 ~2s 收口）· pxfmt 规范；
+  `m420_memsan_cron/verify.sh` [4] 失败时区分「ASan 有报告」与「退出非零、零报告」并打印
+  stdout/stderr（判据不变，仍 FAIL）。本地 `m420_memsan_cron` pass=5 fail=0。
+
 ## M527（2026-12-20）：Windows QUIC ① —— S0 预研结论（msquic 路线 B）· S1 平台层抽离（等可读 / 单调时钟）
 
 > **一句话**：Windows 侧 QUIC 走 **msquic 路线 B**（S0 定论：OpenSSL flavor 2.6.5 单件 dll，Win10 19045 可用；
