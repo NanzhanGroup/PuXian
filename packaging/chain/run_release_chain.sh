@@ -63,6 +63,8 @@ fi
 case "$PATH" in *mutate-shim*) echo "❌ PATH 含 mutate-shim ⇒ 拒绝起链" >&2; exit 9 ;; esac
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 export QUIET_LANES="${QUIET_LANES:-3}"
+# M531（2026-12-21 · 用户令）：quiet 并行车道每路核数（C 类 5 门已移出独占档进车道 ⇒ 4 核/路）
+export QUIET_LANE_CORES="${QUIET_LANE_CORES:-4}"
 
 exec 8>"$LOCK" || { echo "无法打开锁 $LOCK" >&2; exit 2; }
 flock -n 8 || { echo "ABORT 已有 m${MS}-chain 在跑（$LOCK）" >> "$AD/m${MS}-chain-skip.log"; exit 3; }
@@ -72,7 +74,7 @@ EXPECT="$(grep -cE '^run ' selfhost/gates.registry.sh)"
 say() { echo "== $*" >> "$LOG"; }
 {
     echo "== M${MS} chain start $TS head=$(git rev-parse --short HEAD) ver=$(./tools/px --version 2>&1 | head -1)"
-    echo "== quiet_lanes=$QUIET_LANES expect_gates=$EXPECT dirty=$(git status --porcelain | wc -l)"
+    echo "== quiet_lanes=$QUIET_LANES quiet_lane_cores=$QUIET_LANE_CORES expect_gates=$EXPECT dirty=$(git status --porcelain | wc -l)"
 } > "$LOG"
 
 # 缺陷 884（M430 补3）：判红写戳改成独立可测实现 —— 老实现会**整行覆盖** chain_stamp.sh

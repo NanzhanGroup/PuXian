@@ -622,11 +622,20 @@ PY
 )"
   QLANE_COUNT="${QLANE_COUNT:-0}"
   QLANE_USED="${QLANE_USED:-}"
-  QSOLO="${QSOLO:-$QUIET_LIST}"
+  # ── 门速（2026-12-21）：空串不能当「未设」—— `--only` 子集里门全进车道时 QSOLO 输出 ""，
+  #    `${QSOLO:-$QUIET_LIST}` 会把空串回落成整列 ⇒ 整组门被重复串行跑一遍
+  #    （实测 2026-12-21 06:53 shard-20261221-062531：11 门再串行跑 2014s）。只对「未设」回落 ⇒ 用 `-`。
+  QSOLO="${QSOLO-$QUIET_LIST}"
   if [ "$QLANE_COUNT" -gt 0 ] && [ -n "${QLANE_USED// /}" ]; then
-    echo "── quiet 并行档：车道 $QLANE_USED（每路 2 核 · JOBS=2 · 私有 /tmp）──"
+    # ── M531（2026-12-21 · 用户令）：quiet 并行车道的**每路核数可配**（QUIET_LANE_CORES，默认 2 = 旧行为）──
+    #   为什么：C 类 5 门（m302/m231/m239/m227/m246）从独占档移进车道后，2 核 JOBS=2 下会撞门上限
+    #   （m302 JOBS=2 实测 901s ≥ 900s 超时）⇒ 车道每路 4 核（JOBS=4）。核数不够（cores*lanes>nproc）⇒ 回落 2。
+    QLANE_CORES="${QUIET_LANE_CORES:-2}"
+    case "$QLANE_CORES" in ''|*[!0-9]*|0) QLANE_CORES=2 ;; esac
+    if [ $(( QLANE_CORES * QLANE_COUNT )) -gt "$(nproc)" ]; then QLANE_CORES=2; fi
+    echo "── quiet 并行档：车道 $QLANE_USED（每路 ${QLANE_CORES} 核 · JOBS=${QLANE_CORES} · 私有 /tmp）──"
     _qpids=()
-    _qbase=$(( $(nproc) - 2 * QLANE_COUNT )); [ "$_qbase" -lt 0 ] && _qbase=0
+    _qbase=$(( $(nproc) - QLANE_CORES * QLANE_COUNT )); [ "$_qbase" -lt 0 ] && _qbase=0
     _lidx=0
     for k in $(echo "$QLANE_USED" | tr ',' ' '); do
       eval "_lk=\$QLANE_$k"
@@ -642,7 +651,7 @@ PY
         QSOLO="${QSOLO:+$QSOLO,}$_lk"
         continue
       fi
-      _c0=$(( _qbase + 2 * (k - 1) )); _c1=$(( _c0 + 1 ))
+      _c0=$(( _qbase + QLANE_CORES * (k - 1) )); _c1=$(( _c0 + QLANE_CORES - 1 ))
       _td="$BASE/qlane$k"
       rm -rf "$_td"; mkdir -p "$_td"
       [ -d /tmp/devbuild_slots ] && cp -a --reflink=auto /tmp/devbuild_slots "$_td/devbuild_slots" 2>/dev/null
@@ -651,7 +660,7 @@ PY
         unshare --mount --pid --fork --mount-proc bash -c "
           mount --bind $_td /tmp
           cd $BASE/wt$k || exit 9
-          GATE_TSV=/tmp/times.tsv GATE_TIMEOUT_DEFAULT=900 GATE_JOBS=2 \
+          GATE_TSV=/tmp/times.tsv GATE_TIMEOUT_DEFAULT=900 GATE_JOBS=$QLANE_CORES \
           GATE_LOG_DIR_HINT=$GLOG/quiet$k \
           taskset -c $_c0-$_c1 bash selfhost/run_gates.sh --only '$_lk'
           _rc=\$?
@@ -662,7 +671,7 @@ PY
         cp "$_td/times.tsv" "$LOG/quiet-lane$k.times.tsv" 2>/dev/null || true
       ) &
       _qpids+=($!)
-      echo "  车道$k 启动 pid=${_qpids[-1]}（$(printf '%s' "$_lk" | tr ',' '\n' | grep -c .) 门 · 核 $_c0-$_c1 · JOBS=2 · wt$k）"
+      echo "  车道$k 启动 pid=${_qpids[-1]}（$(printf '%s' "$_lk" | tr ',' '\n' | grep -c .) 门 · 核 $_c0-$_c1 · JOBS=$QLANE_CORES · wt$k）"
     done
     echo "── 等待 ${#_qpids[@]} 条 quiet 车道 ──"
     for p in "${_qpids[@]}"; do wait "$p"; done
