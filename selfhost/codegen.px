@@ -1021,11 +1021,22 @@ def cg_generate(prog):
         fn_chunks.push(cg_gen_func_named(m, fname))
         fn_chunks.push("\n")
         ii += 1
+    # M528 · D1082（C 轨）：**同文件重复顶层 def** —— cg_resolve_modules 已按 M523 打过
+    #   E4001 警告（「后者覆盖前者，前面的定义不会生效」），VM 轨 / 解释轨实测也是后者胜
+    #   （`def f():1` + `def f():2` ⇒ 输出 2）。C 轨此前把两条都发射 ⇒ gcc `redefinition
+    #   of fn_f` ⇒ build rc=1（只有 aarch64 CI 落 C 轨才撞到 · 在册红门 m523_dup_toplevel）。
+    #   修法：这里只由**最后一个**同名 FuncDef 生成 C 函数并注册 —— 与另两轨同语义（后者胜）。
+    let cg_last_def = cg_new_dict()
+    var ldi = 0
+    while ldi < len(items):
+        if items[ldi][0] == "FuncDef":
+            cg_last_def[rust_unescape(items[ldi][1])] = ldi
+        ldi += 1
     # 生成顶层 def 函数
     var di = 0
     while di < len(items):
         let st = items[di]
-        if st[0] == "FuncDef":
+        if st[0] == "FuncDef" and cg_last_def[rust_unescape(st[1])] == di:
             fn_chunks.push(cg_gen_func(st))
             fn_chunks.push("\n")
         di += 1
@@ -1034,11 +1045,11 @@ def cg_generate(prog):
     out += "int main(int argc, char** argv) {\n"
     out += "    px_args_init(argc, argv);\n"
     out += "    px_register_builtins();\n"
-    # 注册顶层函数
+    # 注册顶层函数（M528 · D1082：同前 —— 重复顶层 def 只注册后者，与 VM/解释轨同）
     var ri = 0
     while ri < len(items):
         let st = items[ri]
-        if st[0] == "FuncDef":
+        if st[0] == "FuncDef" and cg_last_def[rust_unescape(st[1])] == ri:
             let fname = rust_unescape(st[1])
             let cname = "fn_" + cg_func_cname(fname)
             out += "    px_set_global(\"" + fname + "\", px_func(\"" + fname + "\", " + cname + ", NULL));\n"

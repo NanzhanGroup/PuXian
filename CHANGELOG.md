@@ -1,3 +1,56 @@
+## M528（2026-12-20）：aarch64 C 轨同步 D1081 / D1082（在册红门 m523_dup_toplevel / m523_fatal_uncatchable 销账）
+
+> **一句话**：aarch64 CI 没有 VM 轨编译器（`bootstrap/pxc_vm` 是 x86_64 件）⇒ `tools/px` 自动落 **C 轨**，
+> M523 落地的 D1082（重复顶层 def ⇒ E4001 警告 + 后者胜）与 D1081（无限递归 ⇒ R2003）只在 VM/解释轨，
+> C 轨没同步：重复 def 让 gcc 报 `redefinition of fn_f`（rc=1）、无限递归把 8MiB 栈打穿 SIGSEGV(139)。
+> M528 把两条语义补进 C 轨（`codegen.px` 去重 + `runtime.c` 栈深守卫），两门在 C 轨下转绿。
+
+**版本**：0.2.527 → **0.2.528**。
+
+### 一 修法
+
+- **D1082 · 重复顶层 def（C 轨）**：`selfhost/codegen.px` 的 `cg_generate` 新增 `cg_last_def`（每个函数名最后一次
+  出现的 items 下标）；顶层 `fn_*` 函数发射与 `px_set_global` 注册都只对「最后一个」同名 FuncDef 做 ——
+  与 VM 轨 / 解释轨同语义（后者胜；`def f():1` + `def f():2` ⇒ 输出 2）。E4001 警告仍由共享层
+  `cg_resolve_modules` → `cgm_check_dup_funcs_same` 打（诊断不丢）。
+- **D1081 · 无限递归（C 轨）**：`runtime/runtime.c` 新增**栈深守卫**，判据挂在 cg 必发的
+  `px_srcfunc`（函数入口）/ `px_srcpos`（每语句）里（`px_c_stack_guard_check`）：
+  - 栈界 = `pthread_getattr_np` 的 base+size（POSIX 上还要求 `RLIMIT_STACK` 有限 —— unlimited 时
+    它报的是当前映射、会随增长变 ⇒ 不作判据）；`&probe` 距栈低端 < margin ⇒ `px_error("R2003: 调用深度超过上限（C 轨栈深超限，递归过深）")`；
+  - margin = clamp(sz/128, 64KiB, 1MiB)（8MiB 栈 ⇒ 64KiB：**不能大** —— m508 P2 的合法深递归
+    f(100000) 在 aarch64 上就吃 8MiB 栈的 95%（80B/层 ≈ 8.0MB），margin 大了会误杀正控）；
+  - 栈界不可知（state=-1）⇒ `px_call` 的 PX_FUNC 分支退回帧深计数 `PX_C_MAX_DEPTH=200000`（同 VM 轨
+    vm_frame_push 的值；只有这一支不是尾调用）；
+  - **为什么守卫不放 px_call**：在 px_call 里加本地状态会让 GCC 丢掉 `return fn(...)` 的尾调用 ——
+    aarch64 实测每层 80B → 224B，f(100000) 从 8.0MB 涨到 22MB ⇒ 反把 m508 P2 打红（本轮实测踩过、已改）；
+  - 测试钩子/回滚开关 `PX_C_STACK_GUARD=0` ⇒ 整条守卫关闭（负控用）。
+- 文档同步：`docs/ERROR_CODES.md` §2.2（R2003 行 + 已知边界不再说「C 轨无守卫」）· `docs/spec.md` R2003 行。
+
+### 二 本机验证（三轨 + 双架构）
+
+- `PX_BUILD_ENGINE=c` 复跑在册两门：`m523_dup_toplevel` **12/12 绿** · `m523_fatal_uncatchable` **7/7 绿**
+  （修前只红 C1b `rc=1（不应阻断）` 与 C4b `SIGSEGV`）
+- x86_64（gcc）与 aarch64（`aarch64-linux-musl-gcc` 11.2 + `qemu-aarch64-static`，8MiB 栈）逐条实测：
+  - dup：build rc=0 · 输出 **2**（与 VM 轨同值）· 生成 C 只有 1 个 `fn_f` 定义
+  - 无限递归：rc=1 + **R2003**（修前 x86 SIGSEGV 139 / aarch64 同）
+  - f(100000)：rc=0 → **100000**（m508 P2 正控面，守卫不得误杀）
+  - 守卫触发点：x86_64 ≈170k 层（无守卫崩溃 ≈175k）· aarch64 ≈104k 层（无守卫崩溃 ≈105k）
+  - `PX_C_STACK_GUARD=0`：无限递归回到 SIGSEGV（负控，证明门绿由守卫给出）
+
+### 三 门（新入册）
+
+- `m528_ctrack_parity`（`examples/m528_ctrack_parity/verify.sh`）：C1/C2 以 `PX_BUILD_ENGINE=c` 重跑两门 ·
+  P1 C 轨 dup 夹具（rc=0 · E4001 · 输出 2 · 单个 fn_f）· P2 深递归正控 f(100000) · P3 无限递归 R2003 ·
+  N1 关守负控（`PX_C_STACK_GUARD=0` 必回到信号退出）· N2 负控（生成 C 复制一份 fn_f ⇒ cc 必报 redefinition）· S1 静态守卫。
+
+### 四 重烘 / 版本 / 销账
+
+- 改 `runtime/` + `selfhost/codegen.px` ⇒ 重烘 14 件 + `--check-all` 14/14；win32 8 件重建 + PROVENANCE；
+  `emitc_freeze` 重定基；`gate_time_baseline.tsv` 补 `m528_ctrack_parity` 行
+- 版本 0.2.527 → 0.2.528（`tools/px` SELFHOST_VER 等 9 处字面量 + 2 份 golden）
+- **销账**：CI（aarch64 native-arm64 job）复绿后删 `packaging/ci_known_red.tsv` 的
+  `m523_dup_toplevel` / `m523_fatal_uncatchable` 两行（删除而非延期）
+
 ## M527（2026-12-20）：Windows QUIC ① —— S0 预研结论（msquic 路线 B）· S1 平台层抽离（等可读 / 单调时钟）
 
 > **一句话**：Windows 侧 QUIC 走 **msquic 路线 B**（S0 定论：OpenSSL flavor 2.6.5 单件 dll，Win10 19045 可用；

@@ -415,6 +415,7 @@ m524_postgate_tag_scope	1	OK	chain-20261220-081533
 m526_http_target	47	OK	chain-20261220-170627
 m526_registry_bytes_concat	1	OK	chain-20261220-170627
 m526_stdin_fifo	3	OK	chain-20261220-081533
+m528_ctrack_parity	24	OK	preflight-20261220-210000
 m63_langfix	6	OK	chain-20261220-005019
 m64_fmt	1	OK	chain-20261220-005019
 m64_lint	1	OK	chain-20261220-081533

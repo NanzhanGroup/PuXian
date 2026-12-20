@@ -5736,16 +5736,74 @@ LXValue px_some(LXValue v) { return v; }
 // M72-S2（Issue 10 D1）：编译产物运行时 .px 源位置追踪（cg 每语句插 px_srcline、
 // 函数入口插 px_srcfunc；px_error 打印最近位置）。__thread → spawn 各协程独立
 // 追踪（S3 错误隔离按线程打印现场）。
+// ==================== M528 · D1081（C 轨）：递归栈深守卫 ====================
+//   C 轨（codegen.px）把 px 函数编成**原生 C 递归** ⇒ 递归深度吃的是真实 C 栈。
+//   修前：无限递归把栈打穿 ⇒ SIGSEGV(139)，用户拿不到 R2003（docs/ERROR_CODES.md §2.2
+//   的承诺只在解释轨 M508 / VM 轨 M523 落地 · 缺陷 1081 的 C 轨遗留面）。
+//   修后：cg 必发的 px_srcfunc（函数入口）/ px_srcpos（每语句）里判一次栈深：
+//     · 栈界可知（pthread_getattr_np 的 base+size；POSIX 上还要求 RLIMIT_STACK 有限 ——
+//       unlimited 时它报的是**当前映射**、会随增长变 ⇒ 不可当判据）：
+//       &probe 距栈低端 < margin ⇒ px_error R2003；
+//     · 栈界不可知（state==-1）：px_call 里退回帧深计数，上限 PX_C_MAX_DEPTH=200000（同 VM 轨）。
+//   为什么判据放在 px_srcfunc/px_srcpos 而不是 px_call：在 px_call 里加任何本地状态都会
+//   让 GCC 丢掉 `return fn(...)` 的尾调用（aarch64 实测每层 80B → 224B，100000 深递归
+//   从 8.0MB 涨到 22MB ⇒ 反把 m508 P2 打红）。px_srcfunc/px_srcpos 是 cg 本来就发的调用。
+//   margin = sz/128（夹 [64KiB, 1MiB]）：要小 —— m508 P2 的 f(100000) 在 aarch64 上吃
+//   8MiB 栈的 95%（80B/层 ≈ 8.0MB）；64KiB 仍足够 px_error（格式化+打印+exit）的余量。
+//   实测：x86_64 守卫 ~170k 层触发（无守卫崩溃 ~175k）；aarch64 ~104k 触发（崩溃 ~105k）。
+#define PX_C_MAX_DEPTH 200000
+static __thread int   t_px_cdepth = 0;       // 帧深计数（仅栈界不可知时的兜底）
+static __thread int   t_px_stk_state = 0;    // 0=未探测 1=栈界守卫启用 -1=退回帧深计数 -2=守卫关闭（测试钩子）
+static __thread char* t_px_stk_line = NULL;  // 触发线（栈低端 + margin）；低于它 ⇒ R2003
+
+static void px_c_stack_guard_probe(void) {
+    t_px_stk_state = -1;                     // 先按「不可知」落定，任何一步失败就退回计数
+    // 测试钩子 / 回滚开关：PX_C_STACK_GUARD=0 ⇒ 整条守卫关闭（-2）。负控用：关掉后无限递归
+    //   必须回到修前行为（SIGSEGV），以此证明门绿是守卫在起作用（m528_ctrack_parity N1）。
+    {
+        const char* off = getenv("PX_C_STACK_GUARD");
+        if (off != NULL && off[0] == '0' && off[1] == '\0') { t_px_stk_state = -2; return; }
+    }
+#ifndef _WIN32
+    {
+        struct rlimit rl;
+        if (getrlimit(RLIMIT_STACK, &rl) != 0 || rl.rlim_cur == RLIM_INFINITY) return;
+    }
+#endif
+    pthread_attr_t attr;
+    void* base = NULL;
+    size_t sz = 0;
+    if (pthread_getattr_np(pthread_self(), &attr) != 0) return;
+    pthread_attr_getstack(&attr, &base, &sz);
+    pthread_attr_destroy(&attr);
+    if (base == NULL) return;
+    size_t margin = sz / 128;                        // 8MiB 栈 ⇒ 64KiB；大栈（px run 抬到 256MiB）⇒ 封顶 1MiB
+    if (margin < 64u * 1024u) margin = 64u * 1024u;
+    if (margin > 1024u * 1024u) margin = 1024u * 1024u;
+    if (sz <= margin * 2) return;                   // 太小（专用线程栈）⇒ 不判
+    t_px_stk_line = (char*)base + margin;
+    t_px_stk_state = 1;
+}
+
+static void px_c_stack_guard_check(void) {
+    if (t_px_stk_state == 0) px_c_stack_guard_probe();
+    if (t_px_stk_state == 1) {
+        char probe;
+        if ((uintptr_t)&probe < (uintptr_t)t_px_stk_line)
+            px_error("R2003: 调用深度超过上限（C 轨栈深超限，递归过深）");
+    }
+}
+
 __thread int g_px_src_line = 0;
 __thread const char* g_px_src_func = NULL;
 void px_srcline(int line) { g_px_src_line = line; }
-void px_srcfunc(const char* name) { g_px_src_func = name; }
+void px_srcfunc(const char* name) { g_px_src_func = name; px_c_stack_guard_check(); }
 // M407（缺陷 794/795）：函数名 + 行号**一次写入**。cg 现按「每语句」发 px_srcpos("<fn>", 行)，
 //   函数名由 codegen 静态已知，故不需要运行时栈、也没有额外开销（仍是一次 TLS 写）。
 //   旧版只在函数入口发 px_srcfunc ⇒ 被调函数返回后 g_px_src_func 仍停在 callee，
 //   调用者里的错误被归因成 callee（实测：main 第 6 行 `v + "s"` 报 `[helper 行6]`），
 //   而 VM 轨按帧切换名字是对的 ⇒ C 与 VM 在同一份源码上给出**两个不同的函数名**。
-void px_srcpos(const char* fn, int line) { g_px_src_func = fn; g_px_src_line = line; }
+void px_srcpos(const char* fn, int line) { g_px_src_func = fn; g_px_src_line = line; px_c_stack_guard_check(); }
 // M72-S3（Issue 10 D2）：spawn 协程错误捕获边界（TLS per-thread）——spawn_thread 在
 // 调 fn 前 setjmp；协程内 px_error 打印现场后 longjmp 回捕获点 → 该协程安全退出
 // （走 GC 注销路径），宿主进程继续。主线程不设捕获 → 顶层错误保持 exit(1)。
@@ -8136,7 +8194,19 @@ static LXValue bi_iter_len(LXValue* args, int nargs, void* ctx) {
 // ==================== 调用 ====================
 
 LXValue px_call(LXValue fn, LXValue* args, int nargs) {
-    if (fn.type == PX_FUNC) return fn.as.obj->as.func.fn(args, nargs, fn.as.obj->as.func.ctx);
+    if (fn.type == PX_FUNC) {
+        // M528 · D1081-C：C 轨递归守卫 —— 常态（栈界可知，state>=0）下**保持原样尾调用**
+        //   （守卫在 px_srcfunc/px_srcpos 里，见「错误」段；这里不能加本地状态，否则 GCC 会
+        //   丢掉尾调用 ⇒ aarch64 每层 80B→224B）。只有 state==-1（栈界不可知）时这里退回帧深计数。
+        if (__builtin_expect(t_px_stk_state != -1, 1))
+            return fn.as.obj->as.func.fn(args, nargs, fn.as.obj->as.func.ctx);
+        if (t_px_cdepth >= PX_C_MAX_DEPTH)
+            px_error("R2003: 调用深度超过上限 %d（递归过深）", PX_C_MAX_DEPTH);
+        t_px_cdepth += 1;
+        LXValue r = fn.as.obj->as.func.fn(args, nargs, fn.as.obj->as.func.ctx);
+        t_px_cdepth -= 1;
+        return r;
+    }
     if (fn.type == PX_NATIVE) {
         // M31 沙箱安全：危险函数禁限（sandbox_enter deny 列表 → 调用报错，双模式同文案）
         if (g_sandbox_active && g_sandbox_deny_count > 0) {

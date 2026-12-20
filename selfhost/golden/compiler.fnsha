@@ -260,7 +260,7 @@ fn_cg_collect_hoist_vars 6b9e98023a8e2381
 fn_cg_collect_decl_vars 63523dd39653ee5a
 fn_cg_gen_func b010c4e7297ac5ce
 fn_cg_gen_func_named 0f8873ad56584ba8
-fn_cg_generate e05dc940c917fc53
+fn_cg_generate e7f57e6b2c69e3be
 fn_bc_new_dict bdd31060ef158002
 fn_bc_k_find 9ced06aea860aca4
 fn_bc_k_add bb43346124b6ad07
@@ -358,4 +358,4 @@ fn_bc_pxe_emit de7153951176f176
 fn_bc_basename 64fdb3329185eea2
 fn_bc_pxe_outpath 1886b93b95807772
 fn_main 0212f55964545ee0
-main 1554256bda3d04a6
+main 94a80bb03a147be3

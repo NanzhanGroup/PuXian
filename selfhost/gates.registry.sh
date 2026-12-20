@@ -3365,3 +3365,14 @@ run m526_http_target bash examples/m526_http_target/verify.sh
 gate_timeout m526_registry_bytes_concat 300
 run m526_registry_bytes_concat bash examples/m526_registry_bytes_concat/verify.sh
 
+
+# ══════════════════════════════════════════════════════════════════════
+# M528（2026-12-20）：aarch64 C 轨同步 D1081 / D1082（在册红门 m523_dup_toplevel /
+#   m523_fatal_uncatchable 到期 2026-12-22 前拆出提前修 · 两门只在 aarch64 CI 落 C 轨才撞到）
+#   · D1082 重复顶层 def（C 轨）：codegen.px 只发射最后一个同名 FuncDef（与 VM/解释轨同语义：后者胜）
+#   · D1081 无限递归（C 轨）：runtime.c px_srcfunc / px_srcpos 判栈深 ⇒ R2003（栈界不可知退回帧深计数 200000）
+#   ⇒ 门 m528_ctrack_parity：C 轨重跑两门 + dup 夹具 + 深递归正控 f(100000) + 两负控 + 静态守卫
+#   判据：见 examples/m528_ctrack_parity/verify.sh 头注。
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m528_ctrack_parity 900
+run m528_ctrack_parity bash examples/m528_ctrack_parity/verify.sh

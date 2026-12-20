@@ -15716,8 +15716,10 @@ static LXValue fn_cg_generate(LXValue* args, int nargs, void* ctx) {
     LXValue _v38 = px_uninit();
     LXValue _v39 = px_uninit();
     LXValue _v40 = px_uninit();
-    LXValue px_err_41_val = px_null();
-    int px_err_41_proped = 0;
+    LXValue _v41 = px_uninit();
+    LXValue _v42 = px_uninit();
+    LXValue px_err_43_val = px_null();
+    int px_err_43_proped = 0;
     px_srcpos("cg_generate", 934);
     _v2 = px_str("/* 由普贤 (PuXian) 编译器自动生成 — px build */\n#include \"runtime.h\"\n#include <string.h>\n#include <stdio.h>\n\n");
     px_srcpos("cg_generate", 935);
@@ -15797,7 +15799,7 @@ static LXValue fn_cg_generate(LXValue* args, int nargs, void* ctx) {
             px_srcpos("cg_generate", 978);
             (void)(px_method(px_get_global("cg_globals"), "append", (LXValue[]){px_call(px_get_global("rust_unescape"), (LXValue[]){px_index(_v5, px_int(2LL))}, 1)}, 1));
             px_srcpos("cg_generate", 979);
-            if (px_is_truthy(({ LXValue _t42 = px_eq(px_index(_v5, px_int(1LL)), px_str("Let")); px_is_truthy(_t42) ? _t42 : px_eq(px_index(_v5, px_int(1LL)), px_str("Const")); }))) {
+            if (px_is_truthy(({ LXValue _t44 = px_eq(px_index(_v5, px_int(1LL)), px_str("Let")); px_is_truthy(_t44) ? _t44 : px_eq(px_index(_v5, px_int(1LL)), px_str("Const")); }))) {
                 px_srcpos("cg_generate", 980);
                 px_index_set(px_get_global("cg_immutables"), px_call(px_get_global("rust_unescape"), (LXValue[]){px_index(_v5, px_int(2LL))}, 1), px_int(1LL));
             }
@@ -15884,91 +15886,83 @@ static LXValue fn_cg_generate(LXValue* args, int nargs, void* ctx) {
         px_srcpos("cg_generate", 1023);
          _v20 = px_add(_v20, px_int(1LL));
     }
-    px_srcpos("cg_generate", 1025);
-    _v23 = px_int(0LL);
-    px_srcpos("cg_generate", 1026);
-    while (px_is_truthy(px_lt(_v23, px_call(px_get_global("len"), (LXValue[]){_v3}, 1)))) {
-        px_srcpos("cg_generate", 1027);
-        _v5 = px_index(_v3, _v23);
-        px_srcpos("cg_generate", 1028);
-        if (px_is_truthy(px_eq(px_index(_v5, px_int(0LL)), px_str("FuncDef")))) {
-            px_srcpos("cg_generate", 1029);
-            (void)(px_method(_v19, "push", (LXValue[]){px_call(px_get_global("cg_gen_func"), (LXValue[]){_v5}, 1)}, 1));
-            px_srcpos("cg_generate", 1030);
-            (void)(px_method(_v19, "push", (LXValue[]){px_str("\n")}, 1));
-        }
-        px_srcpos("cg_generate", 1031);
-         _v23 = px_add(_v23, px_int(1LL));
-    }
-    px_srcpos("cg_generate", 1032);
-     _v2 = px_add(_v2, px_call(px_get_global("join"), (LXValue[]){px_str(""), _v19}, 2));
-    px_srcpos("cg_generate", 1034);
-     _v2 = px_add(_v2, px_str("int main(int argc, char** argv) {\n"));
-    px_srcpos("cg_generate", 1035);
-     _v2 = px_add(_v2, px_str("    px_args_init(argc, argv);\n"));
-    px_srcpos("cg_generate", 1036);
-     _v2 = px_add(_v2, px_str("    px_register_builtins();\n"));
-    px_srcpos("cg_generate", 1038);
+    px_srcpos("cg_generate", 1029);
+    _v23 = px_call(px_get_global("cg_new_dict"), (LXValue[]){}, 0);
+    px_srcpos("cg_generate", 1030);
     _v24 = px_int(0LL);
-    px_srcpos("cg_generate", 1039);
+    px_srcpos("cg_generate", 1031);
     while (px_is_truthy(px_lt(_v24, px_call(px_get_global("len"), (LXValue[]){_v3}, 1)))) {
-        px_srcpos("cg_generate", 1040);
-        _v5 = px_index(_v3, _v24);
-        px_srcpos("cg_generate", 1041);
-        if (px_is_truthy(px_eq(px_index(_v5, px_int(0LL)), px_str("FuncDef")))) {
-            px_srcpos("cg_generate", 1042);
-            _v22 = px_call(px_get_global("rust_unescape"), (LXValue[]){px_index(_v5, px_int(1LL))}, 1);
-            px_srcpos("cg_generate", 1043);
-            _v25 = px_add(px_str("fn_"), px_call(px_get_global("cg_func_cname"), (LXValue[]){_v22}, 1));
-            px_srcpos("cg_generate", 1044);
-             _v2 = px_add(_v2, px_add(px_add(px_add(px_add(px_add(px_add(px_str("    px_set_global(\""), _v22), px_str("\", px_func(\"")), _v22), px_str("\", ")), _v25), px_str(", NULL));\n")));
+        px_srcpos("cg_generate", 1032);
+        if (px_is_truthy(px_eq(px_index(px_index(_v3, _v24), px_int(0LL)), px_str("FuncDef")))) {
+            px_srcpos("cg_generate", 1033);
+            px_index_set(_v23, px_call(px_get_global("rust_unescape"), (LXValue[]){px_index(px_index(_v3, _v24), px_int(1LL))}, 1), _v24);
         }
-        px_srcpos("cg_generate", 1045);
+        px_srcpos("cg_generate", 1034);
          _v24 = px_add(_v24, px_int(1LL));
     }
+    px_srcpos("cg_generate", 1036);
+    _v25 = px_int(0LL);
+    px_srcpos("cg_generate", 1037);
+    while (px_is_truthy(px_lt(_v25, px_call(px_get_global("len"), (LXValue[]){_v3}, 1)))) {
+        px_srcpos("cg_generate", 1038);
+        _v5 = px_index(_v3, _v25);
+        px_srcpos("cg_generate", 1039);
+        if (px_is_truthy(({ LXValue _t45 = px_eq(px_index(_v5, px_int(0LL)), px_str("FuncDef")); px_is_truthy(_t45) ? px_eq(px_index(_v23, px_call(px_get_global("rust_unescape"), (LXValue[]){px_index(_v5, px_int(1LL))}, 1)), _v25) : _t45; }))) {
+            px_srcpos("cg_generate", 1040);
+            (void)(px_method(_v19, "push", (LXValue[]){px_call(px_get_global("cg_gen_func"), (LXValue[]){_v5}, 1)}, 1));
+            px_srcpos("cg_generate", 1041);
+            (void)(px_method(_v19, "push", (LXValue[]){px_str("\n")}, 1));
+        }
+        px_srcpos("cg_generate", 1042);
+         _v25 = px_add(_v25, px_int(1LL));
+    }
+    px_srcpos("cg_generate", 1043);
+     _v2 = px_add(_v2, px_call(px_get_global("join"), (LXValue[]){px_str(""), _v19}, 2));
+    px_srcpos("cg_generate", 1045);
+     _v2 = px_add(_v2, px_str("int main(int argc, char** argv) {\n"));
+    px_srcpos("cg_generate", 1046);
+     _v2 = px_add(_v2, px_str("    px_args_init(argc, argv);\n"));
     px_srcpos("cg_generate", 1047);
+     _v2 = px_add(_v2, px_str("    px_register_builtins();\n"));
+    px_srcpos("cg_generate", 1049);
     _v26 = px_int(0LL);
-    px_srcpos("cg_generate", 1048);
-    while (px_is_truthy(px_lt(_v26, px_call(px_get_global("len"), (LXValue[]){_v8}, 1)))) {
-        px_srcpos("cg_generate", 1049);
-        _v11 = px_index(px_index(_v8, _v26), px_int(0LL));
-        px_srcpos("cg_generate", 1050);
-        _v21 = px_index(px_index(_v8, _v26), px_int(1LL));
+    px_srcpos("cg_generate", 1050);
+    while (px_is_truthy(px_lt(_v26, px_call(px_get_global("len"), (LXValue[]){_v3}, 1)))) {
         px_srcpos("cg_generate", 1051);
-        _v27 = px_call(px_get_global("rust_unescape"), (LXValue[]){px_index(_v21, px_int(1LL))}, 1);
+        _v5 = px_index(_v3, _v26);
         px_srcpos("cg_generate", 1052);
-        _v22 = ({ LXValue _s212 = px_add(px_add(px_str("fn_"), px_call(px_get_global("cg_func_cname"), (LXValue[]){_v11}, 1)), px_str("_")); LXValue _s213 = px_call(px_get_global("cg_func_cname"), (LXValue[]){_v27}, 1); px_add(_s212, _s213); });
-        px_srcpos("cg_generate", 1053);
-         _v2 = px_add(_v2, px_add(px_add(px_add(px_add(px_add(px_add(px_add(px_add(px_add(px_add(px_str("    px_set_global(\""), _v11), px_str(".")), _v27), px_str("\", px_func(\"")), _v11), px_str(".")), _v27), px_str("\", ")), _v22), px_str(", NULL));\n")));
-        px_srcpos("cg_generate", 1054);
+        if (px_is_truthy(({ LXValue _t46 = px_eq(px_index(_v5, px_int(0LL)), px_str("FuncDef")); px_is_truthy(_t46) ? px_eq(px_index(_v23, px_call(px_get_global("rust_unescape"), (LXValue[]){px_index(_v5, px_int(1LL))}, 1)), _v26) : _t46; }))) {
+            px_srcpos("cg_generate", 1053);
+            _v22 = px_call(px_get_global("rust_unescape"), (LXValue[]){px_index(_v5, px_int(1LL))}, 1);
+            px_srcpos("cg_generate", 1054);
+            _v27 = px_add(px_str("fn_"), px_call(px_get_global("cg_func_cname"), (LXValue[]){_v22}, 1));
+            px_srcpos("cg_generate", 1055);
+             _v2 = px_add(_v2, px_add(px_add(px_add(px_add(px_add(px_add(px_str("    px_set_global(\""), _v22), px_str("\", px_func(\"")), _v22), px_str("\", ")), _v27), px_str(", NULL));\n")));
+        }
+        px_srcpos("cg_generate", 1056);
          _v26 = px_add(_v26, px_int(1LL));
     }
-    px_srcpos("cg_generate", 1057);
-    _v28 = px_list_n((LXValue[]){}, 0);
+    px_srcpos("cg_generate", 1058);
+    _v28 = px_int(0LL);
     px_srcpos("cg_generate", 1059);
-    px_set_global("cg_topbody", px_bool(true));
-    px_srcpos("cg_generate", 1060);
-    _v29 = px_int(0LL);
-    px_srcpos("cg_generate", 1061);
-    while (px_is_truthy(px_lt(_v29, px_call(px_get_global("len"), (LXValue[]){_v3}, 1)))) {
+    while (px_is_truthy(px_lt(_v28, px_call(px_get_global("len"), (LXValue[]){_v8}, 1)))) {
+        px_srcpos("cg_generate", 1060);
+        _v11 = px_index(px_index(_v8, _v28), px_int(0LL));
+        px_srcpos("cg_generate", 1061);
+        _v21 = px_index(px_index(_v8, _v28), px_int(1LL));
         px_srcpos("cg_generate", 1062);
-        _v5 = px_index(_v3, _v29);
+        _v29 = px_call(px_get_global("rust_unescape"), (LXValue[]){px_index(_v21, px_int(1LL))}, 1);
         px_srcpos("cg_generate", 1063);
-        _v6 = px_index(_v5, px_int(0LL));
+        _v22 = ({ LXValue _s212 = px_add(px_add(px_str("fn_"), px_call(px_get_global("cg_func_cname"), (LXValue[]){_v11}, 1)), px_str("_")); LXValue _s213 = px_call(px_get_global("cg_func_cname"), (LXValue[]){_v29}, 1); px_add(_s212, _s213); });
         px_srcpos("cg_generate", 1064);
-        if (px_is_truthy(({ LXValue _t48 = ({ LXValue _t47 = ({ LXValue _t46 = ({ LXValue _t45 = ({ LXValue _t44 = ({ LXValue _t43 = px_ne(_v6, px_str("FuncDef")); px_is_truthy(_t43) ? px_ne(_v6, px_str("StructDef")) : _t43; }); px_is_truthy(_t44) ? px_ne(_v6, px_str("EnumDef")) : _t44; }); px_is_truthy(_t45) ? px_ne(_v6, px_str("TraitDef")) : _t45; }); px_is_truthy(_t46) ? px_ne(_v6, px_str("ImplDef")) : _t46; }); px_is_truthy(_t47) ? px_ne(_v6, px_str("Import")) : _t47; }); px_is_truthy(_t48) ? px_ne(_v6, px_str("ExternDef")) : _t48; }))) {
-            px_srcpos("cg_generate", 1065);
-            (void)(px_method(_v28, "push", (LXValue[]){px_call(px_get_global("cg_gen_stmt"), (LXValue[]){_v5, px_int(1LL)}, 2)}, 1));
-        }
-        px_srcpos("cg_generate", 1066);
-         _v29 = px_add(_v29, px_int(1LL));
+         _v2 = px_add(_v2, px_add(px_add(px_add(px_add(px_add(px_add(px_add(px_add(px_add(px_add(px_str("    px_set_global(\""), _v11), px_str(".")), _v29), px_str("\", px_func(\"")), _v11), px_str(".")), _v29), px_str("\", ")), _v22), px_str(", NULL));\n")));
+        px_srcpos("cg_generate", 1065);
+         _v28 = px_add(_v28, px_int(1LL));
     }
-    px_srcpos("cg_generate", 1067);
-    px_set_global("cg_topbody", px_bool(false));
     px_srcpos("cg_generate", 1068);
-     _v2 = px_add(_v2, px_call(px_get_global("join"), (LXValue[]){px_str(""), _v28}, 2));
+    _v30 = px_list_n((LXValue[]){}, 0);
     px_srcpos("cg_generate", 1070);
-    _v30 = px_bool(false);
+    px_set_global("cg_topbody", px_bool(true));
     px_srcpos("cg_generate", 1071);
     _v31 = px_int(0LL);
     px_srcpos("cg_generate", 1072);
@@ -15976,15 +15970,19 @@ static LXValue fn_cg_generate(LXValue* args, int nargs, void* ctx) {
         px_srcpos("cg_generate", 1073);
         _v5 = px_index(_v3, _v31);
         px_srcpos("cg_generate", 1074);
-        if (px_is_truthy(({ LXValue _t49 = px_eq(px_index(_v5, px_int(0LL)), px_str("FuncDef")); px_is_truthy(_t49) ? px_eq(px_call(px_get_global("rust_unescape"), (LXValue[]){px_index(_v5, px_int(1LL))}, 1), px_str("main")) : _t49; }))) {
-            px_srcpos("cg_generate", 1075);
-             _v30 = px_bool(true);
+        _v6 = px_index(_v5, px_int(0LL));
+        px_srcpos("cg_generate", 1075);
+        if (px_is_truthy(({ LXValue _t52 = ({ LXValue _t51 = ({ LXValue _t50 = ({ LXValue _t49 = ({ LXValue _t48 = ({ LXValue _t47 = px_ne(_v6, px_str("FuncDef")); px_is_truthy(_t47) ? px_ne(_v6, px_str("StructDef")) : _t47; }); px_is_truthy(_t48) ? px_ne(_v6, px_str("EnumDef")) : _t48; }); px_is_truthy(_t49) ? px_ne(_v6, px_str("TraitDef")) : _t49; }); px_is_truthy(_t50) ? px_ne(_v6, px_str("ImplDef")) : _t50; }); px_is_truthy(_t51) ? px_ne(_v6, px_str("Import")) : _t51; }); px_is_truthy(_t52) ? px_ne(_v6, px_str("ExternDef")) : _t52; }))) {
             px_srcpos("cg_generate", 1076);
-            break;
+            (void)(px_method(_v30, "push", (LXValue[]){px_call(px_get_global("cg_gen_stmt"), (LXValue[]){_v5, px_int(1LL)}, 2)}, 1));
         }
         px_srcpos("cg_generate", 1077);
          _v31 = px_add(_v31, px_int(1LL));
     }
+    px_srcpos("cg_generate", 1078);
+    px_set_global("cg_topbody", px_bool(false));
+    px_srcpos("cg_generate", 1079);
+     _v2 = px_add(_v2, px_call(px_get_global("join"), (LXValue[]){px_str(""), _v30}, 2));
     px_srcpos("cg_generate", 1081);
     _v32 = px_bool(false);
     px_srcpos("cg_generate", 1082);
@@ -15992,92 +15990,110 @@ static LXValue fn_cg_generate(LXValue* args, int nargs, void* ctx) {
     px_srcpos("cg_generate", 1083);
     while (px_is_truthy(px_lt(_v33, px_call(px_get_global("len"), (LXValue[]){_v3}, 1)))) {
         px_srcpos("cg_generate", 1084);
-        _v34 = px_index(_v3, _v33);
+        _v5 = px_index(_v3, _v33);
         px_srcpos("cg_generate", 1085);
-        if (px_is_truthy(px_eq(px_index(_v34, px_int(0LL)), px_str("ExprStmt")))) {
+        if (px_is_truthy(({ LXValue _t53 = px_eq(px_index(_v5, px_int(0LL)), px_str("FuncDef")); px_is_truthy(_t53) ? px_eq(px_call(px_get_global("rust_unescape"), (LXValue[]){px_index(_v5, px_int(1LL))}, 1), px_str("main")) : _t53; }))) {
             px_srcpos("cg_generate", 1086);
-            _v35 = px_index(_v34, px_int(1LL));
+             _v32 = px_bool(true);
             px_srcpos("cg_generate", 1087);
-            if (px_is_truthy(({ LXValue _t51 = ({ LXValue _t50 = px_eq(px_index(_v35, px_int(0LL)), px_str("Call")); px_is_truthy(_t50) ? px_eq(px_index(px_index(_v35, px_int(1LL)), px_int(0LL)), px_str("Var")) : _t50; }); px_is_truthy(_t51) ? px_eq(px_call(px_get_global("rust_unescape"), (LXValue[]){px_index(px_index(_v35, px_int(1LL)), px_int(1LL))}, 1), px_str("main")) : _t51; }))) {
-                px_srcpos("cg_generate", 1088);
-                 _v32 = px_bool(true);
-            }
+            break;
         }
-        px_srcpos("cg_generate", 1089);
+        px_srcpos("cg_generate", 1088);
          _v33 = px_add(_v33, px_int(1LL));
     }
-    px_srcpos("cg_generate", 1090);
-    if (px_is_truthy(({ LXValue _t52 = _v30; px_is_truthy(_t52) ? _v32 : _t52; }))) {
-        px_srcpos("cg_generate", 1091);
-         _v30 = px_bool(false);
-    }
     px_srcpos("cg_generate", 1092);
-    if (px_is_truthy(_v30)) {
-        px_srcpos("cg_generate", 1093);
-        _v25 = px_str("fn_main");
-        px_srcpos("cg_generate", 1094);
-         _v2 = px_add(_v2, px_add(px_add(px_str("    { LXValue _r = "), _v25), px_str("(NULL, 0, NULL); int _code = 0;\n")));
+    _v34 = px_bool(false);
+    px_srcpos("cg_generate", 1093);
+    _v35 = px_int(0LL);
+    px_srcpos("cg_generate", 1094);
+    while (px_is_truthy(px_lt(_v35, px_call(px_get_global("len"), (LXValue[]){_v3}, 1)))) {
         px_srcpos("cg_generate", 1095);
-         _v2 = px_add(_v2, px_str("      if (px_is_result(_r)) {\n"));
+        _v36 = px_index(_v3, _v35);
         px_srcpos("cg_generate", 1096);
-         _v2 = px_add(_v2, px_str("        if (!px_result_ok(_r)) {\n"));
-        px_srcpos("cg_generate", 1097);
-         _v2 = px_add(_v2, px_str("          fprintf(stderr, \"错误: %s\\n\", px_to_string(px_result_unwrap(_r)));\n"));
-        px_srcpos("cg_generate", 1098);
-         _v2 = px_add(_v2, px_str("          _code = 1;\n"));
-        px_srcpos("cg_generate", 1099);
-         _v2 = px_add(_v2, px_str("        } else {\n"));
+        if (px_is_truthy(px_eq(px_index(_v36, px_int(0LL)), px_str("ExprStmt")))) {
+            px_srcpos("cg_generate", 1097);
+            _v37 = px_index(_v36, px_int(1LL));
+            px_srcpos("cg_generate", 1098);
+            if (px_is_truthy(({ LXValue _t55 = ({ LXValue _t54 = px_eq(px_index(_v37, px_int(0LL)), px_str("Call")); px_is_truthy(_t54) ? px_eq(px_index(px_index(_v37, px_int(1LL)), px_int(0LL)), px_str("Var")) : _t54; }); px_is_truthy(_t55) ? px_eq(px_call(px_get_global("rust_unescape"), (LXValue[]){px_index(px_index(_v37, px_int(1LL)), px_int(1LL))}, 1), px_str("main")) : _t55; }))) {
+                px_srcpos("cg_generate", 1099);
+                 _v34 = px_bool(true);
+            }
+        }
         px_srcpos("cg_generate", 1100);
-         _v2 = px_add(_v2, px_str("          LXValue _uv = px_result_unwrap(_r);\n"));
-        px_srcpos("cg_generate", 1101);
-         _v2 = px_add(_v2, px_str("          if (_uv.type == PX_INT) _code = (int)_uv.as.i;\n"));
+         _v35 = px_add(_v35, px_int(1LL));
+    }
+    px_srcpos("cg_generate", 1101);
+    if (px_is_truthy(({ LXValue _t56 = _v32; px_is_truthy(_t56) ? _v34 : _t56; }))) {
         px_srcpos("cg_generate", 1102);
-         _v2 = px_add(_v2, px_str("        }\n"));
-        px_srcpos("cg_generate", 1103);
-         _v2 = px_add(_v2, px_str("      } else if (_r.type == PX_INT) {\n"));
+         _v32 = px_bool(false);
+    }
+    px_srcpos("cg_generate", 1103);
+    if (px_is_truthy(_v32)) {
         px_srcpos("cg_generate", 1104);
-         _v2 = px_add(_v2, px_str("        _code = (int)_r.as.i;\n"));
+        _v27 = px_str("fn_main");
         px_srcpos("cg_generate", 1105);
-         _v2 = px_add(_v2, px_str("      }\n"));
+         _v2 = px_add(_v2, px_add(px_add(px_str("    { LXValue _r = "), _v27), px_str("(NULL, 0, NULL); int _code = 0;\n")));
         px_srcpos("cg_generate", 1106);
-         _v2 = px_add(_v2, px_str("      return px_exit_code_final(_code);   // M120（qg-issue 76 E1）\n"));
+         _v2 = px_add(_v2, px_str("      if (px_is_result(_r)) {\n"));
         px_srcpos("cg_generate", 1107);
+         _v2 = px_add(_v2, px_str("        if (!px_result_ok(_r)) {\n"));
+        px_srcpos("cg_generate", 1108);
+         _v2 = px_add(_v2, px_str("          fprintf(stderr, \"错误: %s\\n\", px_to_string(px_result_unwrap(_r)));\n"));
+        px_srcpos("cg_generate", 1109);
+         _v2 = px_add(_v2, px_str("          _code = 1;\n"));
+        px_srcpos("cg_generate", 1110);
+         _v2 = px_add(_v2, px_str("        } else {\n"));
+        px_srcpos("cg_generate", 1111);
+         _v2 = px_add(_v2, px_str("          LXValue _uv = px_result_unwrap(_r);\n"));
+        px_srcpos("cg_generate", 1112);
+         _v2 = px_add(_v2, px_str("          if (_uv.type == PX_INT) _code = (int)_uv.as.i;\n"));
+        px_srcpos("cg_generate", 1113);
+         _v2 = px_add(_v2, px_str("        }\n"));
+        px_srcpos("cg_generate", 1114);
+         _v2 = px_add(_v2, px_str("      } else if (_r.type == PX_INT) {\n"));
+        px_srcpos("cg_generate", 1115);
+         _v2 = px_add(_v2, px_str("        _code = (int)_r.as.i;\n"));
+        px_srcpos("cg_generate", 1116);
+         _v2 = px_add(_v2, px_str("      }\n"));
+        px_srcpos("cg_generate", 1117);
+         _v2 = px_add(_v2, px_str("      return px_exit_code_final(_code);   // M120（qg-issue 76 E1）\n"));
+        px_srcpos("cg_generate", 1118);
          _v2 = px_add(_v2, px_str("    }\n"));
     }
     else {
-        px_srcpos("cg_generate", 1109);
+        px_srcpos("cg_generate", 1120);
          _v2 = px_add(_v2, px_str("    return px_exit_code_final(0);   // M120（qg-issue 76 E1）\n"));
     }
-    px_srcpos("cg_generate", 1110);
+    px_srcpos("cg_generate", 1121);
      _v2 = px_add(_v2, px_str("}\n"));
-    px_srcpos("cg_generate", 1112);
-    _v36 = px_call(px_get_global("cg_find"), (LXValue[]){_v2, px_str("int main(")}, 2);
-    px_srcpos("cg_generate", 1113);
-    if (px_is_truthy(px_ge(_v36, px_int(0LL)))) {
-        px_srcpos("cg_generate", 1114);
-        _v37 = px_slice(_v2, px_int(0LL), _v36, px_null());
-        px_srcpos("cg_generate", 1115);
-        _v38 = px_slice(_v2, _v36, px_call(px_get_global("len"), (LXValue[]){_v2}, 1), px_null());
-        px_srcpos("cg_generate", 1116);
-        _v39 = px_call(px_get_global("cg_find"), (LXValue[]){_v37, px_str("static LXValue")}, 2);
-        px_srcpos("cg_generate", 1117);
-        _v40 = px_str("");
-        px_srcpos("cg_generate", 1118);
-        if (px_is_truthy(px_ge(_v39, px_int(0LL)))) {
-            px_srcpos("cg_generate", 1119);
-             _v40 = px_add(px_add(px_add(px_add(px_slice(_v37, px_int(0LL), _v39, px_null()), px_get_global("cg_closures")), px_str("\n")), px_slice(_v37, _v39, px_call(px_get_global("len"), (LXValue[]){_v37}, 1), px_null())), _v38);
+    px_srcpos("cg_generate", 1123);
+    _v38 = px_call(px_get_global("cg_find"), (LXValue[]){_v2, px_str("int main(")}, 2);
+    px_srcpos("cg_generate", 1124);
+    if (px_is_truthy(px_ge(_v38, px_int(0LL)))) {
+        px_srcpos("cg_generate", 1125);
+        _v39 = px_slice(_v2, px_int(0LL), _v38, px_null());
+        px_srcpos("cg_generate", 1126);
+        _v40 = px_slice(_v2, _v38, px_call(px_get_global("len"), (LXValue[]){_v2}, 1), px_null());
+        px_srcpos("cg_generate", 1127);
+        _v41 = px_call(px_get_global("cg_find"), (LXValue[]){_v39, px_str("static LXValue")}, 2);
+        px_srcpos("cg_generate", 1128);
+        _v42 = px_str("");
+        px_srcpos("cg_generate", 1129);
+        if (px_is_truthy(px_ge(_v41, px_int(0LL)))) {
+            px_srcpos("cg_generate", 1130);
+             _v42 = px_add(px_add(px_add(px_add(px_slice(_v39, px_int(0LL), _v41, px_null()), px_get_global("cg_closures")), px_str("\n")), px_slice(_v39, _v41, px_call(px_get_global("len"), (LXValue[]){_v39}, 1), px_null())), _v40);
         }
         else {
-            px_srcpos("cg_generate", 1121);
-             _v40 = px_add(px_add(px_add(_v37, px_get_global("cg_closures")), px_str("\n")), _v38);
+            px_srcpos("cg_generate", 1132);
+             _v42 = px_add(px_add(px_add(_v39, px_get_global("cg_closures")), px_str("\n")), _v40);
         }
-        px_srcpos("cg_generate", 1122);
-        return _v40;
+        px_srcpos("cg_generate", 1133);
+        return _v42;
     }
-    px_srcpos("cg_generate", 1123);
+    px_srcpos("cg_generate", 1134);
     return _v2;
-px_err_41:
-    if (px_err_41_proped) return px_err_41_val;
+px_err_43:
+    if (px_err_43_proped) return px_err_43_val;
     return px_null();
 }
 
@@ -24800,7 +24816,7 @@ int main(int argc, char** argv) {
     px_srcpos("<top>", 76);
     px_set_global("g_bcm", px_null());
     px_srcpos("<top>", 78);
-    px_set_global("PXC_VER", px_str("0.2.527"));
+    px_set_global("PXC_VER", px_str("0.2.528"));
     px_srcpos("<top>", 79);
     px_set_global("PXC_MS", px_str("M-B9a"));
     { LXValue _r = fn_main(NULL, 0, NULL); int _code = 0;
