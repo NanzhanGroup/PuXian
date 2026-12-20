@@ -51,6 +51,32 @@ mirror_ver() {  # 取镜像 version.json 的 version 字段；取不到回空
         | tr -d ' \n' | grep -oE '"version":"[^"]+"' | head -1 | cut -d'"' -f4
 }
 
+# HTTP/1.1 兜底（2026-12-20 M527 实测）：镜像 soft.xiusoft.cn 的 HTTP/2 在 ~16MiB
+# 处断流（curl: (92) HTTP/2 stream 0 was not closed cleanly: PROTOCOL_ERROR），68MB 的 rpm
+# 经 dnf（走 h2）永远下不下来，dnf 重试 2 次全败 ⇒ postupgrade-mismatch；
+# 同 URL 用 curl --http1.1 一次成功（59.6s，sha 与 rpm -K 验签通过）。
+# 兜底：dnf 两次未达目标 ⇒ repoquery 取 NEVRA → curl --http1.1 下载 → rpm -K → dnf 本地装。
+dl_h1_upgrade() {
+    local nevra url tmpd rc_d arch
+    arch="$(uname -m)"
+    nevra="$(dnf -q repoquery --available --latest-limit 1 \
+        --qf '%{name}-%{version}-%{release}.%{arch}' puxian 2>/dev/null | tail -1)"
+    [ -n "$nevra" ] || { say "③b repoquery 取不到 NEVRA"; return 1; }
+    url="$MIRROR/rpm/9/$arch/${nevra}.rpm"
+    tmpd="$(mktemp -d /var/tmp/pu-h1.XXXXXX)" || return 1
+    say "③b HTTP/1.1 兜底：curl --http1.1 $url"
+    if ! curl -fsS --http1.1 --max-time 900 -o "$tmpd/${nevra}.rpm" "$url" >> "$LOG" 2>&1; then
+        say "③b curl --http1.1 下载失败"; rm -rf "$tmpd"; return 1
+    fi
+    if ! rpm -K "$tmpd/${nevra}.rpm" >> "$LOG" 2>&1; then
+        say "③b rpm -K 验签失败"; rm -rf "$tmpd"; return 1
+    fi
+    dnf -y upgrade "$tmpd/${nevra}.rpm" >> "$LOG" 2>&1; rc_d=$?
+    rm -rf "$tmpd"
+    say "③b dnf upgrade(本地 rpm) rc=$rc_d"
+    return "$rc_d"
+}
+
 run_pu() {
     [ -n "$MS" ] || { echo "--ms 必填" >&2; return 2; }
     local TARGET="0.2.$MS" TAG="v0.2.$MS"
@@ -207,6 +233,13 @@ run_pu() {
         dnf -q makecache --refresh >> "$LOG" 2>&1 || true
         try=$((try+1))
     done
+    # ③b dnf 没升上去 ⇒ HTTP/1.1 兜底（见 dl_h1_upgrade 注释）；PU_SKIP_H1_FALLBACK=1 可关
+    if [ "${nowv:-}" != "$TARGET" ] && [ "${PU_SKIP_H1_FALLBACK:-0}" != 1 ]; then
+        say "③ dnf 两次未达目标 ⇒ 走 HTTP/1.1 兜底"
+        dl_h1_upgrade || true
+        nowv="$(rpm -q --qf '%{VERSION}\n' puxian 2>/dev/null | head -1)"
+        say "③b 兜底后 rpm=${nowv:-none}"
+    fi
 
     # ④ 自验（不是"dnf 说成功就算成功"）—— nowv 已在 ③ 的循环里 refresh 过
     local binv
