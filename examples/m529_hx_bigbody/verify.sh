@@ -78,7 +78,7 @@ SRC_SZ="$(stat -c %s "$DOC/big.bin")"
 [ "$SRC_SZ" = "$N" ] && ok "夹具 big.bin = $N 字节（md5 $SRC_MD5）" || { bad "夹具大小 $SRC_SZ ≠ $N"; exit 3; }
 
 port_free() { (exec 3<>/dev/tcp/127.0.0.1/"$1") 2>/dev/null && { exec 3>&-; return 1; } || return 0; }
-for p in 18340 18342; do port_free $p || { bad "P1 端口 $p 被占"; exit 3; }; done
+for p in 18350 18352; do port_free $p || { bad "P1 端口 $p 被占"; exit 3; }; done
 
 NO_QUIC=0
 "$PX" build --print-plan "$D/srv.px" > "$W/plan.txt" 2>&1 || true
@@ -110,13 +110,13 @@ startsrv() {   # $1=port  $2=log
     wait_listen $1
 }
 
-echo "── 起服务器（http 18340 / h3 18341）──"
+echo "── 起服务器（http 18350 / h3 18351）──"
 if [ "$NO_QUIC" = 1 ]; then export M529_NO_H3=1; else unset M529_NO_H3 || true; fi
-startsrv 18340 "$W/srv.log" || { bad "服务器未监听 18340"; tail -5 "$W/srv.log"; exit 1; }
+startsrv 18350 "$W/srv.log" || { bad "服务器未监听 18350"; tail -5 "$W/srv.log"; exit 1; }
 ok "服务器就绪"
 
-h11() { curl -s -m 60 "http://127.0.0.1:18340$1"; }
-h2get() { local port=${3:-18340}; curl -s -m 120 --http2-prior-knowledge -o "$2" -w '%{http_version} %{http_code} %{size_download}' "http://127.0.0.1:$port$1"; }
+h11() { curl -s -m 60 "http://127.0.0.1:18350$1"; }
+h2get() { local port=${3:-18350}; curl -s -m 120 --http2-prior-knowledge -o "$2" -w '%{http_version} %{http_code} %{size_download}' "http://127.0.0.1:$port$1"; }
 
 echo "── T1 h1.1 取 20MiB（基线）──"
 h11 /big.bin > "$W/h11.bin" 2>/dev/null
@@ -131,11 +131,11 @@ H2_MD5="$(md5sum "$W/h2.bin" 2>/dev/null | awk '{print $1}')"
 [ "$H2_MD5" = "$SRC_MD5" ] && ok "T2b h2c body md5 一致" || bad "T2b h2c md5 不一致（$(stat -c %s "$W/h2.bin" 2>/dev/null || echo 0) 字节）"
 
 echo "── T4 h2 小响应回归 ──"
-H2S="$(curl -s -m 10 --http2-prior-knowledge -w ' %{http_version} %{http_code}' "http://127.0.0.1:18340/index.html" 2>/dev/null | tr '\n' ' ' | sed 's/  */ /g')"
+H2S="$(curl -s -m 10 --http2-prior-knowledge -w ' %{http_version} %{http_code}' "http://127.0.0.1:18350/index.html" 2>/dev/null | tr '\n' ' ' | sed 's/  */ /g')"
 [ "$H2S" = "BIG-SMALL-OK 2 200" ] && ok "T4 h2 小响应正常（流式改造不伤小响应）" || bad "T4 实得 [$H2S]"
 
 echo "── T5 h2 窗口饿死：不发 DATA、不 END_STREAM、超时 RST_STREAM ──"
-STV="$(timeout 20 python3 "$D/starve_client.py" 18340 /big.bin 2>&1 | tail -1)"
+STV="$(timeout 20 python3 "$D/starve_client.py" 18350 /big.bin 2>&1 | tail -1)"
 echo "   $STV"
 case "$STV" in
     "STARVE headers=1 data_bytes=0 rst="*" end_stream=0")
@@ -149,7 +149,7 @@ if [ "$NO_QUIC" = 1 ]; then
     skp "T3 h3 20MiB（no_quic 平台；h3 流式面由静态守卫 + CI 的 x86 轨覆盖）"
 else
     echo "── T3 h3 取 20MiB（多 DATA 帧 + FIN）──"
-    M529_HTTP_PORT=18340 "$ROOT/$D/build/cli_h3" > "$W/h3.out" 2>&1
+    M529_HTTP_PORT=18350 "$ROOT/$D/build/cli_h3" > "$W/h3.out" 2>&1
     sed 's/^/   /' "$W/h3.out"
     grep -q "^H3 200 $N $SRC_MD5$" "$W/h3.out" && ok "T3 h3 200 + $N 字节 + md5 一致" || bad "T3 h3 实得 [$(cat "$W/h3.out" | tr '\n' ' ')]"
 fi
@@ -176,8 +176,8 @@ else
     ( cd "$ROOT" && PX_BUILD_FEATURES=1 "$PX" build "$D/srv.px" ) > "$W/build_nc.log" 2>&1 || true
     if [ -x "$ROOT/$D/build/srv" ]; then
         export M529_NO_H3=1
-        startsrv 18342 "$W/srv_nc.log" || bad "NC 负控服务器未监听"
-        NCOUT="$(h2get /big.bin "$W/h2_nc.bin" 18342 2>"$W/h2nc.err")"; NCRC=$?
+        startsrv 18352 "$W/srv_nc.log" || bad "NC 负控服务器未监听"
+        NCOUT="$(h2get /big.bin "$W/h2_nc.bin" 18352 2>"$W/h2nc.err")"; NCRC=$?
         NCMD5="$(md5sum "$W/h2_nc.bin" 2>/dev/null | awk '{print $1}')"
         NCSZ="$(stat -c %s "$W/h2_nc.bin" 2>/dev/null || echo 0)"
         echo "   NC curl: rc=$NCRC out=[$NCOUT] size=$NCSZ"
@@ -192,7 +192,7 @@ else
         else
             ok "NC1 注入 16MiB 截断后 T2 红（out=[$NCOUT] rc=$NCRC）"
         fi
-        NC11="$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:18342/index.html" 2>/dev/null)"
+        NC11="$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:18352/index.html" 2>/dev/null)"
         [ "$NC11" = "200" ] && ok "NC1b 负控下 h1.1 仍 200（服务活着，红不是崩了）" || bad "NC1b 负控下 h1.1 也坏（$NC11）"
         kill -9 "$SRV_PID" 2>/dev/null; SRV_PID=""
     else

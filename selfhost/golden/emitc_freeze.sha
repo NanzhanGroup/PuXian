@@ -401,8 +401,8 @@ examples/m526_http_target/cli_h3.px src=274d15e872a97bab dep=593c669a8096b725 rc
 examples/m526_http_target/srv.px src=68e9ae2e7018307f dep=0072e96475c2542c rc=0 out=45a88b6391dfd48a11043c91d4378c2a err=e3b0c44298fc1c14
 examples/m526_registry_bytes_concat/probe.px src=f7314cda58d25759 dep=1a26f4d5c351b4ed rc=0 out=bf2eb1769a9575055fbbab574af29b24 err=e3b0c44298fc1c14
 examples/m526_stdin_fifo/probe.px src=ab877bad9fb7e8b9 dep=48bd0399b0e02dd9 rc=0 out=5bdbce45326aa96bb4eff6f0ab855d7d err=e3b0c44298fc1c14
-examples/m529_hx_bigbody/cli_h3.px src=30b61687cf7eabc9 dep=2811c557189a182f rc=0 out=d305b22d479e284197c99ffd32ad9317 err=e3b0c44298fc1c14
-examples/m529_hx_bigbody/srv.px src=bac8dcd3691ab6c3 dep=b7e46350b50554b8 rc=0 out=246e7e7b95068f85f2962508c85f0090 err=e3b0c44298fc1c14
+examples/m529_hx_bigbody/cli_h3.px src=268621e53e8dc49f dep=880ca522912afe89 rc=0 out=bf38cdd10fbcc6c65036675118ac1644 err=e3b0c44298fc1c14
+examples/m529_hx_bigbody/srv.px src=028d68531328dfe0 dep=22fe91db7a37fb32 rc=0 out=95224ae7dab01c09287eb9994f038d90 err=e3b0c44298fc1c14
 examples/m58_hwmond/collect.px src=eaeca76c00659539 dep=5f87dd16bf786d58 rc=0 out=de0728c1fc763b012179b9e731d4356c err=e3b0c44298fc1c14
 examples/m58_hwmond/main.px src=60474f36b57eca28 dep=938ba3d1b0a04d0e rc=0 out=adeafba146de6551f789d495a6ba3f25 err=e3b0c44298fc1c14
 examples/m58_hwmond/notify.px src=55c6fe1813951024 dep=3ba790f5ad60447e rc=0 out=ecffed1071d629117dcf26d2a06fa51f err=e3b0c44298fc1c14
