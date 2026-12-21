@@ -1,7 +1,7 @@
 {
  "generator": "tools/gen_native_table.sh",
  "source": "runtime/*.c px_set_global(px_native)",
- "count": 439,
+ "count": 440,
  "names": [
   "Err",
   "Ok",
@@ -121,6 +121,7 @@
   "h3_client_connect",
   "h3_client_open_stream",
   "h3_client_read_response",
+  "h3_client_read_response_big",
   "h3_client_read_response_stream",
   "h3_client_send_request",
   "h3_client_send_request_stream",

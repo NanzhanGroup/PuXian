@@ -1259,7 +1259,6 @@ typedef struct {
     int send_failed;      // 发送失败 ⇒ 不发 FIN（RESET_STREAM 响亮失败）
     long long declared;   // begin 声明的 content-length
     long long sent_total; // 已发出的 body 字节
-    int rd_roots, rd_marks; // 登记界面（fields 在 begin→send 之间防 GC；调用方 dispatch 后 restore）
 } h3_out_ctx;
 
 static LXValue h3_out_make_fields(int status, const char* ct, long long body_len,
@@ -1465,7 +1464,6 @@ static void px_http_out_init_h3(PxHttpOut* o, h3_out_ctx* c, int64_t conn, int64
     c->conn = conn;
     c->sid = sid;
     c->done = 1;      // 未 begin（无响应）时 end 不发送
-    c->rd_roots = px_root_depth(&c->rd_marks);   // M529：begin 里 push 的 fields 由请求方 dispatch 后 restore
     o->impl = c;
     o->respond = h3_out_respond;
     o->begin = h3_out_begin;
@@ -1499,10 +1497,14 @@ static void h3_srv_pipe_cb(int64_t conn, void* ud) {
         px_dict_set(req, "remote", px_str(peer));
         PxHttpOut out;
         h3_out_ctx ctx;
+        // M258 根契约（J2）：depth / restore 必须在同一函数里成对 —— 在这里取深度，
+        //   收回 begin 里 push 的 fields（M529）
+        int rd_marks = 0;
+        int rd_roots = px_root_depth(&rd_marks);
         px_http_out_init_h3(&out, &ctx, conn, sid);
         // 补全 req dict（query/version/cookie/form/request_id…）并送公共管道；响应经 out
         px_http_dispatch_h3(&out, req, 1);
-        px_root_restore(ctx.rd_roots, ctx.rd_marks);   // M529：收回 begin 里登记的 fields
+        px_root_restore(rd_roots, rd_marks);
         if (ctx.body) free(ctx.body);
     }
 }
