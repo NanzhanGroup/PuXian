@@ -1,0 +1,35 @@
+# ============================================================
+# M530 S2 门（m530_win_quic）：Windows QUIC/H3 msquic 后端端到端
+# ------------------------------------------------------------
+# 契约（runtime.h 290–330）：runtime_quic_msquic.c 实现 px_quic_raw_* 家族 +
+#   px_register_quic()（27 个 quic_* 内置），runtime_h3.c（22 个 h3_* 内置）原样复用。
+# 本文件 = 门内对拍用服务端（同 examples/m47_h3_server.px，端口 18997 避开 m47 的 17997）。
+# ============================================================
+extern def quic_listen(port: int) -> int
+extern def quic_accept(listener: int, timeout_ms: int) -> int
+extern def quic_close(conn: int) -> bool
+extern def quic_close_listener(listener: int) -> bool
+
+extern def h3_serve_read_request(conn: int, timeout_ms: int) -> dict
+extern def h3_serve_send_response(conn: int, status: int, headers: list, body: str) -> bool
+
+var lst = quic_listen(18997)
+assert(lst > 0, "server: quic_listen 失败")
+print("server: listening 18997")
+var c = quic_accept(lst, 15000)
+assert(c > 0, "server: quic_accept 失败")
+print("server: accepted conn " + str(c))
+
+var req = h3_serve_read_request(c, 8000)
+assert(req != null, "server: h3_serve_read_request 超时/失败")
+print("server: method=" + req["method"] + " path=" + req["path"])
+var hd = req["headers"]
+print("server: x-test=" + hd["x-test"])
+
+var body = "echo-h3:" + req["path"]
+var ok = h3_serve_send_response(c, 200, [["content-type", "text/plain"], ["x-px", "1"]], body)
+print("server: response sent=" + str(ok))
+
+quic_close(c)
+quic_close_listener(lst)
+print("server: done")

@@ -92,3 +92,16 @@
 
 - 真机：`/data/autodrive/M527-S0-REALMACHINE.md`（探针 `/data/autodrive/m527-probe/`）
 - wine：`/data/autodrive/M527-S0-WINE.md`（镜像 `localhost/wine-px:10.0` · Dockerfile `/data/autodrive/wine-env/Dockerfile.wine10`）
+
+## 7 S2 实现（M530 · 2026-12-22）
+
+- `runtime/runtime_quic_msquic.c`（新）—— msquic 2.6.5 OpenSSL flavor 后端，与 `runtime_quic.c`（ngtcp2）**并存**：
+  - 同契约：`px_quic_raw_*` 家族 + `px_register_quic()`（27 个 `quic_*`）；`runtime_h3.c`（22 个 `h3_*`）**未改**。
+  - 阻塞桥：msquic 回调只写 C 级接收缓冲/标志（`g_mu`+`g_cv`）→ 语言线程阻塞等；托管 listener 每连接一个 pthread 连接线程。
+  - 空 cert/key → mbedtls 3.6 生成 P-256 自签 PEM 临时文件 → `QUIC_CREDENTIAL_TYPE_CERTIFICATE_FILE`。
+  - 关键坑：`StreamStart` 后才有 `QUIC_PARAM_STREAM_ID`；`QUIC_STATUS_PENDING`(0x703e5) 算成功；
+    **关连接前要等 fin_sent 流 `SHUTDOWN_COMPLETE`**（`SEND_COMPLETE` ≠ 对端已收）；NULL ctx 回调要忽略。
+  - 未覆盖（响亮降级）：0-RTT · quic_migrate · quic_extend_max_streams · quic_streams_left。
+- 构建：`tools/px --target x86_64-windows --with-quic`（**默认仍 `--no-quic`，M531 才翻**）；链接 `msquic.lib`，产物同目录复制 `msquic.dll`。
+- 门：`m530_win_quic`（`examples/m530_win_quic/verify.sh`）· 负控 `PX_MSQ_NEGCTL=1` · wine 台架开关 `PX_MSQ_WINE_WORKAROUND=1`（真机不带）。
+- 证据：`/data/autodrive/20261222-M530-S2-REAL.md`（含真机 84RM-UR2N 正/负控实测）。

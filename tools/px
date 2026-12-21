@@ -18,7 +18,11 @@
 #   px build --target x86_64-windows <file.px>  OS 维度交叉（Issue 14 W1，对齐 GOOS/GOARCH
 #                                           双维心智）：mingw/zig cc 出 PE .exe，折叠
 #                                           cc=x86_64-w64-mingw32-gcc + lib-windows 库布局，
-#                                           默认 --no-quic（QUIC 交叉 Windows 暂裁剪）
+#                                           默认 --no-quic（M531 才翻默认）
+#   px build --target x86_64-windows --with-quic <file.px>
+#                                           M530 S2：Windows QUIC/H3 走 msquic 后端
+#                                           （runtime/runtime_quic_msquic.c + msquic.lib，
+#                                           msquic.dll 随产物复制到同目录；明说才开）
 #   px build --cc <cc> [--mbedtls-lib <dir>] [--sqlite-obj <file>] --no-quic <file.px>
 #                                           交叉编译（M57-S4）：cc 指定交叉编译器，
 #                                           mbedtls-lib/sqlite-obj 指定目标架构静态库
@@ -314,6 +318,9 @@ usage() {
                                                                   ed25519/route/zlib/h2/onnx 全裁 ≈ 2.7M
                                                  --no-quic       去掉 QUIC/H3（-DPX_NO_QUIC，
                                                                   不链 ngtcp2/openssl）
+                                                 --with-quic     （M530 S2 · 仅 --target x86_64-windows）
+                                                                  Windows 轨开 QUIC/H3（msquic 后端）；
+                                                                  默认仍 --no-quic（M531 才翻）
                                                  --no-sqlite     模块裁剪（M85-S1，各开关正交可组合）：去掉
                                                  --no-ws         sqlite3 / ws / zip / xml / aes / rsa / ed25519 /
                                                  --no-zip        route / zlib / h2 未用模块，产物显著减小
@@ -466,7 +473,16 @@ rt_src_files() {
         fi
     done
     if ! cut_has "$cuts" "quic"; then
-        list="$list runtime_quic.c runtime_h3.c runtime_h3_qpack.c \
+        # M530 S2：Windows 轨走 msquic 后端（同契约另一实现）；Linux 轨仍 ngtcp2
+        if [ "${PX_TARGET_WIN:-0}" = 1 ]; then
+            list="$list runtime_quic_msquic.c \
+                third_party/msquic/include/msquic.h third_party/msquic/include/msquicp.h \
+                third_party/msquic/include/msquic_winuser.h third_party/msquic/include/sal_compat.h \
+                third_party/msquic/lib/msquic.lib third_party/msquic/dll/msquic.dll"
+        else
+            list="$list runtime_quic.c"
+        fi
+        list="$list runtime_h3.c runtime_h3_qpack.c \
             runtime_h3_qpack_dyn.c runtime_h3_qpack.h runtime_h3_qpack_tbl.h \
             runtime_h3_qpack_dyn.h"
     fi
@@ -636,7 +652,11 @@ rt_cache_compile() {
         fi
     done
     if ! cut_has "$cuts" "quic"; then
-        common="$common -I\"$RT_DIR/third_party/ngtcp2/include\" -I\"$RT_DIR/third_party/openssl/include\""
+        # M530 S2：Windows 轨的 msquic 头（msquic.h/msquicp.h/sal_compat.h）已随 rt_src_files 复制进 $dir
+        #   ⇒ 无需额外 -I；ngtcp2/openssl 是 Linux 后端专用，Windows 轨不加
+        if [ "${PX_TARGET_WIN:-0}" != 1 ]; then
+            common="$common -I\"$RT_DIR/third_party/ngtcp2/include\" -I\"$RT_DIR/third_party/openssl/include\""
+        fi
     fi
     # 需编译的 .c = rt_src_files 输出中所有 .c（被裁模块已剔除，顺序一致）+ miniz
     local srcs=""
@@ -1001,7 +1021,7 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         *) echo "警告: 未知 PX_BUILD_ENGINE=$engine（取 c|vm，退默认 vm）" >&2; engine=vm ;;
     esac
     local mods="" cuts=""
-    local cc_set=0 no_quic_set=0 print_plan=0 gcs=0 pxe=0
+    local cc_set=0 no_quic_set=0 print_plan=0 gcs=0 pxe=0 with_quic=0
     [ "${PX_BUILD_PRINT_PLAN:-0}" = "1" ] && print_plan=1
     while [ $# -gt 0 ]; do
         # M468（缺陷 1072-E）：取值选项缺参数时不许让 bash 报 `$2: unbound variable`。
@@ -1016,6 +1036,8 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         case "$1" in
             --print-plan) print_plan=1; shift ;;
             --no-quic) no_quic=1; no_quic_set=1; shift ;;
+            # M530 S2：Windows 轨开 QUIC/H3（msquic 后端）—— 显式才开；默认仍 --no-quic（M531 翻）
+            --with-quic) with_quic=1; no_quic=0; no_quic_set=1; shift ;;
             --min) no_quic=1; no_quic_set=1; mods="$mods sqlite ws zip xml aes rsa ed25519 img font route zlib h2 onnx"; shift ;;
             --full|--max) full=1; shift ;;
             --c) engine=c; shift ;;              # M91：C 轨逃生舱（显式）
@@ -1174,6 +1196,11 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
     # M61-S0：zlib 外部静态库 —— 显式 --zlib-lib 优先，否则按 cc 架构自动探测
     # Windows 交叉标记在此落定（cc 已经过 --target / --cc 全部解析）
     case "$cc" in *mingw*|*windows*) PX_TARGET_WIN=1 ;; *) PX_TARGET_WIN=0 ;; esac
+    # M530 S2：--with-quic 只对 Windows 轨有意义（Linux 轨 QUIC 默认开；其它交叉无 QUIC 后端库）
+    if [ "$with_quic" = 1 ] && [ "$PX_TARGET_WIN" != 1 ]; then
+        echo "错误: --with-quic 仅用于 --target x86_64-windows（msquic 后端）；其它目标无 QUIC 后端库" >&2
+        return 2
+    fi
     # M67-S5：多架构扩展（aarch64/armv7/riscv64 → lib-<arch>，缺省 lib 兼容）
     if [ "$zlib_lib" = "" ]; then
         case "$cc" in
@@ -1196,6 +1223,7 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         echo "plan: sqlite_obj=$sqlite_obj"
         echo "plan: zlib_lib=$zlib_lib"
         echo "plan: no_quic=$no_quic"
+        echo "plan: with_quic=$with_quic"
         echo "plan: lto=$lto"
         echo "plan: file=$file"
         local _cb="" _cs=""
@@ -1391,7 +1419,11 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         fi
     done
     if ! cut_has "$cuts" "quic"; then
-        common_def="$common_def -I\"$RT_DIR/third_party/ngtcp2/include\" -I\"$RT_DIR/third_party/openssl/include\""
+        if [ "${PX_TARGET_WIN:-0}" = 1 ]; then
+            common_def="$common_def -I\"$RT_DIR/third_party/msquic/include\""
+        else
+            common_def="$common_def -I\"$RT_DIR/third_party/ngtcp2/include\" -I\"$RT_DIR/third_party/openssl/include\""
+        fi
     fi
     # 用户 C 单文件现编（与 runtime .o 同 defines/include → ABI 一致）
     local _err; _err="$(px_cc_err_log)"
@@ -1450,9 +1482,14 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
     cc_cmd="$cc_cmd \
         \"$mbedtls_lib/libmbedtls.a\" \"$mbedtls_lib/libmbedx509.a\" \"$mbedtls_lib/libmbedcrypto.a\""
     if ! cut_has "$cuts" "quic"; then
-        cc_cmd="$cc_cmd \
+        if [ "${PX_TARGET_WIN:-0}" = 1 ]; then
+            # M530 S2：Windows 后端 = msquic（导入库 + msquic.dll 随产物复制）
+            cc_cmd="$cc_cmd \"$RT_DIR/third_party/msquic/lib/msquic.lib\""
+        else
+            cc_cmd="$cc_cmd \
         \"$RT_DIR/third_party/ngtcp2/lib/libngtcp2.a\" \"$RT_DIR/third_party/ngtcp2/lib/libngtcp2_crypto_quictls.a\" \
         \"$RT_DIR/third_party/openssl/lib/libssl.a\" \"$RT_DIR/third_party/openssl/lib/libcrypto.a\""
+        fi
     fi
     # M61-S0：zlib 外部静态库（无条件链，.a ~150KB；--cc 交叉已自动切架构库）
     if ! cut_has "$cuts" zlib; then
@@ -1478,6 +1515,14 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
     local size
     size=$(stat -c %s "$out_path" 2>/dev/null || echo 0)
     echo "编译成功: $out_path （$size 字节）"
+    # M530 S2：Windows QUIC 轨 —— msquic.dll 随产物复制到同目录（否则 exe 起不来）
+    if [ "${PX_TARGET_WIN:-0}" = 1 ] && ! cut_has "$cuts" "quic"; then
+        local _dll="$RT_DIR/third_party/msquic/dll/msquic.dll"
+        if [ -f "$_dll" ]; then
+            cp -f "$_dll" "$(dirname "$out_path")/msquic.dll" 2>/dev/null || true
+            [ "${PX_BUILD_VERBOSE:-0}" = "1" ] && echo "  [M530] 已复制 msquic.dll → $(dirname "$out_path")/" >&2
+        fi
+    fi
     # M425：成功且**无编译期诊断** ⇒ 落盘（诊断非空时不写，免得下次命中把警告吞掉）
     if [ -n "$bkey" ] && [ "$cache_hit" = 0 ] && [ ! -s "$cerr_log" ]; then
         if mkdir -p "$bdir" 2>/dev/null; then

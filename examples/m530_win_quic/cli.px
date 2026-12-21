@@ -1,0 +1,29 @@
+# ============================================================
+# M530 S2 门（m530_win_quic）：客户端（同 examples/m47_h3_client.px，端口 18997）
+# ------------------------------------------------------------
+# expect: status=200 · body=[echo-h3:/hello]（服务端回 "echo-h3:" + path）
+# ============================================================
+extern def h3_client_connect(ip: str, port: int, alpn: str) -> int
+extern def h3_client_send_request(conn: int, method: str, scheme: str, authority: str, path: str, headers: list, body: str) -> bool
+extern def h3_client_read_response(conn: int, timeout_ms: int) -> dict
+extern def quic_close(conn: int) -> bool
+
+var c = h3_client_connect("127.0.0.1", 18997, "puxian")
+assert(c > 0, "client: h3_client_connect 失败")
+print("client: connected " + str(c))
+
+var ok = h3_client_send_request(c, "GET", "https", "localhost:18997", "/hello", [["user-agent", "px-h3"], ["x-test", "1"]], "")
+assert(ok, "client: h3_client_send_request 失败")
+print("client: request sent")
+
+var resp = h3_client_read_response(c, 8000)
+assert(resp != null, "client: h3_client_read_response 超时/失败")
+print("client: status=" + resp["status"])
+var hd = resp["headers"]
+print("client: content-type=" + hd["content-type"] + " x-px=" + hd["x-px"])
+print("client: body=[" + resp["body"] + "]")
+assert(resp["status"] == "200", "client: 期望 200")
+assert(resp["body"] == "echo-h3:/hello", "client: body 不匹配")
+
+quic_close(c)
+print("client: done")

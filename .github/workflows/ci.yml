@@ -1286,6 +1286,20 @@ jobs:
           if [ $rc -ne 0 ]; then echo "❌ m530_win_spawn rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m530_win_spawn PASS"
 
+      - name: m530_win_quic（Windows QUIC/H3 msquic 后端端到端 · M530 S2）
+        #   判据：静态守卫（px_quic_raw_* 家族 + --with-quic 默认仍关）· Linux(ngtcp2) 回归正控 ·
+        #         Windows --with-quic 编译 · wine 10.0 H3 e2e 正控（200 + echo-h3:/hello）· 负控（PX_MSQ_NEGCTL=1 必红）。
+        #   ⚠ CI runner 无 pxwin / 无 wine-px:10.0 镜像 ⇒ 门 rc=2（ENV-UNJUDGED）⇒ 本步记 ENV 不判红
+        #     （与 m530_win_rand/spawn 同口径）；wine 真跑在本地全量门 + 真机 ssh win。
+        if: always()
+        run: |
+          set +e
+          bash examples/m530_win_quic/verify.sh
+          rc=$?
+          if [ $rc -eq 2 ]; then echo "⚠ m530_win_quic ENV（无 pxwin/wine-px:10.0，wine 段跳过 rc=2）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m530_win_quic rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m530_win_quic PASS"
+
 
 
 

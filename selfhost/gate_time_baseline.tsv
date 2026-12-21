@@ -6,9 +6,9 @@
 # 刷新：不用手跑 —— packaging/chain/release_postupgrade.sh 判绿后自动调 selfhost/refresh_gate_baseline.sh。
 #
 # 本次输入：
-#   - ci_push_scope-bootstrap = /tmp/ci_push_scope.tsv（1 行）
+#   - m530-r2-dy = /data/gatevm/m530_win_quic-bootstrap.times.tsv（1 行）
 #   - retain（只补缺）= selfhost/gate_time_baseline.tsv
-# 生成时间：2026-12-22 06:04:20 +0800
+# 生成时间：2026-12-22 06:56:40 +0800
 #
 # 门名	秒	状态	来源
 bootstrap_fnsha	12	OK	chain-20261220-005019
@@ -381,6 +381,7 @@ m526_registry_bytes_concat	1	OK	chain-20261220-170627
 m526_stdin_fifo	3	OK	chain-20261220-081533
 m528_ctrack_parity	24	OK	preflight-20261220-210000
 m529_hx_bigbody	15	OK	m529-r4-cx
+m530_win_quic	11	OK	m530-r2-dy
 m530_win_rand	27	OK	m530-r1-dy
 m530_win_spawn	15	OK	m530-r1-dy
 m63_langfix	6	OK	chain-20261220-005019
