@@ -1753,12 +1753,12 @@ jobs:
           echo "✅ m208_vm_c_local_roots verify（静态 S13/S14 + 两档动态 + m93 压力档回归）PASS"
           # M209（缺陷 279–282）：审计器「触发点」更正（触发点 = 会 gc_register 的构造器；
           #   push/dict_set **不是**触发点）+ 三条排除规则（覆盖 / 作用域按块身份 / deref 交棒）。
-          #   本门含：自证 16/16 · 新规则候选 0 · 旧规则对照 11 · **判据回放**（退回已修站点
+          #   本门含：自证 16/16 · 新规则候选 0 · 旧规则对照 12 · **判据回放**（退回已修站点
           #   必须命中）· 两档动态 · 负控 3 道（其中一道撤 bi_map 的 keep ⇒ 压力档 rc=134+LIVECHK）。
           echo "── M209（GC 根面审计器：触发点更正 + 三条排除规则 · 缺陷 279–282）──"
           bash examples/m209_gcroot_rules/verify.sh --neg-skip > /tmp/v_m209.log 2>&1 || { echo "❌ m209_gcroot_rules verify 失败"; grep -E '^(  FAIL|===|  ✅|  ❌)' /tmp/v_m209.log | tail -30; sed -n '/^  FAIL/,$p' /tmp/v_m209.log | head -20; export GHA_ANNOTATION_FAIL=1; exit 1; }
           grep -E '^(  ✅|  ❌|===)' /tmp/v_m209.log | tail -30 || true
-          echo "✅ m209_gcroot_rules verify（自证 19/19 + 派生集合候选 4 + 旧规则对照 11 + 判据回放 + 两档动态）PASS"
+          echo "✅ m209_gcroot_rules verify（自证 19/19 + 派生集合候选 4 + 旧规则对照 12 + 判据回放 + 两档动态）PASS"
           # M210（缺陷 283）：保留字作**形参名**漏拦截 —— `expect_name` 是形参名/成员名两条路径
           #   共用的取名字入口，其「放行整张 is_name_kind 列表」的后门让形参面也宽松：
           #   `def f(x, fn)` 静默通过，而 `var fn` / `for fn in` 早已 E2001
