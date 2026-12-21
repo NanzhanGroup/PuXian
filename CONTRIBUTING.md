@@ -11,8 +11,8 @@
 git clone git@github.com:NanzhanGroup/PuXian.git
 cd PuXian
 
-# 2. 唯一外部依赖：gcc（仓库自带自举工具链 bootstrap/pxc，克隆即用，零 Rust 依赖）
-./tools/px --version         # 应输出 px 0.1.0（源码仓为语义版；发布包内为 px 0.1.0-mXX）
+# 2. 唯一外部依赖：gcc（仓库自带自举工具链 bootstrap/pxc，克隆即用，零外部语言依赖）
+./tools/px --version         # 应输出当前版本号（如 px 0.2.528）
 
 # 3. 试跑
 ./tools/pxc run examples/hello.px
@@ -153,7 +153,7 @@ bash tools/gen_builtin_list.sh --check  # 只比不写（CI 用）
 
 ### 写新「门」（`examples/*/verify.sh`）时另见
 
-本仓的验证门槛由 **157 个门**组成（`selfhost/gates.registry.sh` 是**唯一注册源**，M243 建立）。
+本仓的验证门槛由 **413 个门**组成（`selfhost/gates.registry.sh` 是**唯一注册源**，M243 建立）。
 写门有一类特有的坑 —— **负控假绿、注入点错、判据过宽/过窄、注册遗漏** ——
 它们**只在门跑起来才暴露**，且症状常指不到根因。
 
