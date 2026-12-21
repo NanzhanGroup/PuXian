@@ -453,6 +453,34 @@ jobs:
         with:
           ref: ${{ github.event.inputs.tag || github.ref_name }}
           fetch-depth: 1
+      - name: 等待 Windows 发行包就位（M530 · 防抢跑 · 缺陷 1235 续）
+        # 2026-12-21 22:48 实况（v0.2.529）：assets-verify 22:48:37 就判「缺 PuXianWin-0.2.529-x86_64.zip」，
+        #   而 Windows 包 22:50:56 才由本机 win_asset_defer 单元挂上 ⇒ Release workflow 记 failure。
+        #   ⇒ 这里先轮询等 Windows zip 出现（默认 1200s，每 30s 一次）；超时仍缺 ⇒ 照旧判红。
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          TAG="${PX_RELEASE_TAG}"
+          VER="${TAG#v}"
+          WZIP="PuXianWin-${VER}-x86_64.zip"
+          WAIT="${PX_WIN_ASSET_WAIT_SEC:-1200}"
+          DEADLINE=$(( $(date +%s) + WAIT ))
+          while :; do
+            NAMES="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+            if printf '%s\n' "$NAMES" | grep -qxF "$WZIP"; then
+              echo "✅ Windows 发行包已就位：$WZIP"
+              exit 0
+            fi
+            NOW=$(date +%s)
+            if [ "$NOW" -ge "$DEADLINE" ]; then
+              echo "::error::等待 $WZIP 超时（${WAIT}s ⇒ Release 上仍缺 Windows 发行包，缺陷 1235 形态）"
+              printf '%s\n' "$NAMES" | sed 's/^/::error::asset /'
+              exit 1
+            fi
+            echo "… 等 $WZIP 就位（剩 $((DEADLINE-NOW))s）"
+            sleep 30
+          done
       - name: 核对发布资产与校验清单（双向）
         env:
           GH_TOKEN: ${{ github.token }}

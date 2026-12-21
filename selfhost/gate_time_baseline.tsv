@@ -6,9 +6,9 @@
 # 刷新：不用手跑 —— packaging/chain/release_postupgrade.sh 判绿后自动调 selfhost/refresh_gate_baseline.sh。
 #
 # 本次输入：
-#   - m529-r4-cx = /tmp/m529_base_ts.tsv（1 行）
+#   - ci_push_scope-bootstrap = /tmp/ci_push_scope.tsv（1 行）
 #   - retain（只补缺）= selfhost/gate_time_baseline.tsv
-# 生成时间：2026-12-21 19:50:00 +0800
+# 生成时间：2026-12-22 06:04:20 +0800
 #
 # 门名	秒	状态	来源
 bootstrap_fnsha	12	OK	chain-20261220-005019
@@ -18,6 +18,7 @@ check_c	76	OK	chain-20261220-170627
 check_defect_refs	1	OK	chain-20261220-081533
 check_gate_paths	31	OK	preflight-20261220-071524
 check_vm	41	OK	chain-20261220-170627
+ci_push_scope	1	OK	ci_push_scope-bootstrap
 cross_ports	121	OK	chain-20261220-081533
 diff_codegen	3	OK	chain-20261220-170627
 diff_errors	1	OK	chain-20261220-005019

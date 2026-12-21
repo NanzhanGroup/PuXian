@@ -32,6 +32,12 @@ step "门注册一致性（本地清单 ⇄ ci.yml 双向 —— M243）"
 #   ⇒ M243 抽出单一注册源（本文件）+ 本门做**双向守卫**：
 #     漏注册 / 反向缺口 / 例外过期 / 例外缺理由 ⇒ 判红。
 run gate_registry bash selfhost/check_gate_registry.sh
+step "CI push 路径口径守卫（push 路径不许出现 example 门 · M530 · 后期检验）"
+#   M530（2026-12-22 · 用户令）：CI 改后期检验通道 —— 全量 example 门挪到 examples-full
+#   （tag v* / 每日 / 手动），push 路径只留守卫 + 自举回归 + 跨架构。
+#   判据：P1 后期检验 job 存在（三触发齐全）· P2 规模锚点 ≥100 门 · P3 push 路径 0 个 example 门
+#   （白名单仅 multiarch-cross / native-arm64）· P4 白名单不过期。自证 5 条（1 正控 + 4 负控）。
+run ci_push_scope bash selfhost/check_ci_push_scope.sh
 step "发布就绪裁决的负控自证（M323 · 缺陷 557）"
 #   M322 第 5 轮实测：/tmp 里那版裁决器拿「短 sha 文本相等」当判据
 #     EXPECT_HEAD=9fb6c1cc vs HEAD=cd152820

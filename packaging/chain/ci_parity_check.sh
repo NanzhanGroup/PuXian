@@ -13,6 +13,14 @@
 #   1  GAP       —— 出现**未登记**的红门，或登记已过期（= 红在漂，没人负责）
 #   2  ENV-FAIL  —— 取不到数（令牌失效 / 网络 / 无 fixture）⇒ 响亮失败，**不许当空结果**
 #
+# M530（2026-12-22 · 用户令）· **CI 改后期检验通道**：
+#   CI 红 = 「下一轮修」的待办，**不阻断发布、不半夜叫醒**。
+#   ⇒ 调用方（dy-ops-ci-parity.sh）拿 GAP 时不再 p1，而是把未登记的红门**自动登记**进
+#     仓外台账（--known-auto，见下）—— 所以本脚本多了一个可选已知表：
+#   --known-auto FILE  追加已知红表（与 --known 同格式，后读覆盖先读）
+#   环境变量 CIP_GAP_OUT=<file>：把 GAP 的门名写成机器可读行（UNREG<tab>门名 / EXPIRED<tab>门名），
+#     供调用方自动登记（不去解析中文输出）。
+#
 # 数据来源：packaging/gh_get.sh（唯一实现，401/降级/失败语义都由它承担）；
 #   自测用 --fixture <dir>（内含 runs.json + jobs.json），不碰网络。
 # 台账：<门名>\t<定性>\t<到期 YYYY-MM-DD>（到期过了 ⇒ GAP）
@@ -25,6 +33,7 @@ set -uo pipefail
 SELF_DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$SELF_DIR/../.." && pwd)
 KNOWN="$ROOT/packaging/ci_known_red.tsv"
+KNOWN_AUTO=""       # M530：仓外自动登记表（可选；与 --known 同格式）
 ALIAS="$ROOT/packaging/ci_step_alias.tsv"
 FIXTURE=""; QUIET=0
 
@@ -32,6 +41,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --fixture) shift; FIXTURE="${1:-}";;
         --known)   shift; KNOWN="${1:-$KNOWN}";;
+        --known-auto) shift; KNOWN_AUTO="${1:-}";;
         # M431 · 缺陷 888：CI 的 step 名与门名不是同一命名体系（ci.yml 里用中文描述），
         #   拿 step 名直接查门台账 ⇒ 「门超时口径守卫」永远「未登记」。
         #   本参数允许显式传空串（自测用）：空串 = 不读别名表，而不是「用默认表」。
@@ -71,9 +81,10 @@ fetch_ci_jobs(){   # $1 = run id
 
 # ── 判定核心（自测与正式跑同一份）───────────────────────────
 judge(){
-    python3 - "$TMP/runs.json" "${TMP}/jobs.json" "$KNOWN" "${ALIAS:-}" <<'PY'
+    python3 - "$TMP/runs.json" "${TMP}/jobs.json" "$KNOWN" "${ALIAS:-}" "${KNOWN_AUTO:-}" <<'PY'
 import json, os, re, sys, datetime
 runs_p, jobs_p, known_p, alias_p = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+known_auto_p = sys.argv[5] if len(sys.argv) > 5 else ''
 
 def load(p):
     try:
@@ -92,13 +103,16 @@ sha = (run.get('head_sha') or '')[:7]
 conc = run.get('conclusion') or run.get('status')
 
 known = {}
-if os.path.exists(known_p):
-    for ln in open(known_p, encoding='utf-8'):
-        ln = ln.strip()
-        if not ln or ln.startswith('#'): continue
-        parts = ln.split('\t')
-        if len(parts) >= 3:
-            known[parts[0].strip()] = (parts[1].strip(), parts[2].strip())
+def _load_known(p):
+    if p and os.path.exists(p):
+        for ln in open(p, encoding='utf-8'):
+            ln = ln.strip()
+            if not ln or ln.startswith('#'): continue
+            parts = ln.split('\t')
+            if len(parts) >= 3:
+                known[parts[0].strip()] = (parts[1].strip(), parts[2].strip())
+_load_known(known_p)
+_load_known(known_auto_p)      # M530：仓外自动登记表（后读覆盖先读）
 today = datetime.date.today().isoformat()
 
 # ── M431 · 缺陷 888：step 名 → 门名 的两步归一 ──────────────────
@@ -142,7 +156,7 @@ for j in jobs.get('jobs', []):
         failed.extend(steps)
     else:
         failed.append(j.get('name'))
-gap, reg_ok, expired = [], [], []
+gap, reg_ok, expired, gap_out = [], [], [], []
 for name in failed:
     # 原名 → 剥括号后的主名；主名先查别名表（中文描述 → 门名），再回落前导 slug
     base = step_base(name)
@@ -157,15 +171,26 @@ for name in failed:
     if key is None:
         if base in alias:
             gap.append(f"未登记：{alias[base]}（已由别名表 {base} → {alias[base]} 翻译，但台账里没有它）")
+            gap_out.append("UNREG\t" + alias[base])
         else:
             gap.append(f"未登记：{gid}（step：{name}）")
+            gap_out.append("UNREG\t" + gid)
         continue
     why, due = known[key]
     if due and due < today:
         expired.append(f"登记过期 {gid}（到期 {due} · {why}）")
+        gap_out.append("EXPIRED\t" + key)
     else:
         reg_ok.append(f"已登记 {gid}（到期 {due} · {why}）")
 
+gpo = os.environ.get('CIP_GAP_OUT', '')
+if gpo:
+    try:
+        with open(gpo, 'w', encoding='utf-8') as f:
+            for x in gap_out:
+                f.write(x + '\n')
+    except OSError:
+        pass
 print(f"CI-PARITY sha={sha} ci={conc} 红门={len(failed)}")
 for x in reg_ok: print("  登记在册 " + x)
 for x in gap:    print("  GAP     " + x)
@@ -233,6 +258,19 @@ J
     ck "F2 别名：中文 step → 门名在册 ⇒ SYNC(0)"            "$(run_case "$T/red_cn" "$T/k_gate.tsv" "$T/alias.tsv")" 0
     ck "F3 无别名表 ⇒ 同一中文 step 必报 GAP(1)"            "$(run_case "$T/red_cn" "$T/k_gate.tsv" "")" 1
     ck "F4 别名指向的门未入账 ⇒ 仍 GAP(1)（别名不洗白）"    "$(run_case "$T/red_cn" "$T/empty.tsv" "$T/alias.tsv")" 1
+
+    # ── M530（2026-12-22）· CI 后期检验口径：--known-auto（仓外自动登记表）+ CIP_GAP_OUT ──
+    #   调用方（dy-ops-ci-parity.sh）拿 GAP 后不再 p1，而是把门名写进仓外自动登记表
+    #   （--known-auto），下一轮对账即 SYNC。这里证「自动登记表被采信」+「门名可机器读回」
+    #   + 负控「自动登记表过期照样判红」。
+    printf 'm400_baseline_feedback\t夹具：仓外自动登记表\t2026-12-31\n' > "$T/k_auto.tsv"
+    printf 'm400_baseline_feedback\t夹具：仓外自动登记表（已过期）\t2026-01-01\n' > "$T/k_auto_exp.tsv"
+    _auto_rc() { bash "$SELF_DIR/ci_parity_check.sh" --fixture "$T/red_slug" --known "$T/empty.tsv" --alias "" --known-auto "$1" --quiet >/dev/null 2>&1; echo $?; }
+    ck "F7 --known-auto 新登记的门也命中 ⇒ SYNC(0)" "$(_auto_rc "$T/k_auto.tsv")" 0
+    ck "F7b 负控：自动登记表条目过期 ⇒ 仍 GAP(1)"   "$(_auto_rc "$T/k_auto_exp.tsv")" 1
+    rm -f "$T/gapout.txt"
+    CIP_GAP_OUT="$T/gapout.txt" bash "$SELF_DIR/ci_parity_check.sh" --fixture "$T/red_slug" --known "$T/empty.tsv" --alias "" --quiet >/dev/null 2>&1
+    ck "F8 CIP_GAP_OUT 写出机器可读门名（UNREG<TAB>m400_baseline_feedback）" "$(head -1 "$T/gapout.txt" 2>/dev/null)" "UNREG	m400_baseline_feedback"
 
     # ── 缺陷 1054：未完成的 run 不判红（PENDING），但卡死 >6h 仍必须响亮 ──
     mkdir -p "$T/pending" "$T/pending_stuck"

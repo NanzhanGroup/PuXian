@@ -4,6 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  # M530（2026-12-22 · 用户令）：CI 改为**后期检验**通道 ——
+  #   先打 tag 发布（凭据 = 本地五机全量门 + push guard）；CI 只做「换台机器再验一遍 / 发现 bug」，
+  #   红 ⇒ 下一轮修，不阻断发布、不半夜叫醒。
+  #   push/PR 路径：守卫 + fmt/lint + 自举回归 + 跨架构（multiarch-cross / native-arm64）；
+  #   205 个 example 门挪到 examples-full（仅 tag v* / 每日 / 手动）。
+  schedule:
+    - cron: '0 18 * * *'   # 每日 02:00 CST（UTC 18:00）跑 examples-full 全量示例门
+  workflow_dispatch:
 
 # M168：并发组 + cancel-in-progress —— 连续 push 时，**同一分支只保留最新一次**运行，
 #   旧的在队列里的运行会被取消。背景：2026-09-21 一轮里连推 5 个提交 ⇒ 5 个 CI 串行排队
@@ -309,6 +317,13 @@ jobs:
             bash packaging/annotate_failure.sh registry "$RUNNER_TEMP/registry.log"
             exit 1
           fi
+      - name: CI push 路径口径守卫（push 路径不许出现 example 门 · M530 · 后期检验）
+        #   M530（2026-12-22 · 用户令）：CI 改后期检验通道 —— 全量 example 门挪到 examples-full
+        #   （tag v* / 每日 / 手动）；push 路径只留守卫 + 自举回归 + 跨架构。
+        #   本守卫防退化：push 路径 job 里出现 examples/*/verify.sh ⇒ 判红（白名单仅跨架构两 job）。
+        run: |
+          bash selfhost/check_ci_push_scope.sh --self-test
+          bash selfhost/check_ci_push_scope.sh
       - name: stdlib ⇄ registry 内容对拍（M381 · 缺陷 671）
         #   来历：`stdlib/pxml.px` 与 `registry/pxml/0.1.0/pxml.px` 只差 1 行注释，**没有任何门在比**；
         #   M381 实测更严重：collections / cookiejar / yaml 的 registry 副本停在「修复前」
@@ -346,6 +361,960 @@ jobs:
         #   新增命中未登记 ⇒ 红；台账过期 ⇒ 红；声明 restore 但脚本无还原机制 ⇒ 红。
         run: |
           bash selfhost/check_sed_inplace.sh
+      - name: 判据取数棘轮 · 「生产者 | grep -q」（口径 19 · M355 · 缺陷 621/622/624）
+        #   来历：pipefail 下 `producer | grep -q PAT` 是**假否定**制造机 —— grep 命中即退出，
+        #   生产者后续 write 拿 EPIPE ⇒ rc=141 ⇒ 管线被 pipefail 判失败 ⇒「命中」读成「不含」。
+        #   机制实测（strace）：bash 的 printf '%s' 对 672 字节输出就做了 19 次 write
+        #   ⇒ 「小输出不会撞 SIGPIPE」是错的。正确形态：`grep -q PAT <<< "$var"` / `grep -q PAT <file>`。
+        #   本守卫是**棘轮**：基线 selfhost/pipe_grep_baseline.txt 只许往下减（当前残留 120 条 / 50 文件）。
+        #   ⚠️ 别写 `--self-test \u0026\u0026 真判`：自证 4 条夹具 + 全仓扫描是同一次调用内的两段，分两次调即可。
+        run: |
+          bash selfhost/check_pipe_grep.sh --self-test
+          bash selfhost/check_pipe_grep.sh --gate
+      - name: 发布就绪裁决的负控自证（M323 · 缺陷 557）
+        #   M322 第 5 轮：/tmp 里那版裁决器拿「短 sha 文本相等」当判据
+        #     EXPECT_HEAD=9fb6c1cc vs HEAD=cd152820
+        #   ⇒ ① 假红（HEAD 只多一个只改 CHANGELOG 的提交）② 可假绿（tag 会打在旧提交上）。
+        #   本门跑 8 条正控/负控；**任一负控不红 ⇒ exit 3 ⇒ 判红**（判据没牙就是没判据）。
+        run: |
+          python3 selfhost/release_readiness.py --self-test
+      - name: 内置名册防漂移（单一事实源：runtime 注册表 → lint_core.px 生成块）
+        run: |
+          bash selfhost/builtin_list_check.sh
+      - name: 派生索引防漂移（stdlib/runtime → ecosystem_index.json + native_index.json + native_mod_map.txt）
+        # M235s1：第三个生成物 runtime/native_mod_map.txt 原先**没有任何门**（四个生成器里唯一漏网的），
+        #   而它是 px build 自动裁剪的依据 —— 陈旧 ⇒ 正在用的 native 归属不到模块 ⇒ 该模块被折掉 ⇒ R1001。
+        run: |
+          chmod +x bootstrap/pxi
+          ./bootstrap/pxi tools/gen_ecosystem.px
+          bash tools/gen_native_table.sh
+          bash tools/gen_native_map.sh --update
+          git diff --exit-code -- docs/ecosystem_index.json docs/native_index.json runtime/native_mod_map.txt || { echo "❌ stdlib/runtime 变更未同步派生索引（ecosystem/native/mod_map）→ 重跑生成器并同步 docs/ECOSYSTEM.md 与 docs/PUXIAN_CHEATSHEET.md"; exit 1; }
+          echo "✅ 生态索引与 stdlib 一致 + native 清单与 runtime 一致 + 裁剪模块映射与注册点一致"
+      - name: gate_verdict_selftest（门末行裁决自证 · M293 缺陷 506）
+        if: always()
+        run: |
+          # rc=0 不足以证明门绿：本仓有一批门「打印 VERIFY-OK 但无条件 exit 0」，
+          #   而运行器只按 rc 计数 ⇒ 门内 ❌ 会被静默吞掉（本地全量门报「失败 0 项」）。
+          #   判据与 packaging/ci_diagnose.py **同一份**（失败优先）。
+          bash selfhost/gate_verdict.sh --self-test > /tmp/v_gate_verdict.log 2>&1 || { echo "❌ 门末行裁决自证失败"; tail -8 /tmp/v_gate_verdict.log; export GHA_ANNOTATION_FAIL=1; exit 1; }
+          grep -E '失败 ' /tmp/v_gate_verdict.log | tail -1 || true
+          echo "✅ gate_verdict_selftest（13 断言 · 失败优先 · 空行跳过 · 无标记⇒无法判定）PASS"
+
+      - name: shard_gate_verdict_selftest（分片档裁决器自证 · M327 缺陷 578/580）
+        if: always()
+        run: |
+          # 分片档裁决器此前住在树外 ⇒ 守卫扫不到、判据写错没人抓。入仓后仍要**自证**：
+          #   10 条行为断言（2 正控 + 8 负控，每条单独判红）+ 3 条静态防改窄。
+          #   缺陷 580 的形态：判据写成「绿数 != 门清单」⇒ 有红项时恒真 ⇒ 红是对的、理由错了。
+          bash packaging/chain/shard_gate_verdict.sh --self-test > /tmp/v_shard_gate_verdict.log 2>&1 || { echo "❌ 分片档裁决器自证失败"; tail -20 /tmp/v_shard_gate_verdict.log; export GHA_ANNOTATION_FAIL=1; exit 1; }
+          grep -E '通过 |失败 ' /tmp/v_shard_gate_verdict.log | tail -1 || true
+          echo "✅ shard_gate_verdict_selftest（13 断言 · 门数平衡 · 两本账 · 判红必须列得出红门）PASS"
+
+      - name: loadavg_verdict_selftest（整链负载判据自证 · M361 缺陷 625）
+        if: always()
+        run: |
+          # 由来：M355–M360 六轮拿 `loadavg_max_1m`（10s 采样里的单点最大值）当红绿，
+          #   六轮 max 4.25–6.59/核 ⇒ 六轮全红，而 median 0.53–0.62、p95 0.92–1.14/核、越界 1.9–3.0%
+          #   ⇒ 判的是「编译 spawn 尖峰恰好落在哪个采样点」，不是「机器被持续压」。判据换量具：
+          #   p95 ≤ 2.0/核 **且** 越界采样占比 ≤ 5%（两腿都要过）；max 降级为诊断量（>8/核 打 ANOMALY，不判红）。
+          #   有牙：持续压载必红、占比 5.16% 必红、样本 < 30 必 INVALID（不许拿少数点判绿）。
+          bash packaging/selftest_loadavg_verdict.sh > /tmp/v_loadavg_verdict.log 2>&1 || { echo "❌ 整链负载判据自证失败"; tail -25 /tmp/v_loadavg_verdict.log; export GHA_ANNOTATION_FAIL=1; exit 1; }
+          grep -E 'SELFTEST' /tmp/v_loadavg_verdict.log | tail -1 || true
+          echo "✅ loadavg_verdict_selftest（37 断言 · 六轮语料回放 + 双负控 + 样本下限 + 分母口径负控 + 绑核受限档回归）PASS"
+
+      - name: Python 数值栈 — m315 装置可复现的硬前提（numpy/onnx 钉版本）
+        # 门内 [1] 重跑生成器要 onnx、[2] 数值对拍要 numpy。版本必须与装置生成时一致：
+        # numpy 影响 float32 舍入、onnx 影响 protobuf 序列化 ⇒ 换版本会让「装置漂移」假红。
+        # 缺模块时门会**判红**（不 SKIP）—— 主判据缺工具等于没有判据。
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check 'numpy==2.0.2' 'onnx==1.19.1'
+          python3 -c 'import numpy, onnx; print("numpy", numpy.__version__, "onnx", onnx.__version__)'
+
+      - name: LSP / MCP 服务器冒烟（--version + 协议入口存在性）
+        run: |
+          chmod +x bootstrap/pxlsp bootstrap/pxmcp bootstrap/pxcheck
+          ./tools/pxc lsp --version
+          ./tools/pxc mcp --version
+          ./bootstrap/pxcheck --version
+          echo "✅ pxlsp / pxmcp / pxcheck 就绪"
+      - name: 发布侧守卫自测（Issue 41 单调性守卫 + Issue 56 发布包内容/可复现 + Issue 86 tag 守卫 + M168 安装矩阵与二进制可移植性）
+        # ⚠️ 沿用 Issue 64 的教训：**每条独立成行**，不要用 `&&` 串联（`&&` 会吞掉前件失败）。
+        # M225s1：本 step 此前**没有诊断包装** —— 首次失败时注解只有
+        #   「Process completed with exit code 1」（**指不到真因**）。
+        #   按本仓纪律「门的红必须读出真因」改为逐条包装：失败即调
+        #   annotate_failure.sh 发一条**富注解**（换行编码 %0A）。
+        # M225s2：守卫日志**不能**落 `/tmp/v_*.log` —— 其中一条守卫正是
+        #   `ci_diagnose.py --selftest`，而它的判据就扫 `/tmp/v_*.log`
+        #   ⇒ 扫描面包含**正在写的自己** ⇒ 判 unknown ⇒ 非 ok ⇒ **必然假红**
+        #   （CI 实测：`非 ok 1 份 ['v_ci_diagnose.log']`）。故改用 `guard_*.log`。
+        run: |
+          set +e
+          GUARD_FAIL=""
+          run_guard() {
+            n="$1"; shift
+            echo "── $n"
+            "$@" > "/tmp/guard_$n.log" 2>&1
+            rc=$?
+            tail -5 "/tmp/guard_$n.log"
+            if [ "$rc" -ne 0 ]; then
+              GUARD_FAIL="$GUARD_FAIL $n(rc=$rc)"
+              echo "❌ 发布侧守卫 $n 失败（rc=$rc）"
+              bash packaging/annotate_failure.sh "发布侧守卫[$n]" "/tmp/guard_$n.log" 16 14 || true
+            fi
+            return 0
+          }
+          # M288s1（2026-10-08 事故）：gh-pages 发布步抽成脚本 + 逐段计时 + 失败富注解
+          run_guard publish_gh_pages bash packaging/selftest_publish_gh_pages.sh
+          run_guard rpm_monotonic bash packaging/selftest_rpm_monotonic_guard.sh
+          run_guard make_release  bash packaging/selftest_make_release.sh
+          run_guard tag_guard     bash packaging/selftest_tag_guard.sh
+          # M335（缺陷 587/588）：releases/latest 必须等于最高版本 tag
+          #   由来：install.sh 取 releases/latest，而 GitHub 的 latest 按创建时间排
+          #   ⇒ 2026-10-26 补历史 tag 时 latest 被 v0.2.327 顶掉，一键安装装旧树。
+          run_guard latest_guard  bash packaging/selftest_latest_guard.sh
+          # M248：tag 命名护栏（创建时刻 make_tag.sh + 构建时刻 build_rpm/make_release）
+          #   由来：一个 v0.2.0-m245s1 tag 让 gh-pages 出现 puxian-0.2.0-1.m245s1.*.rpm
+          #   ⇒ pxrepo_mirror 的 xcheck-rpm-tree 判红 ⇒ 镜像同步停摆（用户报障）。
+          run_guard make_tag      bash packaging/selftest_make_tag.sh
+          # M238：镜像器判据离线自测（原来从未注册）
+          run_guard pxrepo_mirror bash packaging/selftest_pxrepo_mirror.sh
+          # M168：install-rpm.sh 的**发行版矩阵离线自测**
+          #   （openEuler 22.03/24.03 必须认脸 + 字面目录；不支持组合必须给出替代路线）
+          run_guard install_rpm   bash packaging/selftest_install_rpm.sh
+          # M216s2：CI 失败诊断器自证（合成场景 + 真实语料 0 误报；
+          #   它守的是「CI 红能不能读出真因」——已连续 4 轮被 4096 硬上限卡住）
+          run_guard ci_diagnose   python3 packaging/ci_diagnose.py --selftest
+          if [ -n "$GUARD_FAIL" ]; then
+            echo "::error::发布侧守卫自测失败：$GUARD_FAIL"
+            exit 1
+          fi
+          echo "✅ 发布侧守卫自测全绿（41：旧覆盖新必红 · 56：内容同构 + 位级可复现 · 86：最高里程碑缺 tag 必红 · M168：安装矩阵 42 用例 · 诊断器 10 断言）"
+      - name: 二进制可移植性门（M168：入库件必须全静态，与 glibc 版本解耦）
+        # 为什么需要（用户报障根因）：官方 aarch64 引导包里的 pxc 曾是**动态件**（需 GLIBC_2.38），
+        #   在 openEuler 22.03（glibc 2.34）上「装得上、跑不起来」；同类隐患还有 bootstrap/pxc_vm
+        #   （x86_64 动态件，el7 glibc 2.17 上 `px build` 必崩）。而发布链此前**没有任何一步**在
+        #   看「这枚二进制到底需要什么」⇒ 本门把它变成可判定的数字。
+        run: |
+          chmod +x selfhost/check_bin_portability.sh selfhost/check_pkg_arch.sh
+          bash selfhost/check_bin_portability.sh --self-test
+          bash selfhost/check_bin_portability.sh --arch x86_64 --require-static bootstrap/*
+          echo "✅ 入库件 14 件全部：x86_64 + 全静态（零动态库依赖）"
+          # M199（缺陷 239）：**发布包架构卫生门**自证 —— 包内不得夹带异架构/跨平台**构建输入**
+          #   （fixture 取自仓库：x86-64 .o / aarch64 .o / COFF .o / 两架构 .a ⇒ 判据与环境无关）
+          bash selfhost/check_pkg_arch.sh --self-test
+  multiarch-cross:
+    name: 多架构交叉编译 + qemu 验证（${{ matrix.arch }}，M67）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, armv7, riscv64]
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 qemu-user-static
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user-static
+          qemu-aarch64-static --version | head -1
+
+      - name: 映射交叉工具链（arch → musl.cc tarball URL / 解压目录 / zig target）
+        id: musl-map
+        run: |
+          case "${{ matrix.arch }}" in
+            aarch64) URL=https://musl.cc/aarch64-linux-musl-cross.tgz;       DIR=aarch64-linux-musl-cross;      ZT=aarch64-linux-musl;      PRE=aarch64-linux-musl ;;
+            armv7)   URL=https://musl.cc/armv7l-linux-musleabihf-cross.tgz;  DIR=armv7l-linux-musleabihf-cross; ZT=arm-linux-musleabihf;    PRE=armv7l-linux-musleabihf ;;
+            riscv64) URL=https://musl.cc/riscv64-linux-musl-cross.tgz;       DIR=riscv64-linux-musl-cross;      ZT=riscv64-linux-musl;      PRE=riscv64-linux-musl ;;
+          esac
+          echo "URL=$URL" >> "$GITHUB_OUTPUT"
+          echo "DIR=$DIR" >> "$GITHUB_OUTPUT"
+          echo "ZT=$ZT" >> "$GITHUB_OUTPUT"
+          echo "PRE=$PRE" >> "$GITHUB_OUTPUT"
+
+      - name: 缓存交叉工具链目录（musl.cc 解压 / zig wrapper 同布局）
+        id: cache-musl
+        uses: actions/cache@v4
+        with:
+          path: /opt/muslcc/${{ steps.musl-map.outputs.DIR }}
+          key: muslcc-${{ matrix.arch }}-v1
+
+      - name: 缓存 zig cc（路 2 fallback，55MB 覆盖三架构 musl 交叉）
+        id: cache-zig
+        uses: actions/cache@v4
+        with:
+          path: /opt/zig
+          key: zig-x86_64-linux-0.16.0-v1
+
+      - name: 下载交叉工具链（路1 musl.cc 快速失败 → 路2 zig cc fallback）
+        id: dl
+        if: steps.cache-musl.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /opt/muslcc /opt/zig && sudo chown "$USER" /opt/muslcc /opt/zig
+          URL="${{ steps.musl-map.outputs.URL }}"
+          DIR="${{ steps.musl-map.outputs.DIR }}"
+          ZT="${{ steps.musl-map.outputs.ZT }}"
+          PRE="${{ steps.musl-map.outputs.PRE }}"
+          ok=0
+          # ---- 路 1：musl.cc tarball（2 次快速尝试，不通即弃保 CI 时效）----
+          for i in 1 2; do
+            echo "── [路1 musl.cc] 尝试 $i/2: $URL"
+            if curl -4 -fL -A "Mozilla/5.0 (X11; Linux x86_64) puxian-ci" \
+                --retry 1 --connect-timeout 12 --max-time 240 \
+                -o /tmp/cc.tgz "$URL" 2>/tmp/cc.err \
+                && [ -s /tmp/cc.tgz ] \
+                && tar tzf /tmp/cc.tgz >/dev/null 2>&1; then
+              echo "✅ 路1 musl.cc 下载成功（$(du -h /tmp/cc.tgz | cut -f1)）"
+              tar xzf /tmp/cc.tgz -C /opt/muslcc
+              echo "TOOLCHAIN=muslcc" >> "$GITHUB_OUTPUT"
+              ok=1
+              break
+            fi
+            echo "  ⚠️ 路1 失败：$(head -c 300 /tmp/cc.err 2>/dev/null | tr '\n' ' ')"
+            rm -f /tmp/cc.tgz
+            sleep 3
+          done
+          [ "$ok" = 1 ] && exit 0
+          # ---- 路 2：zig cc fallback（ziglang.org；zig 单文件 = 三架构 musl 交叉 clang）----
+          echo "── [路2 zig] musl.cc runner 侧不可达，切换 zig cc"
+          if [ ! -x /opt/zig/zig ]; then
+            curl -4 -fL -A "Mozilla/5.0 puxian-ci" --retry 3 --retry-all-errors \
+                --connect-timeout 15 --max-time 600 \
+                -o /tmp/zig.tar.xz \
+                "https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz"
+            tar xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
+            rm -f /tmp/zig.tar.xz
+          fi
+          /opt/zig/zig version
+          # 生成 <triple>-gcc/ar/ranlib wrapper 到 /opt/muslcc/$DIR/bin（对齐 musl.cc 布局，后续 PATH 复用零改动）
+          BIN="/opt/muslcc/$DIR/bin"
+          mkdir -p "$BIN"
+          printf '#!/bin/sh\nexec /opt/zig/zig cc -target %s "$@"\n' "$ZT" > "$BIN/$PRE-gcc"
+          printf '#!/bin/sh\nexec /opt/zig/zig ar "$@"\n'            > "$BIN/$PRE-ar"
+          printf '#!/bin/sh\nexec /opt/zig/zig ranlib "$@"\n'        > "$BIN/$PRE-ranlib"
+          chmod +x "$BIN/$PRE-gcc" "$BIN/$PRE-ar" "$BIN/$PRE-ranlib"
+          echo "✅ 路2 zig wrapper 就绪：$BIN（$PRE-gcc → zig cc -target $ZT）"
+          echo "TOOLCHAIN=zig" >> "$GITHUB_OUTPUT"
+
+      - name: 交叉工具链就绪
+        run: /opt/muslcc/${{ steps.musl-map.outputs.DIR }}/bin/*-gcc --version | head -1
+
+      - name: 缓存现编交叉静态库（armv7/riscv64；aarch64 仓库预置免编）
+        id: cache-libs
+        uses: actions/cache@v4
+        with:
+          path: /opt/px-multiarch
+          key: px-libs-${{ matrix.arch }}-v2
+
+      - name: 现编 armv7/riscv64 交叉库（缓存未命中）
+        if: steps.cache-libs.outputs.cache-hit != 'true' && matrix.arch != 'aarch64'
+        run: |
+          export PATH=/opt/muslcc/${{ steps.musl-map.outputs.DIR }}/bin:$PATH
+          mkdir -p /opt/px-multiarch
+          tools/cross_multiarch.sh --arch ${{ matrix.arch }} --outdir /opt/px-multiarch/${{ matrix.arch }}
+
+      - name: 交叉编译 + qemu 验证（${{ matrix.arch }}）
+        run: |
+          set -o pipefail
+          export PATH=/opt/muslcc/${{ steps.musl-map.outputs.DIR }}/bin:$PATH
+          # M168：失败诊断走 ::error:: 注解（本仓 job 日志非管理员不可读）
+          #   —— 2026-09-21 本步首红时**读不到原因**，只能靠"改一处再跑一次"试错。
+          run_all() {
+            if [ "${{ matrix.arch }}" = "aarch64" ]; then
+              bash examples/m67_aarch64/verify.sh          # 阶段一三用例（aarch64 一等支持）
+            fi
+            bash examples/m67_multiarch/verify.sh --arch ${{ matrix.arch }}
+          }
+          if ! run_all 2>&1 | tee "$RUNNER_TEMP/m67.log"; then
+            bash packaging/annotate_failure.sh "m67-${{ matrix.arch }}" "$RUNNER_TEMP/m67.log"
+            exit 1
+          fi
+
+      - name: M159 交叉自举档（x86_64 → aarch64 · musl 静态 · 只对 aarch64 档做）
+        if: matrix.arch == 'aarch64'
+        run: |
+          set -o pipefail
+          export PATH=/opt/muslcc/${{ steps.musl-map.outputs.DIR }}/bin:$PATH
+          echo "── 工具链：$(command -v aarch64-linux-musl-gcc || echo '(PATH 上找不到)')"
+          aarch64-linux-musl-gcc --version | head -1 || true
+          if ! ./selfhost/native_bootstrap.sh --target-arch aarch64 --outdir /tmp/nb-a64 2>&1 | tee /tmp/nb-a64.log; then
+            tail -30 /tmp/nb-a64.log | sed 's/^/::error::nb-a64 › /'
+            exit 1
+          fi
+          grep -q "NATIVE-BOOTSTRAP-OK" /tmp/nb-a64.log || { tail -20 /tmp/nb-a64.log | sed 's/^/::error::nb-a64 › /'; exit 1; }
+          file /tmp/nb-a64/pxc
+          # 架构与静态性断言用 readelf（比 grep file 文案稳）
+          readelf -h /tmp/nb-a64/pxc | grep -q "AArch64" || { echo "::error::产物不是 aarch64"; readelf -h /tmp/nb-a64/pxc | sed 's/^/::error::readelf › /'; exit 1; }
+          if readelf -d /tmp/nb-a64/pxc 2>/dev/null | grep -q "NEEDED"; then
+            echo "::error::产物是动态链接（含 DT_NEEDED）"; readelf -d /tmp/nb-a64/pxc | sed 's/^/::error::readelf-d › /'; exit 1
+          fi
+          echo "── qemu 下真跑自举件（第三方报告 R1002 的现场就在这一步）"
+          qemu-aarch64-static /tmp/nb-a64/pxc --version || { echo "::error::qemu 下 --version 失败"; exit 1; }
+          mkdir -p /tmp/nb-a64/s && printf 'print("a64-boot-ok")\n' > /tmp/nb-a64/s/h.px
+          if ! qemu-aarch64-static /tmp/nb-a64/pxc build /tmp/nb-a64/s/h.px > /tmp/nb-a64/s/h.c 2>/tmp/nb-a64/s/h.err; then
+            tail -20 /tmp/nb-a64/s/h.err | sed 's/^/::error::qemu-pxc › /'; exit 1
+          fi
+          grep -q "a64-boot-ok" /tmp/nb-a64/s/h.c || { echo "::error::生成的 C 缺字面量"; head -5 /tmp/nb-a64/s/h.c | sed 's/^/::error::h.c › /'; exit 1; }
+          wc -l /tmp/nb-a64/s/h.c
+          echo "✅ M159 交叉自举档：aarch64 静态自举件可用（qemu 实测）"
+
+      - name: cross_multiarch.sh / cross_aarch64.sh 冒烟（存在性 + 语法）
+        run: |
+          [ -f tools/cross_multiarch.sh ] || { echo "❌ 缺 tools/cross_multiarch.sh"; exit 1; }
+          [ -f tools/cross_aarch64.sh ] || { echo "❌ 缺 tools/cross_aarch64.sh"; exit 1; }
+          bash -n tools/cross_multiarch.sh
+          bash -n tools/cross_aarch64.sh
+          echo "✅ cross_multiarch.sh / cross_aarch64.sh 存在且语法 OK（发布包已含）"
+
+  # ============================================================
+  # M159（R45 · 缺口 G4）：**原生 aarch64 自举自证** —— 全仓此前只在 x86_64 上自举，
+  #   aarch64 档只做"交叉编译 + qemu 跑用例"（examples/m67_aarch64），**从不**问
+  #   「在 aarch64 上从源码自举能不能成」。第三方仓库 px-openEuler-bootstrap 正是填这条缝
+  #   （并报告了 gcc11-aarch64 上 pxc0 编译 compiler.px 报 R1002 索引 null）。
+  #   本 job 把这条链变成官方能力（只用 runner 自带 gcc）：
+  #     ① selfhost/native_bootstrap.sh：编 runtime → 用基准 golden/compiler.c 编原生 pxc0
+  #        → **自证**（pxc0 编 compiler.px 与基准逐字节一致）——R1002 若存在，必在此步红；
+  #     ② 把现编原生 pxc 装成工具链，验证**裸 `px build` 在 aarch64 上零参数可用**
+  #        （M159 宿主机架构自适应：自动 lib-aarch64 + 自动 --no-quic）；
+  #     ③ 跑 m159_hostarch 门（宿主架构决策）。
+  #   GitHub 公开仓库可用 arm64 runner（ubuntu-24.04-arm），故这条覆盖不再需要自备机器。
+  # ============================================================
+  native-arm64:
+    name: 原生 aarch64 自举自证 + 裸 build（gcc-only，M159）
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 环境自述（宿主架构 / gcc / libc —— R1002 现场取证用）
+        run: |
+          uname -m; uname -sr
+          gcc --version | head -1
+          ldd --version | head -1
+          ls -la bootstrap/ | head -20
+
+      - name: 原生自举（gcc-only · **--portable**：M168 起默认产物必须全静态）—— 含自证：pxc0 编 compiler.px ↔ golden/compiler.c
+        run: |
+          set -o pipefail
+          # M168：本 job 与发布侧 aarch64 job 同口径（--portable）—— 发布链的"包内必须
+          #   与 glibc 版本解耦"这件事，在 main 上就要有人守；否则只能等 tag 才发现。
+          if ! bash selfhost/native_bootstrap.sh --portable --outdir "$RUNNER_TEMP/nb" 2>&1 | tee "$RUNNER_TEMP/nb.log"; then
+            tail -30 "$RUNNER_TEMP/nb.log" | sed 's/^/::error::nb /'; exit 1
+          fi
+          grep -q "static=1" "$RUNNER_TEMP/nb.log" || { echo "::error::原生自举件不是全静态"; grep NATIVE-BOOTSTRAP "$RUNNER_TEMP/nb.log" | sed 's/^/::error::nb /'; exit 1; }
+          test -x "$RUNNER_TEMP/nb/pxc" || { echo "::error::缺 $RUNNER_TEMP/nb/pxc"; ls -l "$RUNNER_TEMP/nb" | sed 's/^/::error::ls /'; exit 1; }
+          grep -q "NATIVE-BOOTSTRAP-OK" "$RUNNER_TEMP/nb.log" || { tail -20 "$RUNNER_TEMP/nb.log" | sed 's/^/::error::nb /'; exit 1; }
+
+      - name: 现编其余原生工具（pxi / pxl / pxpar）并装成工具链（仅本 run 生效，不入库）
+        # 口径：`bootstrap/pxc build <f>` 只把 C 写到 stdout，链接/runtime 缓存由 tools/px 负责
+        #   ⇒ 先把**原生 pxc** 顶上 bootstrap/pxc，再用 tools/px 的 **C 轨**（--c）现编其余件。
+        #   VM 轨（用户面默认）需要入库 pxc_vm（x86_64），本 job 不用它，故全程 PX_BUILD_ENGINE=c。
+        # M201：**件清单与 flag 只有一处**（`selfhost/build_native_tools.sh`）—— 原先本 job 与
+        #   release.yml 各写一遍 12 件循环，而漂移的代价已实测（解释器件被自动裁剪 ⇒ 缺陷 241）。
+        run: |
+          set -eo pipefail
+          # M454（缺陷 977）：原先只有 set -e —— 而 `if ! bash … | tee` 的退出码是 **tee** 的，
+          #   ⇒ 构建失败被吞成假绿（实测 job 141359252566：日志里两行 ❌ 而 job success）。
+          #   pipefail 让管道取最右非零退出码，失败才会真红。
+          cp -f "$RUNNER_TEMP/nb/pxc" bootstrap/pxc
+          if ! bash selfhost/build_native_tools.sh --dir bootstrap --no-check 2>&1 | tee "$RUNNER_TEMP/bnt.log"; then
+            echo "::error::原生工具现编失败"; grep -E '❌' "$RUNNER_TEMP/bnt.log" | sed 's/^/::error::bnt /'; exit 1
+          fi
+          file bootstrap/pxc bootstrap/pxi bootstrap/pxl bootstrap/pxpar | sed 's/^/   /'
+
+      - name: 裸 px build / px run 冒烟（**零参数**，靠 M159 宿主架构自适应）
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/smoke"
+          cd "$RUNNER_TEMP/smoke"
+          printf 'print("native-aarch64-ok")\n' > hello.px
+          # 仓库根有 .px_modules / stdlib 依赖 → 用仓库内的 tools/px（PX_STDLIB 自发现）
+          cd "$GITHUB_WORKSPACE"
+          echo "── 计划（应自动 lib-aarch64 + no_quic=1 + **engine 自动落 C 轨**）"
+          if ! tools/px build --print-plan "$RUNNER_TEMP/smoke/hello.px" > /tmp/plan.txt 2>&1; then
+            sed 's/^/::error::plan /' /tmp/plan.txt; exit 1
+          fi
+          cat /tmp/plan.txt
+          grep -q "^plan: engine=c" /tmp/plan.txt || { echo "::error::计划未自动落 C 轨（aarch64 上 VM 轨不可用）"; sed 's/^/::error::plan /' /tmp/plan.txt; exit 1; }
+          grep -q "^plan: no_quic=1" /tmp/plan.txt || { echo "::error::计划未自动裁 QUIC"; sed 's/^/::error::plan /' /tmp/plan.txt; exit 1; }
+          echo "── 裸 build（零参数：自动 C 轨 + lib-aarch64 + no-quic）"
+          if ! tools/px build "$RUNNER_TEMP/smoke/hello.px" > /tmp/build.log 2>&1; then
+            tail -25 /tmp/build.log | sed 's/^/::error::build /'; exit 1
+          fi
+          tail -3 /tmp/build.log
+          out="$RUNNER_TEMP/smoke/build/hello"
+          test -x "$out" || { echo "::error::缺产物 $out"; ls -lR "$RUNNER_TEMP/smoke" | sed 's/^/::error::ls /'; exit 1; }
+          file "$out"
+          ldd "$out" 2>&1 | head -3 || true
+          got="$("$out")"
+          test "$got" = "native-aarch64-ok" || { echo "::error::产物运行输出异常: [$got]"; exit 1; }
+          echo "── 解释轨（pxi 原生）"
+          if ! tools/px run "$RUNNER_TEMP/smoke/hello.px" > /tmp/run.log 2>&1; then
+            tail -20 /tmp/run.log | sed 's/^/::error::run /'; exit 1
+          fi
+          cat /tmp/run.log
+          grep -q aarch64-ok /tmp/run.log || { tail -20 /tmp/run.log | sed 's/^/::error::run /'; exit 1; }
+          echo "✅ 原生 aarch64：零参数 build + run 全通"
+      - name: M168 发布侧口径门（12 件原生工具 + 二进制可移植性门 + M201 解释器能力面门）
+        # 为什么在这里（而不是只在发布 job）：**发布 job 的日志外部不可读**（API 403），
+        #   而 main 上的 CI 注解可读 ⇒ 「包内必须全静态 + 本架构」这条口径在 main 上守，
+        #   失败信息走 ::error:: 注解，一眼可定位。
+        # M201：件清单/flag 已收敛到 `selfhost/build_native_tools.sh`（上一步已装好），
+        #   本步**只做判据**，不重复构建。
+        run: |
+          set -e
+          if ! bash selfhost/check_bin_portability.sh --self-test > "$RUNNER_TEMP/pst.log" 2>&1; then
+            echo "::error::可移植性门自证失败"; sed 's/^/::error::pst /' "$RUNNER_TEMP/pst.log"; exit 1
+          fi
+          if ! bash selfhost/check_bin_portability.sh --arch aarch64 --require-static bootstrap/* > "$RUNNER_TEMP/pg.log" 2>&1; then
+            echo "::error::可移植性门判红（有件不是 aarch64 全静态）"; sed 's/^/::error::portability /' "$RUNNER_TEMP/pg.log"; exit 1
+          fi
+          cat "$RUNNER_TEMP/pg.log"
+          echo "── M201 解释器能力面门（PX-DEF-035：解释器件必须全能力）"
+          if ! bash examples/m201_interp_ffi/verify.sh --interp "$PWD/bootstrap/pxi" > "$RUNNER_TEMP/ffi.log" 2>&1; then
+            echo "::error::解释器能力面门判红（族缺失 ⇒ 官方库在解释轨不可用）"
+            sed 's/^/::error::ffi /' "$RUNNER_TEMP/ffi.log"; exit 1
+          fi
+          tail -8 "$RUNNER_TEMP/ffi.log"
+          echo "✅ 12 件原生工具 + bootstrap/pxc 全部：aarch64 + 全静态 · 解释器能力面全"
+
+      - name: 宿主机架构自适应门（m159_hostarch）
+        env:
+          PX_BUILD_ENGINE: c
+        run: |
+          set -o pipefail
+          if ! bash examples/m159_hostarch/verify.sh 2>&1 | tee /tmp/gate.log; then
+            grep -E "❌|FAIL|失败" /tmp/gate.log | sed 's/^/::error::gate /'
+            tail -30 /tmp/gate.log | sed 's/^/::error::gate /'
+            exit 1
+          fi
+
+      - name: 交叉档冒烟（确认 aarch64 原生宿主上交叉档仍可用）
+        run: |
+          bash -n tools/cross_aarch64.sh
+          bash -n tools/cross_multiarch.sh
+          echo "✅ 交叉脚本语法 OK（详细交叉档由 multiarch-cross job 在 x86_64 上跑）"
+
+      - name: 失败时留现场（自举日志）
+        if: failure()
+        run: |
+          echo "──── native_bootstrap 日志尾部 ────"
+          tail -60 "$RUNNER_TEMP/nb.log" 2>/dev/null || true
+          echo "──── pxc0 自证 stderr ────"
+          tail -40 "$RUNNER_TEMP/nb/B.err" 2>/dev/null || true
+
+      - name: m421_examples_coverage（examples 覆盖账 · M421 · 缺陷 846）
+        # 病史：m28_route.px 必崩 SEGV 却零门覆盖 —— 既无 verify.sh、也没注册；
+        #   292 门全绿不等于「示例被验过」。本门把「有断言/有断言但不跑/没断言」分开记账，
+        #   未登记、豁免过期、已覆盖仍挂（STALE）一律判红。
+        run: |
+          # 同 m420（缺陷 847）：`cmd; rc=$?` 在 `bash -e` 下取不到 rc ⇒ 用 `rc=0; cmd || rc=$?`
+          rc=0
+          bash examples/m421_examples_coverage/verify.sh > /tmp/v_m421c.log 2>&1 || rc=$?
+          if [ $rc -eq 3 ]; then echo "⚠ m421_examples_coverage ENV（环境不成立，rc=3）"; tail -20 /tmp/v_m421c.log | sed 's/^/  | /'; exit 1; fi
+          if [ $rc -ne 0 ]; then echo "❌ m421_examples_coverage 门失败（有新黑盒未入账 / 豁免过期 / STALE）"; tail -60 /tmp/v_m421c.log | sed 's/^/  | /'; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m421_examples_coverage（自测 + 真仓 + 镜像扰动）PASS"
+      - name: m472_errno_parity（解释轨 read_file 伪造 ENOENT · M472 · 缺陷 1109）
+        #   病史（px 0.2.470 实测）：解释轨 read_file 的 `if not exists(path)` 前置把
+        #     ENOTDIR / ENAMETOOLONG / EACCES 全改写成 "(os error 2)"；同轨 read_file_opt
+        #     与编译轨都报真因 ⇒ 同一份源码自相矛盾。修法：删前置，交给 native。
+        #   判据：C1 夹具自证 · C2 真 ENOENT 正控 · C3/C4 不得出现 ENOENT 特征 ·
+        #     C5 两轨同文 · C6/C7 回归护栏。
+        if: always()
+        run: |
+          set +e
+          bash examples/m472_errno_parity/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m472_errno_parity rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m472_errno_parity PASS"
+      - name: m472_doc_owed_table（MINI_SUBSET 欠账表已修项必须带标记 · M472 · 缺陷 1110）
+        #   病史：欠账表 5 条陈述已被 M58/M72-S3/M184/M129 修复却仍以「限制」呈现且无标记。
+        #   判据：每条欠账陈述行必须带修复标记；负控抹标记 ⇒ 带标记行数必须下降。
+        if: always()
+        run: |
+          set +e
+          bash examples/m472_doc_owed_table/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m472_doc_owed_table rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m472_doc_owed_table PASS"
+      - name: m473_range_cap（range 无元素上限 · M473 · 缺陷 1128）
+        #   病史：len(range(0,1e11)) 直接按 1e11 物化（整机 RSS 6.9GB / D 态 81min）。
+        #   判据：C1 同族锚点（bytes_zeros 64MiB）· C2 超长 range 必须有 R 码 · C3–C6 正控 · C7 量面。
+        if: always()
+        run: |
+          set +e
+          bash examples/m473_range_cap/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m473_range_cap rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m473_range_cap PASS"
+      - name: m473_range_overflow（range 溢出死循环 · M473 · 缺陷 1129）
+        #   病史：i += step 在 INT64_MAX 附近回绕 ⇒ 单元素区间变无限循环。
+        #   判据：C1 前提自证（step=1 返回 1）· C2 必须终止 · C0/C3 正控。
+        if: always()
+        run: |
+          set +e
+          bash examples/m473_range_overflow/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m473_range_overflow rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m473_range_overflow PASS"
+      - name: m473_str_repeat（字符串重复乘数 32 位截断 · M473 · 缺陷 1130）
+        #   病史："a"*2^32 静默得空串；"a"*1e10 截断后试图分配 1.41GB。
+        #   判据：C0 正控 · C1 不得静默空串 · C2 不得致命无 R 码 · C3 锚点 · C4 量面。
+        if: always()
+        run: |
+          set +e
+          bash examples/m473_str_repeat/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m473_str_repeat rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m473_str_repeat PASS"
+      - name: m475_num_silent（bit_length 负数恒 0 / abs(INT64_MIN) 回绕 · M475 · 缺陷 1117/1118）
+        #   病史：bit_length(-1)==bit_length(0)==0（同域 bit_count(-1) 一直是 64）；abs(INT64_MIN) 返回负数。
+        #   判据：C1 同域锚点 · C2/C3/C5 缺陷面 · C4/C6 正控 · C7 编译轨同形。
+        if: always()
+        run: |
+          set +e
+          bash examples/m475_num_silent/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m475_num_silent rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m475_num_silent PASS"
+      - name: m475_bytes_silent（int_to_bytes 越界 null / bytes_find 串化 needle · M475 · 缺陷 1119/1133）
+        #   病史：int_to_bytes(70000,2) 静默 null（反函数早已 R1003）；bytes_find(b, null) 凭空搜 "null"。
+        #   判据：C1 同族锚点 · C2/C3/C5/C6 缺陷面 · C4/C7 正控 · C8 编译轨同形。
+        if: always()
+        run: |
+          set +e
+          bash examples/m475_bytes_silent/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m475_bytes_silent rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m475_bytes_silent PASS"
+      - name: m505_mem_safety（递归深度 / 图像回绕 / zip 声明 / chunked 块大小 / SSE 帧 · M505 · 缺陷 1131/1137/1147/1150/1157/1158/1167/1191/1192）
+        #   病史：深嵌套 json/xml/str SIGSEGV；2^32×2^32 图绕过尺寸校验；zip 32 位字段有符号 + 信任声明长度；
+        #         服务端 chunked 块大小截断/加法溢出；SSE 定长 8192 + `8192-off` 越界。
+        #   判据：P1–P12 正控 · C1–C17 缺陷面（崩溃即红）· S1 判据自证。
+        if: always()
+        run: |
+          set +e
+          bash examples/m505_mem_safety/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m505_mem_safety rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m505_mem_safety PASS"
+      - name: m508_recursion（解释轨深递归 + @tailrec · M508 · 缺陷 1153）
+        #   病史：用户递归 ~2400 帧 SIGSEGV（rc=139，无诊断）；docs/ERROR_CODES.md §2.2 登记的
+        #         R2003 在实现里 0 次出现；spec §6.4 的 @tailrec 在词法层就是 E1001。
+        #   判据：P1–P3 正控（浅递归 / 编译轨 100000 / 累加器）· C1–C4 深递归·互递归·try 包住
+        #         一律不得信号退出 · C5 @tailrec 100000 必须跑出 100000。
+        if: always()
+        run: |
+          set +e
+          bash examples/m508_recursion/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m508_recursion rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m508_recursion PASS"
+      - name: m510_lang_generics（泛型 / impl / 泛型约束 / spec · M510 · 缺陷 1163/1164/1165/1166）
+        #   病史：Box[int](42) 编译通过、运行期才失败且两轨错误码不一致；impl Shape:（缺 for）
+        #         静默接受；spec 声明 E3007 而实现 0 处；impl Trait for Type 在 spec §3.9 未记载。
+        #   判据：P1–P6 正控 · D1163/63c 显式类型参数 + 三轨同码 · D1164/64b impl 校验 ·
+        #         D1165b E3007 契约自洽（三种合法终局）+ 两条负控（删「保留码」标注 ⇒ 红 /
+        #         抹 §3.6 说明 ⇒ 红）· D1165a/c 约束不满足在解释轨与 VM 轨都运行期响亮 R1007 ·
+        #         D1166 §3.9 含示例。
+        if: always()
+        run: |
+          set +e
+          bash examples/m510_lang_generics/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m510_lang_generics rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m510_lang_generics PASS"
+      - name: m516_h2c（HTTP/2 第一步 h2c 明文真帧循环 → 公共管道 · M516）
+        #   口径 docs/HTTP2_DECISION.md v2：prior-knowledge 与 Upgrade: h2c 都走真帧层 →
+        #   px_http_dispatch_h2 → 与 h1.1/H3 同一张 handler 表（流控 / 多流 / POST body / 版本自报）。
+        #   判据：T1~T7 正控 + NC 负控（--no-h2 构建 ⇒ T1/T2 FAIL、T7 OK）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m516_h2c/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m516_h2c rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m516_h2c PASS"
+      - name: m517_h2_alpn（HTTP/2 第二步 h2 over TLS · ALPN h2 → 真帧循环 → 公共管道 · M517）
+        #   口径 docs/HTTP2_DECISION.md v3：px_serve 轨 ALPN = { "h2", "http/1.1" }；
+        #   协商 h2 ⇒ 前导 → px_h2_serve_alpn → 与 h1.1/H3 同一张 handler 表。
+        #   判据：T1~T8 正控（含 curl 独立栈）+ S1/S2 范围判据（只有 px_serve 轨声明 h2）
+        #         + NC 负控（--no-h2 构建 ⇒ ALPN 只 http/1.1、T1/T4 FAIL、h1.1 OK）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m517_h2_alpn/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m517_h2_alpn rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m517_h2_alpn PASS"
+      - name: m518_win32_gates（Windows 轨聚合进发布链 · run_all.sh 24 子门 · M518）
+        #   tests/win32/run_all.sh 的 24 条子门命令（.px 对拍 / W12~W5X）作为一条聚合门进全量门；
+        #   排除台账 4 门（run_w21_kinds/run_w22_route/run_w32_pkg/run_w43_storm）理由见脚本顶部。
+        #   判据：P1 台账 24 条 · P2 rc=1 才算红（rc=2 记 ENV-UNJUDGED）· P3 跳过集一致 · P4 20 绿。
+        #   ⚠ CI runner 无 podman/wine 镜像 ⇒ 子门 rc=2（环境不成立）⇒ 聚合门 rc=2 ⇒ 本步记 ENV 不判红
+        #     （与 m511/m513 同一口径）；真跑在本地全量门（quiet 独占档，需 podman + wine 镜像）。
+        if: always()
+        run: |
+          set +e
+          bash selfhost/check_m518_win32_gates.sh
+          rc=$?
+          if [ $rc -eq 2 ]; then echo "⚠ m518_win32_gates ENV（环境不成立 rc=2）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m518_win32_gates rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m518_win32_gates PASS"
+      - name: m520_io_nonreg（读盘面「非普通文件」拒读 · M520 · 缺陷 1088）
+        #   病史（px 0.2.519 实测）：read_bytes(目录) 静默 rc=0/len=0；read_bytes/read_file(FIFO) 挂死。
+        #   修法：runtime.c px_read_nonreg_reason（stat + S_ISDIR/S_ISFIFO，open 之前判）四入口共用。
+        #   判据：C1–C4 目录/FIFO 两函数响亮 · C5–C7 正控（空文件/NUL/dev/null）· C8 同文 ·
+        #         C9 VM 轨同形 · C10 静态守卫。
+        if: always()
+        run: |
+          set +e
+          bash examples/m520_io_nonreg/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m520_io_nonreg rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m520_io_nonreg PASS"
+      - name: m520_import_nonreg（import 目标非普通文件 · M520 · 缺陷 1074）
+        #   病史：import FIFO ⇒ 两轨挂死（cg_load_module 的 read_file 阻塞 open）。
+        #   判据：C1–C4 目录/FIFO 两轨 rc=1 不挂死 · C5/C6/C7 正控（正常/空/不存在模块照旧）· C8 静态守卫。
+        if: always()
+        run: |
+          set +e
+          bash examples/m520_import_nonreg/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m520_import_nonreg rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m520_import_nonreg PASS"
+      - name: m520_read_at（read_at 越界必须响亮 · M520 · 缺陷 1102）
+        #   病史：read_at(p, 1000, 10)（5 字节）⇒ "" rc=0 零诊断（remain 被夹成 0）。
+        #   口径：offset > size 响亮 `io: 读取越界`；offset == size / 部分越界仍截断返回（不改）。
+        #   判据：C1 远越界响亮 · C2–C5 正控（EOF/部分/正常/len=0）· C6–C8 既有边界 · C9 VM 轨 · C10 静态守卫。
+        if: always()
+        run: |
+          set +e
+          bash examples/m520_read_at/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m520_read_at rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m520_read_at PASS"
+      - name: m521_stream_opts（http_get_stream 第 3 参 opts 可达 · M521 · 缺陷 1030）
+        #   修前：nargs != 2 前置 ⇒ 传 opts 即 R1002（M37/M136 的 opts 全不可达）。
+        #   修后：2/3 参；opts.timeout_ms 接读写超时 · opts.decode_gzip 接流式解压开关。
+        #   判据：C1 3 参 opts · C2 2 参回归 · C3a/C3b gzip 开关 · C4 timeout_ms 生效 · E1/E2 契约 · S1/S2 静态。
+        if: always()
+        run: |
+          set +e
+          bash examples/m521_stream_opts/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m521_stream_opts rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m521_stream_opts PASS"
+      - name: m521_udp_recv_timeout（udp_recv 第 3 参 opts{read_timeout_ms} · M521 · 缺陷 1029）
+        #   修前：udp_recv 只认 2 参、裸 recvfrom 无超时；修后 poll 等读就绪，超时返回 null。
+        #   判据：C1 超时 null + 真等待 · C2 有包源地址 · C3 timeout_ms 别名 · C4 2 参旧绕法回归 · E1 契约 · S 静态。
+        if: always()
+        run: |
+          set +e
+          bash examples/m521_udp_recv_timeout/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m521_udp_recv_timeout rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m521_udp_recv_timeout PASS"
+      - name: m521_ws_serve_host（ws_serve opts{host} · M521 · 缺陷 1026）
+        #   修前：ws_serve 恒 INADDR_ANY（全接口监听）、无 host 选项。
+        #   判据：T1 127.0.0.1 · T2 localhost · T3 默认 0.0.0.0 · T4 host=0.0.0.0 · E1 非法 host 响亮 · S 静态。
+        if: always()
+        run: |
+          set +e
+          bash examples/m521_ws_serve_host/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m521_ws_serve_host rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m521_ws_serve_host PASS"
+      - name: m522_abs_negzero（abs(-0.0) 双轨一致 · M522 · 缺陷 1090）
+        #   修前：解释轨 abs(-0.0) ⇒ -0.0（1.0/abs = -inf），C 轨 +0.0；修后解释轨按位清符号位。
+        #   判据：A1/A2 两轨一致 · P1-P3 正控 · S1 静态守卫。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_abs_negzero/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_abs_negzero rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_abs_negzero PASS"
+      - name: m522_json_nonfinite（JSON 非有限数值两侧响亮 · M522 · 缺陷 1087 + 1091）
+        #   修前：json_parse("1e999") ⇒ inf；json_stringify_go(NaN) ⇒ null。修后均 R1006 响亮。
+        #   判据：C1/C1b 越界 · C2/C2b/C2c 非有限序列化带 +Inf/-Inf/NaN · P1-P8 正控 · 两轨。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_json_nonfinite/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_json_nonfinite rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_json_nonfinite PASS"
+      - name: m522_hex_loud（hex_to_bytes 畸形输入 R1002 · M522 · 缺陷 1092）
+        #   修前：hex_to_bytes("zz")/("abc") ⇒ null rc=0（文档说报错；下游算出 sha256("null")）。
+        #   判据：C1/C2/C3 loud · P1-P4 正控 · S 静态守卫。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_hex_loud/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_hex_loud rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_hex_loud PASS"
+      - name: m522_pow_overflow（pow(int,int) 溢出/大指数 · M522 · 缺陷 1116）
+        #   修前：pow(2,63) 符号翻转 · pow(2,64)=0 · pow(2,10^12) 挂死；修后溢出/大指数走 float。
+        #   判据：C1 精确区 · C2-C5 溢出组不得为错值 int · C6 10s 内有结局 · P1-P5 正控 · 两轨。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_pow_overflow/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_pow_overflow rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_pow_overflow PASS"
+      - name: m522_write_payload（写盘族 data 实参类型守卫 · M522 · 缺陷 1120）
+        #   修前：write_bytes(p,null) 落 "null"；修后 write_file/write_at/append_file/write_bytes 非 str|bytes ⇒ R1002。
+        #   判据：W1-W6 loud · P1-P5 正控 · X1/X2 回读 · 两轨。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_write_payload/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_write_payload rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_write_payload PASS"
+      - name: m522_bytes_concat（bytes_concat 只收 bytes · M522 · 缺陷 1121）
+        #   修前：bytes_concat(bytes("a"),"b"/5/null) 静默串化；修后 R1002（与 bytes+string 同口径）。
+        #   判据：C1-C4 loud · P1-P4 正控 · S 静态 · 两轨。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_bytes_concat/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_bytes_concat rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_bytes_concat PASS"
+      - name: m522_sv_range（std.semver 范围语法不认识 ⇒ panic · M522 · 缺陷 1113）
+        #   修前：sv_satisfies("1.2.3", ">=1.2.3") ⇒ false；修后 panic R2001。
+        #   判据：C1-C6c loud · C7-C12 子集内正控 · C13 sv_cmp · C14 ^ 边界 · C15 sv_best。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_sv_range/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_sv_range rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_sv_range PASS"
+      - name: m522_exec_errno（exec 族失败带 errno 诊断 · M522 · 缺陷 1114）
+        #   修前：os_capture 失败一律 rc=127 + 空 stderr；修后 stderr 带 strerror，rc 仍 127。
+        #   判据：C1-C3 带 errno · C4 rc 仍 127 · C5-C8 正控 · 两轨。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_exec_errno/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_exec_errno rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_exec_errno PASS"
+      - name: m522_time_parse（time_parse %I/%p · %z 缺偏移 · 闰秒 · M522 · 缺陷 1105）
+        #   修前：%I/%p 往返 null · %z 缺偏移静默本地 · 闰秒 60 进位；修后全部按 Go 口径。
+        #   判据：C1-C6 缺陷面 · C7-C12 正控 · 两轨。
+        if: always()
+        run: |
+          set +e
+          bash examples/m522_time_parse/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m522_time_parse rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m522_time_parse PASS"
+      - name: m523_dup_toplevel（重复顶层定义 · M523 · 缺陷 1082）
+        #   修前：同文件重复 def 静默取后者；lint 漏顶层 var 重名。修后构建给 E4001 警告（rc 不变）+ lint L005 覆盖。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_dup_toplevel/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_dup_toplevel rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_dup_toplevel PASS"
+      - name: m523_match_exhaustive（match 未穷尽 E3006 · M523 · 缺陷 1083）
+        #   修前：match 非穷尽无静态检查；修后 build/lint 拒 E3006（语句位+表达式位）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_match_exhaustive/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_match_exhaustive rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_match_exhaustive PASS"
+      - name: m523_error_code_reachability（错误码可达性审计 · M523 · 缺陷 1084）
+        #   文档错误码要么实现里有命中、要么在 docs/ERROR_CODE_ALLOW.tsv 登记例外。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_error_code_reachability/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_error_code_reachability rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_error_code_reachability PASS"
+      - name: m523_flow_static（顶层 return / 循环外 break/continue · M523 · 缺陷 1067 + 1068）
+        #   修前：顶层 return build rc=0 吞 main；循环外 break/continue 漏内部符号。修后 E4006 / E4007。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_flow_static/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_flow_static rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_flow_static PASS"
+      - name: m523_selective_import（选择性导入未匹配名 · M523 · 缺陷 1066）
+        #   修前：from a import Nope 零提示。修后默认告警、PX_STRICT_MODULE=1 ⇒ E4008。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_selective_import/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_selective_import rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_selective_import PASS"
+      - name: m523_px_test（px test 返回值传播 + 超时 · M523 · 缺陷 1075）
+        #   修前：return 2 仍 PASS；死循环挂死。修后 exit(返回值) + os_wait_timeout + [TIMEOUT]。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_px_test/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_px_test rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_px_test PASS"
+      - name: m523_fmt_parse_gate（px fmt 语法闸 · M523 · 缺陷 1079）
+        #   修前：fmt 对语法错误输入 rc=0 / -w 覆盖原件 / --check 误导。修后 pxpar 闸：不产出不写盘。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_fmt_parse_gate/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_fmt_parse_gate rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_fmt_parse_gate PASS"
+      - name: m523_lex_scale（字符串字面量词法 O(L²) · M523 · 缺陷 1098）
+        #   修前：40KB 字面量 3079ms vs 空行 202ms（14.9×）。修后 R40 ≤ 4.0。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_lex_scale/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_lex_scale rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_lex_scale PASS"
+      - name: m523_fatal_uncatchable（R2xxx 不可捕获 + VM 栈深 R2003 · M523 · 缺陷 1081）
+        #   修前：try{assert} 被捕获 rc=0；VM 递归挂死。修后 R2 跳过 try 帧 + VM 帧深 30000 ⇒ R2003。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_fatal_uncatchable/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_fatal_uncatchable rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_fatal_uncatchable PASS"
+      - name: m523_select_family（select 族：忙等 / rand 洗牌 / else-only · M523 · 缺陷 1073）
+        #   修前：VM 无 else select 忙等 · C 轨 rand() 洗牌 · 只有 case _ 时中文串写进 C。
+        if: always()
+        run: |
+          set +e
+          bash examples/m523_select_family/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m523_select_family rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m523_select_family PASS"
+      - name: m526_stdin_fifo（read_file/read_bytes 的 /dev/stdin 管道豁免 · M526 · 缺陷 1249）
+        #   修前：stdin 是管道时 read_file("/dev/stdin") ⇒ 不是普通文件（FIFO）⇒ CGI 全灭。
+        #   判据：三轨（interp/vm/c）正控 7 · 命名 FIFO/目录负控 4 · 静态守卫 3。
+        if: always()
+        run: |
+          set +e
+          bash examples/m526_stdin_fifo/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m526_stdin_fifo rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m526_stdin_fifo PASS"
+      - name: m526_http_target（h2/h3 桥 req[target] 口径统一 · M526 · 缺陷 1251）
+        #   修前：h2/h3 的 req 无 target 键（h1.1 有）⇒ CF 回源 h2 上跳转丢 path。
+        #   判据：h1.1/h2/h3 三栈同值（%2F 未解码 + ? 截断）· 撤行负控（h2 500、h1.1 仍 200）。
+        #   no_quic 平台（aarch64 CI）：opts.http3 ⇒ R1002（m180 口径），门自动只验 h1.1+h2c，
+        #     h3 族显式 SKIP 计数（h2/h3 共用 px_http_dispatch_hx，target 赋值同一处）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m526_http_target/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m526_http_target rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m526_http_target PASS"
+      - name: m526_registry_bytes_concat（bytes_concat 收紧后的 registry 收口 · M526 · 缺陷 1250）
+        #   判据：registry 静态扫 0 字面量实参（扫描器有牙）· mysql my_recv_n 冒烟 · 去 bytes() 负控 R1002。
+        if: always()
+        run: |
+          set +e
+          bash examples/m526_registry_bytes_concat/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m526_registry_bytes_concat rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m526_registry_bytes_concat PASS"
+
+      - name: m528_ctrack_parity（aarch64 C 轨同步 D1081/D1082 · M528）
+        #   判据：C 轨重跑 m523_dup_toplevel / m523_fatal_uncatchable · dup 夹具跑出 2（后者胜）· f(100000) 正控 · 关守负控 SIGSEGV · 静态守卫。
+        if: always()
+        run: |
+          set +e
+          bash examples/m528_ctrack_parity/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m528_ctrack_parity rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m528_ctrack_parity PASS"
+
+      - name: m529_hx_bigbody（h2/h3 响应体流式 · D1253 · M529）
+        #   判据：h1.1/h2c/h3 各取 20MiB 对 md5 · h2 窗口饿死 RST_STREAM · 注入 16MiB 截断负控（no_quic 平台 h3 族 SKIP）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m529_hx_bigbody/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m529_hx_bigbody rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m529_hx_bigbody PASS"
+
+      - name: m530_win_rand（Windows os_random_hex 恒 null · D1255 · M530）
+        #   判据：静态守卫（BCryptGenRandom 进 shim）· Linux 正控/负控 · Windows(wine) 正控/负控（PX_RAND_FAIL 响亮失败）。
+        #   ⚠ CI runner 无 pxwin（wine 台架）⇒ 门 rc=2（ENV-UNJUDGED）⇒ 本步记 ENV 不判红
+        #     （与 m518/m511/m513 同一口径）；wine 真跑在本地全量门 + 真机 ssh win（M530-STATUS）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m530_win_rand/verify.sh
+          rc=$?
+          if [ $rc -eq 2 ]; then echo "⚠ m530_win_rand ENV（无 pxwin，wine 段跳过 rc=2）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m530_win_rand rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m530_win_rand PASS"
+
+      - name: m530_win_spawn（Windows posix_spawnp GetLastError=87 · D1254 · M530）
+        #   判据：静态守卫（inh[] 函数作用域 / os_popen _WIN32 分支 / 响亮失败）· Linux 正负控 · Windows(wine) 正负控。
+        #   ⚠ CI runner 无 pxwin（wine 台架）⇒ 门 rc=2（ENV-UNJUDGED）⇒ 本步记 ENV 不判红
+        #     （与 m518/m511/m513 同一口径）；wine 真跑在本地全量门 + 真机 ssh win。
+        if: always()
+        run: |
+          set +e
+          bash examples/m530_win_spawn/verify.sh
+          rc=$?
+          if [ $rc -eq 2 ]; then echo "⚠ m530_win_spawn ENV（无 pxwin，wine 段跳过 rc=2）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m530_win_spawn rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m530_win_spawn PASS"
+
+
+
+
+  # ============================================================
+  # M530（2026-12-22 · 用户令）· **后期检验** job：全量示例门（205 步）
+  # ------------------------------------------------------------
+  # 口径：先打 tag 发布；CI 作为后期检验 / 发现 bug 的通道，红 ⇒ 下一轮修。
+  #   触发：tag v* / 每日 schedule / 手动 workflow_dispatch（push 与 PR 不跑）。
+  #   防退化守卫：selfhost/check_ci_push_scope.sh（push 路径不许再出现 example 门）。
+  #   push 路径上的守卫/自举/跨架构见 toolchain · regression · multiarch-cross · native-arm64。
+  # ============================================================
+  examples-full:
+    name: 全量门·示例集（tag / 每日 / 手动 · M530 起后期检验）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+
+      - name: Python 数值栈 — m315 装置可复现的硬前提（numpy/onnx 钉版本）
+        # 门内 [1] 重跑生成器要 onnx、[2] 数值对拍要 numpy。版本必须与装置生成时一致：
+        # numpy 影响 float32 舍入、onnx 影响 protobuf 序列化 ⇒ 换版本会让「装置漂移」假红。
+        # 缺模块时门会**判红**（不 SKIP）—— 主判据缺工具等于没有判据。
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check 'numpy==2.0.2' 'onnx==1.19.1'
+          python3 -c 'import numpy, onnx; print("numpy", numpy.__version__, "onnx", onnx.__version__)'
+
       - name: 示例即文档 · 顶层示例全量编译体检（M422 · 缺陷 856）
         #   病史：10 个顶层示例（m25_closure_gc / m25_tls_resume / m26_ushr / m29_webprod /
         #   p0_random_io / p2_crypto_hash / p4_http_server / p5_px_serve / p9_http_adv /
@@ -1358,36 +2327,6 @@ jobs:
           if [ $rc -eq 3 ]; then echo "⚠ check_resp_header_guard 环境不成立 rc=3"; exit 0; fi
           if [ $rc -ne 0 ]; then echo "❌ check_resp_header_guard rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ check_resp_header_guard PASS"
-      - name: 判据取数棘轮 · 「生产者 | grep -q」（口径 19 · M355 · 缺陷 621/622/624）
-        #   来历：pipefail 下 `producer | grep -q PAT` 是**假否定**制造机 —— grep 命中即退出，
-        #   生产者后续 write 拿 EPIPE ⇒ rc=141 ⇒ 管线被 pipefail 判失败 ⇒「命中」读成「不含」。
-        #   机制实测（strace）：bash 的 printf '%s' 对 672 字节输出就做了 19 次 write
-        #   ⇒ 「小输出不会撞 SIGPIPE」是错的。正确形态：`grep -q PAT <<< "$var"` / `grep -q PAT <file>`。
-        #   本守卫是**棘轮**：基线 selfhost/pipe_grep_baseline.txt 只许往下减（当前残留 120 条 / 50 文件）。
-        #   ⚠️ 别写 `--self-test \u0026\u0026 真判`：自证 4 条夹具 + 全仓扫描是同一次调用内的两段，分两次调即可。
-        run: |
-          bash selfhost/check_pipe_grep.sh --self-test
-          bash selfhost/check_pipe_grep.sh --gate
-      - name: 发布就绪裁决的负控自证（M323 · 缺陷 557）
-        #   M322 第 5 轮：/tmp 里那版裁决器拿「短 sha 文本相等」当判据
-        #     EXPECT_HEAD=9fb6c1cc vs HEAD=cd152820
-        #   ⇒ ① 假红（HEAD 只多一个只改 CHANGELOG 的提交）② 可假绿（tag 会打在旧提交上）。
-        #   本门跑 8 条正控/负控；**任一负控不红 ⇒ exit 3 ⇒ 判红**（判据没牙就是没判据）。
-        run: |
-          python3 selfhost/release_readiness.py --self-test
-      - name: 内置名册防漂移（单一事实源：runtime 注册表 → lint_core.px 生成块）
-        run: |
-          bash selfhost/builtin_list_check.sh
-      - name: 派生索引防漂移（stdlib/runtime → ecosystem_index.json + native_index.json + native_mod_map.txt）
-        # M235s1：第三个生成物 runtime/native_mod_map.txt 原先**没有任何门**（四个生成器里唯一漏网的），
-        #   而它是 px build 自动裁剪的依据 —— 陈旧 ⇒ 正在用的 native 归属不到模块 ⇒ 该模块被折掉 ⇒ R1001。
-        run: |
-          chmod +x bootstrap/pxi
-          ./bootstrap/pxi tools/gen_ecosystem.px
-          bash tools/gen_native_table.sh
-          bash tools/gen_native_map.sh --update
-          git diff --exit-code -- docs/ecosystem_index.json docs/native_index.json runtime/native_mod_map.txt || { echo "❌ stdlib/runtime 变更未同步派生索引（ecosystem/native/mod_map）→ 重跑生成器并同步 docs/ECOSYSTEM.md 与 docs/PUXIAN_CHEATSHEET.md"; exit 1; }
-          echo "✅ 生态索引与 stdlib 一致 + native 清单与 runtime 一致 + 裁剪模块映射与注册点一致"
       - name: 工具自测（m64_fmt / m64_lint / m65_lsp / m65_mcp + m66_yaml/pxml/lunar + m71_mcp_build + m82_http_serve_unix + m116/m117/m118 真实缺陷用例）
         # M216s5：**step 级 timeout 45 分钟**。为什么要单独设（而不是只靠 job 的 60）：
         #   job 级超时会把**后面所有 step 直接 skip**（含 `if: failure()` 的诊断 step）⇒
@@ -2366,38 +3305,6 @@ jobs:
           grep -E 'M291-VERIFY' /tmp/v_m291.log | tail -1 || true
           echo "✅ m291_gcrotate（工具自证 9 · 分批完备性 433 逐字节 · 轮转 1→2→3 一圈完成 · 正判据指名）PASS"
 
-      - name: gate_verdict_selftest（门末行裁决自证 · M293 缺陷 506）
-        if: always()
-        run: |
-          # rc=0 不足以证明门绿：本仓有一批门「打印 VERIFY-OK 但无条件 exit 0」，
-          #   而运行器只按 rc 计数 ⇒ 门内 ❌ 会被静默吞掉（本地全量门报「失败 0 项」）。
-          #   判据与 packaging/ci_diagnose.py **同一份**（失败优先）。
-          bash selfhost/gate_verdict.sh --self-test > /tmp/v_gate_verdict.log 2>&1 || { echo "❌ 门末行裁决自证失败"; tail -8 /tmp/v_gate_verdict.log; export GHA_ANNOTATION_FAIL=1; exit 1; }
-          grep -E '失败 ' /tmp/v_gate_verdict.log | tail -1 || true
-          echo "✅ gate_verdict_selftest（13 断言 · 失败优先 · 空行跳过 · 无标记⇒无法判定）PASS"
-
-      - name: shard_gate_verdict_selftest（分片档裁决器自证 · M327 缺陷 578/580）
-        if: always()
-        run: |
-          # 分片档裁决器此前住在树外 ⇒ 守卫扫不到、判据写错没人抓。入仓后仍要**自证**：
-          #   10 条行为断言（2 正控 + 8 负控，每条单独判红）+ 3 条静态防改窄。
-          #   缺陷 580 的形态：判据写成「绿数 != 门清单」⇒ 有红项时恒真 ⇒ 红是对的、理由错了。
-          bash packaging/chain/shard_gate_verdict.sh --self-test > /tmp/v_shard_gate_verdict.log 2>&1 || { echo "❌ 分片档裁决器自证失败"; tail -20 /tmp/v_shard_gate_verdict.log; export GHA_ANNOTATION_FAIL=1; exit 1; }
-          grep -E '通过 |失败 ' /tmp/v_shard_gate_verdict.log | tail -1 || true
-          echo "✅ shard_gate_verdict_selftest（13 断言 · 门数平衡 · 两本账 · 判红必须列得出红门）PASS"
-
-      - name: loadavg_verdict_selftest（整链负载判据自证 · M361 缺陷 625）
-        if: always()
-        run: |
-          # 由来：M355–M360 六轮拿 `loadavg_max_1m`（10s 采样里的单点最大值）当红绿，
-          #   六轮 max 4.25–6.59/核 ⇒ 六轮全红，而 median 0.53–0.62、p95 0.92–1.14/核、越界 1.9–3.0%
-          #   ⇒ 判的是「编译 spawn 尖峰恰好落在哪个采样点」，不是「机器被持续压」。判据换量具：
-          #   p95 ≤ 2.0/核 **且** 越界采样占比 ≤ 5%（两腿都要过）；max 降级为诊断量（>8/核 打 ANOMALY，不判红）。
-          #   有牙：持续压载必红、占比 5.16% 必红、样本 < 30 必 INVALID（不许拿少数点判绿）。
-          bash packaging/selftest_loadavg_verdict.sh > /tmp/v_loadavg_verdict.log 2>&1 || { echo "❌ 整链负载判据自证失败"; tail -25 /tmp/v_loadavg_verdict.log; export GHA_ANNOTATION_FAIL=1; exit 1; }
-          grep -E 'SELFTEST' /tmp/v_loadavg_verdict.log | tail -1 || true
-          echo "✅ loadavg_verdict_selftest（37 断言 · 六轮语料回放 + 双负控 + 样本下限 + 分母口径负控 + 绑核受限档回归）PASS"
-
       - name: m293_h3_robustness（HTTP/3 托管 listener 健壮性 · 晨曦阻塞级 QA 常设化）
         if: always()
         run: |
@@ -2530,14 +3437,6 @@ jobs:
         run: |
           bash examples/m314_mysql_err_conn/verify.sh --neg-skip > /tmp/v_m314.log 2>&1 || { echo "❌ m314_mysql_err_conn 门失败（ERR 包保连接 / 致命码废连接）"; grep -E '^(  ❌|     |      )' /tmp/v_m314.log | tail -30; export GHA_ANNOTATION_FAIL=1; exit 1; }
           tail -3 /tmp/v_m314.log
-
-      - name: Python 数值栈 — m315 装置可复现的硬前提（numpy/onnx 钉版本）
-        # 门内 [1] 重跑生成器要 onnx、[2] 数值对拍要 numpy。版本必须与装置生成时一致：
-        # numpy 影响 float32 舍入、onnx 影响 protobuf 序列化 ⇒ 换版本会让「装置漂移」假红。
-        # 缺模块时门会**判红**（不 SKIP）—— 主判据缺工具等于没有判据。
-        run: |
-          python3 -m pip install --quiet --disable-pip-version-check 'numpy==2.0.2' 'onnx==1.19.1'
-          python3 -c 'import numpy, onnx; print("numpy", numpy.__version__, "onnx", onnx.__version__)'
 
       - name: m315_onnx_ort_kernel（MatMulInteger 真值方向：规范 ⇄ PuXian ⇄ onnxruntime · M315 · 缺陷 533 收尾）
         # 立论：把第三方实现当真值，会把正确的实现记成缺陷（缺陷 533 就是这么来的）。
@@ -3217,864 +4116,7 @@ jobs:
         #   ⚠️ 末行裁决必须**失败优先**：`══ 通过 165 · 失败 3 ══` 含「通过」⇒ 旧判据判绿。
         run: |
           python3 packaging/ci_diagnose.py --logs '/tmp/v_*.log' --extra '/tmp/m187_gate*' --m187-repro || true
-      - name: LSP / MCP 服务器冒烟（--version + 协议入口存在性）
-        run: |
-          chmod +x bootstrap/pxlsp bootstrap/pxmcp bootstrap/pxcheck
-          ./tools/pxc lsp --version
-          ./tools/pxc mcp --version
-          ./bootstrap/pxcheck --version
-          echo "✅ pxlsp / pxmcp / pxcheck 就绪"
-      - name: 发布侧守卫自测（Issue 41 单调性守卫 + Issue 56 发布包内容/可复现 + Issue 86 tag 守卫 + M168 安装矩阵与二进制可移植性）
-        # ⚠️ 沿用 Issue 64 的教训：**每条独立成行**，不要用 `&&` 串联（`&&` 会吞掉前件失败）。
-        # M225s1：本 step 此前**没有诊断包装** —— 首次失败时注解只有
-        #   「Process completed with exit code 1」（**指不到真因**）。
-        #   按本仓纪律「门的红必须读出真因」改为逐条包装：失败即调
-        #   annotate_failure.sh 发一条**富注解**（换行编码 %0A）。
-        # M225s2：守卫日志**不能**落 `/tmp/v_*.log` —— 其中一条守卫正是
-        #   `ci_diagnose.py --selftest`，而它的判据就扫 `/tmp/v_*.log`
-        #   ⇒ 扫描面包含**正在写的自己** ⇒ 判 unknown ⇒ 非 ok ⇒ **必然假红**
-        #   （CI 实测：`非 ok 1 份 ['v_ci_diagnose.log']`）。故改用 `guard_*.log`。
-        run: |
-          set +e
-          GUARD_FAIL=""
-          run_guard() {
-            n="$1"; shift
-            echo "── $n"
-            "$@" > "/tmp/guard_$n.log" 2>&1
-            rc=$?
-            tail -5 "/tmp/guard_$n.log"
-            if [ "$rc" -ne 0 ]; then
-              GUARD_FAIL="$GUARD_FAIL $n(rc=$rc)"
-              echo "❌ 发布侧守卫 $n 失败（rc=$rc）"
-              bash packaging/annotate_failure.sh "发布侧守卫[$n]" "/tmp/guard_$n.log" 16 14 || true
-            fi
-            return 0
-          }
-          # M288s1（2026-10-08 事故）：gh-pages 发布步抽成脚本 + 逐段计时 + 失败富注解
-          run_guard publish_gh_pages bash packaging/selftest_publish_gh_pages.sh
-          run_guard rpm_monotonic bash packaging/selftest_rpm_monotonic_guard.sh
-          run_guard make_release  bash packaging/selftest_make_release.sh
-          run_guard tag_guard     bash packaging/selftest_tag_guard.sh
-          # M335（缺陷 587/588）：releases/latest 必须等于最高版本 tag
-          #   由来：install.sh 取 releases/latest，而 GitHub 的 latest 按创建时间排
-          #   ⇒ 2026-10-26 补历史 tag 时 latest 被 v0.2.327 顶掉，一键安装装旧树。
-          run_guard latest_guard  bash packaging/selftest_latest_guard.sh
-          # M248：tag 命名护栏（创建时刻 make_tag.sh + 构建时刻 build_rpm/make_release）
-          #   由来：一个 v0.2.0-m245s1 tag 让 gh-pages 出现 puxian-0.2.0-1.m245s1.*.rpm
-          #   ⇒ pxrepo_mirror 的 xcheck-rpm-tree 判红 ⇒ 镜像同步停摆（用户报障）。
-          run_guard make_tag      bash packaging/selftest_make_tag.sh
-          # M238：镜像器判据离线自测（原来从未注册）
-          run_guard pxrepo_mirror bash packaging/selftest_pxrepo_mirror.sh
-          # M168：install-rpm.sh 的**发行版矩阵离线自测**
-          #   （openEuler 22.03/24.03 必须认脸 + 字面目录；不支持组合必须给出替代路线）
-          run_guard install_rpm   bash packaging/selftest_install_rpm.sh
-          # M216s2：CI 失败诊断器自证（合成场景 + 真实语料 0 误报；
-          #   它守的是「CI 红能不能读出真因」——已连续 4 轮被 4096 硬上限卡住）
-          run_guard ci_diagnose   python3 packaging/ci_diagnose.py --selftest
-          if [ -n "$GUARD_FAIL" ]; then
-            echo "::error::发布侧守卫自测失败：$GUARD_FAIL"
-            exit 1
-          fi
-          echo "✅ 发布侧守卫自测全绿（41：旧覆盖新必红 · 56：内容同构 + 位级可复现 · 86：最高里程碑缺 tag 必红 · M168：安装矩阵 42 用例 · 诊断器 10 断言）"
-      - name: 二进制可移植性门（M168：入库件必须全静态，与 glibc 版本解耦）
-        # 为什么需要（用户报障根因）：官方 aarch64 引导包里的 pxc 曾是**动态件**（需 GLIBC_2.38），
-        #   在 openEuler 22.03（glibc 2.34）上「装得上、跑不起来」；同类隐患还有 bootstrap/pxc_vm
-        #   （x86_64 动态件，el7 glibc 2.17 上 `px build` 必崩）。而发布链此前**没有任何一步**在
-        #   看「这枚二进制到底需要什么」⇒ 本门把它变成可判定的数字。
-        run: |
-          chmod +x selfhost/check_bin_portability.sh selfhost/check_pkg_arch.sh
-          bash selfhost/check_bin_portability.sh --self-test
-          bash selfhost/check_bin_portability.sh --arch x86_64 --require-static bootstrap/*
-          echo "✅ 入库件 14 件全部：x86_64 + 全静态（零动态库依赖）"
-          # M199（缺陷 239）：**发布包架构卫生门**自证 —— 包内不得夹带异架构/跨平台**构建输入**
-          #   （fixture 取自仓库：x86-64 .o / aarch64 .o / COFF .o / 两架构 .a ⇒ 判据与环境无关）
-          bash selfhost/check_pkg_arch.sh --self-test
       - name: M67 x86_64 native 档（m67_multiarch：hello/http/sqlite + gc_stress/gc_single GC 压力）
         run: |
           bash examples/m67_multiarch/verify.sh --arch x86_64 >/dev/null
           echo "✅ M67 x86_64 档（含 gc_stress 并发 4 worker + gc_single 3 万迭代 GC 压力）PASS"
-
-  multiarch-cross:
-    name: 多架构交叉编译 + qemu 验证（${{ matrix.arch }}，M67）
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [aarch64, armv7, riscv64]
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 安装 qemu-user-static
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user-static
-          qemu-aarch64-static --version | head -1
-
-      - name: 映射交叉工具链（arch → musl.cc tarball URL / 解压目录 / zig target）
-        id: musl-map
-        run: |
-          case "${{ matrix.arch }}" in
-            aarch64) URL=https://musl.cc/aarch64-linux-musl-cross.tgz;       DIR=aarch64-linux-musl-cross;      ZT=aarch64-linux-musl;      PRE=aarch64-linux-musl ;;
-            armv7)   URL=https://musl.cc/armv7l-linux-musleabihf-cross.tgz;  DIR=armv7l-linux-musleabihf-cross; ZT=arm-linux-musleabihf;    PRE=armv7l-linux-musleabihf ;;
-            riscv64) URL=https://musl.cc/riscv64-linux-musl-cross.tgz;       DIR=riscv64-linux-musl-cross;      ZT=riscv64-linux-musl;      PRE=riscv64-linux-musl ;;
-          esac
-          echo "URL=$URL" >> "$GITHUB_OUTPUT"
-          echo "DIR=$DIR" >> "$GITHUB_OUTPUT"
-          echo "ZT=$ZT" >> "$GITHUB_OUTPUT"
-          echo "PRE=$PRE" >> "$GITHUB_OUTPUT"
-
-      - name: 缓存交叉工具链目录（musl.cc 解压 / zig wrapper 同布局）
-        id: cache-musl
-        uses: actions/cache@v4
-        with:
-          path: /opt/muslcc/${{ steps.musl-map.outputs.DIR }}
-          key: muslcc-${{ matrix.arch }}-v1
-
-      - name: 缓存 zig cc（路 2 fallback，55MB 覆盖三架构 musl 交叉）
-        id: cache-zig
-        uses: actions/cache@v4
-        with:
-          path: /opt/zig
-          key: zig-x86_64-linux-0.16.0-v1
-
-      - name: 下载交叉工具链（路1 musl.cc 快速失败 → 路2 zig cc fallback）
-        id: dl
-        if: steps.cache-musl.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          sudo mkdir -p /opt/muslcc /opt/zig && sudo chown "$USER" /opt/muslcc /opt/zig
-          URL="${{ steps.musl-map.outputs.URL }}"
-          DIR="${{ steps.musl-map.outputs.DIR }}"
-          ZT="${{ steps.musl-map.outputs.ZT }}"
-          PRE="${{ steps.musl-map.outputs.PRE }}"
-          ok=0
-          # ---- 路 1：musl.cc tarball（2 次快速尝试，不通即弃保 CI 时效）----
-          for i in 1 2; do
-            echo "── [路1 musl.cc] 尝试 $i/2: $URL"
-            if curl -4 -fL -A "Mozilla/5.0 (X11; Linux x86_64) puxian-ci" \
-                --retry 1 --connect-timeout 12 --max-time 240 \
-                -o /tmp/cc.tgz "$URL" 2>/tmp/cc.err \
-                && [ -s /tmp/cc.tgz ] \
-                && tar tzf /tmp/cc.tgz >/dev/null 2>&1; then
-              echo "✅ 路1 musl.cc 下载成功（$(du -h /tmp/cc.tgz | cut -f1)）"
-              tar xzf /tmp/cc.tgz -C /opt/muslcc
-              echo "TOOLCHAIN=muslcc" >> "$GITHUB_OUTPUT"
-              ok=1
-              break
-            fi
-            echo "  ⚠️ 路1 失败：$(head -c 300 /tmp/cc.err 2>/dev/null | tr '\n' ' ')"
-            rm -f /tmp/cc.tgz
-            sleep 3
-          done
-          [ "$ok" = 1 ] && exit 0
-          # ---- 路 2：zig cc fallback（ziglang.org；zig 单文件 = 三架构 musl 交叉 clang）----
-          echo "── [路2 zig] musl.cc runner 侧不可达，切换 zig cc"
-          if [ ! -x /opt/zig/zig ]; then
-            curl -4 -fL -A "Mozilla/5.0 puxian-ci" --retry 3 --retry-all-errors \
-                --connect-timeout 15 --max-time 600 \
-                -o /tmp/zig.tar.xz \
-                "https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz"
-            tar xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
-            rm -f /tmp/zig.tar.xz
-          fi
-          /opt/zig/zig version
-          # 生成 <triple>-gcc/ar/ranlib wrapper 到 /opt/muslcc/$DIR/bin（对齐 musl.cc 布局，后续 PATH 复用零改动）
-          BIN="/opt/muslcc/$DIR/bin"
-          mkdir -p "$BIN"
-          printf '#!/bin/sh\nexec /opt/zig/zig cc -target %s "$@"\n' "$ZT" > "$BIN/$PRE-gcc"
-          printf '#!/bin/sh\nexec /opt/zig/zig ar "$@"\n'            > "$BIN/$PRE-ar"
-          printf '#!/bin/sh\nexec /opt/zig/zig ranlib "$@"\n'        > "$BIN/$PRE-ranlib"
-          chmod +x "$BIN/$PRE-gcc" "$BIN/$PRE-ar" "$BIN/$PRE-ranlib"
-          echo "✅ 路2 zig wrapper 就绪：$BIN（$PRE-gcc → zig cc -target $ZT）"
-          echo "TOOLCHAIN=zig" >> "$GITHUB_OUTPUT"
-
-      - name: 交叉工具链就绪
-        run: /opt/muslcc/${{ steps.musl-map.outputs.DIR }}/bin/*-gcc --version | head -1
-
-      - name: 缓存现编交叉静态库（armv7/riscv64；aarch64 仓库预置免编）
-        id: cache-libs
-        uses: actions/cache@v4
-        with:
-          path: /opt/px-multiarch
-          key: px-libs-${{ matrix.arch }}-v2
-
-      - name: 现编 armv7/riscv64 交叉库（缓存未命中）
-        if: steps.cache-libs.outputs.cache-hit != 'true' && matrix.arch != 'aarch64'
-        run: |
-          export PATH=/opt/muslcc/${{ steps.musl-map.outputs.DIR }}/bin:$PATH
-          mkdir -p /opt/px-multiarch
-          tools/cross_multiarch.sh --arch ${{ matrix.arch }} --outdir /opt/px-multiarch/${{ matrix.arch }}
-
-      - name: 交叉编译 + qemu 验证（${{ matrix.arch }}）
-        run: |
-          set -o pipefail
-          export PATH=/opt/muslcc/${{ steps.musl-map.outputs.DIR }}/bin:$PATH
-          # M168：失败诊断走 ::error:: 注解（本仓 job 日志非管理员不可读）
-          #   —— 2026-09-21 本步首红时**读不到原因**，只能靠"改一处再跑一次"试错。
-          run_all() {
-            if [ "${{ matrix.arch }}" = "aarch64" ]; then
-              bash examples/m67_aarch64/verify.sh          # 阶段一三用例（aarch64 一等支持）
-            fi
-            bash examples/m67_multiarch/verify.sh --arch ${{ matrix.arch }}
-          }
-          if ! run_all 2>&1 | tee "$RUNNER_TEMP/m67.log"; then
-            bash packaging/annotate_failure.sh "m67-${{ matrix.arch }}" "$RUNNER_TEMP/m67.log"
-            exit 1
-          fi
-
-      - name: M159 交叉自举档（x86_64 → aarch64 · musl 静态 · 只对 aarch64 档做）
-        if: matrix.arch == 'aarch64'
-        run: |
-          set -o pipefail
-          export PATH=/opt/muslcc/${{ steps.musl-map.outputs.DIR }}/bin:$PATH
-          echo "── 工具链：$(command -v aarch64-linux-musl-gcc || echo '(PATH 上找不到)')"
-          aarch64-linux-musl-gcc --version | head -1 || true
-          if ! ./selfhost/native_bootstrap.sh --target-arch aarch64 --outdir /tmp/nb-a64 2>&1 | tee /tmp/nb-a64.log; then
-            tail -30 /tmp/nb-a64.log | sed 's/^/::error::nb-a64 › /'
-            exit 1
-          fi
-          grep -q "NATIVE-BOOTSTRAP-OK" /tmp/nb-a64.log || { tail -20 /tmp/nb-a64.log | sed 's/^/::error::nb-a64 › /'; exit 1; }
-          file /tmp/nb-a64/pxc
-          # 架构与静态性断言用 readelf（比 grep file 文案稳）
-          readelf -h /tmp/nb-a64/pxc | grep -q "AArch64" || { echo "::error::产物不是 aarch64"; readelf -h /tmp/nb-a64/pxc | sed 's/^/::error::readelf › /'; exit 1; }
-          if readelf -d /tmp/nb-a64/pxc 2>/dev/null | grep -q "NEEDED"; then
-            echo "::error::产物是动态链接（含 DT_NEEDED）"; readelf -d /tmp/nb-a64/pxc | sed 's/^/::error::readelf-d › /'; exit 1
-          fi
-          echo "── qemu 下真跑自举件（第三方报告 R1002 的现场就在这一步）"
-          qemu-aarch64-static /tmp/nb-a64/pxc --version || { echo "::error::qemu 下 --version 失败"; exit 1; }
-          mkdir -p /tmp/nb-a64/s && printf 'print("a64-boot-ok")\n' > /tmp/nb-a64/s/h.px
-          if ! qemu-aarch64-static /tmp/nb-a64/pxc build /tmp/nb-a64/s/h.px > /tmp/nb-a64/s/h.c 2>/tmp/nb-a64/s/h.err; then
-            tail -20 /tmp/nb-a64/s/h.err | sed 's/^/::error::qemu-pxc › /'; exit 1
-          fi
-          grep -q "a64-boot-ok" /tmp/nb-a64/s/h.c || { echo "::error::生成的 C 缺字面量"; head -5 /tmp/nb-a64/s/h.c | sed 's/^/::error::h.c › /'; exit 1; }
-          wc -l /tmp/nb-a64/s/h.c
-          echo "✅ M159 交叉自举档：aarch64 静态自举件可用（qemu 实测）"
-
-      - name: cross_multiarch.sh / cross_aarch64.sh 冒烟（存在性 + 语法）
-        run: |
-          [ -f tools/cross_multiarch.sh ] || { echo "❌ 缺 tools/cross_multiarch.sh"; exit 1; }
-          [ -f tools/cross_aarch64.sh ] || { echo "❌ 缺 tools/cross_aarch64.sh"; exit 1; }
-          bash -n tools/cross_multiarch.sh
-          bash -n tools/cross_aarch64.sh
-          echo "✅ cross_multiarch.sh / cross_aarch64.sh 存在且语法 OK（发布包已含）"
-
-  # ============================================================
-  # M159（R45 · 缺口 G4）：**原生 aarch64 自举自证** —— 全仓此前只在 x86_64 上自举，
-  #   aarch64 档只做"交叉编译 + qemu 跑用例"（examples/m67_aarch64），**从不**问
-  #   「在 aarch64 上从源码自举能不能成」。第三方仓库 px-openEuler-bootstrap 正是填这条缝
-  #   （并报告了 gcc11-aarch64 上 pxc0 编译 compiler.px 报 R1002 索引 null）。
-  #   本 job 把这条链变成官方能力（只用 runner 自带 gcc）：
-  #     ① selfhost/native_bootstrap.sh：编 runtime → 用基准 golden/compiler.c 编原生 pxc0
-  #        → **自证**（pxc0 编 compiler.px 与基准逐字节一致）——R1002 若存在，必在此步红；
-  #     ② 把现编原生 pxc 装成工具链，验证**裸 `px build` 在 aarch64 上零参数可用**
-  #        （M159 宿主机架构自适应：自动 lib-aarch64 + 自动 --no-quic）；
-  #     ③ 跑 m159_hostarch 门（宿主架构决策）。
-  #   GitHub 公开仓库可用 arm64 runner（ubuntu-24.04-arm），故这条覆盖不再需要自备机器。
-  # ============================================================
-  native-arm64:
-    name: 原生 aarch64 自举自证 + 裸 build（gcc-only，M159）
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 环境自述（宿主架构 / gcc / libc —— R1002 现场取证用）
-        run: |
-          uname -m; uname -sr
-          gcc --version | head -1
-          ldd --version | head -1
-          ls -la bootstrap/ | head -20
-
-      - name: 原生自举（gcc-only · **--portable**：M168 起默认产物必须全静态）—— 含自证：pxc0 编 compiler.px ↔ golden/compiler.c
-        run: |
-          set -o pipefail
-          # M168：本 job 与发布侧 aarch64 job 同口径（--portable）—— 发布链的"包内必须
-          #   与 glibc 版本解耦"这件事，在 main 上就要有人守；否则只能等 tag 才发现。
-          if ! bash selfhost/native_bootstrap.sh --portable --outdir "$RUNNER_TEMP/nb" 2>&1 | tee "$RUNNER_TEMP/nb.log"; then
-            tail -30 "$RUNNER_TEMP/nb.log" | sed 's/^/::error::nb /'; exit 1
-          fi
-          grep -q "static=1" "$RUNNER_TEMP/nb.log" || { echo "::error::原生自举件不是全静态"; grep NATIVE-BOOTSTRAP "$RUNNER_TEMP/nb.log" | sed 's/^/::error::nb /'; exit 1; }
-          test -x "$RUNNER_TEMP/nb/pxc" || { echo "::error::缺 $RUNNER_TEMP/nb/pxc"; ls -l "$RUNNER_TEMP/nb" | sed 's/^/::error::ls /'; exit 1; }
-          grep -q "NATIVE-BOOTSTRAP-OK" "$RUNNER_TEMP/nb.log" || { tail -20 "$RUNNER_TEMP/nb.log" | sed 's/^/::error::nb /'; exit 1; }
-
-      - name: 现编其余原生工具（pxi / pxl / pxpar）并装成工具链（仅本 run 生效，不入库）
-        # 口径：`bootstrap/pxc build <f>` 只把 C 写到 stdout，链接/runtime 缓存由 tools/px 负责
-        #   ⇒ 先把**原生 pxc** 顶上 bootstrap/pxc，再用 tools/px 的 **C 轨**（--c）现编其余件。
-        #   VM 轨（用户面默认）需要入库 pxc_vm（x86_64），本 job 不用它，故全程 PX_BUILD_ENGINE=c。
-        # M201：**件清单与 flag 只有一处**（`selfhost/build_native_tools.sh`）—— 原先本 job 与
-        #   release.yml 各写一遍 12 件循环，而漂移的代价已实测（解释器件被自动裁剪 ⇒ 缺陷 241）。
-        run: |
-          set -eo pipefail
-          # M454（缺陷 977）：原先只有 set -e —— 而 `if ! bash … | tee` 的退出码是 **tee** 的，
-          #   ⇒ 构建失败被吞成假绿（实测 job 141359252566：日志里两行 ❌ 而 job success）。
-          #   pipefail 让管道取最右非零退出码，失败才会真红。
-          cp -f "$RUNNER_TEMP/nb/pxc" bootstrap/pxc
-          if ! bash selfhost/build_native_tools.sh --dir bootstrap --no-check 2>&1 | tee "$RUNNER_TEMP/bnt.log"; then
-            echo "::error::原生工具现编失败"; grep -E '❌' "$RUNNER_TEMP/bnt.log" | sed 's/^/::error::bnt /'; exit 1
-          fi
-          file bootstrap/pxc bootstrap/pxi bootstrap/pxl bootstrap/pxpar | sed 's/^/   /'
-
-      - name: 裸 px build / px run 冒烟（**零参数**，靠 M159 宿主架构自适应）
-        run: |
-          set -e
-          mkdir -p "$RUNNER_TEMP/smoke"
-          cd "$RUNNER_TEMP/smoke"
-          printf 'print("native-aarch64-ok")\n' > hello.px
-          # 仓库根有 .px_modules / stdlib 依赖 → 用仓库内的 tools/px（PX_STDLIB 自发现）
-          cd "$GITHUB_WORKSPACE"
-          echo "── 计划（应自动 lib-aarch64 + no_quic=1 + **engine 自动落 C 轨**）"
-          if ! tools/px build --print-plan "$RUNNER_TEMP/smoke/hello.px" > /tmp/plan.txt 2>&1; then
-            sed 's/^/::error::plan /' /tmp/plan.txt; exit 1
-          fi
-          cat /tmp/plan.txt
-          grep -q "^plan: engine=c" /tmp/plan.txt || { echo "::error::计划未自动落 C 轨（aarch64 上 VM 轨不可用）"; sed 's/^/::error::plan /' /tmp/plan.txt; exit 1; }
-          grep -q "^plan: no_quic=1" /tmp/plan.txt || { echo "::error::计划未自动裁 QUIC"; sed 's/^/::error::plan /' /tmp/plan.txt; exit 1; }
-          echo "── 裸 build（零参数：自动 C 轨 + lib-aarch64 + no-quic）"
-          if ! tools/px build "$RUNNER_TEMP/smoke/hello.px" > /tmp/build.log 2>&1; then
-            tail -25 /tmp/build.log | sed 's/^/::error::build /'; exit 1
-          fi
-          tail -3 /tmp/build.log
-          out="$RUNNER_TEMP/smoke/build/hello"
-          test -x "$out" || { echo "::error::缺产物 $out"; ls -lR "$RUNNER_TEMP/smoke" | sed 's/^/::error::ls /'; exit 1; }
-          file "$out"
-          ldd "$out" 2>&1 | head -3 || true
-          got="$("$out")"
-          test "$got" = "native-aarch64-ok" || { echo "::error::产物运行输出异常: [$got]"; exit 1; }
-          echo "── 解释轨（pxi 原生）"
-          if ! tools/px run "$RUNNER_TEMP/smoke/hello.px" > /tmp/run.log 2>&1; then
-            tail -20 /tmp/run.log | sed 's/^/::error::run /'; exit 1
-          fi
-          cat /tmp/run.log
-          grep -q aarch64-ok /tmp/run.log || { tail -20 /tmp/run.log | sed 's/^/::error::run /'; exit 1; }
-          echo "✅ 原生 aarch64：零参数 build + run 全通"
-      - name: M168 发布侧口径门（12 件原生工具 + 二进制可移植性门 + M201 解释器能力面门）
-        # 为什么在这里（而不是只在发布 job）：**发布 job 的日志外部不可读**（API 403），
-        #   而 main 上的 CI 注解可读 ⇒ 「包内必须全静态 + 本架构」这条口径在 main 上守，
-        #   失败信息走 ::error:: 注解，一眼可定位。
-        # M201：件清单/flag 已收敛到 `selfhost/build_native_tools.sh`（上一步已装好），
-        #   本步**只做判据**，不重复构建。
-        run: |
-          set -e
-          if ! bash selfhost/check_bin_portability.sh --self-test > "$RUNNER_TEMP/pst.log" 2>&1; then
-            echo "::error::可移植性门自证失败"; sed 's/^/::error::pst /' "$RUNNER_TEMP/pst.log"; exit 1
-          fi
-          if ! bash selfhost/check_bin_portability.sh --arch aarch64 --require-static bootstrap/* > "$RUNNER_TEMP/pg.log" 2>&1; then
-            echo "::error::可移植性门判红（有件不是 aarch64 全静态）"; sed 's/^/::error::portability /' "$RUNNER_TEMP/pg.log"; exit 1
-          fi
-          cat "$RUNNER_TEMP/pg.log"
-          echo "── M201 解释器能力面门（PX-DEF-035：解释器件必须全能力）"
-          if ! bash examples/m201_interp_ffi/verify.sh --interp "$PWD/bootstrap/pxi" > "$RUNNER_TEMP/ffi.log" 2>&1; then
-            echo "::error::解释器能力面门判红（族缺失 ⇒ 官方库在解释轨不可用）"
-            sed 's/^/::error::ffi /' "$RUNNER_TEMP/ffi.log"; exit 1
-          fi
-          tail -8 "$RUNNER_TEMP/ffi.log"
-          echo "✅ 12 件原生工具 + bootstrap/pxc 全部：aarch64 + 全静态 · 解释器能力面全"
-
-      - name: 宿主机架构自适应门（m159_hostarch）
-        env:
-          PX_BUILD_ENGINE: c
-        run: |
-          set -o pipefail
-          if ! bash examples/m159_hostarch/verify.sh 2>&1 | tee /tmp/gate.log; then
-            grep -E "❌|FAIL|失败" /tmp/gate.log | sed 's/^/::error::gate /'
-            tail -30 /tmp/gate.log | sed 's/^/::error::gate /'
-            exit 1
-          fi
-
-      - name: 交叉档冒烟（确认 aarch64 原生宿主上交叉档仍可用）
-        run: |
-          bash -n tools/cross_aarch64.sh
-          bash -n tools/cross_multiarch.sh
-          echo "✅ 交叉脚本语法 OK（详细交叉档由 multiarch-cross job 在 x86_64 上跑）"
-
-      - name: 失败时留现场（自举日志）
-        if: failure()
-        run: |
-          echo "──── native_bootstrap 日志尾部 ────"
-          tail -60 "$RUNNER_TEMP/nb.log" 2>/dev/null || true
-          echo "──── pxc0 自证 stderr ────"
-          tail -40 "$RUNNER_TEMP/nb/B.err" 2>/dev/null || true
-
-      - name: m421_examples_coverage（examples 覆盖账 · M421 · 缺陷 846）
-        # 病史：m28_route.px 必崩 SEGV 却零门覆盖 —— 既无 verify.sh、也没注册；
-        #   292 门全绿不等于「示例被验过」。本门把「有断言/有断言但不跑/没断言」分开记账，
-        #   未登记、豁免过期、已覆盖仍挂（STALE）一律判红。
-        run: |
-          # 同 m420（缺陷 847）：`cmd; rc=$?` 在 `bash -e` 下取不到 rc ⇒ 用 `rc=0; cmd || rc=$?`
-          rc=0
-          bash examples/m421_examples_coverage/verify.sh > /tmp/v_m421c.log 2>&1 || rc=$?
-          if [ $rc -eq 3 ]; then echo "⚠ m421_examples_coverage ENV（环境不成立，rc=3）"; tail -20 /tmp/v_m421c.log | sed 's/^/  | /'; exit 1; fi
-          if [ $rc -ne 0 ]; then echo "❌ m421_examples_coverage 门失败（有新黑盒未入账 / 豁免过期 / STALE）"; tail -60 /tmp/v_m421c.log | sed 's/^/  | /'; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m421_examples_coverage（自测 + 真仓 + 镜像扰动）PASS"
-      - name: m472_errno_parity（解释轨 read_file 伪造 ENOENT · M472 · 缺陷 1109）
-        #   病史（px 0.2.470 实测）：解释轨 read_file 的 `if not exists(path)` 前置把
-        #     ENOTDIR / ENAMETOOLONG / EACCES 全改写成 "(os error 2)"；同轨 read_file_opt
-        #     与编译轨都报真因 ⇒ 同一份源码自相矛盾。修法：删前置，交给 native。
-        #   判据：C1 夹具自证 · C2 真 ENOENT 正控 · C3/C4 不得出现 ENOENT 特征 ·
-        #     C5 两轨同文 · C6/C7 回归护栏。
-        if: always()
-        run: |
-          set +e
-          bash examples/m472_errno_parity/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m472_errno_parity rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m472_errno_parity PASS"
-      - name: m472_doc_owed_table（MINI_SUBSET 欠账表已修项必须带标记 · M472 · 缺陷 1110）
-        #   病史：欠账表 5 条陈述已被 M58/M72-S3/M184/M129 修复却仍以「限制」呈现且无标记。
-        #   判据：每条欠账陈述行必须带修复标记；负控抹标记 ⇒ 带标记行数必须下降。
-        if: always()
-        run: |
-          set +e
-          bash examples/m472_doc_owed_table/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m472_doc_owed_table rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m472_doc_owed_table PASS"
-      - name: m473_range_cap（range 无元素上限 · M473 · 缺陷 1128）
-        #   病史：len(range(0,1e11)) 直接按 1e11 物化（整机 RSS 6.9GB / D 态 81min）。
-        #   判据：C1 同族锚点（bytes_zeros 64MiB）· C2 超长 range 必须有 R 码 · C3–C6 正控 · C7 量面。
-        if: always()
-        run: |
-          set +e
-          bash examples/m473_range_cap/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m473_range_cap rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m473_range_cap PASS"
-      - name: m473_range_overflow（range 溢出死循环 · M473 · 缺陷 1129）
-        #   病史：i += step 在 INT64_MAX 附近回绕 ⇒ 单元素区间变无限循环。
-        #   判据：C1 前提自证（step=1 返回 1）· C2 必须终止 · C0/C3 正控。
-        if: always()
-        run: |
-          set +e
-          bash examples/m473_range_overflow/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m473_range_overflow rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m473_range_overflow PASS"
-      - name: m473_str_repeat（字符串重复乘数 32 位截断 · M473 · 缺陷 1130）
-        #   病史："a"*2^32 静默得空串；"a"*1e10 截断后试图分配 1.41GB。
-        #   判据：C0 正控 · C1 不得静默空串 · C2 不得致命无 R 码 · C3 锚点 · C4 量面。
-        if: always()
-        run: |
-          set +e
-          bash examples/m473_str_repeat/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m473_str_repeat rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m473_str_repeat PASS"
-      - name: m475_num_silent（bit_length 负数恒 0 / abs(INT64_MIN) 回绕 · M475 · 缺陷 1117/1118）
-        #   病史：bit_length(-1)==bit_length(0)==0（同域 bit_count(-1) 一直是 64）；abs(INT64_MIN) 返回负数。
-        #   判据：C1 同域锚点 · C2/C3/C5 缺陷面 · C4/C6 正控 · C7 编译轨同形。
-        if: always()
-        run: |
-          set +e
-          bash examples/m475_num_silent/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m475_num_silent rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m475_num_silent PASS"
-      - name: m475_bytes_silent（int_to_bytes 越界 null / bytes_find 串化 needle · M475 · 缺陷 1119/1133）
-        #   病史：int_to_bytes(70000,2) 静默 null（反函数早已 R1003）；bytes_find(b, null) 凭空搜 "null"。
-        #   判据：C1 同族锚点 · C2/C3/C5/C6 缺陷面 · C4/C7 正控 · C8 编译轨同形。
-        if: always()
-        run: |
-          set +e
-          bash examples/m475_bytes_silent/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m475_bytes_silent rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m475_bytes_silent PASS"
-      - name: m505_mem_safety（递归深度 / 图像回绕 / zip 声明 / chunked 块大小 / SSE 帧 · M505 · 缺陷 1131/1137/1147/1150/1157/1158/1167/1191/1192）
-        #   病史：深嵌套 json/xml/str SIGSEGV；2^32×2^32 图绕过尺寸校验；zip 32 位字段有符号 + 信任声明长度；
-        #         服务端 chunked 块大小截断/加法溢出；SSE 定长 8192 + `8192-off` 越界。
-        #   判据：P1–P12 正控 · C1–C17 缺陷面（崩溃即红）· S1 判据自证。
-        if: always()
-        run: |
-          set +e
-          bash examples/m505_mem_safety/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m505_mem_safety rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m505_mem_safety PASS"
-      - name: m508_recursion（解释轨深递归 + @tailrec · M508 · 缺陷 1153）
-        #   病史：用户递归 ~2400 帧 SIGSEGV（rc=139，无诊断）；docs/ERROR_CODES.md §2.2 登记的
-        #         R2003 在实现里 0 次出现；spec §6.4 的 @tailrec 在词法层就是 E1001。
-        #   判据：P1–P3 正控（浅递归 / 编译轨 100000 / 累加器）· C1–C4 深递归·互递归·try 包住
-        #         一律不得信号退出 · C5 @tailrec 100000 必须跑出 100000。
-        if: always()
-        run: |
-          set +e
-          bash examples/m508_recursion/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m508_recursion rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m508_recursion PASS"
-      - name: m510_lang_generics（泛型 / impl / 泛型约束 / spec · M510 · 缺陷 1163/1164/1165/1166）
-        #   病史：Box[int](42) 编译通过、运行期才失败且两轨错误码不一致；impl Shape:（缺 for）
-        #         静默接受；spec 声明 E3007 而实现 0 处；impl Trait for Type 在 spec §3.9 未记载。
-        #   判据：P1–P6 正控 · D1163/63c 显式类型参数 + 三轨同码 · D1164/64b impl 校验 ·
-        #         D1165b E3007 契约自洽（三种合法终局）+ 两条负控（删「保留码」标注 ⇒ 红 /
-        #         抹 §3.6 说明 ⇒ 红）· D1165a/c 约束不满足在解释轨与 VM 轨都运行期响亮 R1007 ·
-        #         D1166 §3.9 含示例。
-        if: always()
-        run: |
-          set +e
-          bash examples/m510_lang_generics/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m510_lang_generics rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m510_lang_generics PASS"
-      - name: m516_h2c（HTTP/2 第一步 h2c 明文真帧循环 → 公共管道 · M516）
-        #   口径 docs/HTTP2_DECISION.md v2：prior-knowledge 与 Upgrade: h2c 都走真帧层 →
-        #   px_http_dispatch_h2 → 与 h1.1/H3 同一张 handler 表（流控 / 多流 / POST body / 版本自报）。
-        #   判据：T1~T7 正控 + NC 负控（--no-h2 构建 ⇒ T1/T2 FAIL、T7 OK）。
-        if: always()
-        run: |
-          set +e
-          bash examples/m516_h2c/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m516_h2c rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m516_h2c PASS"
-      - name: m517_h2_alpn（HTTP/2 第二步 h2 over TLS · ALPN h2 → 真帧循环 → 公共管道 · M517）
-        #   口径 docs/HTTP2_DECISION.md v3：px_serve 轨 ALPN = { "h2", "http/1.1" }；
-        #   协商 h2 ⇒ 前导 → px_h2_serve_alpn → 与 h1.1/H3 同一张 handler 表。
-        #   判据：T1~T8 正控（含 curl 独立栈）+ S1/S2 范围判据（只有 px_serve 轨声明 h2）
-        #         + NC 负控（--no-h2 构建 ⇒ ALPN 只 http/1.1、T1/T4 FAIL、h1.1 OK）。
-        if: always()
-        run: |
-          set +e
-          bash examples/m517_h2_alpn/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m517_h2_alpn rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m517_h2_alpn PASS"
-      - name: m518_win32_gates（Windows 轨聚合进发布链 · run_all.sh 24 子门 · M518）
-        #   tests/win32/run_all.sh 的 24 条子门命令（.px 对拍 / W12~W5X）作为一条聚合门进全量门；
-        #   排除台账 4 门（run_w21_kinds/run_w22_route/run_w32_pkg/run_w43_storm）理由见脚本顶部。
-        #   判据：P1 台账 24 条 · P2 rc=1 才算红（rc=2 记 ENV-UNJUDGED）· P3 跳过集一致 · P4 20 绿。
-        #   ⚠ CI runner 无 podman/wine 镜像 ⇒ 子门 rc=2（环境不成立）⇒ 聚合门 rc=2 ⇒ 本步记 ENV 不判红
-        #     （与 m511/m513 同一口径）；真跑在本地全量门（quiet 独占档，需 podman + wine 镜像）。
-        if: always()
-        run: |
-          set +e
-          bash selfhost/check_m518_win32_gates.sh
-          rc=$?
-          if [ $rc -eq 2 ]; then echo "⚠ m518_win32_gates ENV（环境不成立 rc=2）"; exit 0; fi
-          if [ $rc -ne 0 ]; then echo "❌ m518_win32_gates rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m518_win32_gates PASS"
-      - name: m520_io_nonreg（读盘面「非普通文件」拒读 · M520 · 缺陷 1088）
-        #   病史（px 0.2.519 实测）：read_bytes(目录) 静默 rc=0/len=0；read_bytes/read_file(FIFO) 挂死。
-        #   修法：runtime.c px_read_nonreg_reason（stat + S_ISDIR/S_ISFIFO，open 之前判）四入口共用。
-        #   判据：C1–C4 目录/FIFO 两函数响亮 · C5–C7 正控（空文件/NUL/dev/null）· C8 同文 ·
-        #         C9 VM 轨同形 · C10 静态守卫。
-        if: always()
-        run: |
-          set +e
-          bash examples/m520_io_nonreg/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m520_io_nonreg rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m520_io_nonreg PASS"
-      - name: m520_import_nonreg（import 目标非普通文件 · M520 · 缺陷 1074）
-        #   病史：import FIFO ⇒ 两轨挂死（cg_load_module 的 read_file 阻塞 open）。
-        #   判据：C1–C4 目录/FIFO 两轨 rc=1 不挂死 · C5/C6/C7 正控（正常/空/不存在模块照旧）· C8 静态守卫。
-        if: always()
-        run: |
-          set +e
-          bash examples/m520_import_nonreg/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m520_import_nonreg rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m520_import_nonreg PASS"
-      - name: m520_read_at（read_at 越界必须响亮 · M520 · 缺陷 1102）
-        #   病史：read_at(p, 1000, 10)（5 字节）⇒ "" rc=0 零诊断（remain 被夹成 0）。
-        #   口径：offset > size 响亮 `io: 读取越界`；offset == size / 部分越界仍截断返回（不改）。
-        #   判据：C1 远越界响亮 · C2–C5 正控（EOF/部分/正常/len=0）· C6–C8 既有边界 · C9 VM 轨 · C10 静态守卫。
-        if: always()
-        run: |
-          set +e
-          bash examples/m520_read_at/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m520_read_at rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m520_read_at PASS"
-      - name: m521_stream_opts（http_get_stream 第 3 参 opts 可达 · M521 · 缺陷 1030）
-        #   修前：nargs != 2 前置 ⇒ 传 opts 即 R1002（M37/M136 的 opts 全不可达）。
-        #   修后：2/3 参；opts.timeout_ms 接读写超时 · opts.decode_gzip 接流式解压开关。
-        #   判据：C1 3 参 opts · C2 2 参回归 · C3a/C3b gzip 开关 · C4 timeout_ms 生效 · E1/E2 契约 · S1/S2 静态。
-        if: always()
-        run: |
-          set +e
-          bash examples/m521_stream_opts/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m521_stream_opts rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m521_stream_opts PASS"
-      - name: m521_udp_recv_timeout（udp_recv 第 3 参 opts{read_timeout_ms} · M521 · 缺陷 1029）
-        #   修前：udp_recv 只认 2 参、裸 recvfrom 无超时；修后 poll 等读就绪，超时返回 null。
-        #   判据：C1 超时 null + 真等待 · C2 有包源地址 · C3 timeout_ms 别名 · C4 2 参旧绕法回归 · E1 契约 · S 静态。
-        if: always()
-        run: |
-          set +e
-          bash examples/m521_udp_recv_timeout/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m521_udp_recv_timeout rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m521_udp_recv_timeout PASS"
-      - name: m521_ws_serve_host（ws_serve opts{host} · M521 · 缺陷 1026）
-        #   修前：ws_serve 恒 INADDR_ANY（全接口监听）、无 host 选项。
-        #   判据：T1 127.0.0.1 · T2 localhost · T3 默认 0.0.0.0 · T4 host=0.0.0.0 · E1 非法 host 响亮 · S 静态。
-        if: always()
-        run: |
-          set +e
-          bash examples/m521_ws_serve_host/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m521_ws_serve_host rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m521_ws_serve_host PASS"
-      - name: m522_abs_negzero（abs(-0.0) 双轨一致 · M522 · 缺陷 1090）
-        #   修前：解释轨 abs(-0.0) ⇒ -0.0（1.0/abs = -inf），C 轨 +0.0；修后解释轨按位清符号位。
-        #   判据：A1/A2 两轨一致 · P1-P3 正控 · S1 静态守卫。
-        if: always()
-        run: |
-          set +e
-          bash examples/m522_abs_negzero/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m522_abs_negzero rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m522_abs_negzero PASS"
-      - name: m522_json_nonfinite（JSON 非有限数值两侧响亮 · M522 · 缺陷 1087 + 1091）
-        #   修前：json_parse("1e999") ⇒ inf；json_stringify_go(NaN) ⇒ null。修后均 R1006 响亮。
-        #   判据：C1/C1b 越界 · C2/C2b/C2c 非有限序列化带 +Inf/-Inf/NaN · P1-P8 正控 · 两轨。
-        if: always()
-        run: |
-          set +e
-          bash examples/m522_json_nonfinite/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m522_json_nonfinite rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m522_json_nonfinite PASS"
-      - name: m522_hex_loud（hex_to_bytes 畸形输入 R1002 · M522 · 缺陷 1092）
-        #   修前：hex_to_bytes("zz")/("abc") ⇒ null rc=0（文档说报错；下游算出 sha256("null")）。
-        #   判据：C1/C2/C3 loud · P1-P4 正控 · S 静态守卫。
-        if: always()
-        run: |
-          set +e
-          bash examples/m522_hex_loud/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m522_hex_loud rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m522_hex_loud PASS"
-      - name: m522_pow_overflow（pow(int,int) 溢出/大指数 · M522 · 缺陷 1116）
-        #   修前：pow(2,63) 符号翻转 · pow(2,64)=0 · pow(2,10^12) 挂死；修后溢出/大指数走 float。
-        #   判据：C1 精确区 · C2-C5 溢出组不得为错值 int · C6 10s 内有结局 · P1-P5 正控 · 两轨。
-        if: always()
-        run: |
-          set +e
-          bash examples/m522_pow_overflow/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m522_pow_overflow rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m522_pow_overflow PASS"
-      - name: m522_write_payload（写盘族 data 实参类型守卫 · M522 · 缺陷 1120）
-        #   修前：write_bytes(p,null) 落 "null"；修后 write_file/write_at/append_file/write_bytes 非 str|bytes ⇒ R1002。
-        #   判据：W1-W6 loud · P1-P5 正控 · X1/X2 回读 · 两轨。
-        if: always()
-        run: |
-          set +e
-          bash examples/m522_write_payload/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m522_write_payload rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m522_write_payload PASS"
-      - name: m522_bytes_concat（bytes_concat 只收 bytes · M522 · 缺陷 1121）
-        #   修前：bytes_concat(bytes("a"),"b"/5/null) 静默串化；修后 R1002（与 bytes+string 同口径）。
-        #   判据：C1-C4 loud · P1-P4 正控 · S 静态 · 两轨。
-        if: always()
-        run: |
-          set +e
-          bash examples/m522_bytes_concat/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m522_bytes_concat rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m522_bytes_concat PASS"
-      - name: m522_sv_range（std.semver 范围语法不认识 ⇒ panic · M522 · 缺陷 1113）
-        #   修前：sv_satisfies("1.2.3", ">=1.2.3") ⇒ false；修后 panic R2001。
-        #   判据：C1-C6c loud · C7-C12 子集内正控 · C13 sv_cmp · C14 ^ 边界 · C15 sv_best。
-        if: always()
-        run: |
-          set +e
-          bash examples/m522_sv_range/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m522_sv_range rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m522_sv_range PASS"
-      - name: m522_exec_errno（exec 族失败带 errno 诊断 · M522 · 缺陷 1114）
-        #   修前：os_capture 失败一律 rc=127 + 空 stderr；修后 stderr 带 strerror，rc 仍 127。
-        #   判据：C1-C3 带 errno · C4 rc 仍 127 · C5-C8 正控 · 两轨。
-        if: always()
-        run: |
-          set +e
-          bash examples/m522_exec_errno/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m522_exec_errno rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m522_exec_errno PASS"
-      - name: m522_time_parse（time_parse %I/%p · %z 缺偏移 · 闰秒 · M522 · 缺陷 1105）
-        #   修前：%I/%p 往返 null · %z 缺偏移静默本地 · 闰秒 60 进位；修后全部按 Go 口径。
-        #   判据：C1-C6 缺陷面 · C7-C12 正控 · 两轨。
-        if: always()
-        run: |
-          set +e
-          bash examples/m522_time_parse/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m522_time_parse rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m522_time_parse PASS"
-      - name: m523_dup_toplevel（重复顶层定义 · M523 · 缺陷 1082）
-        #   修前：同文件重复 def 静默取后者；lint 漏顶层 var 重名。修后构建给 E4001 警告（rc 不变）+ lint L005 覆盖。
-        if: always()
-        run: |
-          set +e
-          bash examples/m523_dup_toplevel/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m523_dup_toplevel rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m523_dup_toplevel PASS"
-      - name: m523_match_exhaustive（match 未穷尽 E3006 · M523 · 缺陷 1083）
-        #   修前：match 非穷尽无静态检查；修后 build/lint 拒 E3006（语句位+表达式位）。
-        if: always()
-        run: |
-          set +e
-          bash examples/m523_match_exhaustive/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m523_match_exhaustive rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m523_match_exhaustive PASS"
-      - name: m523_error_code_reachability（错误码可达性审计 · M523 · 缺陷 1084）
-        #   文档错误码要么实现里有命中、要么在 docs/ERROR_CODE_ALLOW.tsv 登记例外。
-        if: always()
-        run: |
-          set +e
-          bash examples/m523_error_code_reachability/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m523_error_code_reachability rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m523_error_code_reachability PASS"
-      - name: m523_flow_static（顶层 return / 循环外 break/continue · M523 · 缺陷 1067 + 1068）
-        #   修前：顶层 return build rc=0 吞 main；循环外 break/continue 漏内部符号。修后 E4006 / E4007。
-        if: always()
-        run: |
-          set +e
-          bash examples/m523_flow_static/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m523_flow_static rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m523_flow_static PASS"
-      - name: m523_selective_import（选择性导入未匹配名 · M523 · 缺陷 1066）
-        #   修前：from a import Nope 零提示。修后默认告警、PX_STRICT_MODULE=1 ⇒ E4008。
-        if: always()
-        run: |
-          set +e
-          bash examples/m523_selective_import/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m523_selective_import rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m523_selective_import PASS"
-      - name: m523_px_test（px test 返回值传播 + 超时 · M523 · 缺陷 1075）
-        #   修前：return 2 仍 PASS；死循环挂死。修后 exit(返回值) + os_wait_timeout + [TIMEOUT]。
-        if: always()
-        run: |
-          set +e
-          bash examples/m523_px_test/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m523_px_test rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m523_px_test PASS"
-      - name: m523_fmt_parse_gate（px fmt 语法闸 · M523 · 缺陷 1079）
-        #   修前：fmt 对语法错误输入 rc=0 / -w 覆盖原件 / --check 误导。修后 pxpar 闸：不产出不写盘。
-        if: always()
-        run: |
-          set +e
-          bash examples/m523_fmt_parse_gate/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m523_fmt_parse_gate rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m523_fmt_parse_gate PASS"
-      - name: m523_lex_scale（字符串字面量词法 O(L²) · M523 · 缺陷 1098）
-        #   修前：40KB 字面量 3079ms vs 空行 202ms（14.9×）。修后 R40 ≤ 4.0。
-        if: always()
-        run: |
-          set +e
-          bash examples/m523_lex_scale/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m523_lex_scale rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m523_lex_scale PASS"
-      - name: m523_fatal_uncatchable（R2xxx 不可捕获 + VM 栈深 R2003 · M523 · 缺陷 1081）
-        #   修前：try{assert} 被捕获 rc=0；VM 递归挂死。修后 R2 跳过 try 帧 + VM 帧深 30000 ⇒ R2003。
-        if: always()
-        run: |
-          set +e
-          bash examples/m523_fatal_uncatchable/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m523_fatal_uncatchable rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m523_fatal_uncatchable PASS"
-      - name: m523_select_family（select 族：忙等 / rand 洗牌 / else-only · M523 · 缺陷 1073）
-        #   修前：VM 无 else select 忙等 · C 轨 rand() 洗牌 · 只有 case _ 时中文串写进 C。
-        if: always()
-        run: |
-          set +e
-          bash examples/m523_select_family/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m523_select_family rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m523_select_family PASS"
-      - name: m526_stdin_fifo（read_file/read_bytes 的 /dev/stdin 管道豁免 · M526 · 缺陷 1249）
-        #   修前：stdin 是管道时 read_file("/dev/stdin") ⇒ 不是普通文件（FIFO）⇒ CGI 全灭。
-        #   判据：三轨（interp/vm/c）正控 7 · 命名 FIFO/目录负控 4 · 静态守卫 3。
-        if: always()
-        run: |
-          set +e
-          bash examples/m526_stdin_fifo/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m526_stdin_fifo rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m526_stdin_fifo PASS"
-      - name: m526_http_target（h2/h3 桥 req[target] 口径统一 · M526 · 缺陷 1251）
-        #   修前：h2/h3 的 req 无 target 键（h1.1 有）⇒ CF 回源 h2 上跳转丢 path。
-        #   判据：h1.1/h2/h3 三栈同值（%2F 未解码 + ? 截断）· 撤行负控（h2 500、h1.1 仍 200）。
-        #   no_quic 平台（aarch64 CI）：opts.http3 ⇒ R1002（m180 口径），门自动只验 h1.1+h2c，
-        #     h3 族显式 SKIP 计数（h2/h3 共用 px_http_dispatch_hx，target 赋值同一处）。
-        if: always()
-        run: |
-          set +e
-          bash examples/m526_http_target/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m526_http_target rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m526_http_target PASS"
-      - name: m526_registry_bytes_concat（bytes_concat 收紧后的 registry 收口 · M526 · 缺陷 1250）
-        #   判据：registry 静态扫 0 字面量实参（扫描器有牙）· mysql my_recv_n 冒烟 · 去 bytes() 负控 R1002。
-        if: always()
-        run: |
-          set +e
-          bash examples/m526_registry_bytes_concat/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m526_registry_bytes_concat rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m526_registry_bytes_concat PASS"
-
-      - name: m528_ctrack_parity（aarch64 C 轨同步 D1081/D1082 · M528）
-        #   判据：C 轨重跑 m523_dup_toplevel / m523_fatal_uncatchable · dup 夹具跑出 2（后者胜）· f(100000) 正控 · 关守负控 SIGSEGV · 静态守卫。
-        if: always()
-        run: |
-          set +e
-          bash examples/m528_ctrack_parity/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m528_ctrack_parity rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m528_ctrack_parity PASS"
-
-      - name: m529_hx_bigbody（h2/h3 响应体流式 · D1253 · M529）
-        #   判据：h1.1/h2c/h3 各取 20MiB 对 md5 · h2 窗口饿死 RST_STREAM · 注入 16MiB 截断负控（no_quic 平台 h3 族 SKIP）。
-        if: always()
-        run: |
-          set +e
-          bash examples/m529_hx_bigbody/verify.sh
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "❌ m529_hx_bigbody rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m529_hx_bigbody PASS"
-
-      - name: m530_win_rand（Windows os_random_hex 恒 null · D1255 · M530）
-        #   判据：静态守卫（BCryptGenRandom 进 shim）· Linux 正控/负控 · Windows(wine) 正控/负控（PX_RAND_FAIL 响亮失败）。
-        #   ⚠ CI runner 无 pxwin（wine 台架）⇒ 门 rc=2（ENV-UNJUDGED）⇒ 本步记 ENV 不判红
-        #     （与 m518/m511/m513 同一口径）；wine 真跑在本地全量门 + 真机 ssh win（M530-STATUS）。
-        if: always()
-        run: |
-          set +e
-          bash examples/m530_win_rand/verify.sh
-          rc=$?
-          if [ $rc -eq 2 ]; then echo "⚠ m530_win_rand ENV（无 pxwin，wine 段跳过 rc=2）"; exit 0; fi
-          if [ $rc -ne 0 ]; then echo "❌ m530_win_rand rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m530_win_rand PASS"
-
-      - name: m530_win_spawn（Windows posix_spawnp GetLastError=87 · D1254 · M530）
-        #   判据：静态守卫（inh[] 函数作用域 / os_popen _WIN32 分支 / 响亮失败）· Linux 正负控 · Windows(wine) 正负控。
-        #   ⚠ CI runner 无 pxwin（wine 台架）⇒ 门 rc=2（ENV-UNJUDGED）⇒ 本步记 ENV 不判红
-        #     （与 m518/m511/m513 同一口径）；wine 真跑在本地全量门 + 真机 ssh win。
-        if: always()
-        run: |
-          set +e
-          bash examples/m530_win_spawn/verify.sh
-          rc=$?
-          if [ $rc -eq 2 ]; then echo "⚠ m530_win_spawn ENV（无 pxwin，wine 段跳过 rc=2）"; exit 0; fi
-          if [ $rc -ne 0 ]; then echo "❌ m530_win_spawn rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
-          echo "✅ m530_win_spawn PASS"
-
-
