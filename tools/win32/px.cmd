@@ -75,6 +75,7 @@ echo   root      : %PXROOT%
 if exist "%PXBIN%\pxc.exe"  (echo   compiler  : bin\pxc.exe  OK) else (echo   compiler  : bin\pxc.exe   MISSING ^<-- bad & set "BAD=1")
 if exist "%PXBIN%\pxi.exe"  (echo   interp    : bin\pxi.exe  OK) else (echo   interp    : bin\pxi.exe   MISSING ^<-- bad & set "BAD=1")
 if exist "%PXLIB%\objs.rsp" (echo   runtime   : lib\objs.rsp OK) else (echo   runtime   : lib\objs.rsp MISSING ^<-- bad & set "BAD=1")
+if exist "%PXBIN%\msquic.dll" echo   quic      : bin\msquic.dll OK ^(Windows QUIC/H3 ^= msquic^)
 
 call :detect_cc
 if "%CC%"=="" (
@@ -156,6 +157,10 @@ if not "%LRC%"=="0" (
   exit /b 6
 )
 
+rem M530 S3: QUIC package -- msquic.dll must sit next to the output exe
+if exist "%PXBIN%\msquic.dll" (
+  for %%O in ("%OUT%") do copy /y "%PXBIN%\msquic.dll" "%%~dpOmsquic.dll" >nul
+)
 for %%S in ("%OUT%") do echo build OK: %%~fS  ^(%%~zS bytes^)
 exit /b 0
 

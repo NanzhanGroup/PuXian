@@ -105,3 +105,26 @@
 - 构建：`tools/px --target x86_64-windows --with-quic`（**默认仍 `--no-quic`，M531 才翻**）；链接 `msquic.lib`，产物同目录复制 `msquic.dll`。
 - 门：`m530_win_quic`（`examples/m530_win_quic/verify.sh`）· 负控 `PX_MSQ_NEGCTL=1` · wine 台架开关 `PX_MSQ_WINE_WORKAROUND=1`（真机不带）。
 - 证据：`/data/autodrive/20261222-M530-S2-REAL.md`（含真机 84RM-UR2N 正/负控实测）。
+
+## 8 S3 构建开关联动（M530 · 2026-12-22）
+
+口径：**默认包（发行资产）仍不链 QUIC**；带 QUIC 的 Windows 包 = 手动 `--with-quic`（M531 才翻默认）。
+
+- `tools/px --with-quic`（S2 落）：仅 `--target x86_64-windows`；Windows 缺省仍 `--no-quic`。
+- `tools/win32/pick_rtdir.sh` 新增 `--quic` / `--no-quic`（**默认 `--no-quic`**）：
+  - 默认档**拒** QUIC 对象目录：含 `runtime_quic_msquic.o` 或 `runtime_h3.o` 的目录一律跳过。
+    为什么：本机同时有 `--with-quic --full` 缓存时，「mtime 最新」可能选中 QUIC 档 ⇒
+    默认发行包悄悄带 QUIC；且 `build_pxc_win.sh` 会链该目录**全部** `.o`，缺 `msquic.lib` 直接链接失败。
+  - `--quic` 档要求 `runtime_quic_msquic.o`（`nm` 见 `T px_register_quic`）+ `runtime_h3.o` 在位。
+- `tools/win32/make_wintool_pkg.sh --with-quic`（手动开关）：
+  - 包名 `PuXianWin-<ver>-x86_64-quic.zip`，**不占发行资产名**（`PuXianWin-<ver>-x86_64.zip` 仍默认 no-quic）；
+  - 缺省（不传）= no-quic 原样；`--skip-build` 与普通构建均适用；
+  - `lib/` 取 `pick_rtdir.sh --quic` 的 rtdir，另加 `msquic.lib`；`bin/msquic.dll`；`include/msquic/*`；
+    `lib/objs.rsp` 追一行 `lib/msquic.lib`；
+  - `px.cmd`：链接后若 `bin\msquic.dll` 在位 ⇒ 拷到产物同目录（命令行 `-o` 也按产物目录）；doctor 打 quic 行。
+- `tools/make_release.sh`（RELEASE.md）同口径：`runtime/` 行记 msquic；常用选项记
+  `px build --target x86_64-windows --with-quic <app.px>`（手动开关，缺省仍 `--no-quic`）。
+- 资产清单：发布资产不变（只有默认 `PuXianWin-<ver>-x86_64.zip`）；QUIC 包本段**不进发行**
+  （M531 S6 才翻默认 + 体积/许可证进 PROVENANCE）。
+- 门：`examples/m530_win_quic/verify.sh` 补 S5（静态：三处接线）与 S6（实打：--with-quic 包 ↔ 默认包
+  正/负控 —— 前者含 msquic.lib/dll + `objs.rsp` 有 `lib/msquic.lib`，后者一件都没有）。

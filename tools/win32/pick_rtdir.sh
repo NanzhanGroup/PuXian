@@ -26,17 +26,25 @@
 #  选项：
 #    --probe DIR       只校验指定目录（打包后自查用），不参与挑选
 #    --verbose         把每个候选目录的判定理由打到 stderr
+#    --quic            候选必须是「Windows + QUIC」构建（含 runtime_quic_msquic.o）
+#    --no-quic         （默认）候选必须**不含** QUIC 对象 —— 默认发行包不链 QUIC（M530 S3）
 # ============================================================
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PROBE=""
 VERBOSE=0
+# M530 S3：默认 no-quic —— 发行包（原 .rtcache 里最多的那类）必须不链 QUIC；
+#   本机若同时存在 --with-quic --full 的缓存目录，不加此闸会被「最新 mtime」选中 ⇒
+#   默认包悄悄带上 QUIC（且 build_pxc_win.sh 链全部 .o 会因缺 msquic.lib 链接失败）。
+NEED="no-quic"
 while [ $# -gt 0 ]; do
     case "$1" in
         --probe)   PROBE="$2"; shift 2 ;;
         --verbose) VERBOSE=1; shift ;;
-        -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+        --quic)    NEED="quic"; shift ;;
+        --no-quic) NEED="no-quic"; shift ;;
+        -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
         *) echo "pick_rtdir: 未知参数 $1" >&2; exit 2 ;;
     esac
 done
@@ -77,6 +85,21 @@ why_bad() {
     elif [ -f "$SRC_SH" ] && [ "$d/win32_compat.o" -ot "$SRC_SH" ]; then
         echo "win32_compat.o 早于 win32_compat.c（无内容快照，mtime 兜底）"; return
     fi
+
+    # 判据 5（M530 S3）：QUIC 档必须与请求一致 —— 默认发行包 no-quic，手动 --with-quic 才 quic。
+    #   识别口径：quic 构建必含 runtime_quic_msquic.o（导 px_register_quic）+ runtime_h3.o；
+    #   no-quic 构建 rt_src_files 里根本没有这两件（cuts 含 quic）。
+    case "$NEED" in
+        quic)
+            [ -f "$d/runtime_quic_msquic.o" ] || { echo "无 runtime_quic_msquic.o（不是 Windows+QUIC 构建）"; return; }
+            nm "$d/runtime_quic_msquic.o" 2>/dev/null | grep -q ' T px_register_quic' || { echo "runtime_quic_msquic.o 无 px_register_quic（QUIC 指纹不符）"; return; }
+            [ -f "$d/runtime_h3.o" ] || { echo "缺 runtime_h3.o（QUIC 构建不完整）"; return; }
+            ;;
+        no-quic)
+            [ ! -f "$d/runtime_quic_msquic.o" ] || { echo "含 runtime_quic_msquic.o（QUIC 构建；默认包不链 QUIC，要 QUIC 包用 --quic）"; return; }
+            [ ! -f "$d/runtime_h3.o" ] || { echo "含 runtime_h3.o（QUIC 构建；默认包不链 QUIC）"; return; }
+            ;;
+    esac
 }
 
 if [ -n "$PROBE" ]; then
@@ -100,13 +123,22 @@ for d in "$ROOT"/.rtcache/*/; do
 done
 
 if [ -z "$BEST" ]; then
-    cat >&2 <<'EOF'
-错误: 没有合格的 Windows 全量 runtime 对象目录（.rtcache）。
+    if [ "$NEED" = quic ]; then
+        cat >&2 <<'EOF'
+错误: 没有合格的「Windows + QUIC」全量 runtime 对象目录（.rtcache）。
+  需要先跑一次全量构建（--with-quic --full）：
+    ./tools/px build --target x86_64-windows --with-quic --full examples/hello.px
+  （判据：同默认档 + 含 runtime_quic_msquic.o（导 px_register_quic）+ runtime_h3.o）
+EOF
+    else
+        cat >&2 <<'EOF'
+错误: 没有合格的 Windows 全量 runtime 对象目录（.rtcache · no-quic 档）。
   需要先跑一次全量构建，生成 24+ 个 Windows .o：
     ./tools/px build --target x86_64-windows --full examples/hello.px
   （判据见本脚本头部：含 win32_compat.o、24+ 个 .o、runtime.o 引用
-    px_win_mkdir、win32_compat.o 导出 px_win_path_w、不比源码旧）
+    px_win_mkdir、win32_compat.o 导出 px_win_path_w、不比源码旧、不含 QUIC 对象）
 EOF
+    fi
     exit 1
 fi
 

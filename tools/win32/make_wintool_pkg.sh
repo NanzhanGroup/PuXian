@@ -23,6 +23,10 @@
 #   --ver VER  包版本；**缺省 = tools/px 的 SELFHOST_VER**（M519 · 用户令 12-17：
 #              Win 发行包与主版本同一口径，不再手工打 0.3.x 分叉号）
 #   --out DIR  产物根目录（默认 <仓库>/dist）。M519：门自己往临时目录出包，不依赖 untracked dist。
+#   --with-quic（M530 S3 · 手动开关）：打「带 QUIC/H3」的 Windows 开发工具包
+#              （产物 PuXianWin-<ver>-x86_64-quic.zip；lib/ 取 pick_rtdir.sh --quic 的 rtdir，
+#               多带 msquic.lib / bin/msquic.dll / include/msquic/）。
+#              **默认（不传）= no-quic**：发行资产 PuXianWin-<ver>-x86_64.zip 不链 QUIC，M531 才翻。
 # ============================================================
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -44,14 +48,16 @@ export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 mkdir -p "$XDG_CACHE_HOME" 2>/dev/null || true
 VER=""
 SKIP_BUILD=0
+WITH_QUIC=0
 OUT="$ROOT/dist"
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --ver) VER="$2"; shift 2 ;;
         --skip-build) SKIP_BUILD=1; shift ;;
+        --with-quic) WITH_QUIC=1; shift ;;
         --out) OUT="$2"; shift 2 ;;
-        -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
         *) echo "未知参数: $1" >&2; exit 2 ;;
     esac
 done
@@ -72,11 +78,16 @@ fi
 #   旧判据在「多个目录同为 27 个 .o」时按字典序命中**最旧**的一个 ⇒ 0.2.0~0.3.5
 #   的发行包 lib/ 全是 W11 之前的老对象（真机中文路径直接失败）。
 #   合格判据统一在 tools/win32/pick_rtdir.sh 里，本脚本只取结果。
-BEST=$(bash "$ROOT/tools/win32/pick_rtdir.sh") || exit 1
+if [ "$WITH_QUIC" = 1 ]; then
+    BEST=$(bash "$ROOT/tools/win32/pick_rtdir.sh" --quic) || exit 1
+else
+    BEST=$(bash "$ROOT/tools/win32/pick_rtdir.sh") || exit 1   # 默认档 = no-quic（M530 S3）
+fi
 BESTN=$(ls "$BEST"/*.o 2>/dev/null | wc -l)
 echo "运行时对象: $BEST（$BESTN 个 .o，$(stat -c %y "$BEST/runtime.o" | cut -d. -f1)）"
 
 NAME="PuXianWin-$VER-x86_64"
+[ "$WITH_QUIC" = 1 ] && NAME="$NAME-quic"   # M530 S3：手动 QUIC 包单独名字，不占发行资产名（PuXianWin-<ver>-x86_64.zip）
 case "$OUT" in /*) ;; *) OUT="$ROOT/$OUT" ;; esac   # --out 相对路径按仓库根解析
 DIST="$OUT"
 PKG="$DIST/$NAME"
@@ -145,6 +156,15 @@ cp -f "$RT/mbedtls/lib-windows/libmbedtls.a" \
       "$RT/mbedtls/lib-windows/libmbedx509.a" \
       "$RT/mbedtls/lib-windows/libmbedcrypto.a" "$PKG/lib/"
 cp -f "$RT/third_party/zlib/lib-windows/libz.a" "$PKG/lib/"
+# M530 S3：--with-quic 包多带 msquic（导入库 + dll + 头文件）—— 默认包一件都不带
+if [ "$WITH_QUIC" = 1 ]; then
+    cp -f "$RT/third_party/msquic/lib/msquic.lib" "$PKG/lib/" || { echo "错误: 缺 msquic.lib" >&2; exit 1; }
+    cp -f "$RT/third_party/msquic/dll/msquic.dll" "$PKG/bin/" || { echo "错误: 缺 msquic.dll" >&2; exit 1; }
+    mkdir -p "$PKG/include/msquic"
+    cp -f "$RT/third_party/msquic/include/msquic.h" "$RT/third_party/msquic/include/msquicp.h" \
+          "$RT/third_party/msquic/include/msquic_winuser.h" "$RT/third_party/msquic/include/sal_compat.h" \
+          "$PKG/include/msquic/" 2>/dev/null || { echo "错误: 拷 msquic 头失败" >&2; exit 1; }
+fi
 # 头文件不进 lib（避免和 include 重复占地方）
 find "$PKG/lib" -name '*.h' -delete
 
@@ -152,6 +172,7 @@ find "$PKG/lib" -name '*.h' -delete
 : > "$PKG/lib/objs.rsp"
 for o in "$PKG"/lib/*.o; do echo "lib/$(basename "$o")" >> "$PKG/lib/objs.rsp"; done
 for a in libmbedtls.a libmbedx509.a libmbedcrypto.a libz.a; do echo "lib/$a" >> "$PKG/lib/objs.rsp"; done
+[ "$WITH_QUIC" = 1 ] && echo "lib/msquic.lib" >> "$PKG/lib/objs.rsp"
 
 # ---- 5. 驱动脚本与说明 ----
 sed -e 's/\r$//' -e "s/@PXVER@/$VER/g" -e 's/$/\r/' tools/win32/px.cmd > "$PKG/px.cmd"   # 统一 CRLF：cmd.exe 对 LF 不稳；版本号随包注入（W22）

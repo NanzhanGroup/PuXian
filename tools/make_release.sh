@@ -155,7 +155,7 @@ PuXian 开发应用"，不提供源码改动/推送通道。源码见开源仓�
 | tools/routegen / cross_aarch64.sh / cross_multiarch.sh | 路由生成 / aarch64 交叉库构建 / 多架构（aarch64·armv7·riscv64）交叉库构建（可选，M67） |
 | bootstrap/pxc pxi pxl pxpar | 自举编译器 / 解释器 / lexer / parser 二进制 |
 | bootstrap/pxfmt pxlint pxdoc pxtest pxbench pxlsp pxmcp pxcheck | 自举工具链（fmt/lint/doc/test/bench/lsp/mcp/diagnostics） |
-| runtime/ | 构建必需 C 依赖（runtime*.c/h + mbedtls + miniz + sqlite3 + ngtcp2 + openssl，x86_64 与 aarch64 库均在） |
+| runtime/ | 构建必需 C 依赖（runtime*.c/h + mbedtls + miniz + sqlite3 + ngtcp2 + openssl，x86_64 与 aarch64 库均在；另含 Windows QUIC/H3 后端用的 msquic 2.6.5 头/导入库/dll —— M530） |
 | stdlib/ | 标准库（import std.* 必需） |
 | registry/ | 包库（import <包名> 用；\`pxpkg add/install\` 亦读取） |
 | RELEASE.md / LICENSE | 本说明 / Apache-2.0 |
@@ -190,6 +190,9 @@ tar xzf ${NAME}.tar.gz && cd ${NAME}
 ## 常用选项
 - \`px build --no-quic <app.px>\`：裁剪 QUIC/H3（去掉 ngtcp2/openssl 链接，
   runtime 侧 -DPX_NO_QUIC），产物更小、无第三方 QUIC 依赖（嵌入式/边缘设备场景）。
+- \`px build --target x86_64-windows --with-quic <app.px>\`：交叉编 Windows 可执行并带 QUIC/H3
+  （Windows 后端 = msquic 2.6.5；需本机有 \`x86_64-w64-mingw32-gcc\` 或 zig；产物同目录自动带
+  \`msquic.dll\`）。**Windows 默认仍 \`--no-quic\`（M531 才翻）**，明说才开（M530 手动开关）。
 - \`px build --cc aarch64-linux-musl-gcc --mbedtls-lib runtime/mbedtls/lib-aarch64
   --sqlite-obj runtime/third_party/sqlite3/sqlite3-aarch64.o --no-quic <app.px>\`：
   aarch64 交叉编译（本包已含目标架构 mbedtls/sqlite3/zlib 静态库，直接可编）。
