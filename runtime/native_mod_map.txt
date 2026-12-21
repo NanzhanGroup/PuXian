@@ -25,6 +25,7 @@ font_text_size=font
 h3_client_connect=quic
 h3_client_open_stream=quic
 h3_client_read_response=quic
+h3_client_read_response_big=quic
 h3_client_read_response_stream=quic
 h3_client_send_request=quic
 h3_client_send_request_stream=quic
