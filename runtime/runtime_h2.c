@@ -601,6 +601,10 @@ static long long h2_now_ms(void) {
     return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000);
 }
 
+// M529（D1253）：pump 等窗口时的读截止（0 = 不设）。设定后 h2_read_exact 到点即返回 -1，
+//   让 h2_pump_window 的 H2_PUMP_TIMEOUT_MS 真的生效（不被 SO_RCVTIMEO=15s / 30s 空闲判据拖住）。
+static long long g_h2_read_deadline = 0;
+
 static int h2_read_exact(PxConn* c, const unsigned char** pending, int* plen, unsigned char* buf, int n) {
     int got = 0;
     long long last_ms = h2_now_ms();
@@ -613,6 +617,7 @@ static int h2_read_exact(PxConn* c, const unsigned char** pending, int* plen, un
         last_ms = h2_now_ms();
     }
     while (got < n) {
+        if (g_h2_read_deadline && h2_now_ms() >= g_h2_read_deadline) return -1;
         ssize_t r = px_conn_read(c, buf + got, (size_t)(n - got));
         if (r > 0) { got += (int)r; last_ms = h2_now_ms(); continue; }
         if (r == 0) return -1; // EOF
@@ -691,7 +696,11 @@ static int h2_write_frame(PxConn* c, unsigned char ty, unsigned char flags, unsi
 #define H2_MAX_STREAMS 16
 #define H2_DEFAULT_WINDOW 65535L
 #define H2_DEFAULT_MAX_FRAME 16384
-#define H2_OUT_BODY_MAX (16 * 1024 * 1024)
+// M529（D1253）：响应体不再整包缓冲到 16MiB 上限 —— 流式发送：
+//   未发字节 ≥ H2_OUT_FLUSH_AT 就 flush（头先发，再按流控窗口分帧发 DATA）；发送窗口为 0 时
+//   在连接上 pump 帧等 WINDOW_UPDATE（其余帧排队回放）。内存上界 ≈ H2_OUT_FLUSH_AT + 一帧，与响应体大小无关。
+#define H2_OUT_FLUSH_AT (256 * 1024)
+#define H2_PUMP_TIMEOUT_MS 15000
 #define H2_RQ_BODY_MAX  (16 * 1024 * 1024)
 
 typedef struct H2Conn H2Conn;
@@ -721,7 +730,20 @@ typedef struct {
     int o_hblen;
     int o_sent_hdr, o_off, o_end_sent;
     long send_window;
+    // M529（D1253）：流式发送状态
+    struct H2Conn* hc;      // 回指（write 里 flush/pump 需要连接级窗口）
+    long long o_sent;       // 已发出的 DATA 载荷字节数（与 o_decl_len 对账）
+    int o_aborted;          // 写失败 / 长度不符 ⇒ 不发 END_STREAM（改 RST_STREAM）
 } H2Stream;
+
+// M529（D1253）：流式写期间 pump 到的「不能当场处理」的帧（HEADERS/DATA/…）排队，回主循环按序回放
+typedef struct H2Pend {
+    unsigned char fty, fflags;
+    unsigned int fstream;
+    int plen;
+    unsigned char* payload;
+    struct H2Pend* next;
+} H2Pend;
 
 struct H2Conn {
     PxConn* c;
@@ -731,6 +753,9 @@ struct H2Conn {
     char peer[96];
     H2Stream* streams;
     H2HpackDyn hpack;   // M521（缺陷 1234）：连接级 HPACK 动态表（跨请求共享）
+    H2Pend* pend_head;  // M529：pump 期间排队的帧（先于 socket 回放）
+    H2Pend* pend_tail;
+    int pump_active;    // M529：pump 重入闸（写内 pump 只许一层）
 };
 
 static void h2_peer_addr(PxConn* c, char* out, int cap) {
@@ -770,6 +795,7 @@ static H2Stream* h2_stream_new(H2Conn* hc, unsigned int id) {
             memset(s, 0, sizeof(*s));
             s->used = 1;
             s->id = id;
+            s->hc = hc;   // M529：流式发送需要回指连接
             s->send_window = hc->peer_init_window;
             return s;
         }
@@ -780,6 +806,50 @@ static H2Stream* h2_stream_new(H2Conn* hc, unsigned int id) {
 static void h2_reap(H2Conn* hc) {
     for (int i = 0; i < H2_MAX_STREAMS; i++)
         if (hc->streams[i].used && hc->streams[i].o_end_sent) h2_stream_free(&hc->streams[i]);
+}
+
+// M529（D1253）：该流响亮失败（RST_STREAM，不再发 END_STREAM）。之后该流的 write 一律返回 -1。
+static void h2_stream_rst(H2Conn* hc, H2Stream* st, unsigned int code) {
+    if (!hc || !st || !st->used || st->o_end_sent) return;
+    unsigned char p[4];
+    p[0] = (unsigned char)((code >> 24) & 0xff);
+    p[1] = (unsigned char)((code >> 16) & 0xff);
+    p[2] = (unsigned char)((code >> 8) & 0xff);
+    p[3] = (unsigned char)(code & 0xff);
+    h2_write_frame(hc->c, 3, 0, st->id, p, 4);
+    st->o_aborted = 1;
+    st->o_end_sent = 1;
+}
+
+// M529（D1253）：pump 期间的帧队列（FIFO；主循环先回放队列再读 socket）
+static int h2_pend_push(H2Conn* hc, unsigned char fty, unsigned char fflags, unsigned int fstream,
+                        unsigned char* payload, int plen) {
+    H2Pend* p = (H2Pend*)calloc(1, sizeof(H2Pend));
+    if (!p) return -1;
+    p->fty = fty; p->fflags = fflags; p->fstream = fstream; p->payload = payload; p->plen = plen;
+    if (hc->pend_tail) hc->pend_tail->next = p; else hc->pend_head = p;
+    hc->pend_tail = p;
+    return 0;
+}
+
+static int h2_pend_pop(H2Conn* hc, unsigned char* fty, unsigned char* fflags, unsigned int* fstream,
+                       unsigned char** payload, int* plen) {
+    H2Pend* p = hc->pend_head;
+    if (!p) return -1;
+    hc->pend_head = p->next;
+    if (!hc->pend_head) hc->pend_tail = NULL;
+    *fty = p->fty; *fflags = p->fflags; *fstream = p->fstream;
+    *payload = p->payload; *plen = p->plen;
+    free(p);
+    return 0;
+}
+
+// 取下一帧：先队列（pump 期间排队的）后 socket
+static int h2_next_frame(H2Conn* hc, unsigned char* fty, unsigned char* fflags, unsigned int* fstream,
+                         unsigned char** payload, int* plen) {
+    if (h2_pend_pop(hc, fty, fflags, fstream, payload, plen) == 0) return 0;
+    unsigned char hdr[9];
+    return h2_read_frame_c(hc->c, hdr, payload, plen, fty, fflags, fstream);
 }
 
 // ---- PxHttpOut 的 h2 实现（impl = H2Stream*）：缓冲，dispatch 返回后 flush ----
@@ -798,23 +868,51 @@ static void h2_out_begin(PxHttpOut* o, int status, const char* ct, long long bod
     st->o_off = 0;
     st->o_sent_hdr = 0;
     st->o_end_sent = 0;
+    st->o_done = 0;
+    st->o_sent = 0;
+    st->o_aborted = 0;
 }
 
+static void h2_flush_stream(H2Conn* hc, H2Stream* st);
+static int h2_pump_window(H2Conn* hc, H2Stream* st);
+
+// M529（D1253）：流式发送。响应体不再受 16MiB 整包上限约束：
+//   · 未发字节 ≥ H2_OUT_FLUSH_AT 就立刻 flush（头先发，再按流控窗口分帧发 DATA）；
+//   · 发送窗口为 0（对端还没给 WINDOW_UPDATE）⇒ 在连接上 pump 帧等窗口（其余请求帧排队回放）；
+//   · pump 超时 / 对端 RST / 写失败 ⇒ 该流 RST_STREAM（绝不「发一半就 END_STREAM」）。
 static int h2_out_write(PxHttpOut* o, const void* buf, size_t n) {
     H2Stream* st = (H2Stream*)o->impl;
     if (n == 0) return 0;
-    if (st->o_blen + (int)n > st->o_bcap) {
-        int nc = st->o_bcap > 0 ? st->o_bcap * 2 : 4096;
-        while (nc < st->o_blen + (int)n && nc < H2_OUT_BODY_MAX) nc *= 2;
-        if (nc >= H2_OUT_BODY_MAX) nc = H2_OUT_BODY_MAX;
-        if (nc < st->o_blen + (int)n) return -1;
-        unsigned char* nb = (unsigned char*)realloc(st->o_body, (size_t)nc);
-        if (!nb) return -1;
-        st->o_body = nb;
-        st->o_bcap = nc;
+    if (st->o_aborted || st->o_end_sent) return -1;
+    if ((size_t)st->o_blen + n > (size_t)st->o_bcap) {
+        if (st->o_off > 0) {   // 先压实已发前缀
+            int rest = st->o_blen - st->o_off;
+            if (rest > 0) memmove(st->o_body, st->o_body + st->o_off, (size_t)rest);
+            st->o_blen = rest;
+            st->o_off = 0;
+        }
+        if ((size_t)st->o_blen + n > (size_t)st->o_bcap) {
+            size_t nc = st->o_bcap > 0 ? (size_t)st->o_bcap * 2 : 65536;
+            while (nc < (size_t)st->o_blen + n) nc *= 2;
+            unsigned char* nb = (unsigned char*)realloc(st->o_body, nc);
+            if (!nb) { h2_stream_rst(st->hc, st, 0x2); return -1; }
+            st->o_body = nb;
+            st->o_bcap = (int)nc;
+        }
     }
     memcpy(st->o_body + st->o_blen, buf, n);
     st->o_blen += (int)n;
+    if (st->o_blen - st->o_off >= H2_OUT_FLUSH_AT && st->hc) {
+        h2_flush_stream(st->hc, st);
+        while (st->o_blen > st->o_off && !st->o_aborted && !st->o_end_sent) {
+            if (h2_pump_window(st->hc, st) <= 0) break;
+            h2_flush_stream(st->hc, st);
+        }
+        if (st->o_blen > st->o_off) {   // 还有没发出去的 ⇒ 响亮失败（RST_STREAM）
+            h2_stream_rst(st->hc, st, 0x2);
+            return -1;
+        }
+    }
     return (int)n;
 }
 
@@ -925,33 +1023,54 @@ static void h2_encode_response(H2Stream* st) {
 
 // ---- 发送（流控窗口约束；窗口为 0 就停下等 WINDOW_UPDATE）----
 
+// M529（D1253）：流式 flush —— 头在第一次 flush 时发出（body 还没写完也发，content-length 来自 begin）；
+//   DATA 按流控窗口/MAX_FRAME_SIZE 分帧，END_STREAM 只打在「全部发完」的最后一帧（或空 DATA）上；
+//   声明长度与实际发出不符 ⇒ RST_STREAM（响亮失败），绝不发一半就 END_STREAM。
 static void h2_flush_stream(H2Conn* hc, H2Stream* st) {
-    if (!st->used || !st->o_done || st->o_end_sent || !st->o_begun) return;
+    if (!st->used || !st->o_begun || st->o_end_sent || st->o_aborted) return;
     if (!st->o_sent_hdr) {
         if (!st->o_hblock) h2_encode_response(st);
         if (!st->o_hblock) return;
-        int empty_body = (st->o_blen == 0);
-        unsigned char fl = (unsigned char)(0x4 | (empty_body ? 0x1 : 0x0));
-        if (h2_write_frame(hc->c, 1, fl, st->id, st->o_hblock, st->o_hblen) != 0) { st->o_end_sent = 1; return; }
+        int ended = (st->o_done && st->o_blen == st->o_off);   // 无 body（空响应 / head_only）⇒ 头部直接 END_STREAM
+        unsigned char fl = (unsigned char)(0x4 | (ended ? 0x1 : 0x0));
+        if (h2_write_frame(hc->c, 1, fl, st->id, st->o_hblock, st->o_hblen) != 0) {
+            st->o_aborted = 1;
+            st->o_end_sent = 1;
+            return;
+        }
         st->o_sent_hdr = 1;
-        if (empty_body) { st->o_end_sent = 1; return; }
+        if (ended) { st->o_end_sent = 1; return; }
     }
     while (st->o_off < st->o_blen) {
         long avail = hc->conn_window < st->send_window ? hc->conn_window : st->send_window;
-        if (avail <= 0) return;   // 等 WINDOW_UPDATE（不超窗发出）
+        if (avail <= 0) return;   // 等 WINDOW_UPDATE（h2_out_write 里 pump 等；不超窗发）
         int chunk = st->o_blen - st->o_off;
         if (chunk > hc->peer_max_frame) chunk = hc->peer_max_frame;
         if ((long)chunk > avail) chunk = (int)avail;
-        int last = (st->o_off + chunk >= st->o_blen);
+        int last = (st->o_done && (st->o_off + chunk >= st->o_blen));
         if (h2_write_frame(hc->c, 0, last ? 0x1 : 0x0, st->id, st->o_body + st->o_off, chunk) != 0) {
+            st->o_aborted = 1;
             st->o_end_sent = 1;
             return;
         }
         st->o_off += chunk;
+        st->o_sent += chunk;
         hc->conn_window -= chunk;
         st->send_window -= chunk;
-        if (last) st->o_end_sent = 1;
+        if (last) { st->o_end_sent = 1; return; }
     }
+    if (!st->o_done) return;
+    // 到这里：body 已全部发出（o_off == o_blen）但 END_STREAM 还没发
+    if (!st->o_head_only && st->o_decl_len >= 0 && st->o_sent != st->o_decl_len) {
+        h2_stream_rst(hc, st, 0x2);   // 声明长度 ≠ 实发 ⇒ 响亮失败
+        return;
+    }
+    if (h2_write_frame(hc->c, 0, 0x1, st->id, NULL, 0) != 0) {
+        st->o_aborted = 1;
+        st->o_end_sent = 1;
+        return;
+    }
+    st->o_end_sent = 1;
 }
 
 static void h2_flush_all(H2Conn* hc) {
@@ -1014,6 +1133,82 @@ static void h2_apply_settings(H2Conn* hc, const unsigned char* payload, int plen
     }
 }
 
+// M529（D1253）：流式发送窗口为 0 时，在连接上 pump 帧等 WINDOW_UPDATE。
+//   返回 1 = 拿到了窗口更新（调用方重试 flush）；0 = 超时/重入；-1 = 对端 RST 该流 / GOAWAY / 读错。
+//   只当场处理连接控制帧（WINDOW_UPDATE / SETTINGS / PING / RST_STREAM / GOAWAY）；
+//   其余（新请求的 HEADERS、DATA…）按到达顺序排队，主循环 h2_next_frame 先队列后 socket 回放。
+static int h2_pump_window(H2Conn* hc, H2Stream* st) {
+    if (hc->pump_active) return 0;
+    hc->pump_active = 1;
+    int rc = 0;
+    long long to_ms = H2_PUMP_TIMEOUT_MS;
+    const char* te = getenv("PX_H2_PUMP_TIMEOUT_MS");   // 测试钩子（负控/饥饿用例缩短等待）
+    if (te && te[0]) { long v = atol(te); if (v > 0 && v < 600000) to_ms = v; }
+    long long deadline = h2_now_ms() + to_ms;
+    // 读截止 + 短 SO_RCVTIMEO：让 pump 超时按 to_ms 收口（默认 SO_RCVTIMEO=15s 会把等待拖长）
+    struct timeval oldtv;
+    socklen_t oldtl = sizeof(oldtv);
+    int have_old = (getsockopt(hc->c->fd, SOL_SOCKET, SO_RCVTIMEO, &oldtv, &oldtl) == 0);
+    struct timeval ntv;
+    ntv.tv_sec = 0;
+    ntv.tv_usec = 100 * 1000;
+    setsockopt(hc->c->fd, SOL_SOCKET, SO_RCVTIMEO, &ntv, sizeof(ntv));
+    long long old_deadline = g_h2_read_deadline;
+    g_h2_read_deadline = deadline;
+    while (h2_now_ms() < deadline) {
+        unsigned char hdr[9];
+        unsigned char* payload = NULL;
+        int plen = 0;
+        unsigned char fty = 0, fflags = 0;
+        unsigned int fstream = 0;
+        if (h2_read_frame_c(hc->c, hdr, &payload, &plen, &fty, &fflags, &fstream) != 0) { rc = -1; break; }
+        if (fty == 8) {   // WINDOW_UPDATE
+            if (plen >= 4) {
+                unsigned int inc = ((unsigned int)payload[0] << 24) | ((unsigned int)payload[1] << 16) |
+                                   ((unsigned int)payload[2] << 8) | (unsigned int)payload[3];
+                inc &= 0x7fffffffu;
+                if (fstream == 0) hc->conn_window += inc;
+                else {
+                    H2Stream* s2 = h2_stream_find(hc, fstream);
+                    if (s2) s2->send_window += inc;
+                }
+                rc = 1;
+            }
+            free(payload);
+            break;   // 回到调用方重试 flush（窗口可能仍为 0 ⇒ 再来一轮 pump）
+        }
+        if (fty == 4) {   // SETTINGS
+            if (!(fflags & 0x1)) {
+                h2_apply_settings(hc, payload, plen);
+                h2_write_frame(hc->c, 4, 0x1, 0, NULL, 0);
+                rc = 1;   // INITIAL_WINDOW_SIZE 可能调大 ⇒ 让调用方重试
+            }
+            free(payload);
+            if (rc == 1) break;
+            continue;
+        }
+        if (fty == 6) {   // PING
+            if (!(fflags & 0x1) && plen == 8) h2_write_frame(hc->c, 6, 0x1, 0, payload, 8);
+            free(payload);
+            continue;
+        }
+        if (fty == 7) { free(payload); rc = -1; break; }   // GOAWAY
+        if (fty == 3) {   // RST_STREAM
+            if (fstream == st->id) { free(payload); rc = -1; break; }
+            H2Stream* s2 = h2_stream_find(hc, fstream);
+            if (s2) h2_stream_free(s2);
+            free(payload);
+            continue;
+        }
+        if (h2_pend_push(hc, fty, fflags, fstream, payload, plen) != 0) { free(payload); rc = -1; break; }
+        // payload 所有权已交给队列
+    }
+    g_h2_read_deadline = old_deadline;
+    if (have_old) setsockopt(hc->c->fd, SOL_SOCKET, SO_RCVTIMEO, &oldtv, sizeof(oldtv));
+    hc->pump_active = 0;
+    return rc;
+}
+
 static H2Conn* h2_conn_new(PxConn* c) {
     H2Conn* hc = (H2Conn*)calloc(1, sizeof(H2Conn));
     if (!hc) return NULL;
@@ -1041,6 +1236,12 @@ static void h2_conn_free(H2Conn* hc) {
     if (!hc) return;
     for (int i = 0; i < H2_MAX_STREAMS; i++)
         if (hc->streams[i].used) h2_stream_free(&hc->streams[i]);
+    while (hc->pend_head) {   // M529：清 pump 期间排队的帧
+        H2Pend* p = hc->pend_head;
+        hc->pend_head = p->next;
+        free(p->payload);
+        free(p);
+    }
     h2_hpack_dyn_clear(&hc->hpack);
     free(hc->streams);
     free(hc);
@@ -1053,7 +1254,7 @@ static void h2_frame_loop(H2Conn* hc) {
         int plen_out = 0;
         unsigned char fty = 0, fflags = 0;
         unsigned int fstream = 0;
-        if (h2_read_frame_c(hc->c, hdr, &payload, &plen_out, &fty, &fflags, &fstream) != 0) break;
+        if (h2_next_frame(hc, &fty, &fflags, &fstream, &payload, &plen_out) != 0) break;
         int quit = 0;
         switch (fty) {
             case 0: {   // DATA
@@ -1086,7 +1287,8 @@ static void h2_frame_loop(H2Conn* hc) {
                     wu[2] = (unsigned char)((inc >> 8) & 0xff);
                     wu[3] = (unsigned char)(inc & 0xff);
                     h2_write_frame(hc->c, 8, 0, 0, wu, 4);
-                    if (st) h2_write_frame(hc->c, 8, 0, st->id, wu, 4);
+                    // M529：dispatch 里的 pump 可能把该流回收/重置（st->id 清 0）⇒ 用帧上的流号
+                    if (st) h2_write_frame(hc->c, 8, 0, fstream, wu, 4);
                 }
                 break;
             }
@@ -1109,12 +1311,12 @@ static void h2_frame_loop(H2Conn* hc) {
                 free(payload); payload = NULL;
                 int hflags = fflags;
                 while (!(hflags & 0x4)) {   // CONTINUATION 直到 END_HEADERS
-                    unsigned char chdr[9];
                     unsigned char* cp = NULL;
                     int cplen = 0;
                     unsigned char cty = 0, cfl = 0;
                     unsigned int cst = 0;
-                    if (h2_read_frame_c(hc->c, chdr, &cp, &cplen, &cty, &cfl, &cst) != 0) {
+                    // M529：走 h2_next_frame（先队列后 socket）—— pump 期间排队的 CONTINUATION 也按序取到
+                    if (h2_next_frame(hc, &cty, &cfl, &cst, &cp, &cplen) != 0) {
                         free(hbuf); hbuf = NULL; quit = 1; break;
                     }
                     if (cty != 9 || cst != sid) { free(cp); free(hbuf); hbuf = NULL; quit = 1; break; }

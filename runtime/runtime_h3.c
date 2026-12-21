@@ -1074,7 +1074,39 @@ static LXValue bi_h3_client_read_response_stream(LXValue* args, int nargs, void*
     return d;
 }
 
-// ==================== 旧 API 兼容（M47 单流语义 = 默认流）====================
+// M529（D1253）：读大响应 —— HEADERS + 多个 DATA 帧直到流 FIN（>16MiB 响应走分帧路径）。
+//   h3_client_read_response_stream 只取「HEADERS + 单个 DATA 帧」（单消息语义）；
+//   本题材的响应是多 DATA 帧 + FIN，必须读到 FIN 才算完整。
+static LXValue bi_h3_client_read_response_big(LXValue* args, int nargs, void* ctx) {
+    (void)ctx;
+    if (nargs != 3 || args[0].type != PX_INT || args[1].type != PX_INT || args[2].type != PX_INT)
+        px_error("R1002: h3_client_read_response_big 需要 (conn, sid, timeout_ms)");
+    int64_t conn = args[0].as.i;
+    int64_t sid = args[1].as.i;
+    int64_t timeout = args[2].as.i;
+    LXValue fields; uint8_t* bd = NULL; int blen = 0;
+    int st = h3_read_section(conn, sid, timeout, &fields, &bd, &blen);
+    if (st != 0) { free(bd); return px_null(); }
+    for (;;) {   // 后续 DATA 帧直到 FIN
+        uint8_t* d = NULL; int dl = 0;
+        int t = h3_take_frame(conn, sid, &d, &dl, timeout);
+        if (t == H3_FRAME_DATA) {
+            uint8_t* nb = (uint8_t*)realloc(bd, (size_t)(blen + dl));
+            if (!nb) { free(d); free(bd); return px_null(); }
+            bd = nb;
+            if (dl > 0) memcpy(bd + blen, d, (size_t)dl);
+            blen += dl;
+            free(d);
+            continue;
+        }
+        free(d);
+        if (px_quic_raw_stream_fin(conn, sid) == 1) break;
+        if (t != -1) break;   // 协议错 / 其他帧：按已收到的返回（由调用方按长度/md5 判红）
+    }
+    LXValue d = h3_fields_to_response(fields, sid, bd, blen);
+    free(bd);
+    return d;
+}
 
 // h3_serve_read_request(conn, timeout_ms) -> dict|null
 static LXValue bi_h3_serve_read_request(LXValue* args, int nargs, void* ctx) {
@@ -1172,7 +1204,6 @@ static LXValue bi_h3_client_read_response(LXValue* args, int nargs, void* ctx) {
 // （RFC 9114 §6.2 标准，aioquic/S4 验证完整接收）。
 #define H3_SEND_SINGLE_MAX (700 * 1024)     // 单消息（HEADERS+DATA 一次组装）body 上限
 #define H3_DATA_CHUNK_MAX  (600 * 1024)     // 分帧模式每 DATA 帧体上限
-#define H3_OUT_BODY_MAX    (16 * 1024 * 1024) // H3 响应体缓冲 MVP 上限（超限截断）
 
 // extra_headers（"\r\n" 结尾 "K: V" 文本，同 HTTP/1.1 begin 入参）→ headers list
 static void h3_extra_to_headers(LXValue hdrlist, const char* extra) {
@@ -1213,15 +1244,22 @@ static void h3_extra_to_headers(LXValue hdrlist, const char* extra) {
     }
 }
 
-// H3 输出上下文：缓冲整个响应，end() 时编码发送（单线程串行，无需跨响应并发）
+// H3 输出上下文：M529（D1253）起流式 —— body > H3_SEND_SINGLE_MAX 时 write 就把 HEADERS + DATA 分块发出，
+//   缓冲只留未发余量（≤ H3_DATA_CHUNK_MAX），不再有 16MiB 整包上限。
 typedef struct {
     int64_t conn, sid;
     int status;
     int head_only;
     int done;             // 响应已发送（防重复）
     LXValue fields;       // 响应字段（:status + headers list）
-    uint8_t* body;        // body 缓冲（begin/write 累积）
+    uint8_t* body;        // body 缓冲（begin/write 累积；流式时只留未发部分）
     int blen, bcap;
+    // M529（D1253）：流式发送状态
+    int hdr_sent;         // HEADERS 已提前发出（之后走 DATA 块 + FIN）
+    int send_failed;      // 发送失败 ⇒ 不发 FIN（RESET_STREAM 响亮失败）
+    long long declared;   // begin 声明的 content-length
+    long long sent_total; // 已发出的 body 字节
+    int rd_roots, rd_marks; // 登记界面（fields 在 begin→send 之间防 GC；调用方 dispatch 后 restore）
 } h3_out_ctx;
 
 static LXValue h3_out_make_fields(int status, const char* ct, long long body_len,
@@ -1252,29 +1290,100 @@ static void h3_out_begin(PxHttpOut* o, int status, const char* ct, long long bod
     c->status = status;
     c->head_only = head_only;
     c->done = 0;
+    c->declared = body_len;
+    c->hdr_sent = 0;
+    c->send_failed = 0;
+    c->sent_total = 0;
     c->fields = h3_out_make_fields(status, ct, body_len, head_only, extra_headers);
+    px_root_push_keep(c->fields);   // M529：fields 要活到 send（期间 write 会分配）⇒ 由调用方 dispatch 后 restore
     c->blen = 0;
-    if (body_len > 0 && body_len < H3_OUT_BODY_MAX && !c->body) {
+    if (body_len > 0 && body_len <= H3_SEND_SINGLE_MAX && !c->body) {
         c->body = (uint8_t*)malloc((size_t)body_len);
         if (c->body) c->bcap = (int)body_len;
     }
 }
 
+// M529（D1253）：整帧发完（quic_write_stream_bytes 会因拥塞窗口/流控窗口只写一部分，且每次
+//   调用只有 QUIC_WRITE_STALL_MS(200ms) 的无进展预算）⇒ 续写余量；200ms 无进展不算终局失败，
+//   在总预算内重试（对端一边收一边扩窗，一次扩窗就可能 > 200ms）。
+//   返回 0 = 全帧发出；-1 = 失败（总预算内一直无进展 / 对端关）。
+#define H3_SEND_FRAME_BUDGET_MS 20000
+static int h3_send_frame_all(int64_t conn, int64_t sid, const uint8_t* buf, int len) {
+    int off = 0;
+    int64_t deadline = (int64_t)time(NULL) * 1000 + H3_SEND_FRAME_BUDGET_MS;   // 秒级时钟够用（预算 20s）
+    for (;;) {
+        while (off < len) {
+            int64_t s = px_quic_raw_send_on(conn, sid, buf + off, len - off, 0);
+            if (s > 0) { off += (int)s; continue; }
+            break;
+        }
+        if (off >= len) return 0;
+        if ((int64_t)time(NULL) * 1000 > deadline) return -1;
+    }
+}
+
+// M529（D1253）：把 HEADERS（若未发）+ 已缓冲的 body 打成 <=H3_DATA_CHUNK_MAX 的 DATA 帧发出；
+//   剩余的（< 一个 chunk 的尾巴）留在缓冲里。返回 0 成功 / -1 失败（已置 send_failed）。
+static int h3_out_flush_stream(h3_out_ctx* c) {
+    if (!c->hdr_sent) {
+        LXObject* fo = c->fields.as.obj;
+        uint8_t* q = (uint8_t*)malloc(H3_BUF_MAX);
+        uint8_t* f = (uint8_t*)malloc(H3_BUF_MAX + 16);
+        if (!q || !f) { free(q); free(f); c->send_failed = 1; return -1; }
+        int qn = px_h3_qenc(q, fo->as.list.items, fo->as.list.len);
+        if (qn < 0) qn = 0;
+        int fn = h3_build_frame(f, H3_FRAME_HEADERS, q, qn);
+        int hr = h3_send_frame_all(c->conn, c->sid, f, fn);
+        free(q); free(f);
+        if (hr != 0) {
+            if (getenv("PX_H3_DEBUG")) fprintf(stderr, "[h3] flush HEADERS fail fn=%d\n", fn);
+            c->send_failed = 1; return -1;
+        }
+        c->hdr_sent = 1;
+    }
+    if (c->blen <= 0) return 0;
+    uint8_t* f = (uint8_t*)malloc((size_t)H3_DATA_CHUNK_MAX + 32);
+    if (!f) { c->send_failed = 1; return -1; }
+    int off = 0;
+    while (c->blen - off > 0) {
+        int chunk = c->blen - off;
+        if (chunk > H3_DATA_CHUNK_MAX) chunk = H3_DATA_CHUNK_MAX;
+        int fn = h3_build_frame(f, H3_FRAME_DATA, c->body + off, chunk);
+        if (h3_send_frame_all(c->conn, c->sid, f, fn) != 0) {
+            if (getenv("PX_H3_DEBUG")) fprintf(stderr, "[h3] flush DATA fail chunk=%d fn=%d blen=%d sent=%lld\n", chunk, fn, c->blen, c->sent_total);
+            free(f); c->send_failed = 1; return -1;
+        }
+        off += chunk;
+        c->sent_total += chunk;
+    }
+    free(f);
+    if (off > 0) {   // 压实：只留未发尾巴
+        int rest = c->blen - off;
+        if (rest > 0) memmove(c->body, c->body + off, (size_t)rest);
+        c->blen = rest;
+    }
+    return 0;
+}
+
 static int h3_out_write(PxHttpOut* o, const void* buf, size_t n) {
     h3_out_ctx* c = (h3_out_ctx*)o->impl;
     if (n == 0) return 0;
+    if (c->send_failed) return -1;
     if (c->blen + (int)n > c->bcap) {
-        int nc = c->bcap > 0 ? c->bcap * 2 : 65536;
-        while (nc < c->blen + (int)n && nc < H3_OUT_BODY_MAX) nc *= 2;
-        if (nc >= H3_OUT_BODY_MAX) nc = H3_OUT_BODY_MAX;
-        if (nc < c->blen + (int)n) return -1;   // 超 MVP 上限
-        uint8_t* nd = (uint8_t*)realloc(c->body, (size_t)nc);
-        if (!nd) return -1;
+        size_t nc = c->bcap > 0 ? (size_t)c->bcap * 2 : 65536;
+        while (nc < (size_t)c->blen + n) nc *= 2;
+        uint8_t* nd = (uint8_t*)realloc(c->body, nc);
+        if (!nd) { c->send_failed = 1; return -1; }
         c->body = nd;
-        c->bcap = nc;
+        c->bcap = (int)nc;
     }
     memcpy(c->body + c->blen, buf, n);
     c->blen += (int)n;
+    // M529（D1253）：body 超过单消息上限 ⇒ 转流式（先发 HEADERS，再按 chunk 发 DATA）；
+    //   之后每攒够一个 chunk 就发一帧。内存只留未发尾巴。
+    if ((!c->hdr_sent && c->blen > H3_SEND_SINGLE_MAX) || (c->hdr_sent && c->blen >= H3_DATA_CHUNK_MAX)) {
+        if (h3_out_flush_stream(c) != 0) return -1;
+    }
     return (int)n;
 }
 
@@ -1290,19 +1399,18 @@ static bool h3_send_response_big(int64_t conn, int64_t sid, LXValue fields,
     int qn = px_h3_qenc(q, fo->as.list.items, fo->as.list.len);
     if (qn < 0) qn = 0;
     int fn = h3_build_frame(f, H3_FRAME_HEADERS, q, qn);
-    int64_t s1 = px_quic_raw_send_on(conn, sid, f, fn, 0);
-    bool ok = s1 >= 0;
+    bool ok = (h3_send_frame_all(conn, sid, f, fn) == 0);
     int off = 0;
     while (off < blen) {
         int chunk = blen - off;
         if (chunk > H3_DATA_CHUNK_MAX) chunk = H3_DATA_CHUNK_MAX;
         fn = h3_build_frame(f, H3_FRAME_DATA, bd + off, chunk);
-        if (px_quic_raw_send_on(conn, sid, f, fn, 0) < 0) { ok = false; break; }
+        if (h3_send_frame_all(conn, sid, f, fn) != 0) { ok = false; break; }
         off += chunk;
     }
     if (blen == 0) {   // 空 body 也发一个空 DATA（对齐单消息 HEADERS+DATA 语义）
         fn = h3_build_frame(f, H3_FRAME_DATA, NULL, 0);
-        if (px_quic_raw_send_on(conn, sid, f, fn, 0) < 0) ok = false;
+        if (h3_send_frame_all(conn, sid, f, fn) != 0) ok = false;
     }
     // M53-S4：大响应结束 → 流 FIN（RFC 9114 响应以流结束结束；aioquic 等标准客户端依赖）
     px_quic_raw_send_on(conn, sid, NULL, 0, 1);
@@ -1311,6 +1419,22 @@ static bool h3_send_response_big(int64_t conn, int64_t sid, LXValue fields,
 }
 
 static void h3_out_send(h3_out_ctx* c) {
+    if (c->send_failed) {   // M529：发送已失败 ⇒ RESET_STREAM 响亮失败（不发 FIN）
+        px_quic_raw_reset_stream(c->conn, c->sid, 0x100);
+        return;
+    }
+    if (c->hdr_sent) {      // M529：流式路径 —— 余量 chunk + 长度对账 + FIN
+        if (c->blen > 0 && h3_out_flush_stream(c) != 0) {
+            px_quic_raw_reset_stream(c->conn, c->sid, 0x100);
+            return;
+        }
+        if (!c->head_only && c->declared >= 0 && c->sent_total != c->declared) {
+            px_quic_raw_reset_stream(c->conn, c->sid, 0x100);   // 声明长度 ≠ 实发 ⇒ 响亮失败
+            return;
+        }
+        px_quic_raw_send_on(c->conn, c->sid, NULL, 0, 1);       // 流 FIN
+        return;
+    }
     const uint8_t* bd = c->body ? c->body : (const uint8_t*)"";
     int blen = c->head_only ? 0 : c->blen;
     if (blen <= H3_SEND_SINGLE_MAX) {
@@ -1341,6 +1465,7 @@ static void px_http_out_init_h3(PxHttpOut* o, h3_out_ctx* c, int64_t conn, int64
     c->conn = conn;
     c->sid = sid;
     c->done = 1;      // 未 begin（无响应）时 end 不发送
+    c->rd_roots = px_root_depth(&c->rd_marks);   // M529：begin 里 push 的 fields 由请求方 dispatch 后 restore
     o->impl = c;
     o->respond = h3_out_respond;
     o->begin = h3_out_begin;
@@ -1377,6 +1502,7 @@ static void h3_srv_pipe_cb(int64_t conn, void* ud) {
         px_http_out_init_h3(&out, &ctx, conn, sid);
         // 补全 req dict（query/version/cookie/form/request_id…）并送公共管道；响应经 out
         px_http_dispatch_h3(&out, req, 1);
+        px_root_restore(ctx.rd_roots, ctx.rd_marks);   // M529：收回 begin 里登记的 fields
         if (ctx.body) free(ctx.body);
     }
 }
@@ -1500,6 +1626,7 @@ void px_register_h3(void) {
     px_set_global("h3_client_send_request_stream", px_native("h3_client_send_request_stream", bi_h3_client_send_request_stream));
     px_set_global("h3_client_read_response", px_native("h3_client_read_response", bi_h3_client_read_response));
     px_set_global("h3_client_read_response_stream", px_native("h3_client_read_response_stream", bi_h3_client_read_response_stream));
+    px_set_global("h3_client_read_response_big", px_native("h3_client_read_response_big", bi_h3_client_read_response_big));   // M529
     px_set_global("h3_conn_setup", px_native("h3_conn_setup", bi_h3_conn_setup));
     px_set_global("h3_conn_close", px_native("h3_conn_close", bi_h3_conn_close));
     px_set_global("h3_conn_peer", px_native("h3_conn_peer", bi_h3_conn_peer));
@@ -1520,6 +1647,7 @@ void px_register_h3(void) {
     px_ffi_register("h3_client_send_request_stream", bi_h3_client_send_request_stream);
     px_ffi_register("h3_client_read_response", bi_h3_client_read_response);
     px_ffi_register("h3_client_read_response_stream", bi_h3_client_read_response_stream);
+    px_ffi_register("h3_client_read_response_big", bi_h3_client_read_response_big);   // M529
     px_ffi_register("h3_conn_setup", bi_h3_conn_setup);
     px_ffi_register("h3_conn_close", bi_h3_conn_close);
     px_ffi_register("h3_conn_peer", bi_h3_conn_peer);

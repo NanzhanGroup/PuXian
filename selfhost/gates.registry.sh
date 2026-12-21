@@ -3376,3 +3376,15 @@ run m526_registry_bytes_concat bash examples/m526_registry_bytes_concat/verify.s
 # ══════════════════════════════════════════════════════════════════════
 gate_timeout m528_ctrack_parity 900
 run m528_ctrack_parity bash examples/m528_ctrack_parity/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M529（2026-12-21）：D1253 · h2 / h3 响应体 16MiB 上限（静默截断）⇒ 响应体流式
+#   · h2：H2_OUT_BODY_MAX(16MiB) 拆掉 → 流式（未发 ≥H2_OUT_FLUSH_AT 即 flush；窗口为 0 ⇒
+#     h2_pump_window 等 WINDOW_UPDATE，其余帧排队回放）；写失败/长度不符 ⇒ RST_STREAM（响亮失败）
+#   · h3：H3_OUT_BODY_MAX 拆掉 → body 超单消息上限即 HEADERS + DATA 分块（h3_out_flush_stream）
+#   · runtime.c：静态文件/gzip 的 pout->write 返回值检查；QUIC 流控 extend · STREAM_DATA_BLOCKED · FIN
+#   ⇒ 门 m529_hx_bigbody：h1.1/h2c/h3 各取 20MiB 对 md5 · 窗口饿死 RST_STREAM · 注入 16MiB 截断负控
+#   判据：见 examples/m529_hx_bigbody/verify.sh 头注。
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m529_hx_bigbody 600
+run m529_hx_bigbody bash examples/m529_hx_bigbody/verify.sh

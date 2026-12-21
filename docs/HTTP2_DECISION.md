@@ -67,6 +67,23 @@
 
 M180–M515 期间口径是「h2 不做」：h2c 忽略升级按 h1.1 服务、prior-knowledge ⇒ 505、
 演示帧层收进 `opts{"h2_demo": true}`（默认关）。`--no-h2` 构建仍保留该行为 ⇒ M180 门「双证」用。
+
+### 1.6 M529：响应体流式（D1253）—— 16MiB 整包上限已拆
+
+- **病史**：M516 真帧层的响应体整包缓冲上限 `H2_OUT_BODY_MAX = 16MiB`（`h2_out_write` 超限 return -1），
+  而 `runtime.c` 静态文件 64KB 分块 `write` **未检查返回值** ⇒ 丢块继续 → HEADERS 声明原 content-length、
+  DATA 只发 16MiB 就 END_STREAM ⇒ 客户端 `curl(92) PROTOCOL_ERROR`（>16MiB 发行件全中）。
+  h3 同款（`H3_OUT_BODY_MAX`，注释还写着「超限截断」）。
+- **修法（h2）**：流式发送。未发字节 ≥ `H2_OUT_FLUSH_AT`（256KiB）就 flush（头先发，再按流控窗口/MAX_FRAME_SIZE 分帧发 DATA）；
+  发送窗口为 0 ⇒ `h2_pump_window` 在连接上 pump 等 WINDOW_UPDATE（控制帧当场处理，其余帧排队、主循环按序回放）；
+  pump 超时 / 写失败 / 声明长度 ≠ 实发 ⇒ **RST_STREAM**（响亮失败，绝不「发一半就 END_STREAM」）。
+  内存上界 ≈ 256KiB + 一帧，与响应体大小无关。
+- **修法（h3）**：body 超单消息上限（700KiB）⇒ `h3_out_flush_stream` 先发 HEADERS 再按 600KiB chunk 发 DATA
+  （整帧发完：`quic_write_stream_bytes` 会因拥塞/流控只写一部分）；发送失败 / 长度不符 ⇒ RESET_STREAM（0x100）。
+  附修 QUIC 层三条（长响应实测暴露）：`quic_read_stream_bytes` 消费后不 extend（MAX_DATA 1MiB 卡死）·
+  `NGTCP2_ERR_STREAM_DATA_BLOCKED` 被当终局错误（不 pump ⇒ 死锁）· `len==0` 的 FIN 调用恒被
+  `quic_write_stream_bytes` 判 -1（FIN 从未发出）。
+- 门：`examples/m529_hx_bigbody/`（h1.1/h2c/h3 各取 20MiB 对 md5 · 窗口饿死 ⇒ RST_STREAM · 注入 16MiB 截断负控）。
 ---
 
 ## 二、HTTP/3：**已可用（x86_64）**，作为唯一现代协议路线

@@ -1,3 +1,73 @@
+## M529（2026-12-21）：D1253 · h2 / h3 响应体 16MiB 上限（静默截断）⇒ 响应体流式
+
+> **一句话**：h2c 取 >16MiB 的件，客户端收到恰好 16MiB 就 END_STREAM（content-length 却写 20MiB）⇒
+> `curl(92) PROTOCOL_ERROR`。根因：`H2_OUT_BODY_MAX`=16MiB 整包缓冲上限 + `h2_out_write` 超限 return -1 +
+> `runtime.c` 静态文件 write 返回值未检查（丢块继续）；h3 同款 `H3_OUT_BODY_MAX`（注释还写着「超限截断」）。
+> M529 把 h2 与 h3 的响应体都改成**流式**（去掉整包上限；窗口不足就等 WINDOW_UPDATE），写失败/长度不符
+> 一律 RST_STREAM（**绝不「发一半就 END_STREAM」**）。顺带修了 QUIC 层三条长响应必撞的流控缺陷。
+
+**版本**：0.2.528 → **0.2.529**。
+
+### 一 病史与根因（晨曦 12-20 复现 · 0.2.525 实测）
+
+| 项 | 事实 |
+|---|---|
+| 现象 | 127.0.0.1 直连 mahesvara：range 0-16777215（整 16MiB）OK，0-16777216 起 `curl(92) PROTOCOL_ERROR`；HTTP/1.1 完整 OK |
+| 根因 1 | `runtime_h2.c` `H2_OUT_BODY_MAX = 16*1024*1024`；`h2_out_write` 超限 return -1 |
+| 根因 2 | `runtime.c` 静态文件 64KB 分块 `pout->write(...)` **未检查返回值** ⇒ 丢块继续读文件 |
+| 根因 3 | HEADERS 声明原 content-length，DATA 只发 16MiB 就 END_STREAM ⇒ 客户端判长度不符 |
+| h3 同款 | `runtime_h3.c` `H3_OUT_BODY_MAX` 同 16MiB（注释「超限截断」） |
+| 影响面 | >16MiB 的发行件全中（puxian releases 92MB · aarch64 27.5MB · rpm 78MB · apk 36MB · zip 150MB+） |
+
+- 修前复现（本机实测）：h2c 取 20MiB ⇒ `total=16777216 content_length=20971520 end_stream=True`（静默截断）。
+
+### 二 修法
+
+- **h2 流式**（`runtime/runtime_h2.c`）：`H2_OUT_BODY_MAX` 拆掉 → `H2_OUT_FLUSH_AT`（256KiB）：未发字节到阈值就
+  `h2_flush_stream`（头先发 → 按流控窗口/MAX_FRAME_SIZE 分帧发 DATA）；发送窗口为 0 ⇒ `h2_pump_window` 在连接上
+  pump 等 WINDOW_UPDATE（WINDOW_UPDATE/SETTINGS/PING/RST_STREAM/GOAWAY 当场处理，其余帧**排队**、主循环
+  `h2_next_frame` 先队列后 socket 按序回放）· pump 超时（`H2_PUMP_TIMEOUT_MS` 15s，测试钩子
+  `PX_H2_PUMP_TIMEOUT_MS`）/ 对端 RST / 写失败 / 声明长度 ≠ 实发 ⇒ `h2_stream_rst`（RST_STREAM）。
+  内存上界 ≈ 阈值 + 一帧，与响应体大小无关。`h2_out_begin` 同时清 `o_done/o_sent/o_aborted`（流可复用）。
+- **h3 流式**（`runtime/runtime_h3.c`）：`H3_OUT_BODY_MAX` 拆掉 → body 超 `H3_SEND_SINGLE_MAX`(700KiB) 即
+  `h3_out_flush_stream`：先发 HEADERS（无状态 QPACK 编码，与旧大响应路径同），再按 `H3_DATA_CHUNK_MAX`(600KiB)
+  分块发 DATA，只留未发尾巴；`h3_send_frame_all` 整帧发完（`quic_write_stream_bytes` 会因拥塞/流控只写一部分，
+  200ms 无进展在 20s 总预算内重试）；发送失败 / 声明长度 ≠ 实发 ⇒ `px_quic_raw_reset_stream`(0x100)。
+  `h3_out_begin` 把 `fields` 登记进 root（`px_root_push_keep`，`h3_srv_pipe_cb` dispatch 后 restore）——
+  流式后 write 与 send 之间分配更多，防 GC 回收。
+- **runtime.c**：静态文件两处 `pout->write` 与 gzip 分支改判返回值（<0 立即停读停写）；失败由传输层收口（RST）。
+- **QUIC 层**（`runtime/runtime_quic.c`，长响应实测暴露的三条）：
+  ① `quic_read_stream_bytes` 消费后**不 extend**（`initial_max_data` 1MiB 卡死）⇒ 加
+     `ngtcp2_conn_extend_max_stream_offset` + `extend_max_offset`（两处读路径）；
+  ② `NGTCP2_ERR_STREAM_DATA_BLOCKED` 被当「真错误」直接返回 ⇒ 不 pump ⇒ 对端 MAX_STREAM_DATA 永不处理 ⇒
+     死锁（实测卡在 ~1.7–2.7MB 后 20s 失败）⇒ 当「无进展」处理（pump 后重试）；
+  ③ `len==0` 的 FIN 调用恒被 `quic_write_stream_bytes` 判 -1 ⇒ `if (fin && w>=0 …)` 永不成立 ⇒
+     **FIN 从未发出**（>700KiB 响应靠 FIN 收尾）⇒ len==0 直接记 w=0 走 FIN 分支。
+  新增 `px_quic_raw_reset_stream`（`ngtcp2_conn_shutdown_stream` + write_pkt 带出 RESET_STREAM）。
+- **客户端**：新增 `h3_client_read_response_big(conn, sid, timeout_ms)`（HEADERS + 多 DATA 读到流 FIN 拼 body）——
+  原 `h3_client_read_response_stream` 只取「HEADERS + 单 DATA 帧」（单消息语义）。原生 + FFI 双注册。
+
+### 三 门（新入册）
+
+- `m529_hx_bigbody`（`examples/m529_hx_bigbody/`）：三栈同进程 `px_serve`（docroot 放 20MiB `big.bin`）。
+  S1 静态守卫 6 条 · T1 h1.1 20MiB md5 基线 · T2a/b h2c 20MiB（HTTP/2 + 全 20971520 字节 + md5）·
+  T3 h3 20MiB（`cli_h3.px` → `H3 200 20971520 <md5>`）· T4 h2 小响应回归 ·
+  T5 窗口饿死（`INITIAL_WINDOW_SIZE=0` 且不给 WINDOW_UPDATE ⇒ 只 HEADERS 无 DATA、无 END_STREAM、
+  超时 RST_STREAM）· **NC1 负控**（注入 16MiB 截断 = 超 16MiB 即 RST_STREAM ⇒ T2 红：实测
+  `2 200 16777216` rc=18 · h1.1 仍 200）· NC2 前提自证 · NC3 源码逐字节还原（cmp）。
+- 本机实测：`M529-BIGBODY-OK`（PASS=22 FAIL=0 SKIP=0）。
+
+### 四 重烘 / 版本 / 回归
+
+- 改 `runtime/` 4 件 + `runtime.h` ⇒ 重烘 14 件 + `--check-all`；win32 8 件重编 + PROVENANCE（W41 src_digest）；
+  版本 0.2.528 → 0.2.529（`packaging/bump_version.sh` 9 文件含 2 份 golden + fnsha）。
+- 文档：`docs/HTTP2_DECISION.md` 新增 §1.6「M529：响应体流式（D1253）」。
+- 相关旧门回归（本地）：m516_h2c · m517_h2_alpn · m526_http_target · m225_h3_conn_reuse ·
+  m293_h3_robustness · m294_h3_qpack_share · m521_stream_opts（结果见 §五）。
+
+---
+
+
 ## M528（2026-12-20）：aarch64 C 轨同步 D1081 / D1082（在册红门 m523_dup_toplevel / m523_fatal_uncatchable 销账）
 
 > **一句话**：aarch64 CI 没有 VM 轨编译器（`bootstrap/pxc_vm` 是 x86_64 件）⇒ `tools/px` 自动落 **C 轨**，

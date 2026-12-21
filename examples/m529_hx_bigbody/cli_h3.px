@@ -1,0 +1,43 @@
+# ============================================================
+# examples/m529_hx_bigbody/cli_h3.px —— D1253 门用 HTTP/3 大响应客户端
+#   契约行：H3 <status> <len> <md5>       （body > 16MiB 的响应走多 DATA 帧 + FIN）
+#   用 h3_client_read_response_big（M529 新增：读到流 FIN 为止）
+#   M529_HTTP_PORT 默认 18340（h3 在 +1）；M529_BIG_PATH 默认 /big.bin
+# ============================================================
+import "c/ngtcp2"
+
+extern def quic_close(conn: int) -> bool
+extern def h3_client_connect(ip: str, port: int, alpn: str) -> int
+extern def h3_conn_setup(conn: int, qpack_cap: int) -> bool
+extern def h3_client_open_stream(conn: int) -> int
+extern def h3_client_send_request_stream(conn: int, sid: int, method: str, scheme: str, authority: str, path: str, headers: list, body: str) -> bool
+extern def h3_client_read_response_big(conn: int, sid: int, timeout_ms: int) -> dict
+
+var h3p = 18341
+var v = env("M529_HTTP_PORT")
+if v != null:
+    h3p = int(v) + 1
+var path = "/big.bin"
+var pe = env("M529_BIG_PATH")
+if pe != null:
+    path = pe
+
+var c = h3_client_connect("127.0.0.1", h3p, "h3")
+if c <= 0:
+    print("H3 connect-fail")
+else:
+    if h3_conn_setup(c, 4096) == false:
+        print("H3 setup-fail")
+    else:
+        var s = h3_client_open_stream(c)
+        if s <= 0:
+            print("H3 open-fail")
+        else:
+            h3_client_send_request_stream(c, s, "GET", "https", "localhost", path, [], "")
+            var r = h3_client_read_response_big(c, s, 20000)
+            if r == null:
+                print("H3 TIMEOUT " + path)
+            else:
+                var b = r["body"]
+                print("H3 " + str(r["status"]) + " " + str(len(b)) + " " + md5(b))
+    quic_close(c)

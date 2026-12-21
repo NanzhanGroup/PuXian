@@ -31674,7 +31674,9 @@ static void px_vhost_respond(PxHttpOut* pout, const char* method, int head_only,
                         size_t want = (size_t)(remain < 65536 ? remain : 65536);
                         size_t got = fread(chunk, 1, want, f);
                         if (got == 0) break;
-                        pout->write(pout, chunk, got);
+                        // M529（D1253）：写失败（流控超时 / 传输层已中止）⇒ 立即停读停写
+                        //   （修前返回值未检查：h2 16MiB 超限后继续读文件、静默丢块）
+                        if (pout->write(pout, chunk, got) < 0) break;
                         remain -= (long long)got;
                     }
                     fclose(f);
@@ -32380,7 +32382,12 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
                                           "%sContent-Encoding: gzip\r\nVary: Accept-Encoding\r\n", extra);
                         (void)heo;
                         pout->begin(pout, 200, ct2, (long long)gzlen, head_only, client_keep_alive, hd_extra);
-                        if (!head_only) pout->write(pout, gz, (size_t)gzlen);
+                        if (!head_only && pout->write(pout, gz, (size_t)gzlen) < 0) {   // M529：写失败不吞
+                            xfree(gz);
+                            xfree(data);
+                            pout->end(pout);
+                            return 0;
+                        }
                         pout->end(pout);
                         xfree(gz);
                         xfree(data);
@@ -32403,7 +32410,8 @@ static int px_http_dispatch(PxHttpOut* pout, LXValue req, const char* method,
                     size_t want = (size_t)(remain < 65536 ? remain : 65536);
                     size_t got = fread(chunk, 1, want, f);
                     if (got == 0) break;
-                    pout->write(pout, chunk, got);
+                    // M529（D1253）：写失败 ⇒ 立即停读停写（修前返回值未检查：h2 16MiB 超限后继续读、静默丢块）
+                    if (pout->write(pout, chunk, got) < 0) break;
                     remain -= (long long)got;
                 }
                 fclose(f);

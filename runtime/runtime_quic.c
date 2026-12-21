@@ -2274,9 +2274,12 @@ static int64_t quic_write_stream_bytes(quic_conn* qc, int64_t sid,
                                                    sid, &v, 1, quic_now());
         if (n > 0) {
             quic_send_to_path(qc, out, (size_t)n, &ps.path);
-        } else if (n < 0 && n != NGTCP2_ERR_WRITE_MORE) {
+        } else if (n < 0 && n != NGTCP2_ERR_WRITE_MORE && n != NGTCP2_ERR_STREAM_DATA_BLOCKED) {
             return total > 0 ? total : -1;      // 真错误：已写的照实返回，没写的响亮
         }
+        // M529（D1253）：NGTCP2_ERR_STREAM_DATA_BLOCKED（-208）= 流被对端流控窗口挡住，不是终局错误
+        //   —— 修前这里当「真错误」直接返回 ⇒ 不走 quic_pump ⇒ 对端发来的 MAX_STREAM_DATA 永不处理 ⇒ 死锁
+        //   （大响应卡在 ~2MB 后 20s 失败）。当作「无进展」：下面 pump 推进 → 窗口更新到了再续写。
         if (ndone > 0) { woff += (size_t)ndone; total += (int64_t)ndone; }
         if (ndone <= 0 && n <= 0) {
             // 无进展 ⇒ 推进一次（收包 + 喂 ngtcp2；want_sid=sid 让 pump 能立刻判「本流有数据」）
@@ -2335,6 +2338,12 @@ static int64_t quic_read_stream_bytes(quic_conn* qc, int64_t sid,
         s->len -= take;
     } else {
         s->len = 0;
+    }
+    // M529（D1253）：消费多少就还多少流控额度（流 + 连接 MAX_DATA）——
+    //   修前从不 extend ⇒ 对端发过 initial_max_data(1MiB) 就被窗口卡死（>1MiB 响应收不全）。
+    if (take > 0 && qc->conn) {
+        ngtcp2_conn_extend_max_stream_offset(qc->conn, sid, take);
+        ngtcp2_conn_extend_max_offset(qc->conn, take);
     }
     return (int64_t)take;
 }
@@ -2651,7 +2660,10 @@ int64_t px_quic_raw_open_uni_stream(int64_t conn) {
 int64_t px_quic_raw_send_on(int64_t conn, int64_t sid, const uint8_t* data, int len, int fin) {
     quic_conn* qc = quic_get_conn(conn);
     if (!qc || !qc->conn) return -1;
-    int64_t w = quic_write_stream_bytes(qc, sid, data, (size_t)len);
+    // M529（D1253）：len==0 是「空数据 + FIN」的调用形态 —— quic_write_stream_bytes 对 len=0
+    //   恒返回 -1（没东西可写）⇒ 旧判据 w>=0 永不成立 ⇒ FIN 从未发出（>700KB 的 h3 响应靠 FIN
+    //   收尾，客户端等不到流结束）。这里 len==0 直接记 w=0 走 FIN 分支。
+    int64_t w = (len == 0) ? 0 : quic_write_stream_bytes(qc, sid, data, (size_t)len);
     // M53-S4：HTTP/3 响应流结束需发 FIN（RFC 9114：响应以流结束结束）。数据全部写入后，
     // 以 writev_stream(空数据 + NGTCP2_WRITE_STREAM_FLAG_FIN) 发出流结束 —— aioquic 等
     // 标准客户端依赖 FIN 判定流结束；此前恒忽略 fin，标准客户端读响应永远等不到流结束而超时。
@@ -2671,6 +2683,25 @@ int64_t px_quic_raw_send_on(int64_t conn, int64_t sid, const uint8_t* data, int 
         }
     }
     return w;
+}
+
+// M529（D1253）：中止一条流（RESET_STREAM）—— 大响应发送失败 / 长度不符时响亮失败（不发 FIN）。
+//   调用后立即 write_pkt 把 RESET_STREAM 帧带出去（不等下次 poll）。
+int64_t px_quic_raw_reset_stream(int64_t conn, int64_t sid, uint64_t app_err) {
+    quic_conn* qc = quic_get_conn(conn);
+    if (!qc || !qc->conn) return -1;
+    int rv = ngtcp2_conn_shutdown_stream(qc->conn, 0, sid, app_err);
+    if (rv != 0) return -1;
+    for (int i = 0; i < 8; i++) {
+        uint8_t out[QUIC_PKT_BUF];
+        ngtcp2_path_storage ps;
+        ngtcp2_path_storage_zero(&ps);
+        ngtcp2_ssize n = ngtcp2_conn_write_pkt(qc->conn, &ps.path, NULL, out, sizeof(out), quic_now());
+        if (n > 0) { quic_send_to_path(qc, out, (size_t)n, &ps.path); continue; }
+        if (n == NGTCP2_ERR_WRITE_MORE) continue;
+        break;
+    }
+    return 0;
 }
 
 // 读指定流：消费式。返回实际字节数 / 0（超时/FIN/无数据）。
@@ -2727,6 +2758,12 @@ int64_t px_quic_raw_recv(int64_t conn, uint8_t* out, int maxlen, int timeout_ms)
         s->len -= take;
     } else {
         s->len = 0;
+    }
+    // M529（D1253）：消费多少就还多少流控额度（流 + 连接 MAX_DATA）——
+    //   修前从不 extend ⇒ 对端发过 initial_max_data(1MiB) 就被窗口卡死（>1MiB 响应收不全）。
+    if (take > 0 && qc->conn) {
+        ngtcp2_conn_extend_max_stream_offset(qc->conn, s->sid, take);
+        ngtcp2_conn_extend_max_offset(qc->conn, take);
     }
     return (int64_t)take;
 }

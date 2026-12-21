@@ -42,16 +42,16 @@ PuXian 采用 **Apache License 2.0** 开源 —— 任何人可自由使用、�
 
 | 项 | 值 |
 |---|---|
-| 用户可见版本 | **`px 0.2.528`**（`./tools/px --version`；源码直跑取 `tools/px` 的 `SELFHOST_VER`，发布包含 git tag 生成的 `VERSION`）<br>✅ 缺陷 638（版本号链断 84 个里程碑）已于 **M368** 收口：`make_tag.sh` 版本闸 + 门 `version_drift` 双保险；此后再出现偏差会被**拒绝打 tag**，不再是纯靠人记得 |
-| 最新发布 tag | **`v0.2.528`** —— 命名 = `v0.2.<里程碑>`（M272 起：里程碑号即 patch 段） |
+| 用户可见版本 | **`px 0.2.529`**（`./tools/px --version`；源码直跑取 `tools/px` 的 `SELFHOST_VER`，发布包含 git tag 生成的 `VERSION`）<br>✅ 缺陷 638（版本号链断 84 个里程碑）已于 **M368** 收口：`make_tag.sh` 版本闸 + 门 `version_drift` 双保险；此后再出现偏差会被**拒绝打 tag**，不再是纯靠人记得 |
+| 最新发布 tag | **`v0.2.529`** —— 命名 = `v0.2.<里程碑>`（M272 起：里程碑号即 patch 段） |
 | 里程碑 | **M528 已发布 · M529 在建**（`CHANGELOG.md` **37,321 行** / 371 个里程碑小节） |
 | 入库自举件 | **15 件**静态 ELF + **8 件** Windows 工具（`bootstrap/` · `bootstrap/win32/`，带源码链指纹门 `PXSRC-…` / `PXRT-…`） |
-| 全量门 | **413 门**（单一注册源 `selfhost/gates.registry.sh` + 运行器 `run_gates.sh`） |
+| 全量门 | **414 门**（单一注册源 `selfhost/gates.registry.sh` + 运行器 `run_gates.sh`） |
 | 结构守卫 | **93 个**（`selfhost/check_*`：78 个 `.sh` + 15 个 `.py` —— 注册一致性 / 路径卫生 / 打桩锚点 / 判据串在场 / 前提 / 密钥 / 包架构 …） |
 | native 名册 | **439 项**（单一事实源 `docs/native_index.json`，由 `tools/gen_native_table.sh` 生成，CI 防漂移） |
 | 本地 registry | **195 个包 / 337 个版本目录**（`registry/`） |
-| 示例 | **368 个示例目录 / 120 个单文件 `.px`** |
-| 平台 | Linux（x86_64 / aarch64 / armv7 / riscv64）· Windows x64（`PuXianWin-0.2.528-x86_64.zip`） |
+| 示例 | **369 个示例目录 / 120 个单文件 `.px`** |
+| 平台 | Linux（x86_64 / aarch64 / armv7 / riscv64）· Windows x64（`PuXianWin-0.2.529-x86_64.zip`） |
 | CI | 3 条工作流（`ci` / `release` / `tag-guard`）· 5 个 job（regression / examples / toolchain / multiarch-cross / **native-arm64 真机**） |
 
 > 📏 **本表每个数字都可复核**（M366 加：数字漂移是文档最常见的腐化方式，所以把命令写出来）：
@@ -214,7 +214,7 @@ bash examples/m67_multiarch/verify.sh --arch aarch64 # 单档
 
 > 这是本项目最与众不同的工程实践：**不只测产品，也测「测产品的那些东西」。**
 
-**413 个门**分三类跑：语义门（三轨逐字节对拍）· 发射冻结门（产物指纹）· 基础设施门（重烘三连 / diffcheck 六路 / 结构守卫）。
+**414 个门**分三类跑：语义门（三轨逐字节对拍）· 发射冻结门（产物指纹）· 基础设施门（重烘三连 / diffcheck 六路 / 结构守卫）。
 清单在 `selfhost/gates.registry.sh`（**单一注册源** —— 此前「哪些门要跑」有三份互不相关的名单，靠人工同步 ⇒ 反复出事故），
 运行器 `selfhost/run_gates.sh` 负责机制（PID 互斥 / 脏树检查 / **逐门超时** / 计时 TSV / 汇总 / `--only` / `--skip` / `--list`）。
 
@@ -264,7 +264,7 @@ selfhost/*.px（PuXian 源码）───编译───► bootstrap/pxc · pxc
 | `selfhost/bootstrap_prove.sh` / `_bc.sh` | C 轨 / BC 轨自举证明：与基准**逐字节** diff |
 | `selfhost/native_bootstrap.sh` | aarch64 官方通道：只需 gcc 的原生/交叉自举 + **自证** |
 | `selfhost/rebake_bin.sh` | 入库件重烘 + **源码链指纹门**（`--check-all`：入库二进制是否就是**当前源码**烘出的） |
-| `selfhost/gates.registry.sh` + `run_gates.sh` | **全量门**（413 门）：清单与机制分离（M243）｜旧名 `selfhost/m116_gates.sh` 仍可用（兼容转发） |
+| `selfhost/gates.registry.sh` + `run_gates.sh` | **全量门**（414 门）：清单与机制分离（M243）｜旧名 `selfhost/m116_gates.sh` 仍可用（兼容转发） |
 
 **自举证明（三步 + 双轨自证）**：
 
@@ -292,7 +292,7 @@ selfhost/*.px（PuXian 源码）───编译───► bootstrap/pxc · pxc
 │   ├── interp.px + i*.px   #   解释器模块（tree-walking）
 │   ├── lexer.px parser.px value.px env.px module.px   # 词法 / 语法 / 值系统 / 作用域 / 模块
 │   ├── golden/             #   逐字节基准（compiler.c 24,836 行 · compiler.bc.dump 52,948 行）
-│   ├── gates.registry.sh · run_gates.sh    # 全量门（413 门 · 单一注册源 + 运行器）
+│   ├── gates.registry.sh · run_gates.sh    # 全量门（414 门 · 单一注册源 + 运行器）
 │   ├── check_*.sh / *.py   #   93 个结构守卫（注册 / 路径 / 锚点 / 在场 / 前提 / 密钥 / 架构 …）
 │   ├── gcroot_*.py · gcstress_sweep.sh     # GC 根面审计器 + 压力筛
 │   └── rebake_bin.sh · devbuild.sh         # 入库件重烘指纹门 / 开发构建
@@ -300,7 +300,7 @@ selfhost/*.px（PuXian 源码）───编译───► bootstrap/pxc · pxc
 ├── stdlib/                 # 标准库 28 个 .px
 ├── registry/               # 版本化库分发（195 个包 / 337 个版本目录）
 ├── upstream-tests/         # 上游第三方用例（316 个 × 双轨回归 + EXPECTED.tsv 期望表）
-├── examples/               # 368 个示例目录 / 120 个单文件 .px（含 413 门中的绝大多数门）
+├── examples/               # 369 个示例目录 / 120 个单文件 .px（含 414 门中的绝大多数门）
 ├── packaging/              # 发行打包（rpm/dnf 仓库 · make_release · tag_guard · pages · chain/）
 │   └── chain/              #   全量门裁决器 + 通用观察器（M284 入仓）
 ├── archive/                # 早期编译器实现归档（只读，自举前的实现，git 历史保留）
@@ -412,7 +412,7 @@ selfhost/*.px（PuXian 源码）───编译───► bootstrap/pxc · pxc
 
 ## 🧪 示例
 
-`examples/` 目录：**368 个示例目录 / 120 个单文件 `.px`** —— 其中绝大多数目录是**门**（三轨逐字节一致 + 负控独立判红）。
+`examples/` 目录：**369 个示例目录 / 120 个单文件 `.px`** —— 其中绝大多数目录是**门**（三轨逐字节一致 + 负控独立判红）。
 
 ```bash
 # 解释运行
