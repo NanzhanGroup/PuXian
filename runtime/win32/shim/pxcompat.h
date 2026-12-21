@@ -84,6 +84,10 @@
 void px_win_shim_warn(const char *api, const char *why);   /* 响亮：功能会坏 */
 void px_win_shim_note(const char *api, const char *why);   /* 静默档：runtime 已有回退 */
 
+/* D1255（M530）：Windows 熵源 —— BCryptGenRandom（bcrypt.dll；tools/px 的 Windows 链接已带 -lbcrypt）。
+ * 返回 0 = 成功（n 字节填满）/ -1 = 失败。失败由调用方响亮处理（不许静默降级成 null / 可预测值）。 */
+int px_win_entropy(void *buf, size_t n);
+
 /* Windows 无 POSIX 用户/组模型：mingw 的 sys/types.h 连 uid_t/gid_t 都不给。
  * 这里补上「恒为 0」的等价类型（getuid() 永远返回 0）。 */
 #ifndef PX_WIN_HAVE_UID_T

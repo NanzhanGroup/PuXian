@@ -18,6 +18,19 @@
 #include <sys/un.h>   /* W08：struct sockaddr_un（AF_UNIX「路径即地址」） */
 #include <dirent.h>   /* W11：DIR / struct dirent（opendir 家族的宽字符实现） */
 #include <wchar.h>    /* W11：wcslen / wcscpy / wcscat */
+#include <bcrypt.h>   /* D1255（M530）：BCryptGenRandom（熵源） */
+
+/* D1255（M530 · 缺陷 1255）：Windows 熵源【真实现】。
+ * 修前 runtime.c 的 bi_os_random_hex / px_new_session_id 写死 fopen("/dev/urandom")
+ * ⇒ Windows 无此路径：os_random_hex 恒 null、session id 退回 time+pid 可预测兜底。
+ * BCryptGenRandom + BCRYPT_USE_SYSTEM_PREFERRED_RNG 是 CNG 的系统首选 DRBG（不依赖句柄）。 */
+int px_win_entropy(void *buf, size_t n) {
+    if (!buf || n == 0) return -1;
+    if (n > 0x7fffffffUL) return -1;
+    NTSTATUS st = BCryptGenRandom(NULL, (PUCHAR)buf, (ULONG)n,
+                                  BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    return (st == 0 /* STATUS_SUCCESS */) ? 0 : -1;
+}
 
 /* ============================================================
  * 0. 诊断
@@ -3510,6 +3523,16 @@ int posix_spawnp(pid_t *pid, const char *file, const void *fa_p, const void *at_
     hs[1] = GetStdHandle(STD_OUTPUT_HANDLE);
     hs[2] = GetStdHandle(STD_ERROR_HANDLE);
 
+    /* D1254（M530 · 缺陷 1254）：PROC_THREAD_ATTRIBUTE_HANDLE_LIST 的 lpValue 是**指针**，不是拷贝 ——
+     *   MSDN（UpdateProcThreadAttribute）："This value must persist until the attribute list is
+     *   destroyed using the DeleteProcThreadAttributeList function"。
+     *   修前 `inh[]` 声明在下方 if 块内（块结束即出作用域），编译器把这块栈槽复用给后面的局部量 ⇒
+     *   CreateProcessA 再去读句柄清单时读到的已是踩过的数据 ⇒ 真机 Win10 19045 上 GetLastError=87
+     *   （ERROR_INVALID_PARAMETER），os_capture/os_spawn/os_popen 一律 null。
+     *   修法：inh[] 提到函数作用域（活到 DeleteProcThreadAttributeList 之后），不入内层块。 */
+    HANDLE inh[3];
+    int ninh = 0;
+
     char *cwd = NULL;
     int rc = 0;
     int hs_owned[3] = { 0, 0, 0 };   /* 自己复制/打开的句柄：spawn 之后必须关掉，
@@ -3557,12 +3580,12 @@ int posix_spawnp(pid_t *pid, const char *file, const void *fa_p, const void *at_
     InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
     LPPROC_THREAD_ATTRIBUTE_LIST alist = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attr_size);
     if (alist && InitializeProcThreadAttributeList(alist, 1, 0, &attr_size)) {
-        HANDLE inh[3];
-        int ninh = 0;
         for (int i = 0; i < 3; i++)
             if (hs[i] && hs[i] != INVALID_HANDLE_VALUE) inh[ninh++] = hs[i];
         /* 精确放行：只有三个标准句柄进子进程。失败则退回「继承全部可继承句柄」，
-         * 并去掉 EXTENDED 标志（老系统/wine 对 STARTUPINFOEX 支持不全）。 */
+         * 并去掉 EXTENDED 标志（老系统/wine 对 STARTUPINFOEX 支持不全）。
+         * ⚠️ inh[] 是函数作用域量（D1254）：UpdateProcThreadAttribute 只存指针不拷贝，
+         *    必须活到 CreateProcessA 返回 + DeleteProcThreadAttributeList 之后。 */
         if (UpdateProcThreadAttribute(alist, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
                                       inh, sizeof(HANDLE) * (SIZE_T)ninh, NULL, NULL)) {
             si.lpAttributeList = alist;
@@ -3602,13 +3625,13 @@ int posix_spawnp(pid_t *pid, const char *file, const void *fa_p, const void *at_
     }
     if (alist) free(alist);
     if (envblk) free(envblk);
-    free(cmdline);
 
     if (!ok) {
         DWORD e = GetLastError();
         fprintf(stderr, "[PuXian/win32] posix_spawnp 失败：exe=%s GetLastError=%lu cmdline=%s\n",
                 exe, (unsigned long)e, cmdline ? cmdline : "(null)");
         fflush(stderr);
+        free(cmdline);   /* D1254 顺带：修前 free 在 fprintf 之前 ⇒ 失败诊断读已释放内存 */
         switch (e) {
         case ERROR_FILE_NOT_FOUND:
         case ERROR_PATH_NOT_FOUND:  rc = ENOENT; break;
@@ -3619,6 +3642,7 @@ int posix_spawnp(pid_t *pid, const char *file, const void *fa_p, const void *at_
         }
         return rc;
     }
+    free(cmdline);
     CloseHandle(pi.hThread);
     if (px_proc_register(pi.hProcess, (pid_t)pi.dwProcessId) != 0) {
         CloseHandle(pi.hProcess);

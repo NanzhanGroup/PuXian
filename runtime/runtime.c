@@ -17227,6 +17227,9 @@ static int px_spawn_force_fork(void) {
 // 返回 0=已用 posix_spawnp 起好（*out_pid 有效）；-1=不适用/失败 ⇒ 调用方回落 fork。
 //   in_fd/out_fd/err_fd：管道端点（-1=无）；in_path/out_path/err_path：文件（可用 -1 端点的替代）
 //   closefds：子进程里要关掉的父侧 fd（非 0/1/2 才关，防误关标准流）
+// D1254（M530）：Windows 无 fork 可回落 ⇒ posix_spawnp 失败时调用方要能区分「命令找不到/起不来」
+//   （要按 POSIX fork 路径语义响亮报出来），这里把 errno 记下并返回 -2。
+static int px_spawn_sp_err = 0;
 static int px_spawn_posix(const char* cmd, char** argv, char** envp,
                           const char* in_path, int in_fd,
                           int out_fd, const char* out_path,
@@ -17301,7 +17304,15 @@ static int px_spawn_posix(const char* cmd, char** argv, char** envp,
     }
     if (at_init) posix_spawnattr_destroy(&at);
     posix_spawn_file_actions_destroy(&fa);
-    if (bad || r != 0) return -1;
+    if (bad) return -1;
+    if (r != 0) {
+        px_spawn_sp_err = r;
+#ifdef _WIN32
+        return -2;   // Windows：起不来 ≠ 回落 fork（无 fork）⇒ 交调用方响亮处理（见 px_spawn_run_capture）
+#else
+        return -1;
+#endif
+    }
     return 0;
 }
 
@@ -17388,8 +17399,9 @@ static LXValue bi_os_spawn(LXValue* args, int nargs, void* ctx) {
     // M438-1（缺陷 916）：先试 posix_spawnp 快路径；失败 / 需 setsid / 找不到命令
     //   ⇒ 回落下面的 fork 路径（语义与修前逐字节一致，rc=127 由子进程 _exit 给出）
     pid_t pid = -1;
-    if (px_spawn_posix(cmd, argv, envp, in_path, -1, -1, out_path, -1, err_path, 0,
-                       cwd, group, do_setsid, NULL, 0, &pid) == 0) {
+    int spr0 = px_spawn_posix(cmd, argv, envp, in_path, -1, -1, out_path, -1, err_path, 0,
+                       cwd, group, do_setsid, NULL, 0, &pid);
+    if (spr0 == 0) {
         if (group) setpgid(pid, pid);   // 与 fork 路径同：父侧再确认（幂等）
         for (int i = 0; i <= argc; i++) free(argv[i]);
         free(argv);
@@ -17397,6 +17409,16 @@ static LXValue bi_os_spawn(LXValue* args, int nargs, void* ctx) {
         px_child_reap_register(pid);    // M112-S3（Issue 54）：登记兜底回收
         return px_int((int64_t)pid);
     }
+#ifdef _WIN32
+    /* D1254（M530）：Windows 无 fork ⇒ 起不来就响亮失败（不许静默 null）。 */
+    fprintf(stderr, "[PuXian/win32] os_spawn 失败：%s（%s）\n", cmd,
+            strerror(px_spawn_sp_err ? px_spawn_sp_err : ENOENT));
+    fflush(stderr);
+    for (int i = 0; i <= argc; i++) free(argv[i]);
+    free(argv);
+    px_free_envp(envp);
+    return px_null();
+#endif
     pid = fork();
     if (pid < 0) {
         for (int i = 0; i <= argc; i++) free(argv[i]);
@@ -17551,13 +17573,39 @@ static int px_spawn_run_capture(const char* cmd, char** argv, const PxSpawnOpts*
         closefds[ncf++] = outp[0];
         if (inp[1] >= 0) closefds[ncf++] = inp[1];
         if (errp[0] >= 0) closefds[ncf++] = errp[0];
-        if (px_spawn_posix(cmd, argv, envp, o->in_path,
+        int spr = px_spawn_posix(cmd, argv, envp, o->in_path,
                            (o->in_data ? inp[0] : -1),
                            outp[1], NULL,
                            (merge_stderr ? -1 : errp[1]), NULL, merge_stderr,
-                           o->cwd, o->group, 0, closefds, ncf, &pid) != 0) {
+                           o->cwd, o->group, 0, closefds, ncf, &pid);
+        if (spr != 0) {
+#ifdef _WIN32
+            if (spr == -2) {
+                /* D1254（M530）：Windows 无 fork 可回落 ⇒ 按 POSIX fork 路径的可观察语义合成：
+                   子进程 exec 失败 = rc 127 + 诊断行（不许静默 null）。 */
+                char msg[600];
+                int mlen = snprintf(msg, sizeof(msg), "px: exec 失败(%s): %s\n",
+                                    cmd, strerror(px_spawn_sp_err ? px_spawn_sp_err : ENOENT));
+                if (mlen < 0) mlen = 0;
+                if ((size_t)mlen >= sizeof(msg)) mlen = (int)sizeof(msg) - 1;
+                close(outp[0]); close(outp[1]);
+                if (inp[0] >= 0) close(inp[0]);
+                if (inp[1] >= 0) close(inp[1]);
+                if (errp[0] >= 0) close(errp[0]);
+                if (errp[1] >= 0) close(errp[1]);
+                px_free_envp(envp);
+                char* m = (char*)xmalloc((size_t)mlen + 1);
+                memcpy(m, msg, (size_t)mlen); m[mlen] = 0;
+                *rc = 127;
+                if (merge_stderr) { *obuf = m; *olen = mlen; *ebuf = NULL; *elen = 0; }
+                else { *ebuf = m; *elen = mlen; *obuf = (char*)xmalloc(1); (*obuf)[0] = 0; *olen = 0; }
+                return 0;
+            }
+            goto fail;
+#else
             pid = fork();
             if (pid < 0) goto fail;
+#endif
         }
     }
     if (pid == 0) {
@@ -17821,8 +17869,30 @@ static LXValue bi_os_exec(LXValue* args, int nargs, void* ctx) {
     return px_null(); /* unreachable */
 }
 
-// os_random_hex(n) → 2n 字符小写 hex 字符串：从 /dev/urandom 读 n 字节随机数转 hex。
-// 失败返回 null。用途：生成 agent_id / token（对齐 Go crypto/rand）。
+// D1255（M530 · 缺陷 1255）：跨平台 OS 熵源。
+//   修前 bi_os_random_hex / px_new_session_id 写死 fopen("/dev/urandom") —— Windows 无此路径
+//   ⇒ os_random_hex 恒 null（cipher --gen-key R1002）、session id 退回 time+pid 可预测兜底。
+//   现在：Windows 走 shim 的 px_win_entropy（BCryptGenRandom；bcrypt.dll 已随 -lbcrypt 链接），
+//         POSIX 仍 /dev/urandom。返回 0 = n 字节取满 / -1 = 失败（调用方必须响亮处理）。
+//   负控钩子 PX_RAND_FAIL=1 ⇒ 强制失败（门 m530_win_rand 的负控用；只影响本函数）。
+static int px_os_rand_bytes(unsigned char* buf, size_t n) {
+    if (!buf || n == 0) return -1;
+    const char* ff = getenv("PX_RAND_FAIL");
+    if (ff && ff[0] && strcmp(ff, "0") != 0) return -1;
+#ifdef _WIN32
+    return px_win_entropy(buf, n);
+#else
+    FILE* f = fopen("/dev/urandom", "rb");
+    if (!f) return -1;
+    size_t got = fread(buf, 1, n, f);
+    fclose(f);
+    return got == n ? 0 : -1;
+#endif
+}
+
+// os_random_hex(n) → 2n 字符小写 hex 字符串：从 OS 熵源读 n 字节随机数转 hex。
+// 失败（熵源不可用）⇒ 响亮报错（D1255：修前是静默 null，调用方拿到 "null" 字符串继续跑）。
+// 用途：生成 agent_id / token（对齐 Go crypto/rand）。
 static LXValue bi_os_random_hex(LXValue* args, int nargs, void* ctx) {
     (void)ctx;
     if (nargs != 1 || args[0].type != PX_INT)
@@ -17831,15 +17901,20 @@ static LXValue bi_os_random_hex(LXValue* args, int nargs, void* ctx) {
     if (n64 <= 0 || n64 > 1024)
         px_error("R1006: os_random_hex nbytes 需在 1..1024");
     int n = (int)n64;
-    FILE* f = fopen("/dev/urandom", "rb");
-    if (!f) return px_null();
     unsigned char* buf = (unsigned char*)malloc((size_t)n);
-    if (!buf) { fclose(f); return px_null(); }
-    size_t got = fread(buf, 1, (size_t)n, f);
-    fclose(f);
-    if (got != (size_t)n) { free(buf); return px_null(); }
+    if (!buf) px_error("R1002: os_random_hex 分配 %d 字节失败", n);
+    if (px_os_rand_bytes(buf, (size_t)n) != 0) {
+        free(buf);
+        px_error("R1002: os_random_hex 熵源不可用（%s）",
+#ifdef _WIN32
+                 "BCryptGenRandom"
+#else
+                 "/dev/urandom"
+#endif
+        );
+    }
     char* out = (char*)malloc((size_t)n * 2 + 1);
-    if (!out) { free(buf); return px_null(); }
+    if (!out) { free(buf); px_error("R1002: os_random_hex 分配输出缓冲失败"); }
     for (int i = 0; i < n; i++) {
         out[i*2]   = "0123456789abcdef"[buf[i] >> 4];
         out[i*2+1] = "0123456789abcdef"[buf[i] & 15];
@@ -18164,6 +18239,39 @@ static LXValue bi_os_popen(LXValue* args, int nargs, void* ctx) {
         free(argv);
         return px_null();
     }
+#ifdef _WIN32
+    /* D1254（M530）：Windows 无 fork ⇒ os_popen 必须走 posix_spawnp + file_actions（与 os_capture 同路）。
+     * 修前这里直接 fork()：Windows shim 的 fork 恒失败（"fork 在 Windows 上不可用"）⇒ os_popen 恒 null。 */
+    {
+        posix_spawn_file_actions_t fa;
+        int fbad = 0;
+        if (posix_spawn_file_actions_init(&fa) != 0) fbad = 1;
+        if (!fbad && posix_spawn_file_actions_adddup2(&fa, pin[0], 0) != 0) fbad = 1;
+        if (!fbad && posix_spawn_file_actions_adddup2(&fa, pout[1], 1) != 0) fbad = 1;
+        if (!fbad && err_mode == 1 && posix_spawn_file_actions_adddup2(&fa, perr[1], 2) != 0) fbad = 1;
+        /* err_mode==2（null）：子进程 stderr 重定向到 NUL（shim 的 addopen 走 CreateFileW） */
+        if (!fbad && err_mode == 2 && posix_spawn_file_actions_addopen(&fa, 2, "NUL", O_WRONLY, 0) != 0) fbad = 1;
+        pid_t spid = -1;
+        int spr = -1;
+        if (!fbad) spr = posix_spawnp(&spid, cmd, &fa, NULL, argv, environ);
+        if (!fbad) posix_spawn_file_actions_destroy(&fa);
+        close(pin[0]); close(pout[1]);
+        if (err_mode == 1) close(perr[1]);
+        for (int i = 0; i <= argc; i++) free(argv[i]);
+        free(argv);
+        if (spr != 0 || spid <= 0) {
+            close(pin[1]); close(pout[0]);
+            if (err_mode == 1) close(perr[0]);
+            return px_null();
+        }
+        LXValue d = px_dict();
+        px_dict_set(d, "pid", px_int((int64_t)spid));
+        px_dict_set(d, "stdin_fd", px_int((int64_t)pin[1]));
+        px_dict_set(d, "stdout_fd", px_int((int64_t)pout[0]));
+        if (err_mode == 1) px_dict_set(d, "stderr_fd", px_int((int64_t)perr[0]));
+        return d;
+    }
+#else
     pid_t pid = fork();
     if (pid < 0) {
         close(pin[0]); close(pin[1]); close(pout[0]); close(pout[1]);
@@ -18200,6 +18308,7 @@ static LXValue bi_os_popen(LXValue* args, int nargs, void* ctx) {
     px_dict_set(d, "stdout_fd", px_int((int64_t)pout[0]));
     if (err_mode == 1) px_dict_set(d, "stderr_fd", px_int((int64_t)perr[0]));
     return d;
+#endif
 }
 
 // ---- signal：self-pipe + 专用分发线程 ----
@@ -31007,16 +31116,17 @@ static void px_new_session_id(char* out, size_t n) {
     //   session id 再直接用（会话劫持），不需要先拿到 cookie。改用真实熵源（/dev/urandom，
     //   16 字节 = 128 位，hex 32 字符），与 os_random_hex 同源。
     unsigned char b[16];
-    FILE* f = fopen("/dev/urandom", "rb");
-    size_t got = f ? fread(b, 1, sizeof(b), f) : 0;
-    if (f) fclose(f);
-    if (got == sizeof(b)) {
+    // D1255（M530）：Windows 走 BCryptGenRandom（px_os_rand_bytes），不再恒落兜底（修前 /dev/urandom 不存在）。
+    int rok = px_os_rand_bytes(b, sizeof(b));
+    if (rok == 0) {
         int oi = 0;
         for (size_t i = 0; i < sizeof(b) && (size_t)oi + 2 < n; i++)
             oi += snprintf(out + oi, n - (size_t)oi, "%02x", (unsigned)b[i]);
         return;
     }
-    // 兜底（/dev/urandom 不可读：理论不达）—— 保留旧格式，绝不返回空 id。
+    // 兜底（熵源不可用：理论不达）—— 保留旧格式，绝不返回空 id；但要出声（不许静默）。
+    fprintf(stderr, "[PuXian] px_new_session_id: 熵源不可用 ⇒ 退回 time+pid 兜底（不可预测性丢失）\n");
+    fflush(stderr);
     static long long seq = 0;
     long long s = __sync_fetch_and_add(&seq, 1);
     snprintf(out, n, "%llx%llx%llx",

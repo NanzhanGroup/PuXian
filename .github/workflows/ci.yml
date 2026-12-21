@@ -4051,4 +4051,24 @@ jobs:
           if [ $rc -ne 0 ]; then echo "❌ m529_hx_bigbody rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m529_hx_bigbody PASS"
 
+      - name: m530_win_rand（Windows os_random_hex 恒 null · D1255 · M530）
+        #   判据：静态守卫（BCryptGenRandom 进 shim）· Linux 正控/负控 · Windows(wine) 正控/负控（PX_RAND_FAIL 响亮失败）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m530_win_rand/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m530_win_rand rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m530_win_rand PASS"
+
+      - name: m530_win_spawn（Windows posix_spawnp GetLastError=87 · D1254 · M530）
+        #   判据：静态守卫（inh[] 函数作用域 / os_popen _WIN32 分支 / 响亮失败）· Linux 正负控 · Windows(wine) 正负控。
+        if: always()
+        run: |
+          set +e
+          bash examples/m530_win_spawn/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m530_win_spawn rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m530_win_spawn PASS"
+
 

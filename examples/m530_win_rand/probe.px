@@ -1,0 +1,30 @@
+# ============================================================
+# examples/m530_win_rand/probe.px —— 缺陷 1255 探针（M530）
+#   os_random_hex 正控：长度 / 字符集 / 两次不同
+#   输出契约行：
+#     RAND-OK   （全过）
+#     ERR|<哪一条>|<细节>（失败，rc=1）
+# ============================================================
+def main():
+    let a = os_random_hex(16)
+    if type(a) != "string":
+        print("ERR|type|" + str(type(a)))
+        exit(1)
+    if len(a) != 32:
+        print("ERR|len|" + str(len(a)))
+        exit(1)
+    if not regex_match("^[0-9a-f]{32}$", a):
+        print("ERR|charset|" + a)
+        exit(1)
+    let b = os_random_hex(16)
+    if a == b:
+        print("ERR|dup|" + a)
+        exit(1)
+    let c = os_random_hex(64)
+    if len(c) != 128:
+        print("ERR|len64|" + str(len(c)))
+        exit(1)
+    if not regex_match("^[0-9a-f]{128}$", c):
+        print("ERR|charset64|" + c)
+        exit(1)
+    print("RAND-OK")

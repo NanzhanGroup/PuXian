@@ -1,0 +1,73 @@
+# ============================================================
+# examples/m530_win_spawn/probe.px —— 缺陷 1254 探针（M530）
+#   os_capture / os_spawn_capture / os_spawn+os_wait / os_popen 正控 + 负控（坏命令）
+#   修前（真机 Win10 19045 · px 0.2.527）：CreateProcessA GetLastError=87 ⇒ 四个原语一律 null。
+#   输出契约行：
+#     SPAWN-OK                   （全过）
+#     ERR|<哪一条>|<细节>        （失败，rc=1）
+# ============================================================
+def main():
+    let isw = regex_match(".*\\.exe$", os_self_path())
+    let sh = isw ? "cmd.exe" : "sh"
+    let c_echo_hi = isw ? ["/c", "echo hi"] : ["-c", "echo hi"]
+    let c_exit0 = isw ? ["/c", "exit 0"] : ["-c", "exit 0"]
+    let c_echo_pop = isw ? ["/c", "echo pop1"] : ["-c", "echo pop1"]
+    # ---- os_capture ----
+    let r = os_capture(sh, c_echo_hi)
+    if type(r) != "dict":
+        print("ERR|capture|" + str(type(r)))
+        exit(1)
+    if r["rc"] != 0 or r["stdout"].trim() != "hi":
+        print("ERR|capture_val|rc=" + str(r["rc"]) + " out=[" + r["stdout"].trim() + "]")
+        exit(1)
+    # ---- os_spawn_capture ----
+    let s = os_spawn_capture(sh, c_echo_hi)
+    if type(s) != "list" or s[0] != 0 or s[1].trim() != "hi":
+        print("ERR|spawn_capture|" + str(s))
+        exit(1)
+    # ---- os_spawn + os_wait ----
+    let p = os_spawn(sh, c_exit0)
+    if type(p) != "int" or p <= 0:
+        print("ERR|spawn|" + str(p))
+        exit(1)
+    let w = os_wait(p)
+    if w != 0:
+        print("ERR|wait|" + str(w))
+        exit(1)
+    # ---- os_popen ----
+    let pp = os_popen(sh, c_echo_pop)
+    if type(pp) != "dict" or pp["pid"] <= 0:
+        print("ERR|popen|" + str(pp))
+        exit(1)
+    let buf = read(pp["stdout_fd"], 64)
+    close(pp["stdout_fd"])
+    close(pp["stdin_fd"])
+    os_wait(pp["pid"])
+    if bytes_to_str(buf).trim() != "pop1":
+        print("ERR|popen_out|[" + bytes_to_str(buf).trim() + "]")
+        exit(1)
+    # ---- os_random_hex（D1255 同机复验：熵源可用） ----
+    let h = os_random_hex(16)
+    if type(h) != "string" or len(h) != 32:
+        print("ERR|rand|" + str(h))
+        exit(1)
+    # ---- 负控 1：os_capture 坏命令 ⇒ rc=127（响亮，不是 null / 不是 0） ----
+    let bad = os_capture("no_such_cmd_xyz_zz", [])
+    if type(bad) != "dict" or bad["rc"] != 127:
+        print("ERR|capture_badcmd|" + str(bad))
+        exit(1)
+    # ---- 负控 2：os_spawn 坏命令 —— POSIX 给 pid 且 wait=127；Windows 无 fork ⇒ null + stderr 诊断 ----
+    let bad2 = os_spawn("no_such_cmd_xyz_zz", [])
+    if isw:
+        if bad2 != null:
+            print("ERR|spawn_badcmd_win|should be null, got " + str(bad2))
+            exit(1)
+    else:
+        if type(bad2) != "int" or bad2 <= 0:
+            print("ERR|spawn_badcmd|" + str(bad2))
+            exit(1)
+        let bw = os_wait(bad2)
+        if bw != 127:
+            print("ERR|spawn_badcmd_wait|" + str(bw))
+            exit(1)
+    print("SPAWN-OK")

@@ -3388,3 +3388,27 @@ run m528_ctrack_parity bash examples/m528_ctrack_parity/verify.sh
 # ══════════════════════════════════════════════════════════════════════
 gate_timeout m529_hx_bigbody 600
 run m529_hx_bigbody bash examples/m529_hx_bigbody/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M530（2026-12-21）：D1255 · Windows os_random_hex 恒 null（静默 null）
+#   · 根因：bi_os_random_hex / px_new_session_id 写死 fopen("/dev/urandom")（Windows 无此路径）
+#   · 修法：px_os_rand_bytes —— Windows 走 shim px_win_entropy（BCryptGenRandom · -lbcrypt 已链），
+#     POSIX 仍 /dev/urandom；失败响亮报错 R1002（不再静默 null）；px_new_session_id 同路
+#   ⇒ 门 m530_win_rand：静态守卫 · Linux 正控/负控(PX_RAND_FAIL) · Windows(wine) 正控/负控 + 产物导入自证
+#   判据：见 examples/m530_win_rand/verify.sh 头注。
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m530_win_rand 900
+run m530_win_rand bash examples/m530_win_rand/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M530（2026-12-21）：D1254 · Windows posix_spawnp CreateProcessA GetLastError=87
+#   · 根因：PROC_THREAD_ATTRIBUTE_HANDLE_LIST 的 lpValue 只存指针不拷贝，inh[] 在内层 if 块里
+#     出作用域被栈槽复用 ⇒ 真机 Win10 19045 上 CreateProcessA 报 87；os_capture/os_spawn/os_popen/
+#     os_spawn_capture 一律 null
+#   · 修法：inh[] 提到函数作用域；os_popen 的 Windows 分支走 posix_spawnp + file_actions（无 fork）；
+#     Windows 起不来按 POSIX fork 语义响亮失败（os_capture rc=127 + 诊断 · os_spawn null + stderr）
+#   ⇒ 门 m530_win_spawn：静态守卫 · Linux 正控/负控 · Windows(wine) 正控/负控 + 产物自证
+#   真机验收（Win10 19045 84RM-UR2N）：probe.exe 上机 SPAWN-OK（12-21 实测，见 /data/autodrive/M530-*）
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m530_win_spawn 900
+run m530_win_spawn bash examples/m530_win_spawn/verify.sh
