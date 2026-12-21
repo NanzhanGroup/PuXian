@@ -95,7 +95,7 @@ else
 fi
 if [ -f "$TMP/probe.exe" ]; then
     out=$(timeout 180 pxwin "$TMP/probe.exe" 2>"$TMP/w.err"); rc=$?
-    if echo "$out" | grep -q '^SPAWN-OK$'; then ok "W1 Windows(wine) 正控：SPAWN-OK（四原语 + 负控）"
+    if grep -q '^SPAWN-OK$' <<< "$out"; then ok "W1 Windows(wine) 正控：SPAWN-OK（四原语 + 负控）"
     else bad "W1 Windows(wine) 正控失败：rc=$rc out=[$(echo "$out" | tail -3 | tr '\n' ' ')] err=[$(tail -2 "$TMP/w.err" | tr '\n' ' ')]"; fi
     if grep -q 'os_spawn 失败：no_such_cmd_xyz_zz' "$TMP/w.err"; then
         ok "W2 Windows(wine) 负控：os_spawn 坏命令 null + stderr 诊断（不是静默 null）"

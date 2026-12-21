@@ -71,7 +71,7 @@ if [ -x "$TMP/probe_lx" ]; then
     if [ "$rc" = 0 ] && [ "$out" = "RAND-OK" ]; then ok "L1 Linux 正控：$out"
     else bad "L1 Linux 正控：rc=$rc out=[$(echo "$out" | tr '\n' ' ')]"; fi
     out=$(PX_RAND_FAIL=1 "$TMP/probe_lx" 2>&1); rc=$?
-    if [ "$rc" != 0 ] && echo "$out" | grep -q 'R1002: os_random_hex 熵源不可用'; then
+    if [ "$rc" != 0 ] && grep -q 'R1002: os_random_hex 熵源不可用' <<< "$out"; then
         ok "L2 Linux 负控（PX_RAND_FAIL=1）：rc=$rc 响亮报错"
     else
         bad "L2 Linux 负控：rc=$rc 输出不含「R1002: os_random_hex 熵源不可用」：$(echo "$out" | tr '\n' ' ')"
@@ -89,10 +89,10 @@ else
 fi
 if [ -f "$TMP/probe.exe" ]; then
     out=$(timeout 180 pxwin "$TMP/probe.exe" 2>&1); rc=$?
-    if echo "$out" | grep -q '^RAND-OK$'; then ok "W1 Windows(wine) 正控：RAND-OK"
+    if grep -q '^RAND-OK$' <<< "$out"; then ok "W1 Windows(wine) 正控：RAND-OK"
     else bad "W1 Windows(wine) 正控失败：rc=$rc out=[$(echo "$out" | tail -3 | tr '\n' ' ')]"; fi
     out=$(PX_RAND_FAIL=1 timeout 180 pxwin "$TMP/probe.exe" 2>&1); rc=$?
-    if echo "$out" | grep -q 'entropy\|熵源不可用（BCryptGenRandom）' && ! echo "$out" | grep -q '^RAND-OK$'; then
+    if grep -q 'entropy\|熵源不可用（BCryptGenRandom）' <<< "$out" && ! grep -q '^RAND-OK$' <<< "$out"; then
         ok "W2 Windows(wine) 负控：熵源不可用响亮失败"
     else
         bad "W2 Windows(wine) 负控：输出里没有「熵源不可用（BCryptGenRandom）」：$(echo "$out" | tail -3 | tr '\n' ' ')"
