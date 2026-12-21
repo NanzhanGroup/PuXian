@@ -10,7 +10,7 @@
 | 能力 | 状态 |
 |---|---|
 | 语言自举 | ✅ 编译器由 PuXian 自身编写：**C 轨**（A.c == B.c == B2.c 逐字节一致）+ **BC 轨**（`compiler.bc.dump` **41,405 行**逐字节对拍；C 轨基准 `golden/compiler.c` **18,974 行**）双证明；14 件入库二进制带**源码链指纹门**（`rebake_bin.sh --check-all`，`PXSRC-…`/`PXRT-…`） |
-| 工具链 | ✅ `tools/px`（build/run/lex/parse/fmt/lint/doc/test/bench/lsp/mcp/refs）+ `bootstrap/` 14 件自举二进制，零 Rust 依赖（`pxc` 为兼容别名） |
+| 工具链 | ✅ `tools/px`（build/run/lex/parse/fmt/lint/doc/test/bench/lsp/mcp/refs）+ `bootstrap/` 14 件自举二进制，零外部语言依赖（`pxc` 为兼容别名） |
 | 三轨执行 | ✅ tree-walking 解释轨 + **VM 字节码轨（`px build` 默认）** + C 文本轨（`--c`），**三轨行为一致**：diffcheck 六路 + 逐里程碑专属门逐字节对拍 |
 | 类型系统 | ✅ Result/Option（`?`/`!`）、不可变（E3002）、空安全（E3003）、定义级泛型 |
 | 语义一致性 | ✅ **M159 起持续收口（至 M285）**：求值顺序 = 词法左→右 · 迭代期间改容器 ⇒ `R1003`（长度快照）· 解包严格 · 字典键严格（构造位置 ⇒ `R1002`）· `sorted` 值比较 + 稳定 · 闭包按引用 / 生成器按值快照 · 帧内绑定「未初始化即读」⇒ `R1001` · 真值性表 · 索引/切片族 · 运算符 × 类型全量矩阵（详见 spec §17 与 `docs/ERROR_CODES.md`） |
@@ -30,7 +30,7 @@
 
 | 里程碑 | 主题 |
 |---|---|
-| M0–M40 | 语言内核 / 标准库 / AI 工具链 / LSP/MCP / GC / 加密 / 网络 / WebServer 生产化 / HTTP2 / Result 错误处理 / 字符串插值（Rust 时代，已退役） |
+| M0–M40 | 语言内核 / 标准库 / AI 工具链 / LSP/MCP / GC / 加密 / 网络 / WebServer 生产化 / HTTP2 / Result 错误处理 / 字符串插值（首版实现，已归档） |
 | M-B1→M-B9 | 自举：能力门禁 + Mini 子集 + 对拍框架 → lexer/parser/value/codegen/interp 逐组件 PuXian 重写 → 自举证明 → Rust 退役 → CI |
 | M41 | 类型系统欠账清零：edition / 不可变 / 空安全 / 泛型 |
 | M42 | 显式 C 库 import（FFI 平台杠杆）：`import "c/xxx"` + `extern def`，双模式统一走 C 桥 |
