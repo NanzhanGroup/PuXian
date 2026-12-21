@@ -4041,4 +4041,14 @@ jobs:
           if [ $rc -ne 0 ]; then echo "❌ m528_ctrack_parity rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m528_ctrack_parity PASS"
 
+      - name: m529_hx_bigbody（h2/h3 响应体流式 · D1253 · M529）
+        #   判据：h1.1/h2c/h3 各取 20MiB 对 md5 · h2 窗口饿死 RST_STREAM · 注入 16MiB 截断负控（no_quic 平台 h3 族 SKIP）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m529_hx_bigbody/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m529_hx_bigbody rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m529_hx_bigbody PASS"
+
 
