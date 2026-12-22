@@ -67,6 +67,10 @@ static const QUIC_API_TABLE *g_mq = NULL;
 static HQUIC g_reg = NULL;
 static int   g_init = 0;
 
+/* M531：动态加载 msquic.dll（只导出 MsQuicOpenVersion 一个入口；其余 API 经 g_mq 函数表） */
+typedef QUIC_STATUS (*px_msq_open_fn)(uint32_t, const void **);
+static HMODULE g_msq_dll = NULL;
+
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_cv = PTHREAD_COND_INITIALIZER;
 
@@ -264,9 +268,22 @@ static void msq_wine_workaround(void) {
 
 static int msq_init(void) {
     if (g_init) return 0;
-    QUIC_STATUS st = MsQuicOpenVersion(QUIC_API_VERSION_2, (const void **)&g_mq);
+    /* M531：msquic.dll 运行期动态加载（LoadLibrary + GetProcAddress），不再静态链导入库 ——
+       否则每一个 Windows 产物（哪怕从不碰 QUIC）都硬依赖 msquic.dll，没带 dll 就整个 exe
+       起不来。契约不变：只在真用 QUIC/H3 时才加载；缺 dll ⇒ 响亮报错（不静默）。 */
+    if (!g_msq_dll) g_msq_dll = LoadLibraryA("msquic.dll");
+    if (!g_msq_dll) {
+        msq_log("msquic.dll 未找到（把 msquic.dll 放到 exe 同目录）");
+        return -1;
+    }
+    px_msq_open_fn open_fn = (px_msq_open_fn)(void *)GetProcAddress(g_msq_dll, "MsQuicOpenVersion");
+    if (!open_fn) {
+        msq_log("msquic.dll 缺 MsQuicOpenVersion 导出（版本不符？）");
+        return -1;
+    }
+    QUIC_STATUS st = open_fn(QUIC_API_VERSION_2, (const void **)&g_mq);
     if (st != 0 || !g_mq) {
-        msq_log("MsQuicOpenVersion 失败 0x%x（msquic.dll 是否在 exe 同目录？）", (unsigned)st);
+        msq_log("MsQuicOpenVersion 失败 0x%x", (unsigned)st);
         g_mq = NULL;
         return -1;
     }

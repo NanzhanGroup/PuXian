@@ -12,7 +12,7 @@ git clone git@github.com:NanzhanGroup/PuXian.git
 cd PuXian
 
 # 2. 唯一外部依赖：gcc（仓库自带自举工具链 bootstrap/pxc，克隆即用，零外部语言依赖）
-./tools/px --version         # 应输出当前版本号（如 px 0.2.530）
+./tools/px --version         # 应输出当前版本号（如 px 0.2.531）
 
 # 3. 试跑
 ./tools/pxc run examples/hello.px

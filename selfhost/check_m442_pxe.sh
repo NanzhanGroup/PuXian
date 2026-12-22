@@ -486,6 +486,54 @@ else
 fi
 rm -rf "$B3D"
 
+echo "── B4 自举边界：Windows-only runtime 源必须在排除表（M530 · 2026-12-22 三处 aarch64 红）"
+#   runtime_quic_msquic.c 顶部直接 include <ws2ipdef.h>/<mstcpip.h>（无 _WIN32 守卫），只有
+#   tools/px 的 Windows 轨会收它。漏排 ⇒ `ls runtime/*.c` 把它顺带收进 Linux 自举 ⇒ CI
+#   交叉/原生两档 + Release aarch64 资产三处同时红（ws2ipdef.h: No such file or directory）。
+#   判据：凡 include 了 Windows 头、全文又无 _WIN32 守卫的 runtime/*.c ⇒ 必须在
+#   native_bootstrap.sh 的 case 排除表里（分支体含 continue）。
+WINONLY="$(grep -lE '^[[:space:]]*#[[:space:]]*include[[:space:]]*<(ws2ipdef|mstcpip|winsock2|windows)\.h>' "$RT"/*.c 2>/dev/null | xargs -r grep -L '_WIN32' 2>/dev/null | xargs -r -n1 basename | sort | tr '\n' ' ')"
+b4_excluded() {  # $1 = native_bootstrap 文件：全部 WINONLY 是否都被 case 分支 continue 掉
+    python3 - "$1" "$WINONLY" <<'PY'
+import re, sys
+src = open(sys.argv[1], encoding='utf-8').read()
+names = sys.argv[2].split()
+pats = set()
+for b in re.findall(r'case\s+"?\$\(basename.*?esac', src, re.S):
+    for m in re.finditer(r'^[ \t]*([^#\n][^\n]*?)\)[ \t]*\n(.*?);;', b, re.S | re.M):
+        if 'continue' in m.group(2):
+            pats.update(p.strip() for p in m.group(1).split('|'))
+missing = [n for n in names if n and n not in pats]
+print('missing=' + ','.join(missing))
+sys.exit(0 if not missing else 1)
+PY
+}
+if [ -z "$WINONLY" ]; then
+    bad "B4 前提不成立：扫不到含 Windows 头的 runtime/*.c（判据该改）"
+elif b4_excluded "$NB" > "$TMP/b4.out" 2>&1; then
+    ok "B4 Windows-only runtime 源全在自举排除表（$WINONLY）"
+else
+    bad "B4 自举排除表漏了 Windows-only 源：$(cat "$TMP/b4.out")"
+fi
+# B4 有牙（负控）：抠掉 runtime_quic_msquic.c 那条排除分支 ⇒ B4 必失配
+B4D="$(mktemp -d "${TMPDIR:-/tmp}/m442b4.XXXXXX")"
+python3 - "$NB" "$B4D/nb.sh" <<'PY'
+import re, sys
+s = open(sys.argv[1], encoding='utf-8').read()
+s2 = re.sub(r'\n[ \t]*runtime_quic_msquic\.c\)[ \t]*\n[ \t]*continue ;;', '', s, count=1)
+if s2 == s:
+    sys.exit(1)
+open(sys.argv[2], 'w', encoding='utf-8').write(s2)
+PY
+if [ $? -ne 0 ]; then
+    bad "B4 负控前提不成立（抠不掉 msquic 排除分支）"
+elif b4_excluded "$B4D/nb.sh" > /dev/null 2>&1; then
+    bad "B4 抠掉排除分支后判据仍绿（判据无牙）"
+else
+    ok "B4 判据有牙：抠掉 runtime_quic_msquic.c 排除分支 ⇒ B4 失配"
+fi
+rm -rf "$B4D"
+
 echo "── N 负控（loader 必须拒收 / 判据必须变红）"
 if python3 "$ROOT/selfhost/m442_negctl.py" "$TMP/pxvm" h3.pxe > "$TMP/neg.log" 2>&1; then
     ok "N1 九条定点畸变全被拒收（h3）"

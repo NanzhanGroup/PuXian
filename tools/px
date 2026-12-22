@@ -18,7 +18,7 @@
 #   px build --target x86_64-windows <file.px>  OS 维度交叉（Issue 14 W1，对齐 GOOS/GOARCH
 #                                           双维心智）：mingw/zig cc 出 PE .exe，折叠
 #                                           cc=x86_64-w64-mingw32-gcc + lib-windows 库布局，
-#                                           默认 --no-quic（M531 才翻默认）
+#                                           默认开（M531 翻转：Windows 默认带 QUIC/H3；--no-quic 显式裁）
 #   px build --target x86_64-windows --with-quic <file.px>
 #                                           M530 S2：Windows QUIC/H3 走 msquic 后端
 #                                           （runtime/runtime_quic_msquic.c + msquic.lib，
@@ -97,7 +97,7 @@ RT_DIR="$PXC_HOME/runtime"
 # 0=非 Windows；1=Windows（cc 名含 mingw/windows）。rt_src_files / rt_key /
 # rt_cache_compile / 链接分支都读它，避免在多处重复判 cc 名。
 PX_TARGET_WIN=0
-SELFHOST_VER="0.2.530"
+SELFHOST_VER="0.2.531"
 SELFHOST_MILESTONE="M-B9a"   # 自举内核血统标识（M87 起用户可见版本=RELEASE_VER，此标识留内部诊断用）
 
 # 用户可见版本号（M87：对齐 go/python 单版本号心智，一行、无括号长文案）。
@@ -319,8 +319,7 @@ usage() {
                                                  --no-quic       去掉 QUIC/H3（-DPX_NO_QUIC，
                                                                   不链 ngtcp2/openssl）
                                                  --with-quic     （M530 S2 · 仅 --target x86_64-windows）
-                                                                  Windows 轨开 QUIC/H3（msquic 后端）；
-                                                                  默认仍 --no-quic（M531 才翻）
+                                                                  Windows 轨开 QUIC/H3（msquic 后端）；M531 起= Windows 默认档（旧 flag 保留兼容）
                                                  --no-sqlite     模块裁剪（M85-S1，各开关正交可组合）：去掉
                                                  --no-ws         sqlite3 / ws / zip / xml / aes / rsa / ed25519 /
                                                  --no-zip        route / zlib / h2 未用模块，产物显著减小
@@ -805,9 +804,10 @@ target_defaults() {
         x86_64-windows)
             # Issue 14 W1：OS 维度交叉（GOOS=windows, GOARCH=x86_64）——mingw/zig cc 出 PE
             # .exe。cc 探测：PATH 中 x86_64-w64-mingw32-gcc（EPEL mingw64-gcc 或 zig
-            # wrapper 均可）；库布局 lib-windows/ 对齐 lib-<arch> 约定；默认 --no-quic
-            # （QUIC/ngtcp2+openssl 交叉 Windows 暂裁剪，M57-S4 边缘线同款）。
-            echo "cc=x86_64-w64-mingw32-gcc"; echo "no_quic=1"
+            # wrapper 均可）；库布局 lib-windows/ 对齐 lib-<arch> 约定。
+            # M531 翻转：Windows 默认带 QUIC/H3（msquic 后端 · M530 S2 起可用）；
+            #   要裁 QUIC 用显式 --no-quic（-DPX_NO_QUIC）。
+            echo "cc=x86_64-w64-mingw32-gcc"; echo "no_quic=0"
             echo "mbedtls_lib=$RT_DIR/mbedtls/lib-windows"
             echo "sqlite_obj=$RT_DIR/third_party/sqlite3/sqlite3-windows.o"
             echo "zlib_lib=$RT_DIR/third_party/zlib/lib-windows"
@@ -1036,7 +1036,7 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         case "$1" in
             --print-plan) print_plan=1; shift ;;
             --no-quic) no_quic=1; no_quic_set=1; shift ;;
-            # M530 S2：Windows 轨开 QUIC/H3（msquic 后端）—— 显式才开；默认仍 --no-quic（M531 翻）
+            # M530 S2：Windows 轨开 QUIC/H3（msquic 后端）；M531 起为 Windows 默认档（flag 保留兼容）
             --with-quic) with_quic=1; no_quic=0; no_quic_set=1; shift ;;
             --min) no_quic=1; no_quic_set=1; mods="$mods sqlite ws zip xml aes rsa ed25519 img font route zlib h2 onnx"; shift ;;
             --full|--max) full=1; shift ;;
@@ -1483,8 +1483,9 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         \"$mbedtls_lib/libmbedtls.a\" \"$mbedtls_lib/libmbedx509.a\" \"$mbedtls_lib/libmbedcrypto.a\""
     if ! cut_has "$cuts" "quic"; then
         if [ "${PX_TARGET_WIN:-0}" = 1 ]; then
-            # M530 S2：Windows 后端 = msquic（导入库 + msquic.dll 随产物复制）
-            cc_cmd="$cc_cmd \"$RT_DIR/third_party/msquic/lib/msquic.lib\""
+            # M530 S2：Windows 后端 = msquic（M531 起运行期动态加载 msquic.dll：不静态链 msquic.lib，
+            #   ⇒ 不碰 QUIC 的产物不依赖 dll；dll 仍随产物复制到同目录）
+            :
         else
             cc_cmd="$cc_cmd \
         \"$RT_DIR/third_party/ngtcp2/lib/libngtcp2.a\" \"$RT_DIR/third_party/ngtcp2/lib/libngtcp2_crypto_quictls.a\" \

@@ -42,16 +42,16 @@ PuXian 采用 **Apache License 2.0** 开源 —— 任何人可自由使用、�
 
 | 项 | 值 |
 |---|---|
-| 用户可见版本 | **`px 0.2.530`**（`./tools/px --version`；源码直跑取 `tools/px` 的 `SELFHOST_VER`，发布包含 git tag 生成的 `VERSION`）<br>✅ 缺陷 638（版本号链断 84 个里程碑）已于 **M368** 收口：`make_tag.sh` 版本闸 + 门 `version_drift` 双保险；此后再出现偏差会被**拒绝打 tag**，不再是纯靠人记得 |
-| 最新发布 tag | **`v0.2.530`** —— 命名 = `v0.2.<里程碑>`（M272 起：里程碑号即 patch 段） |
-| 里程碑 | **M528 已发布 · M529 在建**（`CHANGELOG.md` **37,321 行** / 371 个里程碑小节） |
+| 用户可见版本 | **`px 0.2.531`**（`./tools/px --version`；源码直跑取 `tools/px` 的 `SELFHOST_VER`，发布包含 git tag 生成的 `VERSION`）<br>✅ 缺陷 638（版本号链断 84 个里程碑）已于 **M368** 收口：`make_tag.sh` 版本闸 + 门 `version_drift` 双保险；此后再出现偏差会被**拒绝打 tag**，不再是纯靠人记得 |
+| 最新发布 tag | **`v0.2.531`** —— 命名 = `v0.2.<里程碑>`（M272 起：里程碑号即 patch 段） |
+| 里程碑 | **M531 已发布 · M532 在建**（`CHANGELOG.md` **37,570 行** / 374 个里程碑小节） |
 | 入库自举件 | **15 件**静态 ELF + **8 件** Windows 工具（`bootstrap/` · `bootstrap/win32/`，带源码链指纹门 `PXSRC-…` / `PXRT-…`） |
 | 全量门 | **418 门**（单一注册源 `selfhost/gates.registry.sh` + 运行器 `run_gates.sh`） |
 | 结构守卫 | **93 个**（`selfhost/check_*`：78 个 `.sh` + 15 个 `.py` —— 注册一致性 / 路径卫生 / 打桩锚点 / 判据串在场 / 前提 / 密钥 / 包架构 …） |
 | native 名册 | **439 项**（单一事实源 `docs/native_index.json`，由 `tools/gen_native_table.sh` 生成，CI 防漂移） |
 | 本地 registry | **195 个包 / 337 个版本目录**（`registry/`） |
 | 示例 | **372 个示例目录 / 120 个单文件 `.px`** |
-| 平台 | Linux（x86_64 / aarch64 / armv7 / riscv64）· Windows x64（`PuXianWin-0.2.530-x86_64.zip`） |
+| 平台 | Linux（x86_64 / aarch64 / armv7 / riscv64）· Windows x64（`PuXianWin-0.2.531-x86_64.zip`） |
 | CI | 3 条工作流（`ci` / `release` / `tag-guard`）· 5 个 job（regression / examples / toolchain / multiarch-cross / **native-arm64 真机**） |
 
 > 📏 **本表每个数字都可复核**（M366 加：数字漂移是文档最常见的腐化方式，所以把命令写出来）：

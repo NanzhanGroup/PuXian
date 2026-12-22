@@ -26,18 +26,17 @@
 #  选项：
 #    --probe DIR       只校验指定目录（打包后自查用），不参与挑选
 #    --verbose         把每个候选目录的判定理由打到 stderr
-#    --quic            候选必须是「Windows + QUIC」构建（含 runtime_quic_msquic.o）
-#    --no-quic         （默认）候选必须**不含** QUIC 对象 —— 默认发行包不链 QUIC（M530 S3）
+#    --quic            （默认 · M531 翻）候选必须是「Windows + QUIC」构建（含 runtime_quic_msquic.o）
+#    --no-quic         候选必须**不含** QUIC 对象（显式裁 QUIC 的包用）
 # ============================================================
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PROBE=""
 VERBOSE=0
-# M530 S3：默认 no-quic —— 发行包（原 .rtcache 里最多的那类）必须不链 QUIC；
-#   本机若同时存在 --with-quic --full 的缓存目录，不加此闸会被「最新 mtime」选中 ⇒
-#   默认包悄悄带上 QUIC（且 build_pxc_win.sh 链全部 .o 会因缺 msquic.lib 链接失败）。
-NEED="no-quic"
+# M531 翻身：默认 quic —— 发行包（Windows）默认带 QUIC/H3（msquic 后端）；
+#   要打不含 QUIC 的包用 --no-quic。
+NEED="quic"
 while [ $# -gt 0 ]; do
     case "$1" in
         --probe)   PROBE="$2"; shift 2 ;;
@@ -51,6 +50,7 @@ done
 
 SRC_RT="$ROOT/runtime/runtime.c"
 SRC_SH="$ROOT/runtime/win32/shim/win32_compat.c"
+SRC_MSQ="$ROOT/runtime/runtime_quic_msquic.c"   # M531：QUIC 后端也纳入内容指纹（吃过一次旧 o 的亏）
 MIN_OBJS=24
 
 # 单个目录是否合格；合格打印空，不合格打印理由
@@ -85,6 +85,14 @@ why_bad() {
     elif [ -f "$SRC_SH" ] && [ "$d/win32_compat.o" -ot "$SRC_SH" ]; then
         echo "win32_compat.o 早于 win32_compat.c（无内容快照，mtime 兜底）"; return
     fi
+    # M531：QUIC 后端源快照（QUIC 档才查；no-quic 档没有这件的 .o）
+    if [ "$NEED" = quic ] && [ -f "$d/runtime_quic_msquic.o" ]; then
+        if [ -f "$d/runtime_quic_msquic.c" ] && [ -f "$SRC_MSQ" ]; then
+            cmp -s "$d/runtime_quic_msquic.c" "$SRC_MSQ" || { echo "runtime_quic_msquic.c 内容 != 源码（源改了没重编）"; return; }
+        elif [ -f "$SRC_MSQ" ] && [ "$d/runtime_quic_msquic.o" -ot "$SRC_MSQ" ]; then
+            echo "runtime_quic_msquic.o 早于源（无内容快照，mtime 兜底）"; return
+        fi
+    fi
 
     # 判据 5（M530 S3）：QUIC 档必须与请求一致 —— 默认发行包 no-quic，手动 --with-quic 才 quic。
     #   识别口径：quic 构建必含 runtime_quic_msquic.o（导 px_register_quic）+ runtime_h3.o；
@@ -96,8 +104,8 @@ why_bad() {
             [ -f "$d/runtime_h3.o" ] || { echo "缺 runtime_h3.o（QUIC 构建不完整）"; return; }
             ;;
         no-quic)
-            [ ! -f "$d/runtime_quic_msquic.o" ] || { echo "含 runtime_quic_msquic.o（QUIC 构建；默认包不链 QUIC，要 QUIC 包用 --quic）"; return; }
-            [ ! -f "$d/runtime_h3.o" ] || { echo "含 runtime_h3.o（QUIC 构建；默认包不链 QUIC）"; return; }
+            [ ! -f "$d/runtime_quic_msquic.o" ] || { echo "含 runtime_quic_msquic.o（QUIC 构建；--no-quic 包不要 QUIC）"; return; }
+            [ ! -f "$d/runtime_h3.o" ] || { echo "含 runtime_h3.o（QUIC 构建；--no-quic 包不要 QUIC）"; return; }
             ;;
     esac
 }

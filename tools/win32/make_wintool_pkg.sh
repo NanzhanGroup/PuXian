@@ -23,10 +23,10 @@
 #   --ver VER  包版本；**缺省 = tools/px 的 SELFHOST_VER**（M519 · 用户令 12-17：
 #              Win 发行包与主版本同一口径，不再手工打 0.3.x 分叉号）
 #   --out DIR  产物根目录（默认 <仓库>/dist）。M519：门自己往临时目录出包，不依赖 untracked dist。
-#   --with-quic（M530 S3 · 手动开关）：打「带 QUIC/H3」的 Windows 开发工具包
-#              （产物 PuXianWin-<ver>-x86_64-quic.zip；lib/ 取 pick_rtdir.sh --quic 的 rtdir，
-#               多带 msquic.lib / bin/msquic.dll / include/msquic/）。
-#              **默认（不传）= no-quic**：发行资产 PuXianWin-<ver>-x86_64.zip 不链 QUIC，M531 才翻。
+#   --no-quic（M531 翻转后·手动）：打「不带 QUIC/H3」的 Windows 开发工具包
+#              （产物 PuXianWin-<ver>-x86_64-noquic.zip；lib/ 取 pick_rtdir.sh --no-quic）。
+#              **默认（不传）= 带 QUIC/H3**：发行资产 PuXianWin-<ver>-x86_64.zip 链 msquic
+#              （lib/msquic.lib · bin/msquic.dll · include/msquic/）。--with-quic 保留（M530 旧 flag）。
 # ============================================================
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -48,14 +48,15 @@ export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 mkdir -p "$XDG_CACHE_HOME" 2>/dev/null || true
 VER=""
 SKIP_BUILD=0
-WITH_QUIC=0
+WITH_QUIC=1   # M531 翻转：默认带 QUIC/H3（msquic 后端）
 OUT="$ROOT/dist"
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --ver) VER="$2"; shift 2 ;;
         --skip-build) SKIP_BUILD=1; shift ;;
-        --with-quic) WITH_QUIC=1; shift ;;
+        --with-quic) WITH_QUIC=1; shift ;;   # M530 旧 flag（保留兼容；M531 起=默认）
+        --no-quic)   WITH_QUIC=0; shift ;;
         --out) OUT="$2"; shift 2 ;;
         -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
         *) echo "未知参数: $1" >&2; exit 2 ;;
@@ -79,15 +80,15 @@ fi
 #   的发行包 lib/ 全是 W11 之前的老对象（真机中文路径直接失败）。
 #   合格判据统一在 tools/win32/pick_rtdir.sh 里，本脚本只取结果。
 if [ "$WITH_QUIC" = 1 ]; then
-    BEST=$(bash "$ROOT/tools/win32/pick_rtdir.sh" --quic) || exit 1
+    BEST=$(bash "$ROOT/tools/win32/pick_rtdir.sh" --quic) || exit 1   # M531：默认档 = QUIC
 else
-    BEST=$(bash "$ROOT/tools/win32/pick_rtdir.sh") || exit 1   # 默认档 = no-quic（M530 S3）
+    BEST=$(bash "$ROOT/tools/win32/pick_rtdir.sh" --no-quic) || exit 1
 fi
 BESTN=$(ls "$BEST"/*.o 2>/dev/null | wc -l)
 echo "运行时对象: $BEST（$BESTN 个 .o，$(stat -c %y "$BEST/runtime.o" | cut -d. -f1)）"
 
 NAME="PuXianWin-$VER-x86_64"
-[ "$WITH_QUIC" = 1 ] && NAME="$NAME-quic"   # M530 S3：手动 QUIC 包单独名字，不占发行资产名（PuXianWin-<ver>-x86_64.zip）
+[ "$WITH_QUIC" = 0 ] && NAME="$NAME-noquic"   # M531 翻转：默认包带 QUIC；--no-quic 包单独名字（不占发行资产名）
 case "$OUT" in /*) ;; *) OUT="$ROOT/$OUT" ;; esac   # --out 相对路径按仓库根解析
 DIST="$OUT"
 PKG="$DIST/$NAME"
@@ -172,7 +173,8 @@ find "$PKG/lib" -name '*.h' -delete
 : > "$PKG/lib/objs.rsp"
 for o in "$PKG"/lib/*.o; do echo "lib/$(basename "$o")" >> "$PKG/lib/objs.rsp"; done
 for a in libmbedtls.a libmbedx509.a libmbedcrypto.a libz.a; do echo "lib/$a" >> "$PKG/lib/objs.rsp"; done
-[ "$WITH_QUIC" = 1 ] && echo "lib/msquic.lib" >> "$PKG/lib/objs.rsp"
+# M531：msquic.dll 运行期动态加载 ⇒ objs.rsp 不加 lib/msquic.lib（加了就有硬 DLL 依赖）
+#   包内仍带 lib/msquic.lib 与 bin/msquic.dll（自备 C 链接 / 运行期加载用）
 
 # ---- 5. 驱动脚本与说明 ----
 sed -e 's/\r$//' -e "s/@PXVER@/$VER/g" -e 's/$/\r/' tools/win32/px.cmd > "$PKG/px.cmd"   # 统一 CRLF：cmd.exe 对 LF 不稳；版本号随包注入（W22）

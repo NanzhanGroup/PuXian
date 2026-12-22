@@ -190,9 +190,9 @@ tar xzf ${NAME}.tar.gz && cd ${NAME}
 ## 常用选项
 - \`px build --no-quic <app.px>\`：裁剪 QUIC/H3（去掉 ngtcp2/openssl 链接，
   runtime 侧 -DPX_NO_QUIC），产物更小、无第三方 QUIC 依赖（嵌入式/边缘设备场景）。
-- \`px build --target x86_64-windows --with-quic <app.px>\`：交叉编 Windows 可执行并带 QUIC/H3
+- \`px build --target x86_64-windows <app.px>\`：交叉编 Windows 可执行；**M531 起默认带 QUIC/H3**
   （Windows 后端 = msquic 2.6.5；需本机有 \`x86_64-w64-mingw32-gcc\` 或 zig；产物同目录自动带
-  \`msquic.dll\`）。**Windows 默认仍 \`--no-quic\`（M531 才翻）**，明说才开（M530 手动开关）。
+  \`msquic.dll\`）。要裁 QUIC 用显式 \`--no-quic\`。
 - \`px build --cc aarch64-linux-musl-gcc --mbedtls-lib runtime/mbedtls/lib-aarch64
   --sqlite-obj runtime/third_party/sqlite3/sqlite3-aarch64.o --no-quic <app.px>\`：
   aarch64 交叉编译（本包已含目标架构 mbedtls/sqlite3/zlib 静态库，直接可编）。

@@ -1477,21 +1477,26 @@ static void px_http_out_init_h3(PxHttpOut* o, h3_out_ctx* c, int64_t conn, int64
 static void h3_srv_pipe_cb(int64_t conn, void* ud) {
     (void)ud;
     if (!h3_conn_setup_c(conn, 4096)) return;
+    { const char*e=getenv("PX_H3_DEBUG"); if(e&&*e&&e[0]!='0') fprintf(stderr,"[h3dbg] pipe_cb setup ok conn=%lld\n",(long long)conn); }
     char peer[96];
     px_quic_raw_peer_addr(conn, peer, sizeof(peer));
     int idle = 0;
     for (;;) {
         int64_t sid = h3_poll_requests(conn, h3_idle_ms());   // 自动消费对端单向流（SETTINGS/QPACK）
+        { const char*e=getenv("PX_H3_DEBUG"); if(e&&*e&&e[0]!='0') fprintf(stderr,"[h3dbg] poll -> sid=%lld\n",(long long)sid); }
         if (sid < 0) { if (++idle >= 2) break; continue; }  // 2×idle 空闲 → 关闭（同 keep-alive 超时）
         idle = 0;
         LXValue fields;
         uint8_t* bd = NULL;
         int blen = 0;
-        if (h3_read_section(conn, sid, 8000, &fields, &bd, &blen) != 0) {
+        int rs = h3_read_section(conn, sid, 8000, &fields, &bd, &blen);
+        { const char*e=getenv("PX_H3_DEBUG"); if(e&&*e&&e[0]!='0') fprintf(stderr,"[h3dbg] read_section rc=%d blen=%d\n",rs,blen); }
+        if (rs != 0) {
             if (bd) free(bd);
             continue;
         }
         LXValue req = h3_fields_to_request(fields, sid, bd, blen);
+        { const char*e=getenv("PX_H3_DEBUG"); if(e&&*e&&e[0]!='0') fprintf(stderr,"[h3dbg] req.type=%d\n",(int)req.type); }
         free(bd);
         if (req.type != PX_DICT) continue;
         px_dict_set(req, "remote", px_str(peer));

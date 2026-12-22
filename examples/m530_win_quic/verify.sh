@@ -64,27 +64,32 @@ else
 fi
 n_wq=$(grep -c -- '--with-quic)' "$ROOT/tools/px")
 if [ "$n_wq" -ge 1 ] \
-   && [ "$("$PX" build --target x86_64-windows --print-plan "$D/cli.px" 2>/dev/null | grep '^plan: no_quic=' | cut -d= -f2)" = 1 ] \
-   && [ "$("$PX" build --target x86_64-windows --with-quic --print-plan "$D/cli.px" 2>/dev/null | grep '^plan: no_quic=' | cut -d= -f2)" = 0 ]; then
-    ok "S3 tools/px --with-quic 在位；Windows 默认 no_quic=1（M531 才翻），明说才 0"
+   && [ "$("$PX" build --target x86_64-windows --print-plan "$D/cli.px" 2>/dev/null | grep '^plan: no_quic=' | cut -d= -f2)" = 0 ] \
+   && [ "$("$PX" build --target x86_64-windows --with-quic --print-plan "$D/cli.px" 2>/dev/null | grep '^plan: no_quic=' | cut -d= -f2)" = 0 ] \
+   && [ "$("$PX" build --target x86_64-windows --no-quic --print-plan "$D/cli.px" 2>/dev/null | grep '^plan: no_quic=' | cut -d= -f2)" = 1 ]; then
+    ok "S3 tools/px：Windows 默认 no_quic=0（M531 翻转）· --with-quic 兼容=0 · --no-quic 显式裁=1"
 else
-    bad "S3 --with-quic 接线不符（flag 命中 $n_wq；默认/with 两档 print-plan 未对上）"
+    bad "S3 Windows 默认档/开关不符（flag 命中 $n_wq；默认/with/no 三档 print-plan 未对上）"
 fi
-if grep -q 'PX_MSQ_SENDFAIL' "$RT"; then ok "S4 负控钩子 PX_MSQ_SENDFAIL 在位"; else bad "S4 缺负控钩子 PX_MSQ_SENDFAIL"; fi
+if grep -q 'PX_MSQ_SENDFAIL' "$RT" && grep -q 'LoadLibraryA' "$RT"; then
+    ok "S4 负控钩子 PX_MSQ_SENDFAIL 在位 + msquic.dll 运行期动态加载（M531：不静态链导入库）"
+else
+    bad "S4 缺负控钩子 PX_MSQ_SENDFAIL 或未动态加载 msquic.dll"
+fi
 
 # ── S5（M530 S3）：构建开关接线（静态）────────────────────────────────
 echo "── S3 构建开关（静态） ──"
 if grep -qE '^[[:space:]]*--quic\)' "$ROOT/tools/win32/pick_rtdir.sh" \
    && grep -qE '^[[:space:]]*--no-quic\)' "$ROOT/tools/win32/pick_rtdir.sh" \
-   && grep -q '^NEED="no-quic"' "$ROOT/tools/win32/pick_rtdir.sh" \
+   && grep -q '^NEED="quic"' "$ROOT/tools/win32/pick_rtdir.sh" \
    && grep -q 'runtime_quic_msquic.o' "$ROOT/tools/win32/pick_rtdir.sh" \
-   && grep -qE '^[[:space:]]*--with-quic\)' "$ROOT/tools/win32/make_wintool_pkg.sh" \
-   && grep -q 'NAME="\$NAME-quic"' "$ROOT/tools/win32/make_wintool_pkg.sh" \
+   && grep -qE '^[[:space:]]*--no-quic\)' "$ROOT/tools/win32/make_wintool_pkg.sh" \
+   && grep -q 'NAME="\$NAME-noquic"' "$ROOT/tools/win32/make_wintool_pkg.sh" \
    && grep -q 'lib/msquic.lib' "$ROOT/tools/win32/make_wintool_pkg.sh" \
    && grep -q 'msquic.dll' "$ROOT/tools/win32/px.cmd" \
-   && grep -q 'x86_64-windows --with-quic' "$ROOT/tools/make_release.sh" \
+   && grep -q 'x86_64-windows <app.px>' "$ROOT/tools/make_release.sh" \
    && grep -q 'msquic' "$ROOT/tools/make_release.sh"; then
-    ok "S5 开关接线：pick_rtdir(--quic/默认 no-quic) · make_wintool_pkg --with-quic(-quic 包名 + msquic.lib) · px.cmd 挂 dll · make_release 同口径"
+    ok "S5 开关接线（M531 翻）：pick_rtdir 默认 quic · make_wintool_pkg 默认带 QUIC/--no-quic(-noquic 包名) · px.cmd 挂 dll · make_release 同口径"
 else
     bad "S5 开关接线不齐（pick_rtdir / make_wintool_pkg / px.cmd / make_release）"
 fi
@@ -113,17 +118,17 @@ else
     bad "L0 Linux 编译失败：$(tail -3 "$TMP/b_lx.log" | tr '\n' ' ')"
 fi
 
-echo "── Windows(--with-quic) 编译 ──"
+echo "── Windows(默认档 · M531 翻转：无 --with-quic) 编译 ──"
 rm -f "$ROOT/$D/build/srv.exe" "$ROOT/$D/build/cli.exe"
-if "$PX" build --target x86_64-windows --with-quic "$D/srv.px" > "$TMP/b_win.log" 2>&1 \
-   && "$PX" build --target x86_64-windows --with-quic "$D/cli.px" >> "$TMP/b_win.log" 2>&1 \
+if "$PX" build --target x86_64-windows "$D/srv.px" > "$TMP/b_win.log" 2>&1 \
+   && "$PX" build --target x86_64-windows "$D/cli.px" >> "$TMP/b_win.log" 2>&1 \
    && [ -f "$ROOT/$D/build/srv.exe" ] && [ -f "$ROOT/$D/build/cli.exe" ]; then
-    ok "W1 Windows --with-quic 编译（srv.exe / cli.exe）"
+    ok "W1 Windows 默认档编译（srv.exe / cli.exe）"
 else
-    bad "W1 Windows --with-quic 编译失败：$(tail -5 "$TMP/b_win.log" | tr '\n' ' ')"
+    bad "W1 Windows 默认档编译失败：$(tail -5 "$TMP/b_win.log" | tr '\n' ' ')"
 fi
 if [ -f "$ROOT/$D/build/cli.exe" ] && grep -aq 'MsQuicOpenVersion' "$ROOT/$D/build/cli.exe"; then
-    ok "W2 前提自证：cli.exe 链进 msquic 导入（MsQuicOpenVersion）"
+    ok "W2 前提自证：cli.exe 里带 MsQuicOpenVersion 串（msquic 后端产物）"
 else
     bad "W2 前提不成立：cli.exe 里搜不到 MsQuicOpenVersion（不是 msquic 后端产物？）"
 fi
@@ -202,54 +207,63 @@ else
     bad "W3/W4 无 Windows 产物可跑（W1 已红）"
 fi
 
-# ── S6（M530 S3）：打包开关实打 —— --with-quic 包 ↔ 默认（no-quic）包 ─────
-#   判据：默认包一件 msquic 不能有（发行资产不链 QUIC）；--with-quic 包必须带
-#   msquic.lib / bin/msquic.dll / include/msquic/ / runtime_quic_msquic.o / objs.rsp 行；
-#   并用包内 objs.rsp 真链一次（px.cmd 那条链法），证明 rsp 里的 msquic.lib 能被 ld 吃。
-echo "── S3 打包开关（实打：--with-quic 包 ↔ 默认包） ──"
+# ── S6（M531 翻转）：打包开关实打 —— 默认（带 QUIC）包 ↔ --no-quic 包 ─────
+#   判据（M531 起）：默认包 = 发行资产 PuXianWin-<ver>-x86_64.zip，必须带
+#   msquic.lib / bin/msquic.dll / include/msquic/ / runtime_quic_msquic.o；
+#   --no-quic 包（-noquic.zip）一件 msquic 不能有；
+#   objs.rsp 不带 msquic.lib（M531 动态加载 dll）但带 runtime_quic_msquic.o；
+#   包内 objs.rsp 真链一次须成功。
+echo "── S6 打包开关（实打：默认 QUIC 包 ↔ --no-quic 包） ──"
 if ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
     echo "⚠ 无 x86_64-w64-mingw32-gcc ⇒ S6 打包开关不可判（ENV-UNJUDGED）" >&2
     echo "m530_win_quic：pass=$pass fail=$fail（ENV）"
     exit 2
 fi
 if ! bash "$ROOT/tools/win32/pick_rtdir.sh" --quic >/dev/null 2>&1; then
-    "$PX" build --target x86_64-windows --with-quic --full examples/hello.px > "$TMP/qfull.log" 2>&1 \
-        || bad "S6 前提：--with-quic --full 建 rtdir 失败：$(tail -3 "$TMP/qfull.log" | tr '\n' ' ')"
+    "$PX" build --target x86_64-windows --full examples/hello.px > "$TMP/qfull.log" 2>&1 \
+        || bad "S6 前提：--full 建 quic rtdir 失败：$(tail -3 "$TMP/qfull.log" | tr '\n' ' ')"
+fi
+if ! bash "$ROOT/tools/win32/pick_rtdir.sh" --no-quic >/dev/null 2>&1; then
+    "$PX" build --target x86_64-windows --no-quic --full examples/hello.px > "$TMP/nqfull.log" 2>&1 \
+        || bad "S6 前提：--no-quic --full 建 rtdir 失败：$(tail -3 "$TMP/nqfull.log" | tr '\n' ' ')"
 fi
 QBEST=$(bash "$ROOT/tools/win32/pick_rtdir.sh" --quic 2>/dev/null)
-DBEST=$(bash "$ROOT/tools/win32/pick_rtdir.sh" 2>/dev/null)
+DEFBEST=$(bash "$ROOT/tools/win32/pick_rtdir.sh" 2>/dev/null)
+DBEST=$(bash "$ROOT/tools/win32/pick_rtdir.sh" --no-quic 2>/dev/null)
 if [ -n "$QBEST" ] && [ -f "$QBEST/runtime_quic_msquic.o" ] \
+   && [ "$DEFBEST" = "$QBEST" ] \
    && [ -n "$DBEST" ] && [ ! -f "$DBEST/runtime_quic_msquic.o" ]; then
-    ok "S6a pick_rtdir 档位：默认 no-quic（$(basename "$DBEST")）· --quic（$(basename "$QBEST")）"
+    ok "S6a pick_rtdir 档位（M531 翻）：默认=QUIC（$(basename "$DEFBEST")） · --no-quic（$(basename "$DBEST")）"
 else
-    bad "S6a pick_rtdir 档位不符 quic=${QBEST:-无} default=${DBEST:-无}"
+    bad "S6a pick_rtdir 档位不符 quic=${QBEST:-无} default=${DEFBEST:-无} noquic=${DBEST:-无}"
 fi
 PKGVER=$(sed -n 's/^SELFHOST_VER="\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' "$ROOT/tools/px" | head -1)
 if bash "$ROOT/tools/win32/make_wintool_pkg.sh" --skip-build --out "$TMP/pkgdef" > "$TMP/pkgdef.log" 2>&1 \
-   && bash "$ROOT/tools/win32/make_wintool_pkg.sh" --with-quic --skip-build --out "$TMP/pkgq" > "$TMP/pkgq.log" 2>&1; then
+   && bash "$ROOT/tools/win32/make_wintool_pkg.sh" --no-quic --skip-build --out "$TMP/pkgq" > "$TMP/pkgq.log" 2>&1; then
     PD="$TMP/pkgdef/PuXianWin-$PKGVER-x86_64"
-    PQ="$TMP/pkgq/PuXianWin-$PKGVER-x86_64-quic"
-    if [ -d "$PD" ] && [ ! -f "$PD/lib/msquic.lib" ] && [ ! -f "$PD/bin/msquic.dll" ] \
-       && [ ! -f "$PD/lib/runtime_quic_msquic.o" ] \
-       && ! grep -q 'msquic.lib' "$PD/lib/objs.rsp" 2>/dev/null; then
-        ok "S6b 默认包（PuXianWin-$PKGVER-x86_64.zip）不链 QUIC（无 msquic.lib/dll/runtime_quic_msquic.o）"
+    PQ="$TMP/pkgq/PuXianWin-$PKGVER-x86_64-noquic"
+    if [ -d "$PD" ] && [ -f "$PD/lib/msquic.lib" ] && [ -f "$PD/bin/msquic.dll" ] \
+       && [ -f "$PD/include/msquic/msquic.h" ] && [ -f "$PD/lib/runtime_quic_msquic.o" ] \
+       && grep -qx 'lib/runtime_quic_msquic.o' "$PD/lib/objs.rsp" 2>/dev/null \
+       && ! grep -qx 'lib/msquic.lib' "$PD/lib/objs.rsp" 2>/dev/null \
+       && [ -f "$TMP/pkgdef/PuXianWin-$PKGVER-x86_64.zip" ]; then
+        ok "S6b 默认包（PuXianWin-$PKGVER-x86_64.zip）带 QUIC（msquic.lib/dll/include + runtime_quic_msquic.o；rsp 不加 msquic.lib）"
     else
-        bad "S6b 默认包混进了 QUIC 件（或默认包不存在）"
+        bad "S6b 默认包缺 QUIC 件（或包名不是发行资产名 / rsp 混进 msquic.lib）"
     fi
-    if [ -f "$PQ/lib/msquic.lib" ] && [ -f "$PQ/bin/msquic.dll" ] \
-       && [ -f "$PQ/include/msquic/msquic.h" ] && [ -f "$PQ/lib/runtime_quic_msquic.o" ] \
-       && grep -qx 'lib/msquic.lib' "$PQ/lib/objs.rsp" 2>/dev/null \
-       && grep -qx 'lib/runtime_quic_msquic.o' "$PQ/lib/objs.rsp" 2>/dev/null \
-       && [ -f "$TMP/pkgq/PuXianWin-$PKGVER-x86_64-quic.zip" ]; then
-        ok "S6c --with-quic 包（-quic.zip）带 msquic.lib/dll/include + runtime_quic_msquic.o + objs.rsp 行"
+    if [ -d "$PQ" ] && [ ! -f "$PQ/lib/msquic.lib" ] && [ ! -f "$PQ/bin/msquic.dll" ] \
+       && [ ! -f "$PQ/lib/runtime_quic_msquic.o" ] \
+       && ! grep -q 'msquic' "$PQ/lib/objs.rsp" 2>/dev/null \
+       && [ -f "$TMP/pkgq/PuXianWin-$PKGVER-x86_64-noquic.zip" ]; then
+        ok "S6c --no-quic 包（-noquic.zip）不链 QUIC（无 msquic.lib/dll/runtime_quic_msquic.o）"
     else
-        bad "S6c --with-quic 包缺件（lib/msquic.lib · bin/msquic.dll · include/msquic · rsp 行）"
+        bad "S6c --no-quic 包混进了 QUIC 件（或缺包）"
     fi
-    if [ -f "$ROOT/$D/build/cli.o" ] && [ -d "$PQ" ]; then
-        ( cd "$PQ" && x86_64-w64-mingw32-gcc -static -O2 -pthread -o "$TMP/linktest_cli.exe" \
+    if [ -f "$ROOT/$D/build/cli.o" ] && [ -d "$PD" ]; then
+        ( cd "$PD" && x86_64-w64-mingw32-gcc -static -O2 -pthread -o "$TMP/linktest_cli.exe" \
             "$ROOT/$D/build/cli.o" @lib/objs.rsp -lws2_32 -lbcrypt ) > "$TMP/linktest.log" 2>&1
         if [ -f "$TMP/linktest_cli.exe" ] && grep -aq 'MsQuicOpenVersion' "$TMP/linktest_cli.exe"; then
-            ok "S6d 包内 objs.rsp 真链（px.cmd 同法）：cli.o + lib/msquic.lib → exe（含 MsQuicOpenVersion）"
+            ok "S6d 包内 objs.rsp 真链（px.cmd 同法）：cli.o + objs.rsp（无 msquic.lib）→ exe"
         else
             bad "S6d 包内 objs.rsp 链不过：$(tail -3 "$TMP/linktest.log" | tr '\n' ' ')"
         fi
@@ -259,6 +273,7 @@ if bash "$ROOT/tools/win32/make_wintool_pkg.sh" --skip-build --out "$TMP/pkgdef"
 else
     bad "S6 打包失败：$(tail -3 "$TMP/pkgdef.log" "$TMP/pkgq.log" 2>/dev/null | tr '\n' ' ')"
 fi
+
 
 echo "m530_win_quic：pass=$pass fail=$fail"
 if [ "$fail" = 0 ]; then echo "M530-WIN-QUIC-PASS"; exit 0; fi

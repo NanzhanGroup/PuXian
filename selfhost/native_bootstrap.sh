@@ -153,6 +153,14 @@ for f in $(ls "$RT"/*.c); do
     case "$(basename "$f")" in
         runtime_quic.c|runtime_h3.c|runtime_h3_qpack.c|runtime_h3_qpack_dyn.c)
             [ -n "$NQ" ] && continue ;;
+        # M530 · 2026-12-22 CI 实测（4bde527）：runtime_quic_msquic.c 是 **Windows 专用**后端
+        #   （顶部直接 #include <ws2ipdef.h>/<mstcpip.h>，无 _WIN32 守卫）；只有 tools/px 的
+        #   Windows 轨会收它（rt_src_files 的 target=x86_64-windows 分支）。`ls $RT/*.c` 会把它
+        #   顺带收进 Linux 自举 ⇒ CI 交叉/原生两档 + Release aarch64 资产三处同时红
+        #   （fatal error: ws2ipdef.h: No such file or directory）。
+        #   ⇒ 无论裁不裁 QUIC，Linux 自举一律不编它（Windows 侧由 tools/px 单列）。
+        runtime_quic_msquic.c)
+            continue ;;
         # M442 · 2026-11-24 CI 实测（b048dfd）：pxvm.c 是 `.pxe` **宿主程序**（自带 main），
         #   不属于 runtime 库。它被 `ls $RT/*.c` 顺带收进 SRCS 后，与 golden/compiler.c
         #   的 main 撞成「multiple definition of `main`」⇒ 原生档（aarch64 runner）与

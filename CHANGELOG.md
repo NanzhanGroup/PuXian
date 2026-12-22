@@ -1,3 +1,52 @@
+## M531（2026-12-22）：Windows QUIC/H3 ③ —— 门⑭ 翻转 · wine + 真机 e2e · Windows 默认带 QUIC/H3
+
+> **一句话**：M530 把 msquic 后端接上后，M531 把 Windows 的 QUIC/H3 从「手动开关」翻成**默认档**：
+> `px build --target x86_64-windows` 不再 `--no-quic`，门⑭（`tests/win32/run_w25_quic_cut.sh`）四条按新语义翻转
+> （**不删门**），wine 10.0 与真机 84RM-UR2N（Win10 19045）都 `HTTP/3 listening udp/` + `h3_client_*` 端到端交换；
+> `msquic.dll` 改**运行期动态加载**（不再静态链 `msquic.lib`，非 QUIC 产物零 DLL 硬依赖）；发行包默认带 QUIC
+> （`PuXianWin-<ver>-x86_64.zip`），`--no-quic` 显式裁（`-noquic.zip`）。版本 0.2.530 → **0.2.531**（门 418 不变）。
+
+### 一 S4 · 门⑭ 翻转（`tests/win32/run_w25_quic_cut.sh`）
+- ① Windows **默认档**（无 `--with-quic`）`px_serve opts{http3}` → 真开 H3（`HTTP/3 listening udp/`，不再 R1002）；
+  产物同目录随带 `msquic.dll`
+- ② Windows 默认档 `quic_listen` 内置 → 成功（`listen id = 1`，不再 R1001）
+- ③ Linux 正控保留（同源 `.px` 仍走 ngtcp2 开 H3）
+- ④ **正控翻转**：mingw 直链 `msquic.lib` 符号（`MsQuicOpenVersion`）**必须成功** + 前提自证材料在库
+  （`runtime/third_party/msquic/{include,lib,dll}`）· 探针 `tests/win32/probe/w25_msquic_link.c`
+- ⑤ 负控仍在：显式 `--no-quic` 档 `px_serve opts{http3}` 仍响亮（R1002 + no-quic 文本、未开 H3）
+- 探针 `.px` 三件同步：`w25_h3_opts.px` / `w25_quic_builtin.px` 头注改新语义
+- `runtime/runtime_h3.c`：`PX_H3_DEBUG` 环境变量下补 5 条 `h3_srv_pipe_cb` 中间态诊断行（默认静默）
+
+### 二 S5 · wine 10.0 + 真机 e2e
+- wine 10.0 台架（`localhost/wine-px:10.0`，3 workaround 只进测试入口）：W25 全 PASS（RC=0）
+- 真机 **84RM-UR2N** · Win10 19045.7943 · ACP 936 · `D:\tmp\m531\`：默认档 `srv.exe`/`cli.exe` 正控
+  （`server: method=GET path=/hello` → `client: status=200` · `body=[echo-h3:/hello]`）·
+  `w25_h3_opts.exe` → `HTTP/3 listening udp/18131` · 负控 `PX_MSQ_SENDFAIL=1` → `R2001: h3_client_send_request 失败`
+  （报告 `/data/autodrive/20261222-M531-REAL.md`）
+- 负控（源码故意写坏一处）：`msq_stream_send()` 首部 `if (len > 0) return -1;` ⇒ `m530_win_quic`
+  **红**（pass=13 fail=2 · RC=1），跑完还原（`/data/autodrive/20261222-M531-NEGCTL.log`）
+
+### 三 S6 · 默认开 / 打包 / 文档
+- `tools/px`：`target_defaults x86_64-windows` `no_quic=0`（M531 翻转；`--no-quic` 显式裁 · `--with-quic` 保留兼容）
+- `tools/win32/pick_rtdir.sh`：默认 `NEED="quic"`（新增 `runtime_quic_msquic.o` 源快照判据）· `--no-quic` 显式
+- `tools/win32/make_wintool_pkg.sh`：默认带 QUIC（发行资产名 `PuXianWin-<ver>-x86_64.zip`）· `--no-quic` → `-noquic.zip`；
+  `objs.rsp` **不加** `lib/msquic.lib`（动态加载 dll）但带 `lib/runtime_quic_msquic.o`；包内仍带 `lib/msquic.lib`
+  · `bin/msquic.dll` · `include/msquic/*`
+- `tools/make_release.sh`：发行说明同口径（Windows 默认带 QUIC/H3；`msquic.dll` 随产物）
+- `runtime/runtime_quic_msquic.c`：`msquic.dll` 改 `LoadLibraryA` + `GetProcAddress("MsQuicOpenVersion")`
+  （缺 dll 响亮报错不静默）
+- 文档：`docs/QUIC_WINDOWS_GAP.md` §0 现状 / §6 实施结果（历史 §1–§5 保留）· `docs/HTTP3_STANCE.md` 构建档一行
+- 体积：默认档 `w25_h3_opts.exe` 2,215,936 B vs `--no-quic` 2,093,056 B（+122,880 B ≈ +6%）· 另随包 `msquic.dll` 4,196,136 B；
+  许可证/来源 = `runtime/third_party/msquic/README.md`（msquic MIT · OpenSSL flavor Apache 2.0 · NuGet `Microsoft.Native.Quic.MsQuic.OpenSSL` 2.6.5）
+
+### 四 门 / 回归
+- `m530_win_quic` 判据翻到新语义（S3/S4/S5/W1/W2/S6，**pass=17 fail=0**；门名与门本身不删）
+- W25（`run_w25_quic_cut.sh`，`tests/win32/run_all.sh` 里）：M531 翻转版 PASSED（RC=0）
+- 版本 / 重烘：0.2.530 → **0.2.531**（tools/px · compiler.px · interp.px · pxfmt/pxlsp/pxmcp · README 三件）
+  · golden 重定基（`bootstrap_prove(_bc).sh --update-golden` + fnsha）· 重烘 14 件 · win32 8 件重编
+
+---
+
 ## M530（2026-12-22）：Windows QUIC/H3 ② msquic 后端 + 构建开关（S2/S3）· D1254 win spawn 87 · D1255 os_random_hex 恒 null · CI 改后期检验
 
 > **一句话**：M527 抽好平台层之后，M530 把 Windows 的 QUIC/H3 后端真接上 —— 新增 `runtime/runtime_quic_msquic.c`
