@@ -1,3 +1,85 @@
+## M530（2026-12-22）：Windows QUIC/H3 ② msquic 后端 + 构建开关（S2/S3）· D1254 win spawn 87 · D1255 os_random_hex 恒 null · CI 改后期检验
+
+> **一句话**：M527 抽好平台层之后，M530 把 Windows 的 QUIC/H3 后端真接上 —— 新增 `runtime/runtime_quic_msquic.c`
+> （msquic 2.6.5，与 Linux 的 ngtcp2 **并存**；`runtime_h3.c` 一行没改）、`tools/px --with-quic`（Windows 手动开关，
+> **默认仍 --no-quic**，M531 才翻）、构建链 / 打包 / doctor 全联动；同批并入 D1254（Windows spawn GetLastError=87）与
+> D1255（Windows `os_random_hex` 恒 null），真机 84RM-UR2N（Win10 19045）验过。另按用户令（12-22 05:52）把 CI 改成
+> **后期检验通道**：push 只留守卫 + 自举回归 + 跨架构，example 门挪进 `examples-full`（tag / 每日 / 手动）。
+
+**版本**：0.2.529 → **0.2.530**（门 414 → **418**）。
+
+### 一 D1254 · Windows `posix_spawnp` GetLastError=87（真机 Win10 19045）
+
+- 根因（晨曦报 · 清歌补证）：`win32_compat.c posix_spawnp` 的 `inh[]`（PROC_THREAD_ATTRIBUTE_HANDLE_LIST 的 HANDLE 数组）
+  在函数返回后失效 ⇒ `CreateProcessA` 报 87。
+- 修法：`inh[]` 提到函数作用域；`bi_os_popen` 的 `_WIN32` 分支走 posix_spawnp + file_actions（Windows 无 fork，修前恒 null）；
+  `px_spawn_posix` 新增 `-2`（Windows 起不来，无 fork 可回落）+ `px_spawn_sp_err`；`px_spawn_run_capture` 合成 POSIX 语义
+  rc=127 + stderr 诊断；`bi_os_spawn` Windows 失败不再静默 null（stderr `[PuXian/win32] os_spawn 失败：…`）；
+  顺带修 `free(cmdline)` 在 fprintf 之前。
+- 门 `m530_win_spawn`（pass=11 fail=0）：静态 3 + Linux 正控/负控 + wine 正控/负控 + 产物自证。真机：`SPAWN-OK`。
+
+### 二 D1255 · Windows `os_random_hex` 恒 null
+
+- 根因：`bi_os_random_hex` / `px_new_session_id` 写死 `fopen("/dev/urandom")`（Windows 无此路径）。
+- 修法：`px_os_rand_bytes` —— Windows 走 shim `px_win_entropy`（BCryptGenRandom，`-lbcrypt`），POSIX 仍 /dev/urandom；
+  失败**响亮报错 R1002**；`px_new_session_id` 同路。负控钩子 `PX_RAND_FAIL=1`。
+- 门 `m530_win_rand`（pass=11 fail=0）：静态守卫 + Linux 正控/负控 + wine 正控/负控 + 产物导入自证。
+
+### 三 S2 · msquic 后端
+
+- 新增 `runtime/runtime_quic_msquic.c`（1613 行 · msquic 2.6.5 OpenSSL flavor · 头/导入库/dll 在 `runtime/third_party/msquic/` + README，PROVENANCE 记账）：
+  - 契约面 = `runtime.h` 的 `px_quic_raw_*`（17 个定义）+ `px_register_quic()`（27 个 `quic_*` 内置 · 全局+FFI）；
+    **`runtime_h3.c`（22 个 `h3_*`）一行未改**（只经 `px_quic_raw_*` 访底层）。
+  - 回调→阻塞桥：msquic 线程只碰 C 级状态（`g_mu` + 流接收缓冲 + 标志 + `g_cv`）；语言线程阻塞等；
+    托管 listener 每连接一个 pthread 连接线程跑 conn_cb（`px_gc_thread_enter/leave`）。
+  - 空 cert/key → mbedtls 3.6 生 P-256 自签 PEM → `QUIC_CREDENTIAL_TYPE_CERTIFICATE_FILE`（LoadCredential 后删临时文件）。
+  - 踩过的坑（写进代码注释）：`StreamStart` 之后才拿得到 `QUIC_PARAM_STREAM_ID`；`QUIC_STATUS_PENDING`(0x703e5) 算成功；
+    **关连接前须等 fin_sent 流 `SHUTDOWN_COMPLETE`**（`SEND_COMPLETE` ≠ 对端已收）；NULL-ctx 回调要忽略；
+    `PeerBidiStreamCount/PeerUnidiStreamCount` 必须显式设。
+  - 未覆盖（msquic 2.6.5 无对应能力）**响亮降级不静默**：0-RTT · `quic_migrate` · `quic_extend_max_streams` · `quic_streams_left`。
+  - 测试钩子：`PX_MSQ_SENDFAIL=1`（发送恒失败 · 负控）· `PX_MSQ_WINE_WORKAROUND=1`（wine 台架，真机不带）· `PX_MSQ_DEBUG=1`。
+- `tools/px --with-quic`（仅 `--target x86_64-windows`；**默认仍 --no-quic**）：Windows 轨源 = `runtime_quic_msquic.c`，
+  链 `msquic.lib`，产物同目录复制 `msquic.dll`。
+
+### 四 S3 · 构建开关联动
+
+- `tools/win32/pick_rtdir.sh`：`--quic` / `--no-quic`（**默认 no-quic**：默认档拒含 `runtime_quic_msquic.o` / `runtime_h3.o`
+  的目录；`--quic` 档要求前者 `nm` 见 `T px_register_quic` + 后者）
+- `tools/win32/make_wintool_pkg.sh --with-quic`：包名 `PuXianWin-<ver>-x86_64-quic.zip`（**不占发行资产名**），
+  带 `lib/msquic.lib` · `bin/msquic.dll` · `include/msquic/*`，`objs.rsp` 追 `lib/msquic.lib`；默认仍 no-quic
+- `tools/win32/px.cmd`：链接后若 `bin\msquic.dll` 在位则拷到产物同目录；doctor 多打 quic 行
+- `tools/make_release.sh`：RELEASE.md 同口径（runtime 行记 msquic · 常用选项记 `--with-quic`）
+- 门 `m530_win_quic` 补 S5（静态接线 4 处）+ S6（实打：pick_rtdir 档位 · 默认包 ↔ --with-quic 包 · 包内 `objs.rsp` 真链）
+- 实打：默认包 16,510,027 B（0 件 msquic）· quic 包 18,390,231 B；wine 10.0 `px.cmd doctor` quic 包多一行 `quic : bin\msquic.dll OK`
+
+### 五 门（新入册 · 414 → 418）
+
+- **`m530_win_quic`**（1200s）：静态 S1–S4 · Linux(ngtcp2) 回归 L1 · Windows --with-quic 编译 W1/W2 · wine 10.0 正控 W3 ·
+  负控 W4（`PX_MSQ_SENDFAIL=1` 必红）· S5 / S6 —— **pass=17 fail=0**；真机 84RM-UR2N：正控 `POS-CLI-RC=0`（200 + echo-h3:/hello）·
+  负控 `NEG-CLI-RC=1`
+- **`m530_win_rand`**（900s）pass=11/0 · **`m530_win_spawn`**（900s）pass=11/0
+- **`ci_push_scope`**（新守卫 · `selfhost/check_ci_push_scope.sh`，自证 5 条 = 1 正控 + 4 负控）：CI push 路径不许出现 example 门；
+  判据 P1 后期检验 job 存在（三触发齐全）· P2 规模锚点 ≥100 门 · P3 push 路径 0 个 example 门 · P4 白名单不过期
+
+### 六 CI 改「后期检验」通道（12-22 用户令 · commit b1b3b8df）
+
+- 用户口径（12-22 05:52）：**先打 tag 发布，CI 作为后期检验与发现 bug 的方式，问题下一个版本修**；保留 CI 独有部分（跨架构 / 原生 aarch64 自举 / 自举回归）。
+- `.github/workflows/ci.yml`：`toolchain` job 的 example 门步挪到新 job **`examples-full`**（仅 tag v* / 每日 02:00 CST schedule / workflow_dispatch）
+  —— push 路径 28 步守卫 2m43s（改前 108 分钟）
+- `ci_parity_check.sh`：`--known-auto`（仓外自动登记）+ `CIP_GAP_OUT`；仓外 `dy-ops-ci-parity.sh`：GAP **不再 p1 叫醒**，
+  改自动登记 `/data/autodrive/ci-known-red-auto.tsv`（+7 天）+ resolve 台账；rc=2 取数失败仍 p1
+- `release.yml`：`assets-verify` 轮询等 `PuXianWin-<ver>-x86_64.zip` 就位（默认 1200s），修 12-21 v0.2.529 那次抢跑失败
+- CI 实测：run 50911583722（`b1b3b8df`）**7 分 48 秒** success
+
+### 七 重烘 / 版本 / 回归
+
+- 版本 0.2.529 → 0.2.530（`packaging/bump_version.sh`，9 处字面量含 2 份 golden + fnsha）
+- 重烘 14 件（`rebake_bin.sh --rebake-all` + `--check-all` 14/14）+ golden 重定基（`bootstrap_prove(_bc).sh --update-golden`）
+- win32 8 件重编 + PROVENANCE（W41 src_digest 109→110 件：新增 runtime_quic_msquic.c）
+- 文档：`docs/QUIC_WINDOWS_MSQUIC_PLAN.md` §7（S2）/ §8（S3）· README / README.en / CONTRIBUTING 版本与门数（418 门）
+
+---
+
 ## M529（2026-12-21）：D1253 · h2 / h3 响应体 16MiB 上限（静默截断）⇒ 响应体流式
 
 > **一句话**：h2c 取 >16MiB 的件，客户端收到恰好 16MiB 就 END_STREAM（content-length 却写 20MiB）⇒

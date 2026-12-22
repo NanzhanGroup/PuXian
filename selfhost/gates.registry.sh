@@ -3426,7 +3426,7 @@ run m530_win_spawn bash examples/m530_win_spawn/verify.sh
 #   · 机制：msquic 回调/事件 → 流缓冲 + 条件变量 → 阻塞语义（连接线程跑 conn_cb，GC enter/leave）
 #   · 构建：tools/px --target x86_64-windows --with-quic（Windows 默认仍 --no-quic，M531 才翻）
 #   ⇒ 门 m530_win_quic：静态守卫 · Linux(ngtcp2) 回归正控 · Windows --with-quic 编译 · wine 10.0 H3 e2e
-#     正控（GET /hello → 200 + echo-h3:/hello）· 负控（PX_MSQ_NEGCTL=1 ⇒ 客户端必红）
+#     正控（GET /hello → 200 + echo-h3:/hello）· 负控（PX_MSQ_SENDFAIL=1 ⇒ 客户端必红）
 #   ⚠ 需 wine-px:10.0 镜像（wine 8.0 跑不了 msquic）；无镜像/无 podman ⇒ rc=2 ENV（CI 记 ENV 不判红）
 #   判据：见 examples/m530_win_quic/verify.sh 头注。
 # ══════════════════════════════════════════════════════════════════════

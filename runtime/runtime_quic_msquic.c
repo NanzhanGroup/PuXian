@@ -460,10 +460,10 @@ static void msq_stream_free(msq_stream *s) {
 static int64_t msq_stream_send(msq_stream *s, HQUIC h, const uint8_t *data, size_t len, int fin) {
     if (!h) return -1;
     /* 负控钩子（门 m530_win_quic：「msquic 后端故意写错一处 ⇒ 端到端必红」）：
-       PX_MSQ_NEGCTL=1 ⇒ 所有流发送恒失败（等价「后端的发送路径被写坏」） */
+       PX_MSQ_SENDFAIL=1 ⇒ 所有流发送恒失败（等价「后端的发送路径被写坏」） */
     {
         static int neg = -1;
-        if (neg < 0) { const char *e = getenv("PX_MSQ_NEGCTL"); neg = (e && *e && e[0] != '0') ? 1 : 0; }
+        if (neg < 0) { const char *e = getenv("PX_MSQ_SENDFAIL"); neg = (e && *e && e[0] != '0') ? 1 : 0; }
         if (neg) return -1;
     }
     if (len == 0) {

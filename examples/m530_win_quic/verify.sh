@@ -6,12 +6,12 @@
 #   S1 静态：runtime/runtime_quic_msquic.c 在库；实现 px_quic_raw_* 家族（≥18 个定义）+ px_register_quic
 #   S2 静态：msquic 材料在库（msquic.h / msquic.lib / msquic.dll）+ 后端接的是 msquic API
 #   S3 静态：tools/px 有 --with-quic；Windows 默认仍 --no-quic（M531 才翻）× 仅 Windows 可用
-#   S4 静态：负控钩子 PX_MSQ_NEGCTL 在位（门内负控用）
+#   S4 静态：负控钩子 PX_MSQ_SENDFAIL 在位（门内负控用）
 #   L1 Linux(ngtcp2) 无回归：srv/cli 编译 + 回环 → status=200 / body=[echo-h3:/hello]
 #   W1 Windows(--with-quic) 编译过 + 产出 exe + msquic.dll 随产物
 #   W2 前提自证：exe 里链了 msquic 导入（MsQuicOpenVersion 字符串）+ 不是 --no-quic 产物
 #   W3 Windows(wine 10.0) 正控：H3 e2e → server 收到 GET /hello / 客户端 200 + body 正确
-#   W4 负控（PX_MSQ_NEGCTL=1）：同产物 → 客户端 assert 失败（rc≠0 且无 body）⇒ 判据有牙
+#   W4 负控（PX_MSQ_SENDFAIL=1）：同产物 → 客户端 assert 失败（rc≠0 且无 body）⇒ 判据有牙
 # 环境：
 #   · wine 10.0 台架（PXWIN 的 wine-px:10.0 镜像；wine 8.0 跑不了 msquic —— 缺 IPHLPAPI 符号）
 #     前缀 registry 把 build 调到 17134（跳过 SIO_ACQUIRE_PORT_RESERVATION，wine 没实现）
@@ -70,7 +70,7 @@ if [ "$n_wq" -ge 1 ] \
 else
     bad "S3 --with-quic 接线不符（flag 命中 $n_wq；默认/with 两档 print-plan 未对上）"
 fi
-if grep -q 'PX_MSQ_NEGCTL' "$RT"; then ok "S4 负控钩子 PX_MSQ_NEGCTL 在位"; else bad "S4 缺负控钩子 PX_MSQ_NEGCTL"; fi
+if grep -q 'PX_MSQ_SENDFAIL' "$RT"; then ok "S4 负控钩子 PX_MSQ_SENDFAIL 在位"; else bad "S4 缺负控钩子 PX_MSQ_SENDFAIL"; fi
 
 # ── S5（M530 S3）：构建开关接线（静态）────────────────────────────────
 echo "── S3 构建开关（静态） ──"
@@ -172,7 +172,7 @@ if [ -f "$ROOT/$D/build/srv.exe" ] && [ -f "$ROOT/$D/build/cli.exe" ]; then
         SP=$!
         for i in $(seq 1 80); do grep -q "listening" /tmp/srv2.log 2>/dev/null && break; sleep 0.5; done
         sleep 1
-        PX_MSQ_NEGCTL=1 timeout 90 wine cli.exe > /tmp/cli2.log 2>&1
+        PX_MSQ_SENDFAIL=1 timeout 90 wine cli.exe > /tmp/cli2.log 2>&1
         echo "NEG-CLI-RC=$?"
         sleep 1
         kill $SP 2>/dev/null; wineserver -k 2>/dev/null
@@ -194,7 +194,7 @@ if [ -f "$ROOT/$D/build/srv.exe" ] && [ -f "$ROOT/$D/build/cli.exe" ]; then
     if [ -n "$neg_rc" ] && [ "$neg_rc" != 0 ] \
        && ! grep -q 'body=\[echo-h3:/hello\]' "$TMP/neg.out" \
        && grep -q 'h3_client_send_request 失败' "$TMP/neg.out"; then
-        ok "W4 负控（PX_MSQ_NEGCTL=1）：客户端 h3_client_send_request 失败 · rc=$neg_rc ⇒ 判据有牙"
+        ok "W4 负控（PX_MSQ_SENDFAIL=1）：客户端 h3_client_send_request 失败 · rc=$neg_rc ⇒ 判据有牙"
     else
         bad "W4 负控不红 neg_rc=$neg_rc（后端写坏却仍过 ⇒ 判据没牙）"
     fi

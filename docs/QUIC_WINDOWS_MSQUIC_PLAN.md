@@ -103,7 +103,7 @@
     **关连接前要等 fin_sent 流 `SHUTDOWN_COMPLETE`**（`SEND_COMPLETE` ≠ 对端已收）；NULL ctx 回调要忽略。
   - 未覆盖（响亮降级）：0-RTT · quic_migrate · quic_extend_max_streams · quic_streams_left。
 - 构建：`tools/px --target x86_64-windows --with-quic`（**默认仍 `--no-quic`，M531 才翻**）；链接 `msquic.lib`，产物同目录复制 `msquic.dll`。
-- 门：`m530_win_quic`（`examples/m530_win_quic/verify.sh`）· 负控 `PX_MSQ_NEGCTL=1` · wine 台架开关 `PX_MSQ_WINE_WORKAROUND=1`（真机不带）。
+- 门：`m530_win_quic`（`examples/m530_win_quic/verify.sh`）· 负控 `PX_MSQ_SENDFAIL=1` · wine 台架开关 `PX_MSQ_WINE_WORKAROUND=1`（真机不带）。
 - 证据：`/data/autodrive/20261222-M530-S2-REAL.md`（含真机 84RM-UR2N 正/负控实测）。
 
 ## 8 S3 构建开关联动（M530 · 2026-12-22）
