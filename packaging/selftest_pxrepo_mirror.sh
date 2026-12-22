@@ -58,9 +58,13 @@ tip_msg() { # $1=名 $2=提交信息（模拟「站点同步提交为 tip」）
   git -C "$d" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "$2"
   printf '%s\t\tbranch gh-pages of github\n' "$(git -C "$d" rev-parse HEAD)" > "$d/.git/FETCH_HEAD"
 }
-check() { # $1=用例名 $2=期望rc $3=期望输出关键词 $4=clone $5=TAG
+check() { # $1=用例名 $2=期望rc $3=期望输出关键词 $4=clone $5=TAG [$6=额外env 如 PXREPO_LAG_WAIT=0]
   local out rc
-  out="$(CLONE="$4" TAG="$5" bash "$BLOCK" 2>&1)"; rc=$?
+  if [ -n "${6:-}" ]; then
+    out="$(env "$6" CLONE="$4" TAG="$5" bash "$BLOCK" 2>&1)"; rc=$?
+  else
+    out="$(CLONE="$4" TAG="$5" bash "$BLOCK" 2>&1)"; rc=$?
+  fi
   if [ "$rc" = "$2" ] && grep -q "$3" <<< "$out"; then
     echo "✅ $1（rc=$rc，含「$3」）"; PASS=$((PASS+1))
   else
@@ -79,7 +83,8 @@ check "B rpm 发布提交为 tip" 0 "交叉校验：rpm 树含 m122" "$W/b" "v0.
 
 mk_repo c "puxian-0.2.0-1.m121.el9.x86_64.rpm"
 tip_msg c "rpm: 发布 PuXian v0.2.0-m121（el7/el9 签名仓库）"
-check "C 真不同步（树 m121 / tag m122）必须拦住" 1 "不含 m122" "$W/c" "v0.2.0-m122"
+check "C 树旧一版（m121 / tag m122）→ 发布在途：等宽限（不判红）" 0 "尚未上架" "$W/c" "v0.2.0-m122"
+check "C2 负控：同在途但 PXREPO_LAG_WAIT=0（旧行为）→ 必须拦住" 1 "不含 m122" "$W/c" "v0.2.0-m122" "PXREPO_LAG_WAIT=0"
 
 mk_repo d "puxian-0.2.0-1.m122.el9.x86_64.rpm" "puxian-0.2.0-1.m121.el9.x86_64.rpm"
 tip_msg d "rpm: 发布 PuXian v0.2.0-m122"
@@ -100,7 +105,9 @@ mk_repo n1 "puxian-0.2.272-1.m272.el9.x86_64.rpm"
 check "N1 新形态 v0.2.272 ⇄ 树 .m272. → **真校验通过**（修前此处输出「跳过」）" 0 "交叉校验：rpm 树含 m272" "$W/n1" "v0.2.272"
 
 mk_repo n2 "puxian-0.2.271-1.m271.el9.x86_64.rpm"
-check "N2 负控：树只有 .m271. 而 tag v0.2.272 → 必须拦住（证明 N1 不是恒过）" 1 "不含 m272" "$W/n2" "v0.2.272"
+check "N2 树只有 .m271. 而 tag v0.2.272 → 发布在途（等宽限）" 0 "尚未上架" "$W/n2" "v0.2.272"
+check "N2b 负控：同在途但 PXREPO_LAG_WAIT=0（旧行为）→ 必须拦住" 1 "不含 m272" "$W/n2" "v0.2.272" "PXREPO_LAG_WAIT=0"
+check "N2c 负控：树比 tag 更新（树 .m272. / tag v0.2.271）→ 不走「在途」，必须拦住" 1 "不含 m271" "$W/n1" "v0.2.271"
 
 mk_repo n3 "puxian-0.2.272-1.m272.el9.x86_64.rpm" "puxian-0.2.271-1.m271.el9.x86_64.rpm"
 check "N3 树内多版本共存 → 放行 + 告警" 0 "多个里程碑版本" "$W/n3" "v0.2.272"
@@ -582,6 +589,43 @@ case "$(cat "$SCRIPT")" in
   *'④ 回落（M281'*) fb_ok "⑦-7 头注写明回落口径（作者可读）" ;;
   *) fb_bad "⑦-7 头注未写回落口径" ;;
 esac
+
+echo "== [8] 发布在途宽限（lag-grace · 2026-12-23 晨曦发现 v0.2.531 假警报：Release 先上、gh-pages 晚 21min）=="
+BLOCK8="$W/lagg.sh"
+cat > "$BLOCK8" <<'HDR'
+log() { printf '   [log] %s\n' "$*"; }
+die() { printf '   [die] %s\n' "$*"; exit 1; }
+HDR
+sed -n '/^# >>> lag-grace >>>/,/^# <<< lag-grace <<</p' "$SCRIPT" >> "$BLOCK8"
+grep -q 'LAG_GRACE_MIN' "$BLOCK8" || { echo "❌ 抽取失败：$SCRIPT 里的 lag-grace 标记缺失"; exit 2; }
+lg_run() { # $1=state目录 $2=tag [$3=额外env]
+  local d="$1" t="$2" e="${3:-}"
+  if [ -n "$e" ]; then env "$e" STATE_DIR="$d" WORK="$d" TAG="$t" RPM_MS="m530 " LAG_PENDING=1 bash "$BLOCK8" 2>&1
+  else STATE_DIR="$d" WORK="$d" TAG="$t" RPM_MS="m530 " LAG_PENDING=1 bash "$BLOCK8" 2>&1; fi
+}
+L1="$W/lg1"; mkdir -p "$L1"
+o="$(lg_run "$L1" v0.2.531)"; rc=$?
+if [ "$rc" = 0 ] && grep -q '在途等待' <<< "$o" && grep -q '已等 0m' <<< "$o"; then
+  echo "✅ ⑧-1 首轮在途 → exit 0 且记起点（pending：$(cat "$L1/lag-pending")）"; PASS=$((PASS+1))
+else echo "❌ ⑧-1 rc=$rc 输出: $(printf '%s' "$o" | tr '\n' ' ')"; FAIL=$((FAIL+1)); fi
+
+L2="$W/lg2"; mkdir -p "$L2"; echo "v0.2.531 $(( $(date +%s) - 3700 ))" > "$L2/lag-pending"
+o="$(lg_run "$L2" v0.2.531)"; rc=$?
+if [ "$rc" != 0 ] && grep -q '超时未上架' <<< "$o"; then
+  echo "✅ ⑧-2 负控：已等 61m ≥ 宽限 60m → 照样 die（在途不是永久放行）"; PASS=$((PASS+1))
+else echo "❌ ⑧-2 rc=$rc 输出: $(printf '%s' "$o" | tr '\n' ' ')"; FAIL=$((FAIL+1)); fi
+
+L3="$W/lg3"; mkdir -p "$L3"; echo "v0.2.530 $(( $(date +%s) - 3700 ))" > "$L3/lag-pending"
+o="$(lg_run "$L3" v0.2.531)"; rc=$?
+if [ "$rc" = 0 ] && grep -q '已等 0m' <<< "$o"; then
+  echo "✅ ⑧-3 旧 tag 的 pending 不沿用（换 tag 重新计时）"; PASS=$((PASS+1))
+else echo "❌ ⑧-3 rc=$rc 输出: $(printf '%s' "$o" | tr '\n' ' ')"; FAIL=$((FAIL+1)); fi
+
+L4="$W/lg4"; mkdir -p "$L4"; echo "v0.2.531 $(( $(date +%s) - 3700 ))" > "$L4/lag-pending"
+o="$(lg_run "$L4" v0.2.531 PXREPO_LAG_GRACE_MIN=120)"; rc=$?
+if [ "$rc" = 0 ] && grep -q '宽限 120m' <<< "$o"; then
+  echo "✅ ⑧-4 宽限可调（PXREPO_LAG_GRACE_MIN=120 → 61m 仍等）"; PASS=$((PASS+1))
+else echo "❌ ⑧-4 rc=$rc 输出: $(printf '%s' "$o" | tr '\n' ' ')"; FAIL=$((FAIL+1)); fi
 
 echo "== 结果：通过 $PASS / 失败 $FAIL =="
 

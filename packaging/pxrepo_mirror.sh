@@ -282,7 +282,21 @@ if [ -n "$TAG_MS" ]; then
       if [ -n "$RPM_MS_BAD" ]; then
         die "版本交叉校验失败：rpm 树里的版本标记不合规（${RPM_MS_BAD}）—— 上游 tag 带了补丁后缀（如 -m237s3），build_rpm.sh 把短横线之后整段当作 MILESTONE ⇒ rpm 包名被污染。整改：删违规 tag + 合规 tag 指向该里程碑最终提交 + 重发。"
       fi
-      die "版本交叉校验失败：rpm 树版本（${RPM_MS:-空}）不含 $TAG_MS（gh-pages 与 Release 不同步，保持原样）" ;;
+      # 2026-12-23（晨曦发现 · v0.2.531 实测）：Release 先上、gh-pages 的 rpm 树晚约 21 分钟才推上去 ⇒
+      #   「树里只有上一版」是**发布在途**，不是故障。旧行为把它当失败计连续轮次 ⇒ 5min 一轮，
+      #   第 3 轮（15 分钟）就发总线告警 ⇒ 假警报。现在：树内**所有**里程碑都旧于 tag ⇒
+      #   LAG_PENDING=1（外层按宽限等待，不记失败、不告警）；其余不一致（树里有 ≥tag 的版本 /
+      #   树为空 / 有违规标记）照旧响亮 die。
+      _tn="${TAG_MS#m}"; _lag=1; [ -n "$RPM_MS" ] || _lag=0
+      for _x in $RPM_MS; do
+        if [ "$(( ${_x#m} ))" -ge "$(( _tn ))" ]; then _lag=0; fi
+      done
+      if [ "${PXREPO_LAG_WAIT:-1}" = 1 ] && [ "$_lag" = 1 ]; then
+        LAG_PENDING=1
+        log "   ⏳ 上游 gh-pages 尚未上架 $TAG_MS（树内：$RPM_MS）—— 发布在途，本轮按等待处理"
+      else
+        die "版本交叉校验失败：rpm 树版本（${RPM_MS:-空}）不含 $TAG_MS（gh-pages 与 Release 不同步，保持原样）"
+      fi ;;
   esac
   [ "$(printf '%s' "$RPM_MS" | wc -w)" -le 1 ] \
     || log "   ⚠ rpm 树内出现多个里程碑版本（$RPM_MS）—— 疑似上游 rsync 未 --delete"
@@ -290,6 +304,23 @@ else
   log "   ⚠ tag 形态无法派生里程碑号（$TAG），跳过 rpm 树版本交叉校验"
 fi
 # <<< xcheck-rpm-tree <<<
+
+# >>> lag-grace >>>  （发布在途宽限 · 2026-12-23 加：上游 gh-pages 的 rpm 树比 Release 晚约 21 分钟）
+if [ "${LAG_PENDING:-0}" = 1 ]; then
+  LAG_FILE="${STATE_DIR:-$WORK}/lag-pending"      # "<tag> <first_seen_epoch>"
+  LAG_GRACE_MIN="${PXREPO_LAG_GRACE_MIN:-60}"
+  _now="$(date +%s)"; _since=""
+  if [ -f "$LAG_FILE" ]; then IFS=' ' read -r _ltag _lsince < "$LAG_FILE" || true; fi
+  if [ "${_ltag:-}" = "$TAG" ] && [ -n "${_lsince:-}" ]; then _since="$_lsince"; else _since="$_now"; fi
+  printf '%s %s\n' "$TAG" "$_since" > "$LAG_FILE"
+  _waited=$(( (_now - _since) / 60 ))
+  if [ "$_waited" -ge "$LAG_GRACE_MIN" ]; then
+    die "上游 gh-pages 超时未上架 $TAG（已等 ${_waited}m ≥ 宽限 ${LAG_GRACE_MIN}m，树内：${RPM_MS:-空}）—— 查发布流水线是否卡在 rpm/gh-pages 那一步"
+  fi
+  log "   ⏳ 在途等待：$TAG 已等 ${_waited}m（宽限 ${LAG_GRACE_MIN}m）—— 本轮不记失败、不告警"
+  exit 0
+fi
+# <<< lag-grace <<<
 
 rm -rf "$STAGING"; mkdir -p "$STAGING"
 git -C "$CLONE" archive --format=tar FETCH_HEAD rpm install-rpm.sh index.html 2>/dev/null \
