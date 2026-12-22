@@ -1489,12 +1489,17 @@ static void h3_srv_pipe_cb(int64_t conn, void* ud) {
         LXValue fields;
         uint8_t* bd = NULL;
         int blen = 0;
-        int rs = h3_read_section(conn, sid, 8000, &fields, &bd, &blen);
-        { const char*e=getenv("PX_H3_DEBUG"); if(e&&*e&&e[0]!='0') fprintf(stderr,"[h3dbg] read_section rc=%d blen=%d\n",rs,blen); }
-        if (rs != 0) {
+        int rs = 0;
+        /* M531-补：h3_read_section 写成 `if ((rs = …) != 0)`（**不拆成独立赋值语句**）——
+         * gcroot_audit 的 ④b「消费」规则会把 `int rs = f(…, &fields)` 里的 fields 当成
+         * 被消费弹掉 ⇒ h3_srv_pipe_cb 在 F1 关档（m213 ⑤ 判据的 4 条之一）就消失了。
+         * 形状保持 = 审计口径不变（不改判据）。 */
+        if ((rs = h3_read_section(conn, sid, 8000, &fields, &bd, &blen)) != 0) {
+            { const char*e=getenv("PX_H3_DEBUG"); if(e&&*e&&e[0]!='0') fprintf(stderr,"[h3dbg] read_section rc=%d blen=%d\n",rs,blen); }
             if (bd) free(bd);
             continue;
         }
+        { const char*e=getenv("PX_H3_DEBUG"); if(e&&*e&&e[0]!='0') fprintf(stderr,"[h3dbg] read_section rc=%d blen=%d\n",rs,blen); }
         LXValue req = h3_fields_to_request(fields, sid, bd, blen);
         { const char*e=getenv("PX_H3_DEBUG"); if(e&&*e&&e[0]!='0') fprintf(stderr,"[h3dbg] req.type=%d\n",(int)req.type); }
         free(bd);

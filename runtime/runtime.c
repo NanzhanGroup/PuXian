@@ -15852,6 +15852,16 @@ static char** g_px_argv = NULL;
 static int g_px_argc = 0;
 
 void px_args_init(int argc, char** argv) {
+#ifdef _WIN32
+    /* M531（2026-12-22）：Windows CRT 的 argv 走 CP_ACP（ACP=936 ⇒ GBK）⇒ 命令行中文参数乱码。
+     * 由垫片用 GetCommandLineW/CommandLineToArgvW 重建 UTF-8 argv（拿不到 ⇒ NULL，保持原样）。 */
+    int u8_argc = 0;
+    char** u8_argv = px_win_argv_utf8(argc, argv, &u8_argc);
+    if (u8_argv && u8_argc > 0) {
+        argc = u8_argc;
+        argv = u8_argv;
+    }
+#endif
     g_px_argc = argc;
     g_px_argv = argv;
 }

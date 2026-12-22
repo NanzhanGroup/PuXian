@@ -1,0 +1,11 @@
+# m531_win_argv_utf8/probe.px —— 命令行参数 UTF-8 口径探针（M531）
+# 用法：probe 任意实参 ⇒ 打印 ARGC / ARG1HEX / ARG2HEX
+# 判据在 verify.sh：hex 必须等于传入串的 UTF-8 字节。
+var a = args()
+print("ARGC|" + str(len(a)))
+if len(a) < 2:
+    exit(3)
+print("ARG1HEX|" + bytes_to_hex(a[1]))
+if len(a) >= 3:
+    print("ARG2HEX|" + bytes_to_hex(a[2]))
+exit(0)

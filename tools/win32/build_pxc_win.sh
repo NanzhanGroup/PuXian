@@ -70,7 +70,7 @@ echo "链接: $ROOT/selfhost/golden/compiler.c → $OUT"
     "$RT/mbedtls/lib-windows/libmbedx509.a" \
     "$RT/mbedtls/lib-windows/libmbedcrypto.a" \
     "$RT/third_party/zlib/lib-windows/libz.a" \
-    -lws2_32 -lbcrypt || { echo "错误: 链接失败" >&2; exit 1; }
+    -lws2_32 -lbcrypt -lshell32 || { echo "错误: 链接失败" >&2; exit 1; }
 
 echo "编译成功: $OUT （$(stat -c %s "$OUT" 2>/dev/null || echo '?') 字节）"
 command -v file >/dev/null && file "$OUT"

@@ -1504,7 +1504,8 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         # Windows 系统导入库：winsock2（socket/select/WSAFDIsSet/ioctlsocket）
         # + bcrypt（mbedtls 的熵源 BCryptGenRandom）。这两条是 Windows 产物的
         # 最小依赖集，对应 PORTING_WINDOWS.md §1「依赖 DLL: WS2_32 + UCRT」。
-        cc_cmd="$cc_cmd -lws2_32 -lbcrypt"
+        # M531：+ shell32（CommandLineToArgvW —— argv 宽字符转 UTF-8）
+        cc_cmd="$cc_cmd -lws2_32 -lbcrypt -lshell32"
     fi
     local _err; _err="$(px_cc_err_log)"
     if ! eval "$cc_cmd" 2> "$_err"; then

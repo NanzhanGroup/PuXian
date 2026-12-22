@@ -4,7 +4,7 @@
 > `px build --target x86_64-windows` 不再 `--no-quic`，门⑭（`tests/win32/run_w25_quic_cut.sh`）四条按新语义翻转
 > （**不删门**），wine 10.0 与真机 84RM-UR2N（Win10 19045）都 `HTTP/3 listening udp/` + `h3_client_*` 端到端交换；
 > `msquic.dll` 改**运行期动态加载**（不再静态链 `msquic.lib`，非 QUIC 产物零 DLL 硬依赖）；发行包默认带 QUIC
-> （`PuXianWin-<ver>-x86_64.zip`），`--no-quic` 显式裁（`-noquic.zip`）。版本 0.2.530 → **0.2.531**（门 418 不变）。
+> （`PuXianWin-<ver>-x86_64.zip`），`--no-quic` 显式裁（`-noquic.zip`）。版本 0.2.530 → **0.2.531**（门 418 → **419** · +m531_win_argv_utf8）。
 
 ### 一 S4 · 门⑭ 翻转（`tests/win32/run_w25_quic_cut.sh`）
 - ① Windows **默认档**（无 `--with-quic`）`px_serve opts{http3}` → 真开 H3（`HTTP/3 listening udp/`，不再 R1002）；
@@ -44,6 +44,25 @@
 - W25（`run_w25_quic_cut.sh`，`tests/win32/run_all.sh` 里）：M531 翻转版 PASSED（RC=0）
 - 版本 / 重烘：0.2.530 → **0.2.531**（tools/px · compiler.px · interp.px · pxfmt/pxlsp/pxmcp · README 三件）
   · golden 重定基（`bootstrap_prove(_bc).sh --update-golden` + fnsha）· 重烘 14 件 · win32 8 件重编
+
+### 五 Windows argv → UTF-8（清歌 12-22 13:53 真机报 · ACP=936）
+- 根因：Windows CRT 的 argv 来自 `GetCommandLineA`（CP_ACP）⇒ ACP=936 时命令行中文实参是 GBK 字节；px 按 UTF-8 解读 ⇒ 乱码
+- 修法：`runtime/win32/shim/win32_compat.c` 新增 `px_win_argv_utf8`（`GetCommandLineW` → `CommandLineToArgvW` →
+  `WideCharToMultiByte(CP_UTF8)`，尾对齐 `off = wargc - argc` 兼容 pxvm 的 `argv+ai`；宽字符路失败 ⇒ 回落 CP_ACP→UTF-8）；
+  `runtime/runtime.c` 的 `px_args_init` 在 `_WIN32` 分支调用它（POSIX 路径零改动）；Windows 链接加 `-lshell32`
+  （`tools/px` · `tools/win32/build_pxc_win.sh` · 直接编 win32_compat.c 的测试脚本同步）
+- 门 `m531_win_argv_utf8`（新入册 · 418 → 419）：静态守卫 + Linux 正控 + wine 正控（`你好世界` / `a中b` 的
+  `args()[1]` hex = UTF-8 字节）+ 负控 `PX_WIN_ARGV_ANSI=1`（强制 CP_ACP 回落 ⇒ hex=3f3f3f3f ≠ UTF-8）+ 产物
+  `CommandLineToArgvW` 导入自证
+- ⚠️ 未覆盖：pxvm 自身的模块路径（`pxvm <module.pxe>` 在加载时才调 px_args_init ⇒ 中文路径仍走 ANSI）—— 待排
+
+### 六 轮7 红门修正（12-22 19:20 判红 4 门）
+- `m219_link_flags`：`check_link_flags.sh` 的行级豁免表随 `native_bootstrap.sh` 行号漂移（215/228 → 223/236）
+- `m213_gcroot_precision`：M531 的 `PX_H3_DEBUG` 诊断把 `h3_read_section` 写成 `int rs = …` ⇒ 审计器
+  ④b「消费」规则弹掉 fields ⇒ F1 关候选 4→3。改回 `if ((rs = h3_read_section(…)) != 0)`（不拆独立赋值）⇒ 4 条复原
+- `m150_tls_crypto`：E4 是墙钟阈值（首读 < 250ms），满载机上闪红 ⇒ 仅当唯一 FAIL 行是 E4 时重测（至多 3 次，任一次全绿即取）
+- `m312_gc_lock_order`：4b「慢 GC 轮次=0」满载机上 1/13773 请求跨 100ms ⇒ 4a 过而 4b>0 时重测 3 轮一次；
+  仍 >0 照红（负控 A 的 12889ms 级洗不白）
 
 ---
 

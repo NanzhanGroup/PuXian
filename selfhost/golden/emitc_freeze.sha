@@ -407,6 +407,7 @@ examples/m530_win_quic/cli.px src=6cfa61ff205e3f7b dep=7a6407774960922a rc=0 out
 examples/m530_win_quic/srv.px src=d7b9df4166f3608a dep=df3df285518cc1d5 rc=0 out=69d4e2d875094d9a6bcc5d5d34f68a57 err=e3b0c44298fc1c14
 examples/m530_win_rand/probe.px src=0d6afc11c0e95e83 dep=112c0657e84065b1 rc=0 out=31ccae8f3625c3c4de233e5f3c697180 err=e3b0c44298fc1c14
 examples/m530_win_spawn/probe.px src=fa5833c6e55a6ca2 dep=a6e3553f941925b2 rc=0 out=8038e6ff40803179f15b4f4e2b13aaed err=e3b0c44298fc1c14
+examples/m531_win_argv_utf8/probe.px src=8cf24d16496bf357 dep=5f6874ff4f62fa41 rc=0 out=babac1777fce5afa9ebab40658b817d2 err=e3b0c44298fc1c14
 examples/m58_hwmond/collect.px src=eaeca76c00659539 dep=5f87dd16bf786d58 rc=0 out=de0728c1fc763b012179b9e731d4356c err=e3b0c44298fc1c14
 examples/m58_hwmond/main.px src=60474f36b57eca28 dep=938ba3d1b0a04d0e rc=0 out=adeafba146de6551f789d495a6ba3f25 err=e3b0c44298fc1c14
 examples/m58_hwmond/notify.px src=55c6fe1813951024 dep=3ba790f5ad60447e rc=0 out=ecffed1071d629117dcf26d2a06fa51f err=e3b0c44298fc1c14

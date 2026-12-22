@@ -19,6 +19,7 @@
 #include <dirent.h>   /* W11：DIR / struct dirent（opendir 家族的宽字符实现） */
 #include <wchar.h>    /* W11：wcslen / wcscpy / wcscat */
 #include <bcrypt.h>   /* D1255（M530）：BCryptGenRandom（熵源） */
+#include <shellapi.h> /* M531：CommandLineToArgvW（-lshell32） */
 
 /* D1255（M530 · 缺陷 1255）：Windows 熵源【真实现】。
  * 修前 runtime.c 的 bi_os_random_hex / px_new_session_id 写死 fopen("/dev/urandom")
@@ -30,6 +31,82 @@ int px_win_entropy(void *buf, size_t n) {
     NTSTATUS st = BCryptGenRandom(NULL, (PUCHAR)buf, (ULONG)n,
                                   BCRYPT_USE_SYSTEM_PREFERRED_RNG);
     return (st == 0 /* STATUS_SUCCESS */) ? 0 : -1;
+}
+
+/* M531（2026-12-22 · 清歌真机报：ACP=936 时命令行中文参数乱码）：
+ * Windows CRT 的 argv 来自 GetCommandLineA（CP_ACP ⇒ GBK 字节），px 内部按 UTF-8 解读。
+ * 宽字符路：GetCommandLineW → CommandLineToArgvW → WideCharToMultiByte(CP_UTF8)；
+ *   尾对齐 off = wargc - argc（pxvm 传 argv+ai，前 ai 条是宿主自己的参数）。
+ * 宽字符路拿不到 ⇒ 回落 CP_ACP→UTF-8 逐项转。
+ * 负控钩子：PX_WIN_ARGV_ANSI=1 ⇒ 强制走回落（模拟修前 ANSI 口径；门用它证判据有牙）。 */
+static char *px_win_w2u8(const WCHAR *w) {
+    int need = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    if (need <= 0) return NULL;
+    char *b = (char *)malloc((size_t)need);
+    if (!b) return NULL;
+    if (WideCharToMultiByte(CP_UTF8, 0, w, -1, b, need, NULL, NULL) <= 0) {
+        free(b);
+        return NULL;
+    }
+    return b;
+}
+
+static char *px_win_acp2u8(const char *a) {
+    int need = MultiByteToWideChar(CP_ACP, 0, a, -1, NULL, 0);
+    if (need <= 0) return NULL;
+    WCHAR *w = (WCHAR *)malloc((size_t)need * sizeof(WCHAR));
+    if (!w) return NULL;
+    if (MultiByteToWideChar(CP_ACP, 0, a, -1, w, need) <= 0) {
+        free(w);
+        return NULL;
+    }
+    char *b = px_win_w2u8(w);
+    free(w);
+    return b;
+}
+
+char **px_win_argv_utf8(int argc, char **argv, int *out_argc) {
+    if (out_argc) *out_argc = argc;
+    if (argc <= 0) return NULL;
+    const char *force_ansi = getenv("PX_WIN_ARGV_ANSI");
+    if (!(force_ansi && *force_ansi && force_ansi[0] != '0')) {
+        LPWSTR wcmd = GetCommandLineW();
+        if (wcmd) {
+            int wargc = 0;
+            LPWSTR *wv = CommandLineToArgvW(wcmd, &wargc);
+            if (wv && wargc >= argc) {
+                int off = wargc - argc, i;
+                char **out = (char **)calloc((size_t)argc + 1, sizeof(char *));
+                if (out) {
+                    for (i = 0; i < argc; i++) {
+                        out[i] = px_win_w2u8(wv[off + i]);
+                        if (!out[i]) break;
+                    }
+                    if (i == argc) {
+                        LocalFree(wv);
+                        return out;
+                    }
+                    while (i > 0) free(out[--i]);
+                    free(out);
+                }
+            }
+            if (wv) LocalFree(wv);
+        }
+    }
+    if (argv) {
+        int i;
+        char **out = (char **)calloc((size_t)argc + 1, sizeof(char *));
+        if (out) {
+            for (i = 0; i < argc; i++) {
+                out[i] = px_win_acp2u8(argv[i] ? argv[i] : "");
+                if (!out[i]) break;
+            }
+            if (i == argc) return out;
+            while (i > 0) free(out[--i]);
+            free(out);
+        }
+    }
+    return NULL;
 }
 
 /* ============================================================

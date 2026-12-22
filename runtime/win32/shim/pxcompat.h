@@ -88,6 +88,15 @@ void px_win_shim_note(const char *api, const char *why);   /* 静默档：runtim
  * 返回 0 = 成功（n 字节填满）/ -1 = 失败。失败由调用方响亮处理（不许静默降级成 null / 可预测值）。 */
 int px_win_entropy(void *buf, size_t n);
 
+/* M531（2026-12-22 · 清歌真机报：ACP=936 时命令行中文参数乱码）：
+ * Windows CRT 的 argv 来自 GetCommandLineA（CP_ACP ⇒ GBK 字节），px 内部按 UTF-8 解读。
+ * 这里用 GetCommandLineW + CommandLineToArgvW 取 UTF-16 命令行 → UTF-8，按「尾对齐」
+ * （off = wargc - argc，兼容 pxvm 的 argv+ai）返回与 (argc, argv) 同数目的一份新数组；
+ * 宽字符路失败 ⇒ NULL（调用方回落 CP_ACP 逐项转 UTF-8）。
+ * 返回的数组由调用方持有（进程期，argv 不释放）；*out_argc = 实际条数。
+ * ⚠️ Windows 链接必须带 -lshell32（CommandLineToArgvW）。 */
+char **px_win_argv_utf8(int argc, char **argv, int *out_argc);
+
 /* Windows 无 POSIX 用户/组模型：mingw 的 sys/types.h 连 uid_t/gid_t 都不给。
  * 这里补上「恒为 0」的等价类型（getuid() 永远返回 0）。 */
 #ifndef PX_WIN_HAVE_UID_T

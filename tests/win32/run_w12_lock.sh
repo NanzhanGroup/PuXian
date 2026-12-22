@@ -19,7 +19,7 @@ command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 || { echo "缺 x86_64-w64-ming
 echo "── 编译 w12_lock_probe.exe ─────────────────────────────"
 x86_64-w64-mingw32-gcc -O1 -I runtime/win32/shim \
   tests/win32/w12_lock_probe.c runtime/win32/shim/win32_compat.c \
-  -o "$EXE" -lws2_32 -lbcrypt || { echo "编译失败" >&2; exit 2; }
+  -o "$EXE" -lws2_32 -lbcrypt -lshell32 || { echo "编译失败" >&2; exit 2; }
 
 echo "── ① 正常档：子进程必须被拒 ───────────────────────────"
 pxwin "$EXE" >"$OUT/w12.lock.out" 2>&1

@@ -153,7 +153,7 @@ bash tools/gen_builtin_list.sh --check  # 只比不写（CI 用）
 
 ### 写新「门」（`examples/*/verify.sh`）时另见
 
-本仓的验证门槛由 **418 个门**组成（`selfhost/gates.registry.sh` 是**唯一注册源**，M243 建立）。
+本仓的验证门槛由 **419 个门**组成（`selfhost/gates.registry.sh` 是**唯一注册源**，M243 建立）。
 写门有一类特有的坑 —— **负控假绿、注入点错、判据过宽/过窄、注册遗漏** ——
 它们**只在门跑起来才暴露**，且症状常指不到根因。
 

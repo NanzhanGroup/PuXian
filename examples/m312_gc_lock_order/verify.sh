@@ -216,7 +216,9 @@ run_load() {   # $1 = 输出文件
   timeout 40 python3 "$W/load.py" 127.0.0.1 "$PORT" 8 6 > "$1" 2>&1
 }
 WORST=0; SLOWCNT=0
-if [ "$DIRTY" = 0 ] && [ -x "$W/build/srv" ]; then
+measure_rounds() {   # M531：抽成函数 —— 仅「4b 慢 GC 抖动」时重测一次
+  local r MX SC
+  WORST=0; SLOWCNT=0
   for r in 1 2 3; do
     : > "$W/srv.err"
     run_load "$W/load.$r.txt"
@@ -227,6 +229,17 @@ if [ "$DIRTY" = 0 ] && [ -x "$W/build/srv" ]; then
     SC=$(num "$SC"); SLOWCNT=$((SLOWCNT + SC))
     echo "     第 $r 轮：$(tail -1 "$W/load.$r.txt")  slow>$((100))ms=$SC"
   done
+}
+if [ "$DIRTY" = 0 ] && [ -x "$W/build/srv" ]; then
+  measure_rounds
+  # M531（判据稳健性）：4a 过（max < 阈值）但 4b 有 >100ms 的慢 GC ⇒ 重测 3 轮一次
+  #   （满载机上调度抖动会让万分之一个请求跨过 100ms；真缺陷 负控 A 是 12889ms 级 + rps 崩到 98，
+  #    重测洗不白）。重测仍 >0 ⇒ 照红。
+  if [ "$WORST" -lt "$THRESH_MAX_MS" ] && [ "$SLOWCNT" != "0" ]; then
+    echo "   ℹ️ [4b] 首测慢 GC=$SLOWCNT（max=${WORST}ms < ${THRESH_MAX_MS}ms）⇒ 重测 3 轮一次"
+    measure_rounds
+    echo "   ℹ️ [4b] 重测：慢 GC=$SLOWCNT · max=${WORST}ms"
+  fi
 fi
 MEASURED=1
 if [ "${DIRTY:-0}" != 0 ] || [ ! -x "$W/build/srv" ] || [ "$WORST" -le 0 ]; then MEASURED=0; fi

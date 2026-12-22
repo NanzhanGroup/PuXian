@@ -23,7 +23,7 @@ command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 || { echo "缺 x86_64-w64-ming
 echo "── 编译 w19_fd_index_probe.exe ────────────────────────"
 x86_64-w64-mingw32-gcc -O1 -I runtime/win32/shim \
   tests/win32/w19_fd_index_probe.c runtime/win32/shim/win32_compat.c \
-  -o "$EXE" -lws2_32 -lbcrypt 2>"$OUT/w19.fdidx.cc.log" || { echo "编译失败（见 $OUT/w19.fdidx.cc.log）" >&2; exit 2; }
+  -o "$EXE" -lws2_32 -lbcrypt -lshell32 2>"$OUT/w19.fdidx.cc.log" || { echo "编译失败（见 $OUT/w19.fdidx.cc.log）" >&2; exit 2; }
 
 echo "── ① 正控：600 条连接（SOCKET 值越过 4096）────────────"
 pxwin "$EXE" 600 >"$OUT/w19.fdidx.ok.out" 2>&1

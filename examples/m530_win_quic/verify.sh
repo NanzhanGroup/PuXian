@@ -261,7 +261,7 @@ if bash "$ROOT/tools/win32/make_wintool_pkg.sh" --skip-build --out "$TMP/pkgdef"
     fi
     if [ -f "$ROOT/$D/build/cli.o" ] && [ -d "$PD" ]; then
         ( cd "$PD" && x86_64-w64-mingw32-gcc -static -O2 -pthread -o "$TMP/linktest_cli.exe" \
-            "$ROOT/$D/build/cli.o" @lib/objs.rsp -lws2_32 -lbcrypt ) > "$TMP/linktest.log" 2>&1
+            "$ROOT/$D/build/cli.o" @lib/objs.rsp -lws2_32 -lbcrypt -lshell32 ) > "$TMP/linktest.log" 2>&1
         if [ -f "$TMP/linktest_cli.exe" ] && grep -aq 'MsQuicOpenVersion' "$TMP/linktest_cli.exe"; then
             ok "S6d 包内 objs.rsp 真链（px.cmd 同法）：cli.o + objs.rsp（无 msquic.lib）→ exe"
         else

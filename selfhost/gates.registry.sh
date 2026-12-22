@@ -3433,3 +3433,15 @@ run m530_win_spawn bash examples/m530_win_spawn/verify.sh
 # ══════════════════════════════════════════════════════════════════════
 gate_timeout m530_win_quic 1200
 run m530_win_quic bash examples/m530_win_quic/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M531（2026-12-22 · 清歌真机报）：Windows argv → UTF-8（ACP=936 ⇒ GBK 命令行参数乱码）
+#   · 根因：CRT 的 argv 来自 GetCommandLineA（CP_ACP）；px 内部按 UTF-8 解读
+#   · 修法：shim px_win_argv_utf8（GetCommandLineW → CommandLineToArgvW → CP_UTF8 ·
+#     尾对齐 wargc-argc）+ runtime.c px_args_init 的 _WIN32 分支 + Windows 链接 -lshell32
+#   ⇒ 门 m531_win_argv_utf8：静态守卫 · Linux 正控 · Windows(wine) 正控/负控(PX_WIN_ARGV_ANSI)
+#     + 产物导入自证
+#   判据：见 examples/m531_win_argv_utf8/verify.sh 头注。
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m531_win_argv_utf8 900
+run m531_win_argv_utf8 bash examples/m531_win_argv_utf8/verify.sh

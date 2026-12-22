@@ -25,7 +25,7 @@ command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 || { echo "缺 x86_64-w64-ming
 echo "── 编译 w18_ep_cap_probe.exe ──────────────────────────"
 x86_64-w64-mingw32-gcc -O1 -I runtime/win32/shim \
   tests/win32/w18_ep_cap_probe.c runtime/win32/shim/win32_compat.c \
-  -o "$EXE" -lws2_32 -lbcrypt 2>/dev/null || { echo "编译失败" >&2; exit 2; }
+  -o "$EXE" -lws2_32 -lbcrypt -lshell32 2>/dev/null || { echo "编译失败" >&2; exit 2; }
 
 echo "── ① 正控：默认档 N=700 ───────────────────────────────"
 pxwin "$EXE" 700 >"$OUT/w18.epcap.ok.out" 2>&1
