@@ -345,6 +345,12 @@ jobs:
           rm -rf "$STAGE"/runtime/third_party/openssl/lib "$STAGE"/runtime/third_party/ngtcp2/lib
           rm -rf "$STAGE"/runtime/mbedtls/lib "$STAGE"/runtime/mbedtls/lib-windows
           rm -rf "$STAGE"/runtime/third_party/zlib/lib "$STAGE"/runtime/third_party/zlib/lib-windows
+          # M531（2026-12-23 v0.2.531 实况）：M530 入库的 msquic Windows 预构件（dll/msquic.dll PE +
+          #   lib/msquic.lib 导入库）随 cp -a runtime 进了 aarch64 自举包 ⇒ check_pkg_arch 判红 2 件
+          #   （PE/COFF + 静态库提取失败）⇒ aarch64 job 红、包没发出去、win-asset defer 卡在等 aarch64
+          #   （Windows zip 本地已打好在 dist 但传不上）。本包是 arm64 专用且 QUIC/H3 已裁剪
+          #   ⇒ 与 openssl/ngtcp2 的 lib 同口径裁掉（include/*.h 是纯文本头文件，留着无妨）。
+          rm -rf "$STAGE"/runtime/third_party/msquic/dll "$STAGE"/runtime/third_party/msquic/lib
           if ! bash selfhost/check_pkg_arch.sh --self-test > "$RUNNER_TEMP/pst_arch.log" 2>&1; then
             echo "::error::架构卫生门自证失败"; sed 's/^/::error::arch-selftest /' "$RUNNER_TEMP/pst_arch.log"; exit 1
           fi
