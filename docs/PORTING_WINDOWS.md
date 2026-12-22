@@ -62,7 +62,7 @@ IOCP 探针                 nfail=0   VERDICT: PASS
 
 | 问题 | 答案 | 依据 |
 |---|---|---|
-| `.pxe` 能不能在 Win/Mac 跑？ | 能跑的前提是**有宿主**；`.pxe` 本身平台无关 | `.pxe` = 96B 头 + 8B 定长指令（78 个操作码）+ 常量/名字/全局/函数四表 + crc32/sha256 |
+| `.pxe` 能不能在 Win/Mac 跑？ | 能跑的前提是**有宿主**；`.pxe` 本身平台无关。**Windows 宿主 `pxvm.exe` 已随包发货（M532）**，`px build x.px --pxe` → `px run x.pxe` | `.pxe` = 96B 头 + 8B 定长指令（78 个操作码）+ 常量/名字/全局/函数四表 + crc32/sha256 |
 | 要不要先写 Go VM？ | **不要**（会把一条正确的轨拆成两条要对拍） | 现成 `bootstrap/pxvm` 就是 C 宿主；三条轨（解释/静态 C/.pxe）等价判据已成型 |
 | 要不要把字节码转汇编？ | **不要**（收益上限实测 = 逼近 -O0，跨平台零帮助） | 100 万次 int 累加：C -O0 61ms · pxvm 125ms/10万 = 20.5×C-O0；源码解释轨慢 pxvm 141× |
 
@@ -171,7 +171,7 @@ runtime/win32/shim/linux/futex.h
 | 项 | 状态 |
 |---|---|
 | Windows 侧驱动 | ✅ **已做**：`tools/win32/px.cmd`（0.2.0）提供 `build / run / fmt / lint / lsp / test / doctor / version`；`.cmd` 而非 `.ps1` 是因为 PowerShell 默认执行策略会拦下载来的脚本 |
-| 其余工具 | ✅ **已做**：`bootstrap/win32/` 下 `pxc / pxi / pxfmt / pxlint / pxlsp / pxcheck / pxtest / pxpar` 八个原生 PE32+（pxpar 为 M525 补：Windows 轨 `px fmt` 的语法闸后端），均由 `tools/win32/build_bootstrap_win.sh` 复现；`pxfmt` 输出与 Linux 版**逐字节一致**，`pxlsp` 的 `initialize` 响应亦一致 |
+| 其余工具 | ✅ **已做**：`bootstrap/win32/` 下 `pxc / pxi / pxfmt / pxlint / pxlsp / pxcheck / pxtest / pxpar / pxvm` 九个原生 PE32+（pxpar 为 M525 补：Windows 轨 `px fmt` 的语法闸后端；pxvm 为 M532 补：`.pxe` 字节码宿主），均由 `tools/win32/build_bootstrap_win.sh` 复现；`pxfmt` 输出与 Linux 版**逐字节一致**，`pxlsp` 的 `initialize` 响应亦一致 |
 | 发行包 | ✅ `dist/PuXianWin-0.2.0-x86_64.zip`（14.2 MB，含七个 exe + 预编运行时 + 头文件） |
 | gcc/clang on Windows | ⚠️ 仍需用户自备一个 C 编译器（zig / MSYS2 mingw 均可，`px doctor` 会点名缺什么）；我们不在包里内置 |
 | 子进程能力 | ✅ 驱动调编译器走 `posix_spawnp` → `CreateProcess`（`os_capture` / `os_spawn` 实测可用）；`fork` 仍无等价物 |

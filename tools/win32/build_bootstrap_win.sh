@@ -15,6 +15,7 @@
 #   pxcheck.exe 诊断子进程（pxlsp 的深度诊断后端；环境变量 PX_PXCHECK 指向它）
 #   pxtest.exe  测试运行器
 #   pxpar.exe   语法预检器（M525 · selfhost/parser.px；pxfmt 的语法闸后端）
+#   pxvm.exe    .pxe 宿主（M532 · runtime/pxe.c + runtime/pxvm.c 交叉链接；链同一份 runtime 对象）
 #
 # 前置：zig（提供 x86_64-w64-mingw32-gcc）或任意同名交叉编译器在 PATH；
 #       运行时 .rtcache 里要有 Windows 对象（脚本会自动先跑一次 --full）
@@ -109,6 +110,15 @@ if [ -z "$ONLY" ] || [ "$ONLY" = "pxpar" ]; then
     [ -f "$ROOT/selfhost/build/parser.exe" ] \
         || { echo "错误: 缺 $ROOT/selfhost/build/parser.exe（pxpar 未产出）" >&2; exit 6; }
     cp -f "$ROOT/selfhost/build/parser.exe" "$STAGE/pxpar.exe"
+fi
+
+# 3a2) M532：pxvm.exe —— .pxe 宿主（与 pxc/静态产物链**同一份** Windows runtime 对象）
+if [ -z "$ONLY" ] || [ "$ONLY" = "pxvm" ]; then
+    say "→ pxvm.exe"
+    tools/win32/build_pxvm_win.sh --out "$STAGE" >/tmp/winboot_pxvm.log 2>&1 \
+        || { echo "pxvm 构建失败，见 /tmp/winboot_pxvm.log" >&2; exit 6; }
+    [ -f "$STAGE/pxvm.exe" ] \
+        || { echo "错误: 缺 $STAGE/pxvm.exe（pxvm 未产出）" >&2; exit 6; }
 fi
 
 # 4) 逐个跑一遍（--version / 空诊断），确认不是在 wine 里「一跑就退」

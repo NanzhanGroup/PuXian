@@ -1,0 +1,8 @@
+# m532_win_pxvm 样例 2：实参透传（不打印 args()[0] —— 三轨的 argv[0] 指向不同件）
+var a = args()
+print("ARGC|" + str(len(a)))
+if len(a) >= 2:
+    print("ARG1|" + a[1])
+if len(a) >= 3:
+    print("ARG2|" + a[2])
+exit(0)

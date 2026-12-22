@@ -7,6 +7,7 @@
 #     px.cmd                 一条命令开发（build / run / doctor）
 #     bin/pxc.exe            编译器（selfhost/golden/compiler.c 链出）
 #     bin/pxi.exe            解释器（selfhost/interp.px --full 现编）
+#     bin/pxvm.exe           .pxe 宿主（M532 · runtime/pxe.c + pxvm.c，链同一份 Windows runtime 对象）
 #     include/               runtime.h / vm.h / arch*.h / shim/ / 第三方头
 #     lib/*.o + *.a          运行时对象与静态库
 #     lib/objs.rsp           链接清单（相对 PXROOT，px.cmd pushd 后使用）
@@ -128,7 +129,9 @@ fi
 #      这五个都是 .px 自举工具，直接交叉编译；bootstrap/win32 里已有现成的
 #      （由 tools/win32/build_bootstrap_win.sh 统一产出），这里复制过去即可。
 if [ -d bootstrap/win32 ]; then
-    for t in pxfmt pxlint pxlsp pxcheck pxtest pxpar; do
+    # M532：pxvm 也在这里取（与其余七个同源：build_bootstrap_win.sh 已装入）；
+    #   缺件不静默 —— 下面 1c 的 check_pkg_bins.sh 会报「缺 bin/pxvm.exe」。
+    for t in pxfmt pxlint pxlsp pxcheck pxtest pxpar pxvm; do
         [ -f "bootstrap/win32/$t.exe" ] && cp -f "bootstrap/win32/$t.exe" "$PKG/bin/"
     done
 fi

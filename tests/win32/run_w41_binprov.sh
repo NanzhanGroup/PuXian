@@ -10,7 +10,7 @@
 #   ① 正向：产物新于全部源 ⇒ rc=0
 #   ② 负控 A：只把一个垫片源改新（产物没重编）⇒ 必须 rc=1
 #   ③ 负控 B：产物里出现 CRT `_mkdir`（未链垫片）⇒ 必须 rc=1
-#   ④ 真仓库：把 bootstrap/win32 的 8 个 exe 摆成"包"，跑 check_pkg_bins
+#   ④ 真仓库：把 bootstrap/win32 的 9 个 exe 摆成"包"，跑 check_pkg_bins
 #      ⇒ 必须 PASS（这一条是验收：源码改了没重编就会被抓出来，要去重建）
 #
 # 退出码：0 全过 / 1 有用例不通过 / 2 环境错
@@ -37,7 +37,7 @@ for t in pxfmt pxlint pxlsp pxcheck pxtest; do printf 'x\n' > "$SRC/tools/$t.px"
 printf 'x\n' > "$SRC/selfhost/parser.px"
 chmod +x "$SRC/tools/win32/"*.sh
 
-mkbins() { for t in pxc pxi pxfmt pxlint pxlsp pxcheck pxtest pxpar; do printf 'MZ fake\n' > "$PKG/$t.exe"; done; }
+mkbins() { for t in pxc pxi pxfmt pxlint pxlsp pxcheck pxtest pxpar pxvm; do printf 'MZ fake\n' > "$PKG/$t.exe"; done; }
 mkbins
 touch -d '2026-01-01 00:00' "$SRC/runtime/win32/shim/shim.h" "$SRC/runtime/runtime.c" \
       "$SRC/selfhost/interp.px" "$SRC/selfhost/parser.px" "$SRC/selfhost/golden/compiler.c" "$SRC"/tools/*.px
@@ -77,7 +77,7 @@ echo "⑤ W42：内容指纹 —— 篡改 exe 但 mtime 保持不动 ⇒ 必须
 mkdir -p "$SRC/bootstrap/win32"; PROVF="$SRC/bootstrap/win32/PROVENANCE.tsv"
 mkevidence() {
     { printf '# fixture\n# TOOL\tsha\tsize\tdigest\tn\n'
-      for t in pxc pxi pxfmt pxlint pxlsp pxcheck pxtest pxpar; do
+      for t in pxc pxi pxfmt pxlint pxlsp pxcheck pxtest pxpar pxvm; do
           dg=$(bash "$SRC/tools/win32/check_bin_src.sh" --root "$SRC" --bin "$PKG/$t.exe" \
                     --src-set "$t" --digest-only) || return 1
           printf '%s\t%s\t%s\t%s\n' "$t" "$(sha256sum "$PKG/$t.exe" | cut -d' ' -f1)" \
@@ -103,7 +103,7 @@ touch -d '2026-06-01 00:00' "$SRC"/runtime/runtime.c "$SRC"/runtime/win32/shim/*
       "$SRC"/selfhost/*.px "$SRC"/selfhost/golden/*.c "$SRC"/tools/*.px
 run_case "clean-clone-equal-mtime" 0 env PX_SRC_ROOT="$SRC" bash "$SRC/tools/win32/check_pkg_bins.sh" "$TMP/pkg"
 
-echo "④ 真仓库：bootstrap/win32 的 8 个 exe 对当前源码"
+echo "④ 真仓库：bootstrap/win32 的 9 个 exe 对当前源码"
 REAL="$TMP/realpkg/bin"; mkdir -p "$REAL"
 cp -p bootstrap/win32/*.exe "$REAL/" 2>/dev/null
 run_case "real-repo" 0 bash tools/win32/check_pkg_bins.sh "$TMP/realpkg"

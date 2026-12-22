@@ -1,0 +1,4 @@
+# m532_win_pxvm 样例 3：非零退出码（return 7 → 宿主必须原样传回 7）
+def main():
+    print("BYE-M532")
+    return 7

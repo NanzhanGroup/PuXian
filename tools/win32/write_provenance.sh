@@ -10,7 +10,7 @@
 #   避免两边各写一遍排序规则导致永远不相等）。
 #
 # 拒绝登记的情形（fail-closed）：
-#   · 七个工具缺任何一个；· 该 exe 导入 CRT `_mkdir`（check_bin_src ①② 先过）
+#   · 九个工具缺任何一个；· 该 exe 导入 CRT `_mkdir`（check_bin_src ①② 先过）
 # 本脚本只写文件，不做发布。
 # ============================================================
 set -uo pipefail
@@ -29,7 +29,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$OUT" ] || OUT="$DIR/PROVENANCE.tsv"
 
-TOOLS="pxc pxi pxfmt pxlint pxlsp pxcheck pxtest pxpar"
+TOOLS="pxc pxi pxfmt pxlint pxlsp pxcheck pxtest pxpar pxvm"   # M532：+pxvm
 TMP="$OUT.tmp.$$"
 {
     printf '# PuXian bootstrap/win32 内容指纹（W42）—— 由 tools/win32/write_provenance.sh 生成，勿手改\n'

@@ -1,3 +1,45 @@
+## M532（2026-12-23）：Windows 发布包补 pxvm.exe —— `.pxe` 轻轨在 Windows 上可跑
+
+> **一句话**：Windows 侧 pxc.exe 早已能 `--emit-pxe`、VM 引擎也在 Windows runtime 对象里，**缺的只是宿主件**。
+> 本期补 `bootstrap/win32/pxvm.exe`（第 9 件）+ `px.cmd` 接 `build --pxe` / `run x.pxe`（.pxe 不走 pxi），
+> 门 `m532_win_pxvm` 以 wine **三轨等价**（pxvm ／ pxi ／ 静态 exe × 3 样例）+ 负控（坏校验和 6 · 缺文件 7 · .pxe 送 pxi 必红）钉住。
+> 版本 0.2.531 → **0.2.532**（门 419 → **420**）。
+
+### 一 S1 · 构建 pxvm.exe
+- 新 `tools/win32/build_pxvm_win.sh`：`runtime/pxe.c` + `runtime/pxvm.c` 链 `pick_rtdir.sh` 选出的**同一份**
+  Windows runtime 对象（与 pxc / 静态产物同源）+ `sqlite3-windows.o` + mbedtls/zlib 静态库 + `-lws2_32 -lbcrypt -lshell32`；
+  `-DPXVM_VER`（tools/px --version）+ `PXRT-<rtkey>` / `PXVMFP-<vfp>` 指纹
+- 产物入库 `bootstrap/win32/pxvm.exe`（3,645,952 B · PE32+）—— bootstrap/win32 **8 → 9 件**
+  （bump 0.2.532 后重编：`--version` = 0.2.532；sha256 `ec1d96ca…`）
+
+### 二 S2 · 打包 / 入库清单 8 → 9
+- `tools/win32/make_wintool_pkg.sh`（1b 拷贝清单 +pxvm）· `build_bootstrap_win.sh`（3a2 步骤）·
+  `write_provenance.sh` / `check_pkg_bins.sh` TOOLS +pxvm · `check_bin_src.sh` 新增 `--src-set pxvm`（源 = runtime/*.c）
+- `bootstrap/win32/PROVENANCE.tsv` 9 行（pxvm 行 sha256 `ec1d96ca…`）
+- `tests/win32/run_w41_binprov.sh` / `run_w62_console_cp.sh` 清单 8 → 9
+
+### 三 S3 · px.cmd 接线
+- `px.cmd build file.px --pxe`（或 `-pxe`）→ `bin\pxc.exe --emit-pxe --out build\<name>.pxe`
+- `px.cmd run file.pxe [args]` → 后缀 `.pxe` 走 `bin\pxvm.exe`（模块在前；其余仍走 pxi.exe，不改现状）
+- `px.cmd doctor` / `version` 加 pxvm 行；usage 同步
+
+### 四 S4 · 门 m532_win_pxvm（419 → 420）
+- 静态：9 件齐 · PROVENANCE 9 行 · check_bin_src --src-set pxvm · px.cmd 路由（在 pxi 之前）/ --pxe / doctor ·
+  清单四处含 pxvm · 文档
+- wine 正控：`pxvm --version` · **三轨等价 ×3 样例**（hello / 带参数 argprobe / 非零退出 exit7：pxvm ／ pxi ／ 静态 exe
+  stdout 逐字节一致 + rc 一致）· `.pxe` 跨平台（Windows pxc 发的件 → Linux bootstrap/pxvm）· `px.cmd build --pxe` / `run x.pxe`
+- 负控：坏校验和 rc=6 · 缺文件 rc=7 · `.pxe` 送 pxi 必红 · 拿掉 pxi.exe 后 `run x.pxe` 仍通（.pxe 不落 pxi 轨）
+- CI 无 pxwin ⇒ rc=2 ENV（同 m530_win_quic 口径）· 注册 `gates.registry.sh` + `ci.yml`
+- 判据：`examples/m532_win_pxvm/verify.sh`（pass=25 fail=0）
+
+### 五 S5 · 真机 / 文档 / 版本
+- 真机 **84RM-UR2N**（Win10 19045）· `D:\tmp\m532\`：`pxvm.exe --version` · `pxc.exe --emit-pxe` → 330 B ·
+  `pxvm.exe hello.pxe` → HELLO-M532 rc=0 · `argprobe.pxe aa bb` → ARGC|3/ARG1|aa/ARG2|bb · `exit7.pxe` rc=7 ·
+  负控 坏校验和 rc=6 / 缺文件 rc=7（`/data/autodrive/20261223-M532-REAL.md`）
+- `docs/PORTING_WINDOWS.md`（`.pxe` 行 + 工具清单 9 件）· `tools/win32/PKG_README.txt`（pxvm + `--pxe` 用法）·
+  `docs/W41_BIN_PROVENANCE.md`（第九件）
+- 版本 0.2.531 → 0.2.532（`bump_version.sh`）· 重烘 14 件 + golden 重定基 · win32 9 件重编
+
 ## M531（2026-12-22）：Windows QUIC/H3 ③ —— 门⑭ 翻转 · wine + 真机 e2e · Windows 默认带 QUIC/H3
 
 > **一句话**：M530 把 msquic 后端接上后，M531 把 Windows 的 QUIC/H3 从「手动开关」翻成**默认档**：

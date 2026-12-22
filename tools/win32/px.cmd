@@ -6,9 +6,11 @@ rem  Goal (docs/PORTING_WINDOWS.md, objective B): one command to build/run .px o
 rem  This is the Windows counterpart of tools/px (bash), core paths only:
 rem
 rem    px build hello.px          -> <dir of hello.px>\build\hello.exe
+rem    px build hello.px --pxe    -> <dir>\build\hello.pxe (bytecode; needs only bin\pxvm.exe to run)
 rem    px build hello.px -full    -> link the full runtime (bigger, every native available)
 rem    px build hello.px -o x.exe -> explicit output
 rem    px run   hello.px [args]   -> interpret via pxi.exe (instant feedback)
+rem    px run   hello.pxe [args]  -> run bytecode module via pxvm.exe (M532)
 rem    px doctor                  -> self-check (compiler / interp / runtime / C compiler)
 rem    px version
 rem
@@ -63,6 +65,7 @@ rem ============================================================
 echo px.cmd %PX_VERSION%  (PuXian Windows driver)
 if exist "%PXBIN%\pxc.exe" for /f "delims=" %%V in ('"%PXBIN%\pxc.exe" --version 2^>nul') do echo   %%V
 if exist "%PXBIN%\pxi.exe" for /f "delims=" %%V in ('"%PXBIN%\pxi.exe" --version 2^>nul') do echo   %%V
+if exist "%PXBIN%\pxvm.exe" for /f "delims=" %%V in ('"%PXBIN%\pxvm.exe" --version 2^>nul') do echo   %%V
 exit /b 0
 
 rem ============================================================
@@ -74,6 +77,7 @@ echo px doctor %PX_VERSION%
 echo   root      : %PXROOT%
 if exist "%PXBIN%\pxc.exe"  (echo   compiler  : bin\pxc.exe  OK) else (echo   compiler  : bin\pxc.exe   MISSING ^<-- bad & set "BAD=1")
 if exist "%PXBIN%\pxi.exe"  (echo   interp    : bin\pxi.exe  OK) else (echo   interp    : bin\pxi.exe   MISSING ^<-- bad & set "BAD=1")
+if exist "%PXBIN%\pxvm.exe" (echo   pxe host  : bin\pxvm.exe OK) else (echo   pxe host  : bin\pxvm.exe  MISSING ^<-- bad & set "BAD=1")
 if exist "%PXLIB%\objs.rsp" (echo   runtime   : lib\objs.rsp OK) else (echo   runtime   : lib\objs.rsp MISSING ^<-- bad & set "BAD=1")
 if exist "%PXBIN%\msquic.dll" echo   quic      : bin\msquic.dll OK ^(Windows QUIC/H3 ^= msquic^)
 
@@ -100,9 +104,12 @@ shift
 set "FULL=0"
 set "VERBOSE=0"
 set "OUT="
+set "PXE=0"
 :build_opts
 if "%~1"=="" goto build_go
 if /i "%~1"=="-full"    ( set "FULL=1" & shift & goto build_opts )
+if /i "%~1"=="-pxe"     ( set "PXE=1" & shift & goto build_opts )
+if /i "%~1"=="--pxe"    ( set "PXE=1" & shift & goto build_opts )
 if /i "%~1"=="-v"       ( set "VERBOSE=1" & shift & goto build_opts )
 if /i "%~1"=="-verbose" ( set "VERBOSE=1" & shift & goto build_opts )
 if /i "%~1"=="-o"       ( set "OUT=%~2" & shift & shift & goto build_opts )
@@ -118,6 +125,7 @@ for %%F in ("%SRC%") do (
 if "%SRCDIR:~-1%"=="\" set "SRCDIR=%SRCDIR:~0,-1%"
 set "BUILDDIR=%SRCDIR%\build"
 if not exist "%BUILDDIR%" mkdir "%BUILDDIR%" >nul 2>nul
+if "%PXE%"=="1" goto build_pxe_go
 if "%OUT%"=="" set "OUT=%BUILDDIR%\%NAME%.exe"
 
 echo [1/3] emit C: %SRC%  -^>  %NAME%.c
@@ -165,12 +173,28 @@ for %%S in ("%OUT%") do echo build OK: %%~fS  ^(%%~zS bytes^)
 exit /b 0
 
 rem ============================================================
+rem  build --pxe (M532): emit portable bytecode with pxc.exe --emit-pxe
+rem     .pxe is platform independent; run it with bin\pxvm.exe (px run x.pxe)
+rem ============================================================
+:build_pxe_go
+if not exist "%PXBIN%\pxc.exe" ( echo px build: missing bin\pxc.exe & exit /b 4 )
+if "%OUT%"=="" set "OUT=%BUILDDIR%\%NAME%.pxe"
+"%PXBIN%\pxc.exe" --emit-pxe --out "%OUT%" "%SRC%"
+if errorlevel 1 (
+  echo px build: pxe emit failed ^(pxc --emit-pxe^) ^<-- see error above
+  exit /b 3
+)
+for %%S in ("%OUT%") do echo build OK: %%~fS  ^(%%~zS bytes^)
+exit /b 0
+
+rem ============================================================
 rem  run <file.px> [args...]
 rem ============================================================
 :do_run
 set "SRC=%~1"
 if "%SRC%"=="" ( echo px run: missing source file & exit /b 2 )
 if not exist "%SRC%" ( echo px run: source not found "%SRC%" & exit /b 2 )
+if /i "%~x1"==".pxe" goto run_pxe
 if not exist "%PXBIN%\pxi.exe" ( echo px run: missing bin\pxi.exe & exit /b 4 )
 shift
 set "REST="
@@ -187,6 +211,22 @@ rem   "px run file.px arg" interpreted the FIRST ARG as the script and died
 rem   with "io: cannot read file <arg>".  Both are equivalent only when the
 rem   script takes no arguments -- which is why every probe until W51 missed it.
 "%PXBIN%\pxi.exe" !REST! "%SRC%"
+exit /b !errorlevel!
+
+rem ============================================================
+rem  run <file.pxe> [args...] (M532) -> bin\pxvm.exe (module FIRST, then args)
+rem ============================================================
+:run_pxe
+if not exist "%PXBIN%\pxvm.exe" ( echo px run: missing bin\pxvm.exe & exit /b 4 )
+shift
+set "REST="
+:run_pxe_args
+if "%~1"=="" goto run_pxe_go
+set "REST=!REST! %1"
+shift
+goto run_pxe_args
+:run_pxe_go
+"%PXBIN%\pxvm.exe" "%SRC%" !REST!
 exit /b !errorlevel!
 
 rem ============================================================
@@ -240,8 +280,8 @@ exit /b %ERRORLEVEL%
 :usage
 echo PuXian Windows development driver %PX_VERSION%
 echo.
-echo   px build ^<file.px^> [-full] [-o out.exe] [-v]   compile to .exe
-echo   px run   ^<file.px^> [args...]                    interpret (fast feedback)
+echo   px build ^<file.px^> [-full] [-pxe] [-o out] [-v]  compile to .exe (or .pxe bytecode)
+echo   px run   ^<file.px^|.pxe^> [args...]                    interpret / run .pxe via pxvm
 echo   px fmt   ^<file.px^> [-w]                         format (stdout unless -w)
 echo   px lint  ^<file.px^>                             static check
 echo   px test  ^<dir^>                                  run tests

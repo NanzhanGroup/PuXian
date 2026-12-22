@@ -1313,6 +1313,20 @@ jobs:
           if [ $rc -ne 0 ]; then echo "❌ m531_win_argv_utf8 rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m531_win_argv_utf8 PASS"
 
+      - name: m532_win_pxvm（Windows 发布包补 pxvm.exe · .pxe 可跑 · M532）
+        #   判据：静态守卫（9 件 · PROVENANCE 9 行 · px.cmd 路由 · 清单 8→9）· wine 三轨等价 ×3 样例
+        #         （pxc --emit-pxe → pxvm ／ pxi 解释 ／ 静态 exe）· .pxe 跨平台（Linux pxvm）
+        #         · 负控（坏校验和 rc=6 · 缺文件 rc=7 · .pxe 送 pxi 必红 · 拿掉 pxi 后 run x.pxe 仍通）。
+        #   ⚠ CI runner 无 pxwin / 无 wine 镜像 ⇒ 门 rc=2（ENV-UNJUDGED）⇒ 本步记 ENV 不判红（与 m530_win_quic 同口径）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m532_win_pxvm/verify.sh
+          rc=$?
+          if [ $rc -eq 2 ]; then echo "⚠ m532_win_pxvm ENV（无 pxwin/wine，wine 段跳过 rc=2）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m532_win_pxvm rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m532_win_pxvm PASS"
+
 
 
 

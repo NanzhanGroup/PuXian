@@ -3445,3 +3445,17 @@ run m530_win_quic bash examples/m530_win_quic/verify.sh
 # ══════════════════════════════════════════════════════════════════════
 gate_timeout m531_win_argv_utf8 900
 run m531_win_argv_utf8 bash examples/m531_win_argv_utf8/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M532（2026-12-23 · 用户令）：Windows 发布包补 pxvm.exe（.pxe 在 Windows 上可运行）
+#   · 缺口：bootstrap/win32 只有 8 件（无 pxvm.exe）⇒ .pxe 轻轨在 Windows 上断头；
+#     Windows pxc.exe 早已能 --emit-pxe、vm.o 也在 Windows runtime 对象里
+#   · 修法：tools/win32/build_pxvm_win.sh（runtime/pxe.c + pxvm.c，链 pick_rtdir 的同一份
+#     Windows runtime 对象，-DPXVM_VER + PXRT/PXVMFP 指纹）· bootstrap/win32 8→9 件 ·
+#     PROVENANCE 9 行 · px.cmd 接 `build --pxe` / `run x.pxe`（.pxe 不走 pxi）
+#   ⇒ 门 m532_win_pxvm：静态守卫 · wine 三轨等价（pxvm ／ pxi ／ 静态 exe）×3 样例 ·
+#     .pxe 跨平台（Linux pxvm 跑 Windows 发件）· 负控（坏校验和 6 · 缺文件 7 · .pxe 送 pxi 必红）
+#   判据：见 examples/m532_win_pxvm/verify.sh 头注。
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m532_win_pxvm 1200
+run m532_win_pxvm bash examples/m532_win_pxvm/verify.sh

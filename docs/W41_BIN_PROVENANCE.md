@@ -30,7 +30,7 @@
 | 文件 | 改动 |
 |---|---|
 | `tools/win32/check_bin_src.sh` | **新增**。单产物校验：① `strings` 出现 CRT `_mkdir` ⇒ FAIL（未链垫片）；② 产物 mtime < 任一输入源 mtime ⇒ FAIL（源改了没重编）。`--src-set` 内置 7 个工具的源集合；`--root` 供门做夹具 |
-| `tools/win32/check_pkg_bins.sh` | **新增**。对包内 `bin/{pxc,pxi,pxfmt,pxlint,pxlsp,pxcheck,pxtest}.exe` 逐个跑上面的校验，**且七个一个都不能少**（M525 · 2026-12-19 增第八件 `pxpar.exe`，TOOLS 清单同步 8 个） |
+| `tools/win32/check_pkg_bins.sh` | **新增**。对包内 `bin/{pxc,pxi,pxfmt,pxlint,pxlsp,pxcheck,pxtest}.exe` 逐个跑上面的校验，**且七个一个都不能少**（M525 · 2026-12-19 增第八件 `pxpar.exe`，TOOLS 清单同步 8 个；M532 · 2026-12-23 增第九件 `pxvm.exe`，TOOLS 同步 9 个） |
 | `tools/win32/make_wintool_pkg.sh` | 新增步骤 **1c**：装包中途调用 `check_pkg_bins.sh`（普通构建与 `--skip-build` 都走）；`--skip-build` 的 `cp -f` → **`cp -p`**（保 mtime，否则判据恒真） |
 | `tests/win32/run_w41_binprov.sh` | **新增门**：① 正向 ② 负控 A（只改新垫片源）③ 负控 B（产物带 `_mkdir`）④ 真仓库 7 个 exe 对当前源码 |
 

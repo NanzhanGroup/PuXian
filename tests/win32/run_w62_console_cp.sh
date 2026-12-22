@@ -41,7 +41,7 @@ bad() { echo "  ❌ $*"; FAIL=$((FAIL + 1)); }
 command -v objdump >/dev/null 2>&1 || { echo "缺 objdump（环境错）" >&2; exit 2; }
 command -v podman >/dev/null 2>&1 || { echo "缺 podman（环境错）" >&2; exit 2; }
 podman image exists "$IMG" || { echo "缺镜像 $IMG（环境错）" >&2; exit 2; }
-for t in pxc pxi pxfmt pxlint pxlsp pxcheck pxtest pxpar; do
+for t in pxc pxi pxfmt pxlint pxlsp pxcheck pxtest pxpar pxvm; do
     [ -f "$BIN/$t.exe" ] || { echo "缺 $BIN/$t.exe（环境错）" >&2; exit 2; }
 done
 
@@ -62,7 +62,7 @@ if [ "$n" -lt 3 ]; then ok "负控：剥掉 SetConsoleOutputCP(65001) 行 ⇒ �
 else bad "负控不红：剥掉该行后仍命中 $n/3"; fi
 
 # ── 判据 ② 导入表（含负控）─────────────────────────────────
-echo "── ② D1237 导入表：bootstrap/win32/*.exe（8 件）都须导入 SetConsoleOutputCP"
+echo "── ② D1237 导入表：bootstrap/win32/*.exe（9 件）都须导入 SetConsoleOutputCP"
 badimp=0
 # 注意（pipefail + grep -q）：`objdump | grep -q` 会因 grep 早退令 objdump 吃 SIGPIPE ⇒ 管道非零；
 # 必须先落变量再判（同 M465 缺陷 487 的禁形）。
@@ -71,7 +71,7 @@ has_imp_console_cp() {
     imp=$(objdump -p "$1" 2>/dev/null || true)
     case "$imp" in *SetConsoleOutputCP*) return 0 ;; *) return 1 ;; esac
 }
-for t in pxc pxi pxfmt pxlint pxlsp pxcheck pxtest pxpar; do
+for t in pxc pxi pxfmt pxlint pxlsp pxcheck pxtest pxpar pxvm; do
     if has_imp_console_cp "$BIN/$t.exe"; then
         ok "$t.exe 导入表含 SetConsoleOutputCP"
     else
