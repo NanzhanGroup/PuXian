@@ -10,7 +10,10 @@
 #   根因不在某个脚本写错，而在「起链」这件事每次靠手敲，敲漏一条没人知道。
 #   ⇒ 把「起链」收成一个入口：起完立刻 list-units 自检，缺一条就 p1 叫醒。
 #
-# 用法：launch_release_chain.sh --ms 393 [--repo DIR] [--head SHA] [--dry-run] [--self-test]
+# 用法：launch_release_chain.sh --ms 393 [--repo DIR] [--head SHA] [--dry-run] [--self-test] [--single-machine-ok 原因]
+#   ★2026-12-23 用户令：单机链已不是全量门入口（全量门入口 = 五机联跑：先 preflight_joint.sh 再五机联合全量门）
+#     ⇒ 不带 --single-machine-ok（或 SR_SINGLE_MACHINE_OK=1）直接拒起（rc=2）。单机只在五机不可用时兜底，
+#       且起前必须向用户说明。
 # 退出码：0 三单元都起来了 / 2 前置条件不满足 / 3 有单元没起来（已 p1）
 #
 # 自测缝（全部环境变量，生产不设）：
@@ -19,7 +22,7 @@
 # ============================================================================
 set -uo pipefail
 
-MS=""; REPO=""; HEAD_SHA=""; DRY=0; SELF=0
+MS=""; REPO=""; HEAD_SHA=""; DRY=0; SELF=0; SMO=""
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 NOTIFY_SH="${DY_NOTIFY_BIN:-/usr/local/sbin/dy-notify.sh}"
 SLICE="${SR_SLICE:-ws-debug.slice}"
@@ -33,6 +36,7 @@ while [ $# -gt 0 ]; do
         --head)      HEAD_SHA="${2:-}"; shift 2 ;;
         --dry-run)   DRY=1; shift ;;
         --self-test) SELF=1; shift ;;
+        --single-machine-ok) SMO="${2:-}"; shift 2 ;;
         -h|--help)   sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "未知参数: $1" >&2; exit 2 ;;
     esac
@@ -65,6 +69,21 @@ IS_ACTIVE() {
 
 launch() {
     [ -n "$MS" ] || { echo "--ms 必填" >&2; return 2; }
+
+    # ── 单机链闸（2026-12-23 用户令）──
+    #   全量门入口 = 五机联跑（preflight_joint.sh 五机快检 → 五机联合全量门）。
+    #   单机链只在五机不可用时作兜底，且起前必须向用户说明 ⇒ 必须显式放行才走。
+    if [ -z "$SMO" ] && [ "${SR_SINGLE_MACHINE_OK:-0}" != "1" ]; then
+        cat >&2 <<EOF
+❌ 单机链已不是全量门入口（2026-12-23 用户令）
+   正确流程：① 自审清单（对照 PREFLIGHT-LESSONS.md §3）
+             ② bash /data/autodrive/scripts/preflight_joint.sh --ms ${MS:-N}   ← 五机联跑快检
+             ③ 五机联合全量门（五机分片；不是本脚本）
+   单机链只在五机不可用时兜底，起前须向用户说明。
+   确要单机跑：加 --single-machine-ok "原因"（或 SR_SINGLE_MACHINE_OK=1）
+EOF
+        return 2
+    fi
     REPO="${REPO:-$(cd "$SELF_DIR/../.." && pwd)}"
     [ -f "$REPO/selfhost/gates.registry.sh" ] || { echo "❌ 不是 PuXian 仓库：$REPO" >&2; return 2; }
 
@@ -180,6 +199,7 @@ exit 0
 STUB
     chmod +x "$T/sdrun" "$T/isactive" "$T/notify"
     export DY_NOTIFY_BIN="$T/notify" SR_LOG="$T/launch.log" SR_SLEEP=0
+    export SR_SINGLE_MACHINE_OK=1   # 既有用例测的是「起链本身」；单机闸另有 G1/G2 专门验
     export SR_SYSTEMD_RUN="$T/sdrun" SR_IS_ACTIVE="$T/isactive" STUB_CALLS="$T/calls" STUB_UP="$T/up"
     : > "$STUB_CALLS"; : > "$T/alerts.txt"; export STUB_ALERTS="$T/alerts.txt"
 
@@ -267,6 +287,16 @@ STUB
 
     # N4 负控：缺 --ms ⇒ rc=2
     bash "$0" --repo "$T/repo" >/dev/null 2>&1; [ "$?" = 2 ] && ok "N4 负控：缺 --ms ⇒ rc=2" || bad "N4 没报错"
+
+    # G1/G2 单机链闸（2026-12-23 起）：不带放行 ⇒ 拒起（rc=2，0 单元）；带 --single-machine-ok ⇒ 照常起
+    : > "$STUB_CALLS"
+    out="$(SR_SINGLE_MACHINE_OK=0 FAKE_ACTIVE="m995-chain m995-red-guard m995-postupgrade" bash "$0" --ms 995 --repo "$T/repo" 2>&1)"; rc=$?
+    [ "$rc" = 2 ] && ok "G1 负控：不带 --single-machine-ok ⇒ rc=2 拒起" || bad "G1 rc=$rc（应 2）"
+    grep -q '五机联跑' <<<"$out" && ok "G1 拒起文案指向五机联跑入口" || bad "G1 没给五机入口指引"
+    [ "$(grep -c '^start ' "$STUB_CALLS")" = 0 ] && ok "G1 前提自证：一个单元都没起" || bad "G1 仍起了 $(grep -c '^start ' "$STUB_CALLS") 个单元"
+    out="$(SR_SINGLE_MACHINE_OK=0 FAKE_ACTIVE="m995-chain m995-red-guard m995-postupgrade" bash "$0" --ms 995 --repo "$T/repo" --single-machine-ok '五机不可用（自测）' 2>&1)"; rc=$?
+    [ "$rc" = 0 ] && ok "G2 正控：带 --single-machine-ok ⇒ rc=0" || bad "G2 rc=$rc（应 0）"
+    [ "$(grep -c '^start ' "$STUB_CALLS")" = 3 ] && ok "G2 前提自证：放行后照常起了 3 个单元" || bad "G2 起单元数=$(grep -c '^start ' "$STUB_CALLS")（应 3）"
 
     echo "── launch 自测：$((n-FAIL))/$n 通过 ──"
     [ "$FAIL" = 0 ] || exit 1

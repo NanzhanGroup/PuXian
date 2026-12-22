@@ -40,6 +40,12 @@
   `docs/W41_BIN_PROVENANCE.md`（第九件）
 - 版本 0.2.531 → 0.2.532（`bump_version.sh`）· 重烘 14 件 + golden 重定基 · win32 9 件重编
 
+### 六 补 · 单机链闸（2026-12-23 用户令）
+- `packaging/chain/launch_release_chain.sh`：**默认拒绝起链**（rc=2，文案指向五机入口），必须 `--single-machine-ok "原因"`
+  （或 `SR_SINGLE_MACHINE_OK=1`）才放行 —— 全量门入口 = 五机联跑（`preflight_joint.sh` 五机快检 → 五机联合全量门）；
+  单机链只在五机不可用时兜底，起前须向用户说明
+- 自测 23/23（新增 G1 负控 · G2 正控 + 前提自证）
+
 ## M531（2026-12-22）：Windows QUIC/H3 ③ —— 门⑭ 翻转 · wine + 真机 e2e · Windows 默认带 QUIC/H3
 
 > **一句话**：M530 把 msquic 后端接上后，M531 把 Windows 的 QUIC/H3 从「手动开关」翻成**默认档**：
