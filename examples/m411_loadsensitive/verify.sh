@@ -86,11 +86,11 @@ if [ "$SELFTEST" = 1 ]; then
     grep -q 'WT_HEAD" != "$PIN_FULL"' "$T/recheck_old.sh" \
         && sbad "P5 自检失效：旧口径没被抓" \
         || sok "P5 正控：旧口径（WT vs REPO HEAD）必被判红"
-    # P6 负控（2026-12-22 用户令）：旧口径（单次复跑 · 无类型闸）必须被判红
-    printf 'PASSES=1\n' > "$T/recheck_passes1.sh"
-    grep -q 'PASSES=2' "$T/recheck_passes1.sh" \
-        && sbad "P6 自检失效：PASSES=1 旧口径没被抓" \
-        || sok "P6 正控：PASSES=1（单次复跑）必被判红"
+    # P6 负控（2026-12-23 用户令放松）：收紧旧口径（PASSES=2）必须被判红
+    printf 'PASSES=2\n' > "$T/recheck_passes2.sh"
+    grep -q 'PASSES=1' "$T/recheck_passes2.sh" \
+        && sbad "P6 自检失效：PASSES=2 旧口径没被抓" \
+        || sok "P6 正控：PASSES=2（收紧旧口径）必被判红"
     printf 'echo ok\n' > "$T/recheck_nokind.sh"
     grep -q 'kind_of_failblock' "$T/recheck_nokind.sh" \
         && sbad "P6 自检失效：缺类型闸没被抓" \
@@ -177,12 +177,12 @@ else
     bad "P5 分类器仍按 REPO 当前 HEAD 自证（缺陷 1041 未修）"
 fi
 
-# ── P6 2026-12-22 用户令收紧：只认性能型 · 两次都绿 · 3 轮封顶 ────────
-say "[P6] 2026-12-22 用户令收紧（两次复跑 · 类型闸 · 3 轮封顶）"
-if grep -q 'PASSES=2' "$RECHECK" 2>/dev/null && grep -q 'ROUND_CAP=3' "$RECHECK" 2>/dev/null; then
-    ok "P6 默认口径在位（PASSES=2 · ROUND_CAP=3）"
+# ── P6 2026-12-23 用户令放松：一遍绿即算绿 · 不封顶（PASSES=1 · ROUND_CAP=0）──
+say "[P6] 2026-12-23 用户令放松（PASSES=1 · ROUND_CAP=0）"
+if grep -q 'PASSES=1' "$RECHECK" 2>/dev/null && grep -q 'ROUND_CAP=0' "$RECHECK" 2>/dev/null; then
+    ok "P6 默认口径在位（PASSES=1 · ROUND_CAP=0）"
 else
-    bad "P6 缺 PASSES=2 / ROUND_CAP=3（口径被改回去了）"
+    bad "P6 缺 PASSES=1 / ROUND_CAP=0（口径被改回去了）"
 fi
 if grep -q 'kind_of_failblock' "$RECHECK" 2>/dev/null && grep -q 'fail_block_of' "$RECHECK" 2>/dev/null; then
     ok "P6 失败类型闸在位（fail_block_of + kind_of_failblock）"
