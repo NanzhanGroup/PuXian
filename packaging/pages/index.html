@@ -360,13 +360,13 @@ details.log .log-body p + p { margin-top: 10px; }
         </a>
 
         <a class="tile span-4" href="#windows">
-          <span class="kicker">Windows · v0.2.530</span>
+          <span class="kicker">Windows · v0.2.531</span>
           <h3>开发工具包</h3>
           <p>含编译器、解释器、格式化、静态检查、LSP 与测试运行器，以及整份 Windows 运行时。解压即用；<code>px run</code> 不需要 C 编译器。</p>
           <div class="chips">
             <span class="chip">Windows 10 / 11 x64</span>
-            <span class="chip">15.7 MB</span>
-            <span class="chip">内核 0.2.530</span>
+            <span class="chip">17.7 MB</span>
+            <span class="chip">内核 0.2.531</span>
           </div>
           <div class="go"><span>下载与自检</span><span class="arrow">→</span></div>
         </a>
@@ -374,9 +374,9 @@ details.log .log-body p + p { margin-top: 10px; }
         <a class="tile span-4" href="#aarch64">
           <span class="kicker">Linux · aarch64</span>
           <h3>引导包</h3>
-          <p>包内工具链全静态、零 glibc 依赖。当前发布线没有 aarch64 的 rpm 仓库，ARM 机器用这个包解压即可；最近一版为 v0.2.529（v0.2.530 起上游未再随附）。</p>
+          <p>包内工具链全静态、零 glibc 依赖。当前发布线没有 aarch64 的 rpm 仓库，ARM 机器用这个包解压即可。</p>
           <div class="chips">
-            <span class="chip">27.5 MB</span>
+            <span class="chip">27.6 MB</span>
             <span class="chip">tar.gz</span>
           </div>
           <div class="go"><span>查看说明</span><span class="arrow">→</span></div>
@@ -440,17 +440,17 @@ sudo bash install-rpm.sh</code></pre>
         <div class="dl">
           <div>
             <p class="kicker">aarch64 · 引导包</p>
-            <h2>puxian-bootstrap-aarch64-v0.2.529.tar.gz</h2>
-            <p class="meta">约 27.5 MB · 包内工具链全静态、零 glibc 依赖</p>
+            <h2 data-dl-name="aarch64">puxian-bootstrap-aarch64-v0.2.531.tar.gz</h2>
+            <p class="meta">约 27.6 MB · 包内工具链全静态、零 glibc 依赖</p>
           </div>
-          <a class="btn btn-ghost" href="https://github.com/NanzhanGroup/PuXian/releases/download/v0.2.529/puxian-bootstrap-aarch64-v0.2.529.tar.gz">去 GitHub 下载</a>
+          <a class="btn btn-ghost" data-dl="aarch64" href="/puxian/releases/puxian-bootstrap-aarch64-v0.2.531.tar.gz">⬇ 下载</a>
           <p class="sha">
             <span>SHA256</span>
-            <code>4e0bea6866db53ca7430c392643a75c5e473fbbb2196b715fdb79c2b1533a78d</code>
-            <button class="copy" type="button" data-copy="4e0bea6866db53ca7430c392643a75c5e473fbbb2196b715fdb79c2b1533a78d">复制</button>
+            <code data-dl-sha="aarch64">ab6d6713de7d9639b11664786589d4528f9925d063ba94219a21cdcae3a5b48a</code>
+            <button class="copy" type="button" data-copy="ab6d6713de7d9639b11664786589d4528f9925d063ba94219a21cdcae3a5b48a">复制</button>
           </p>
         </div>
-        <p class="small muted" style="margin-top:14px">v0.2.530 起上游发布未随附 aarch64 引导包，这里指向最近一版（v0.2.529）的 GitHub Release。解压后直接用：包内的 <code>px</code> 与 <code>pxvm</code> 都是静态链接，不依赖系统 glibc；ARM 机器也可以用源码 tarball 自行构建。</p>
+        <p class="small muted" style="margin-top:14px">解压后直接用：包内的 <code>px</code> 与 <code>pxvm</code> 都是静态链接，不依赖系统 glibc；ARM 机器也可以用源码 tarball 自行构建。</p>
       </div>
     </div>
   </section>
@@ -462,19 +462,19 @@ sudo bash install-rpm.sh</code></pre>
         <p class="sub">只有 <code>px build</code> 需要一个 C 编译器；<code>px run</code> 只需要包内的解释器。</p>
       </div>
 
-      <p class="small muted" style="margin-bottom:14px">从 0.2.519 起，Windows 工具包的版本号与主线统一（<code>PuXianWin-0.2.x-x86_64.zip</code>）。v0.2.531 的 Release 尚未随附 Windows 工具包（截至 2026-12-23），当前最新为 <b>v0.2.530</b>。</p>
+      <p class="small muted" style="margin-bottom:14px">从 0.2.519 起，Windows 工具包的版本号与主线统一（<code>PuXianWin-0.2.x-x86_64.zip</code>）。</p>
 
       <div class="dl">
         <div>
-          <p class="kicker">最新版本 · 工具包 0.2.530</p>
-          <h2 data-dl-name="windows">PuXianWin-0.2.530-x86_64.zip</h2>
-          <p class="meta">Windows 10 / 11 · x64 · 约 15.7 MB（解压 40 MB）· 内核 v0.2.530</p>
+          <p class="kicker">最新版本 · 工具包 0.2.531</p>
+          <h2 data-dl-name="windows">PuXianWin-0.2.531-x86_64.zip</h2>
+          <p class="meta">Windows 10 / 11 · x64 · 约 17.7 MB（解压 44.5 MB）· 内核 v0.2.531</p>
         </div>
-        <a class="btn btn-primary" data-dl="windows" href="/puxian/releases/PuXianWin-0.2.530-x86_64.zip">⬇ 下载</a>
+        <a class="btn btn-primary" data-dl="windows" href="/puxian/releases/PuXianWin-0.2.531-x86_64.zip">⬇ 下载</a>
         <p class="sha">
           <span>SHA256</span>
-          <code data-dl-sha="windows">7cda1a6ccca575d9e1d31c6bee976ed8260d795ea43378e936526144bfaafeab</code>
-          <button class="copy" type="button" data-copy="7cda1a6ccca575d9e1d31c6bee976ed8260d795ea43378e936526144bfaafeab">复制</button>
+          <code data-dl-sha="windows">dd82c99e459b99019b9ba1e1d1ff0ae50b715302bf84cbfe280f1f4023dfdbee</code>
+          <button class="copy" type="button" data-copy="dd82c99e459b99019b9ba1e1d1ff0ae50b715302bf84cbfe280f1f4023dfdbee">复制</button>
         </p>
       </div>
 
