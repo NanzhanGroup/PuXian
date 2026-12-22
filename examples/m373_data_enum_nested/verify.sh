@@ -114,7 +114,11 @@ if ( cd "$WORK" && "$PX" build --c gcstress.px > "$WORK/gc.build.log" 2>&1 ) && 
   GOUT="$( cd "$WORK" && PX_GC_STATS=1 PX_GC_THRESHOLD=5000 PX_GC_LIVECHK=1 PX_GC_UAFDET=1 \
            timeout 120 ./build/gcstress 2>&1 )"
   GRC=$?
-  VAL="$(printf '%s\n' "$GOUT" | head -1)"
+  # M531 修正：PX_GC_STATS=1 下若某轮 GC 超过 slow 阈值，运行时会往输出里插一行
+  #   `[px-gc-stats] slow #N ...`（宿主机争抢时实测 102.9ms 即触发）—— 那是诊断行、
+  #   不是产品输出。判 B1 前先滤掉该前缀行（B2/B3 仍看全量 GOUT）。
+  GOUT_PROD="$(printf '%s\n' "$GOUT" | grep -v '^\[px-gc-stats\]')"
+  VAL="$(printf '%s\n' "$GOUT_PROD" | head -1)"
   RUNS="$(printf '%s\n' "$GOUT" | sed -n 's/.*runs=\([0-9]\+\).*/\1/p' | head -1)"
 
   if [ "$GRC" -eq 0 ] && [ "$VAL" = "200000" ]; then

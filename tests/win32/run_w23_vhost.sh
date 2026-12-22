@@ -17,7 +17,7 @@
 #     ② h.test 700 keep-alive：ok=700（正确性）；t_r1 p50/p99 为印迹
 #     ③ n.test 700 keep-alive（NULL 回退续管道）：ok=700 且 body=SITE-N（正确性）；时延为印迹
 #        （wine 的 CreateFile/ReadFile 开销把这条路径拖到几十 ms/请求，Linux 同源 74ms ⇒ 不可判绝对）
-#     ④ 负控（PX_EV_OFF=1）：h.test / n.test 的 t_r1 p50 ≥ 2000ms，且 h.test 负控 ≥1.5×正控
+#     ④ 负控（PX_EV_OFF=1）：h.test / n.test 的 t_r1 p50 ≥ 1.5× 各自正控（绝对数只作印迹）
 #     W29 判据订正：700 并发档的**绝对** p99 在 wine 台架结构不可复现（W25 e453345f：
 #       同 exe 同脚本 p99 298ms~17s）；h.test 的「p99<1500ms」已在 W28 争抢下假红（5280ms，而
 #       同时负控 5423ms 证明事件循环仍在工作）⇒ 绝对线降为印迹，改由正控/负控相对比较判定。
@@ -113,6 +113,7 @@ echo "── ③ n.test 700 keep-alive（NULL 回退续管道 skip_pre=1）"
 OUT2="$(LAT_RANK_FIELD=p99 lat_best_of 3 $PROBE 700 "$PORT" /index.txt --host n.test --expect-body SITE-N)"
 printf '%s\n' "$OUT2" | grep -E '^N=|^t_r1 ' | sed 's/^/   /'
 ok=$(printf '%s\n' "$OUT2" | okof); p99=$(printf '%s\n' "$OUT2" | field t_r1 p99)
+p50n_pos=$(printf '%s\n' "$OUT2" | field t_r1 p50)
 [ "${ok:-0}" = "700" ] || { echo "   ⚠ n.test 700 档少成功（ok=${ok:-0}/700）⇒ 无零失败样本，本次不可判"; unjudged=1; }
 if [ -z "${p99:-}" ]; then
   echo "   ⚠ n.test 无 t_r1 数据（探针超时/未返回）—— 本档不可判（不记红）"; miss=1
@@ -145,19 +146,21 @@ for spec in "h.test:VHOST-HANDLER:700" "n.test:SITE-N:100"; do
   printf '   %-8s (N=%s) %s\n' "$h" "$n" "$(printf '%s\n' "$OUTN" | grep -E '^t_r1 ' | sed 's/^ *//')"
   if [ -z "${p50n:-}" ]; then
     echo "   ⚠ 负控无 t_r1 数据（$h 探针超时）—— 本档不可判（不记红）"; miss=1
-  elif [ "${p50n}" -lt 2000 ]; then
-    echo "   ✗ 负控没变红（$h t_r1 p50=${p50n}ms < 2000ms）"; fail=1
   else
-    echo "   ✓ 负控变红（$h p50=${p50n}ms）⇒ 该分支空闲 keep-alive 确由事件循环释放 worker"
+    # M531 修正：绝对线 2000ms 已废（与 W29 同源：宿主机争抢下负控实测 1761ms 而相对比 16× 成立）。
+    #   改由 loop 之后对每个 host 跑 lat_rel_verdict（负控 ≥150% × 各自正控），绝对数只作印迹。
+    echo "   · 负控印迹：$h t_r1 p50=${p50n}ms（绝对线已废，判据见下方相对裁决）"
   fi
   [ "$h" = "h.test" ] && p50nh="$p50n"
+  [ "$h" = "n.test" ] && p50nn="$p50n"
 done
 cleanup
 trap - EXIT
 
-# W29：h.test 的时延判据改为**相对**（负控必须 ≥1.5× 正控）；绝对数只作印迹。
+# W29/M531：负控判据改为**相对**（各 host 负控必须 ≥1.5× 自己的正控）；绝对数只作印迹。
 unjudged="${unjudged:-0}"
 lat_rel_verdict "h.test vhost（t_r1 p50）" "${p50h:-}" "${p50nh:-}" 150 || unjudged=1
+lat_rel_verdict "n.test vhost（t_r1 p50）" "${p50n_pos:-}" "${p50nn:-}" 150 || unjudged=1
 
 echo "═══════════════════════════════════════════════════════"
 if [ "$fail" = 0 ] && { [ "${miss:-0}" = 1 ] || [ "${unjudged:-0}" = 1 ]; }; then
