@@ -683,7 +683,7 @@ step "M199 · [S10]「同一操作 × 每一位置 × 错类型」三轨单一�
 #     （2 动态：编译轨退回三元兜底 / 解释轨删守卫后**重烘 pxi**；2 静态：登记表增删）。
 # ⚠️ 2026-12-19（CI 对账 · dy-ops-ci-parity-gap）：基线回灌 chain-20261218-214925 后实测 775s，
 #   走默认 900s ⇒ 775/900 = 86% ≥ 80%（P2 判红）。按 M330 口径 ceil(1.5 × 775 / 60) × 60 = 1200 声明（1.55×）。
-gate_timeout m199_argtype 1200
+gate_timeout m199_argtype 1260
 run m199_argtype bash examples/m199_argtype/verify.sh
 step "M200 · extern def（C-FFI 桥）名字的**全局发布**（缺陷 240 —— 官方 zlib 包在编译轨完全不可用）"
 #   • 由来：`extern def f(...)` 在**解释轨**有 ffi 双表兜底（iexpr.px → i_builtin_ffi_call），
@@ -819,7 +819,7 @@ step "M216 · 浮点→int 转换族（缺陷 308）：平台相关 UB + 三轨�
 #   按 M330 口径 ceil(1.5 × 774 / 60) × 60 = 1200 ⇒ 声明（并行档固有 1.3–1.6× 慢化，串行权威档同读此值）。
 # ⚠️ 2026-12-19（CI 对账 · dy-ops-ci-parity-gap）：回灌 chain-20261218-214925 后实测 844s，
 #   1200/844 = 1.42× < 1.5×（P3 判红）。按 M330 口径 ceil(1.5 × 844 / 60) × 60 = 1320 重声明（1.56×）。
-gate_timeout m216_float_to_int 1320
+gate_timeout m216_float_to_int 1560
 run m216_float_to_int bash examples/m216_float_to_int/verify.sh
 # M217（第 96 轮 · 缺陷 309）：移位计数越界 UB 收口（同一份 C 在 -O0/-O2 给两个答案）。
 # M218（第 97 轮 · 缺陷 310）：`and`/`or` 的**返回值**语义三轨统一（解释轨给 true）。
@@ -829,7 +829,7 @@ run m216_float_to_int bash examples/m216_float_to_int/verify.sh
 # ⚠️ 2026-12-12（CI 对账 · 同批）：本轮基线 700s/900s = 77%，紧挨 80% 阈值（上一轮 673s）⇒
 #   按 M330 口径提前声明 ceil(1.5 × 700 / 60) × 60 = 1080（1.54×），避免下一轮回灌后重演同一条红。
 # ⚠️ 2026-12-19（同上）：回灌后实测 746s ⇒ 1080/746 = 1.45× < 1.5×（P3 判红）⇒ ceil(1.5 × 746 / 60) × 60 = 1140。
-gate_timeout m217_shift_count 1200   # M525 r4（2026-12-20）：基线实测 777s（chain-20261219-170131）⇒ 1140/777=1.47× < 1.5× ⇒ ceil(1.5×777/60)×60=1200（1.54×）
+gate_timeout m217_shift_count 1440   # 2026-12-23：基线实测 956s（20261222-233338）⇒ 1440/956=1.51×
 run m217_shift_count bash examples/m217_shift_count/verify.sh
 run m218_logic_value bash examples/m218_logic_value/verify.sh
 # M219（第 98 轮 · 缺陷 311/312/313）：**链接 flag 卫生** —— 缺 `-static` 的链接会在
@@ -862,6 +862,7 @@ run m220_result_ops bash examples/m220_result_ops/verify.sh
 #   + 改 runtime.c 必重建 + `--rebuild` 口子 + 负控 3 道（各自独立判红）。
 #   ⚠️ 本门会**先清 /tmp/devbuild_*.fp**（冷启动）—— 否则开发机上缓存已暖，
 #      「第二次全 ⏭」这条判据什么都没证明。
+gate_timeout m221_devbuild_cache 1260   # 2026-12-23：实测 811s ⇒ 1.5×=1217 ⇒ 1260
 run m221_devbuild_cache bash examples/m221_devbuild_cache/verify.sh
 # M222（第 100 轮 · 晨曦 QA 生产报障）：`px_serve` 请求体契约 —— 「静默丢体」类收口。
 #   缺陷 321（CL>1MiB 落盘 ⇒ body 给**空串**，与「无体」不可区分 ⇒ 调用方静默拿到空体）
@@ -910,6 +911,7 @@ step "M226 · 方法面「逐位置 × 错类型 + 错 arity」全量对拍（[S
 #   ⚠️ 清单判据的期望集**从源码派生**（runtime.c 的 strcmp 链 ∪ icall.px 的 name== 链）——
 #      手抄集合会漏掉整族入口（M212 缺陷 288 的教训）；差集必须与 UNPAIRED.tsv 精确相等。
 #   ⚠️ 负控要重编驱动两轨 + 重编解释轨件（~4–6 min）⇒ CI 用 --neg-skip。
+gate_timeout m226_method_surface 1260   # 2026-12-23：实测 823s ⇒ 1.5×=1235 ⇒ 1260
 run m226_method_surface bash examples/m226_method_surface/verify.sh
 step "M227 · 「同名两门」全量对拍（函数面 ⇄ 方法面 · 缺陷 336–341）"
 #   主题：**「三轨一致」看不见的缺陷，「两门对拍」才照得出来。**
@@ -1559,6 +1561,7 @@ run m286_anchor_multi bash examples/m286_anchor_multi/verify.sh
 #        NC-C 判据自伤 ⇒ NC-A 的红**必须消失**（伤的必须是同一条判据）
 #   ⚠️ 负控各要一次真建（≈15s）⇒ 本地全量门跑负控，CI 用 --neg-skip。
 # ═══════════════════════════════════════════════════════════════════════════
+gate_timeout m287_devbuild_slots 1200   # 2026-12-23：实测 795s ⇒ 1.5×=1193 ⇒ 1200
 run m287_devbuild_slots bash examples/m287_devbuild_slots/verify.sh
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1790,6 +1793,7 @@ run m299_wake_channel bash examples/m299_wake_channel/verify.sh
 #   1500s = 1.8× r2 最坏实测，且 ≥ P3 要求的 1.5× 基线。基线随本轮回填。
 gate_timeout m300_stdlib_surface2 1500
 run m300_stdlib_surface2 bash examples/m300_stdlib_surface2/verify.sh
+gate_timeout m301_argcount 1140   # 2026-12-23：实测 760s ⇒ 1.5×=1140
 run m301_argcount bash examples/m301_argcount/verify.sh
 run m302_stdlib_surface3 bash examples/m302_stdlib_surface3/verify.sh
 run m304_patch_primitive bash examples/m304_patch_primitive/verify.sh
