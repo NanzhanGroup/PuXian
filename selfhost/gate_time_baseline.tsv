@@ -6,17 +6,70 @@
 # 刷新：不用手跑 —— packaging/chain/release_postupgrade.sh 判绿后自动调 selfhost/refresh_gate_baseline.sh。
 #
 # 本次输入：
-#   - m530-r2-dy = /data/gatevm/m530_win_quic-bootstrap.times.tsv（1 行）
-#   - retain（只补缺）= selfhost/gate_time_baseline.tsv
-# 生成时间：2026-12-22 06:56:40 +0800
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/quiet-lane1.times.tsv（419 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/quiet.times.tsv（8 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/shard10.times.tsv（419 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/shard11.times.tsv（419 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/shard12.times.tsv（419 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/shard13.times.tsv（419 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/shard14.times.tsv（419 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/shard15.times.tsv（419 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/shard16.times.tsv（419 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/shard1.times.tsv（419 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/shard2.times.tsv（419 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/shard3.times.tsv（419 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/shard4.times.tsv（419 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/shard5.times.tsv（419 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/shard6.times.tsv（419 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/shard7.times.tsv（419 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/shard8.times.tsv（419 行）
+#   - chain-20261222-233338 = /data/gatevm/shard-20261222-233338/shard9.times.tsv（419 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/quiet.times.tsv（9 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/shard10.times.tsv（420 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/shard11.times.tsv（420 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/shard12.times.tsv（420 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/shard13.times.tsv（420 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/shard14.times.tsv（420 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/shard15.times.tsv（420 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/shard16.times.tsv（420 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/shard1.times.tsv（420 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/shard2.times.tsv（420 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/shard3.times.tsv（420 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/shard4.times.tsv（420 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/shard5.times.tsv（420 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/shard6.times.tsv（420 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/shard7.times.tsv（420 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/shard8.times.tsv（420 行）
+#   - chain-20261223-050433 = /data/gatevm/shard-20261223-050433/shard9.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/quiet-lane1.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/quiet-lane2.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/quiet.times.tsv（9 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/shard10.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/shard11.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/shard12.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/shard13.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/shard14.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/shard15.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/shard16.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/shard1.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/shard2.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/shard3.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/shard4.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/shard5.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/shard6.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/shard7.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/shard8.times.tsv（420 行）
+#   - chain-20261223-062029 = /data/gatevm/shard-20261223-062029/shard9.times.tsv（420 行）
+#   - retain（只补缺）= /data/code/puxian/selfhost/gate_time_baseline.tsv
+# 生成时间：2026-12-23 07:17:33 +0800
 #
 # 门名	秒	状态	来源
-bootstrap_fnsha	12	OK	chain-20261220-005019
+bootstrap_fnsha	16	OK	chain-20261222-233338
 bootstrap_prove	37	OK	chain-20261220-170627
-check_all	3	OK	chain-20261220-005019
-check_c	76	OK	chain-20261220-170627
-check_defect_refs	1	OK	chain-20261220-081533
-check_gate_paths	31	OK	preflight-20261220-071524
+check_all	4	OK	chain-20261222-233338
+check_c	95	OK	chain-20261222-233338
+check_defect_refs	1	OK	chain-20261223-062029
+check_gate_paths	35	OK	chain-20261222-233338
 check_vm	41	OK	chain-20261220-170627
 ci_push_scope	1	OK	ci_push_scope-bootstrap
 cross_ports	121	OK	chain-20261220-081533
@@ -34,8 +87,8 @@ engine_parity	24	OK	chain-20261220-081533
 ex_fib	2	OK	chain-20261220-005019
 ex_m26_ushr	2	OK	chain-20261220-005019
 ex_match	2	OK	chain-20261220-170627
-ex_struct	1	OK	chain-20261220-005019
-fmt_check	43	OK	preflight-20261220-071524
+ex_struct	3	OK	chain-20261222-233338
+fmt_check	47	OK	chain-20261222-233338
 gate_anchor_sentinel	3	OK	chain-20261220-081533
 gate_inputs	2	OK	chain-20261220-081533
 gate_lock_guard	1	OK	chain-20261220-005019
@@ -52,11 +105,11 @@ m118	6	OK	chain-20261220-005019
 m119	8	OK	chain-20261220-005019
 m120	16	OK	chain-20261220-005019
 m122	69	OK	chain-20261220-081533
-m123_http_conn_alive	33	OK	chain-20261220-081533
+m123_http_conn_alive	36	OK	chain-20261222-233338
 m128_unlock_grow	36	OK	chain-20261220-005019
 m130_flock_chmod	10	OK	chain-20261220-081533
 m131_stream_post	23	OK	chain-20261220-005019
-m132_sse_chunked	7	OK	chain-20261220-081533
+m132_sse_chunked	8	OK	chain-20261222-233338
 m133_unix_timeout	11	OK	chain-20261220-081533
 m134_gc_obj_roots	4	OK	chain-20261220-005019
 m136_go_json_fidelity	10	OK	chain-20261220-005019
@@ -64,22 +117,22 @@ m137_sse_connect_ex	11	OK	chain-20261220-005019
 m138_regex_go_parity	9	OK	chain-20261220-081533
 m139_bare_ident_stmt	8	OK	chain-20261220-005019
 m140_http_conn_errno	7	OK	chain-20261220-081533
-m141_now_ns	11	OK	chain-20261220-170627
+m141_now_ns	13	OK	chain-20261222-233338
 m142_go_json_indent	15	OK	chain-20261220-170627
 m143_float32	14	OK	chain-20261220-081533
 m144_http_bigbody	15	OK	chain-20261220-005019
 m145_cycle_safe	15	OK	chain-20261220-081533
-m146_float64_bits	16	OK	chain-20261220-081533
+m146_float64_bits	23	OK	chain-20261222-233338
 m147_fmt_dec	93	OK	chain-20261220-170627
 m148_ieee_div	132	OK	chain-20261220-170627
 m149_tcp_deadline	154	OK	chain-20261220-170627
 m150_tls_crypto	152	OK	chain-20261220-170627
 m151_pg_tls_bytes	85	OK	chain-20261220-005019
 m153_alloc	127	OK	chain-20261220-170627
-m154_alloc2	165	OK	chain-20261220-170627
+m154_alloc2	202	OK	chain-20261222-233338
 m155_nul_bytes	160	OK	chain-20261220-170627
 m156_onnx	3	OK	chain-20261220-005019
-m157_onnx_exec	83	OK	chain-20261220-170627
+m157_onnx_exec	101	OK	chain-20261222-233338
 m158_interp_fn	322	OK	chain-20261220-005019
 m159_hostarch	3	OK	chain-20261220-005019
 m160_closure	315	OK	chain-20261220-005019
@@ -94,7 +147,7 @@ m169_toplevel_scope	366	OK	chain-20261220-005019
 m170_gc_bridge	344	OK	chain-20261220-005019
 m171_lint_scope	186	OK	chain-20261220-170627
 m172_diag_channel	269	OK	chain-20261220-005019
-m173_http_proxy	158	OK	chain-20261220-005019
+m173_http_proxy	201	OK	chain-20261222-233338
 m174_dict_get	53	OK	chain-20261220-005019
 m175_bytes_stderr	92	OK	chain-20261220-170627
 m176_reuseport	137	OK	chain-20261220-005019
@@ -108,29 +161,29 @@ m183_gc_root_handover	215	OK	chain-20261220-081533
 m184_num_fs_strict	210	OK	chain-20261220-170627
 m185_bytes_face	228	OK	chain-20261220-005019
 m186_native_passthrough	223	OK	chain-20261220-170627
-m187_registry_import	414	OK	chain-20261220-005019
+m187_registry_import	487	OK	chain-20261222-233338
 m188_std_face	214	OK	chain-20261220-081533
 m189_bytes_bounds	218	OK	chain-20261220-005019
-m190_arity	358	OK	chain-20261220-170627
+m190_arity	452	OK	chain-20261222-233338
 m191_error_codes	83	OK	chain-20261220-005019
 m192_encfamily	217	OK	chain-20261220-005019
 m193_errcodes2	331	OK	chain-20261220-005019
-m194_arg_guards	216	OK	chain-20261220-005019
+m194_arg_guards	274	OK	chain-20261222-233338
 m195_arg_guards2	122	OK	chain-20261220-170627
-m196_msg_parity	95	OK	preflight-20261220-071524
+m196_msg_parity	111	OK	chain-20261223-050433
 m197_builtin_arity	89	OK	chain-20261220-005019
 m198_argface	152	OK	chain-20261220-170627
-m199_argtype	789	OK	chain-20261220-005019
-m200_ffi_globals	185	OK	chain-20261220-170627
+m199_argtype	833	OK	chain-20261222-233338
+m200_ffi_globals	232	OK	chain-20261222-233338
 m201_bytes_dec	145	OK	chain-20261220-170627
 m201_interp_ffi	43	OK	chain-20261220-170627
 m202_crypto_ext	272	OK	chain-20261220-170627
 m203_iter_index_msg	311	OK	chain-20261220-170627
-m204_assign_op	382	OK	chain-20261220-170627
+m204_assign_op	452	OK	chain-20261222-233338
 m205_cli_channels	11	OK	chain-20261220-005019
 m206_gcroot	121	OK	chain-20261220-170627
 m207_gcstress	83	OK	chain-20261220-005019
-m208_vm_c_local_roots	235	OK	chain-20261220-170627
+m208_vm_c_local_roots	293	OK	chain-20261222-233338
 m209_gcroot_rules	137	OK	chain-20261220-170627
 m210_param_kw	415	OK	chain-20261220-005019
 m211_conn_read_eintr	50	OK	chain-20261220-170627
@@ -138,17 +191,17 @@ m212_gcroot_derive	42	OK	chain-20261220-170627
 m213_gcroot_precision	98	OK	chain-20261220-005019
 m214_audit_exempt	121	OK	chain-20261220-170627
 m215_int_truth	159	OK	chain-20261220-170627
-m216_float_to_int	871	OK	chain-20261220-170627
-m217_shift_count	794	OK	chain-20261220-170627
-m218_logic_value	519	OK	chain-20261220-170627
+m216_float_to_int	1033	OK	chain-20261222-233338
+m217_shift_count	956	OK	chain-20261222-233338
+m218_logic_value	659	OK	chain-20261222-233338
 m219_link_flags	80	OK	chain-20261220-170627
 m220_result_ops	842	OK	chain-20261220-170627
-m221_devbuild_cache	551	OK	chain-20261220-170627
+m221_devbuild_cache	811	OK	chain-20261222-233338
 m222_http_body	156	OK	chain-20261220-005019
 m223_devbuild_fingerprint	516	OK	chain-20261220-170627
 m224_gzip_negotiate	104	OK	chain-20261220-005019
 m225_h3_conn_reuse	293	OK	chain-20261220-005019
-m226_method_surface	405	OK	chain-20261220-170627
+m226_method_surface	823	OK	chain-20261222-233338
 m227_two_faces	294	OK	chain-20261220-170627
 m228_membership	702	OK	chain-20261220-170627
 m229_result_tuple	228	OK	chain-20261220-170627
@@ -166,10 +219,10 @@ m244_gate_parallel	613	OK	chain-20261220-081533
 m245_tls_cert_reload	110	OK	chain-20261220-005019
 m246_compound_assign	269	OK	chain-20261220-170627
 m250_onnx_tensor	672	OK	chain-20261220-170627
-m253_bcorpus	417	OK	chain-20261220-005019
+m253_bcorpus	600	OK	chain-20261222-233338
 m255_ws_takeover_rst	53	OK	chain-20261220-170627
 m256_eintr	132	OK	chain-20261220-081533
-m257_alloc_integrity	38	OK	chain-20261220-005019
+m257_alloc_integrity	48	OK	chain-20261223-050433
 m258_root_restore	7	OK	chain-20261220-005019
 m259_root_trunc	6	OK	chain-20261220-005019
 m260_gc_repro	40	OK	chain-20261220-081533
@@ -177,19 +230,19 @@ m261_lock_alloc	16	OK	chain-20261220-005019
 m262_lock_alloc2	104	OK	chain-20261220-170627
 m263_resp_crosstalk	19	OK	chain-20261220-005019
 m264_gate_shared_tmp	6	OK	chain-20261220-081533
-m267_perf	158	OK	chain-20261220-005019
+m267_perf	159	OK	chain-20261223-062029
 m269_gcroot_coverage	36	OK	chain-20261220-005019
 m271_run_fast	24	OK	chain-20261220-170627
 m276_gate_lock	6	OK	chain-20261220-005019
 m278_release_reconcile	2	OK	chain-20261220-005019
 m279_std_surface	20	OK	chain-20261220-081533
-m280_resource_baseline	60	OK	chain-20261220-005019
-m282_registry_020	59	OK	chain-20261220-005019
+m280_resource_baseline	145	OK	chain-20261223-062029
+m282_registry_020	118	OK	chain-20261222-233338
 m283_gate_premise	110	OK	preflight-20261220-071524
 m284_orchestrator	68	OK	chain-20261220-081533
 m285_gate_assertions	118	OK	chain-20261220-005019
 m286_anchor_multi	63	OK	chain-20261220-081533
-m287_devbuild_slots	613	OK	chain-20261220-170627
+m287_devbuild_slots	795	OK	chain-20261222-233338
 m288_ws_handshake_residual	274	OK	chain-20261220-081533
 m291_gcrotate	177	OK	chain-20261220-005019
 m293_h3_robustness	49	OK	chain-20261220-081533
@@ -200,16 +253,16 @@ m297_quic_path_switch	174	OK	chain-20261220-005019
 m298_quic_write_wait	149	OK	chain-20261220-005019
 m299_wake_channel	2	OK	chain-20261220-005019
 m300_stdlib_surface2	687	OK	chain-20261220-081533
-m301_argcount	439	OK	chain-20261220-170627
+m301_argcount	760	OK	chain-20261222-233338
 m302_stdlib_surface3	551	OK	chain-20261220-170627
 m304_patch_primitive	8	OK	chain-20261220-005019
 m306_onnx_quant	121	OK	chain-20261220-170627
 m308_onnx_ops	188	OK	chain-20261220-081533
 m309_pxpkg_sync	5	OK	chain-20261220-005019
-m311_real_model	17	OK	chain-20261220-170627
+m311_real_model	20	OK	chain-20261222-233338
 m312_gc_lock_order	220	OK	chain-20261220-081533
 m313_accept_nodelay	45	OK	chain-20261220-170627
-m313_mysql_driver	53	OK	chain-20261220-005019
+m313_mysql_driver	61	OK	chain-20261223-062029
 m314_mysql_err_conn	40	OK	chain-20261220-005019
 m315_onnx_ort_kernel	5	OK	chain-20261220-005019
 m316_http_dup_host	241	OK	chain-20261220-170627
@@ -231,9 +284,9 @@ m375_ws_connect_timeout	37	OK	chain-20261220-081533
 m376_sigterm_drain	51	OK	chain-20261220-081533
 m381_stdlib_registry_parity	1	OK	chain-20261220-005019
 m383_gate_logs	0	OK	chain-20261220-005019
-m383_speed_path	11	OK	chain-20261220-005019
+m383_speed_path	13	OK	chain-20261222-233338
 m384_px_defects	1	OK	chain-20261220-005019
-m386_px_semantics	5	OK	chain-20261220-005019
+m386_px_semantics	5	OK	chain-20261222-233338
 m387_lint_dir	146	OK	chain-20261220-081533
 m388_publish_chain	6	OK	chain-20261220-081533
 m389_gh_auth	32	OK	chain-20261220-005019
@@ -242,63 +295,63 @@ m391_parser_features	2	OK	chain-20261220-005019
 m392_try_catch	10	OK	chain-20261220-005019
 m394_release_watch	1	OK	chain-20261220-081533
 m395_list_copy	7	OK	chain-20261220-005019
-m396_dict_index	7	OK	chain-20261220-005019
+m396_dict_index	8	OK	chain-20261223-050433
 m397_bytes_ops	9	OK	chain-20261220-005019
-m398_freeze_deps	5	OK	chain-20261220-005019
-m400_baseline_feedback	462	OK	preflight-20261220-071524
+m398_freeze_deps	6	OK	chain-20261222-233338
+m400_baseline_feedback	692	OK	chain-20261222-233338
 m401_default_args	9	OK	chain-20261220-081533
-m403_orphan_batch	968	OK	chain-20261220-005019
+m403_orphan_batch	1062	OK	chain-20261223-062029
 m406_struct_field_default	22	OK	chain-20261220-170627
 m407_rt_error_format	33	OK	chain-20261220-005019
 m408_builtin_err_trap	42	OK	chain-20261220-005019
 m408_proxy_connect	1	OK	chain-20261220-005019
 m409_gc_container_lifetime	3	OK	chain-20261220-005019
-m410_criteria_scan	9	OK	preflight-20261220-071524
+m410_criteria_scan	13	OK	chain-20261222-233338
 m411_loadsensitive	2	OK	chain-20261220-005019
 m412_chain_tail	2	OK	chain-20261220-005019
 m413_notify_ack	3	OK	chain-20261220-005019
 m414_notify_waiting	3	OK	chain-20261220-005019
 m415_cleanenv	37	OK	preflight-20261220-071524
 m418_alloc_fail_budget	8	OK	chain-20261220-005019
-m419_keyword_sync	2	OK	chain-20261220-005019
+m419_keyword_sync	2	OK	chain-20261222-233338
 m420_memsan_cron	84	OK	chain-20261220-005019
 m420_route_intresp	39	OK	chain-20261220-081533
 m421_examples_coverage	63	OK	preflight-20261220-071524
 m422_examples_compile	291	OK	chain-20261220-005019
-m423_pxexec_portable	4	OK	chain-20261220-005019
+m423_pxexec_portable	6	OK	chain-20261222-233338
 m424_pxexec_direct	6	OK	chain-20261220-081533
 m425_build_cache	69	OK	preflight-20261220-071524
-m426_examples_run	394	OK	chain-20261220-005019
+m426_examples_run	702	OK	chain-20261222-233338
 m427_opts_whitelist	126	OK	chain-20261220-005019
 m428_opts_valuerange	133	OK	chain-20261220-005019
 m429_pxrun_signal	49	OK	chain-20261220-005019
-m430_gate_portscan	8	OK	chain-20261220-005019
+m430_gate_portscan	8	OK	chain-20261222-233338
 m432_request_framing	121	OK	preflight-20261220-071524
-m433_publish_scope	1	OK	chain-20261220-005019
+m433_publish_scope	2	OK	chain-20261222-233338
 m434_header_syntax	143	OK	chain-20261220-005019
 m435_resp_header_guard	45	OK	preflight-20261220-071524
 m436_px_deps	5	OK	chain-20261220-005019
 m436_pxrun_stdin	3	OK	chain-20261220-005019
-m437_dup2_corpus	3	OK	chain-20261220-005019
-m437_worker	6	OK	chain-20261220-081533
-m438_pxslice_offs	22	OK	chain-20261220-005019
+m437_dup2_corpus	4	OK	chain-20261222-233338
+m437_worker	8	OK	chain-20261223-050433
+m438_pxslice_offs	23	OK	chain-20261222-233338
 m438_spawn_posix	8	OK	chain-20261220-170627
 m439_norm	2	OK	chain-20261220-005019
-m439_runtime	38	OK	chain-20261220-005019
+m439_runtime	46	OK	chain-20261222-233338
 m440_fastmemo	17	OK	chain-20261220-005019
 m441_prune	105	OK	chain-20261220-170627
-m442_pxe	91	OK	chain-20261220-081533
+m442_pxe	109	OK	chain-20261222-233338
 m444_defchk	6	OK	chain-20261220-081533
 m444_stream	9	OK	chain-20261220-005019
-m446_cache_bounded	1	OK	chain-20261220-005019
+m446_cache_bounded	2	OK	chain-20261223-062029
 m446_http	6	OK	chain-20261220-170627
-m446_pairs_run	173	OK	chain-20261220-005019
+m446_pairs_run	179	OK	chain-20261223-062029
 m446_time	2	OK	chain-20261220-081533
 m446_tree_clean	1	OK	chain-20261220-081533
 m447_chan	102	OK	chain-20261220-170627
 m448_png957	41	OK	chain-20261220-170627
 m448_smtp_tls	69	OK	chain-20261220-005019
-m451_img5	50	OK	chain-20261220-005019
+m451_img5	61	OK	chain-20261222-233338
 m451_img5_smoke	0	OK	chain-20261220-005019
 m452_font	7	OK	chain-20261220-005019
 m452_font_smoke	1	OK	chain-20261220-005019
@@ -308,7 +361,7 @@ m454_bootstrap_manifest	0	OK	chain-20261220-005019
 m454_ci_pipefail	0	OK	chain-20261220-005019
 m455_gc_heartbeat	57	OK	chain-20261220-170627
 m456_server_hooks	2	OK	chain-20261220-005019
-m456_server_hooks_smoke	10	OK	chain-20261220-081533
+m456_server_hooks_smoke	53	OK	chain-20261223-050433
 m457_imap_tls	57	OK	chain-20261220-005019
 m457_mailparse	14	OK	chain-20261220-005019
 m457_mime_smoke	12	OK	chain-20261220-005019
@@ -320,11 +373,11 @@ m461_strings_loc	29	OK	chain-20261220-170627
 m462_strings_mem	12	OK	chain-20261220-005019
 m463_coro_fd	17	OK	chain-20261220-005019
 m464_udp_ex	10	OK	chain-20261220-005019
-m465_ca_env	42	OK	chain-20261220-081533
+m465_ca_env	51	OK	chain-20261222-233338
 m465_path_sep	3	OK	chain-20261220-005019
-m466_import_toplevel	68	OK	chain-20261220-170627
+m466_import_toplevel	85	OK	chain-20261223-062029
 m467_import_toplevel_pos	159	OK	chain-20261220-081533
-m468_bench_cli	5	OK	chain-20261220-081533
+m468_bench_cli	5	OK	chain-20261223-050433
 m468_cli_args	1	OK	chain-20261220-081533
 m469_io_bytes	2	OK	chain-20261220-005019
 m470_errprop	12	OK	chain-20261220-005019
@@ -332,7 +385,7 @@ m471_fs_errno	1	OK	chain-20261220-081533
 m471_io_errno	1	OK	chain-20261220-081533
 m471_lint_leadzero	2	OK	chain-20261220-170627
 m472_doc_owed_table	1	OK	chain-20261220-005019
-m472_errno_parity	2	OK	chain-20261220-005019
+m472_errno_parity	3	OK	chain-20261222-233338
 m473_range_cap	1	OK	chain-20261220-005019
 m473_range_overflow	0	OK	chain-20261220-005019
 m473_str_repeat	1	OK	chain-20261220-081533
@@ -343,26 +396,26 @@ m508_recursion	61	OK	chain-20261220-170627
 m510_lang_generics	3	OK	chain-20261220-005019
 m511_str_slice_big	6	OK	chain-20261220-005019
 m513_module_size	36	OK	chain-20261220-005019
-m516_h2c	53	OK	chain-20261220-005019
-m517_h2_alpn	10	OK	chain-20261220-005019
-m518_win32_gates	1167	OK	chain-20261220-081533
+m516_h2c	105	OK	chain-20261222-233338
+m517_h2_alpn	101	OK	chain-20261222-233338
+m518_win32_gates	1056	OK	chain-20261223-050433
 m520_import_nonreg	2	OK	chain-20261220-005019
 m520_io_nonreg	1	OK	chain-20261220-005019
-m520_read_at	3	OK	chain-20261220-005019
+m520_read_at	4	OK	chain-20261222-233338
 m521_stream_opts	5	OK	chain-20261220-005019
 m521_udp_recv_timeout	3	OK	chain-20261220-005019
 m521_ws_serve_host	5	OK	chain-20261220-081533
 m522_abs_negzero	2	OK	chain-20261220-005019
 m522_bytes_concat	2	OK	chain-20261220-081533
 m522_exec_errno	2	OK	chain-20261220-081533
-m522_hex_loud	2	OK	chain-20261220-005019
+m522_hex_loud	2	OK	chain-20261222-233338
 m522_json_nonfinite	2	OK	chain-20261220-005019
 m522_pow_overflow	4	OK	chain-20261220-005019
 m522_sv_range	4	OK	chain-20261220-005019
 m522_time_parse	2	OK	chain-20261220-005019
 m522_write_payload	2	OK	chain-20261220-081533
 m523_dup_toplevel	7	OK	chain-20261220-005019
-m523_error_code_reachability	6	OK	chain-20261220-005019
+m523_error_code_reachability	6	OK	chain-20261222-233338
 m523_fatal_uncatchable	21	OK	chain-20261220-170627
 m523_flow_static	2	OK	chain-20261220-005019
 m523_fmt_parse_gate	3	OK	chain-20261220-005019
@@ -370,7 +423,7 @@ m523_lex_scale	3	OK	chain-20261220-081533
 m523_match_exhaustive	5	OK	chain-20261220-005019
 m523_px_test	3	OK	chain-20261220-005019
 m523_select_family	6	OK	chain-20261220-081533
-m523_selective_import	1	OK	chain-20261220-005019
+m523_selective_import	2	OK	chain-20261223-062029
 m524_commit_scope	3	OK	chain-20261220-005019
 m524_devnull_window	0	OK	chain-20261220-005019
 m524_gate_envfree	33	OK	chain-20261220-005019
@@ -379,23 +432,23 @@ m524_postgate_tag_scope	1	OK	chain-20261220-081533
 m526_http_target	47	OK	chain-20261220-170627
 m526_registry_bytes_concat	1	OK	chain-20261220-170627
 m526_stdin_fifo	3	OK	chain-20261220-081533
-m528_ctrack_parity	24	OK	preflight-20261220-210000
+m528_ctrack_parity	35	OK	chain-20261222-233338
 m529_hx_bigbody	15	OK	m529-r4-cx
-m530_win_quic	11	OK	m530-r2-dy
-m530_win_rand	27	OK	m530-r1-dy
-m530_win_spawn	15	OK	m530-r1-dy
-m531_win_argv_utf8	26	OK	chain-20261222-j8-dy
-m532_win_pxvm	229	OK	m532-pxvm-dy
+m530_win_quic	66	OK	chain-20261222-233338
+m530_win_rand	25	OK	chain-20261223-050433
+m530_win_spawn	14	OK	chain-20261222-233338
+m531_win_argv_utf8	25	OK	chain-20261223-062029
+m532_win_pxvm	222	OK	chain-20261223-050433
 m63_langfix	6	OK	chain-20261220-005019
 m64_fmt	1	OK	chain-20261220-005019
-m64_lint	1	OK	chain-20261220-081533
+m64_lint	1	OK	chain-20261222-233338
 m65_lsp	5	OK	chain-20261220-005019
-m65_mcp	1	OK	chain-20261220-005019
+m65_mcp	2	OK	chain-20261223-050433
 m66_lunar	8	OK	chain-20261220-005019
 m66_pxml	53	OK	chain-20261220-005019
-m66_yaml	6	OK	chain-20261220-170627
+m66_yaml	7	OK	chain-20261222-233338
 m71_mcp_build	2	OK	chain-20261220-005019
-m82_http_serve_unix	3	OK	chain-20261220-005019
+m82_http_serve_unix	4	OK	chain-20261223-062029
 m97_s2b_http_hpool_dead	4	OK	chain-20261220-005019
 m97_s2_http_keepalive	4	OK	chain-20261220-005019
 m97_s3_http_keepalive_long	4	OK	chain-20261220-005019
@@ -408,26 +461,26 @@ pkg_latest_guard	2	OK	chain-20261220-005019
 pkg_loadavg_verdict	6	OK	chain-20261220-081533
 pkg_make_release	103	OK	chain-20261220-005019
 pkg_make_tag	7	OK	chain-20261220-081533
-pkg_pipe_grep	5	OK	chain-20261220-005019
+pkg_pipe_grep	8	OK	chain-20261222-233338
 pkg_publish_gh_pages	2	OK	chain-20261220-005019
 pkg_pxrepo_mirror	2	OK	chain-20261220-005019
 pkg_tag_guard	4	OK	chain-20261220-170627
 portability_selftest	2	OK	chain-20261220-005019
 portability_shipped	1	OK	chain-20261220-081533
 pymain_guard	3	OK	chain-20261220-170627
-quiet_archive	1	OK	chain-20261220-005019
-realhost_smoke	1	OK	chain-20261220-170627
+quiet_archive	1	OK	chain-20261223-050433
+realhost_smoke	0	OK	chain-20261222-233338
 registry_external	1	OK	chain-20261220-005019
 release_assets	1	OK	chain-20261220-005019
 release_readiness_selftest	1	OK	chain-20261220-005019
 sed_inplace_ledger	1	OK	chain-20261220-081533
-selfwake_guard	49	OK	chain-20261220-081533
+selfwake_guard	72	OK	chain-20261222-233338
 shard_gate_verdict_selftest	1	OK	chain-20261220-081533
 shard_wt_recovery	2	OK	chain-20261220-005019
 shell_contract	8	OK	chain-20261220-005019
-spec_consistency	1	OK	chain-20261220-170627
+spec_consistency	1	OK	chain-20261222-233338
 upstream_confirm_selftest	4	OK	chain-20261220-005019
 upstream_tests	1695	OK	chain-20261220-005019
 version_drift	0	OK	chain-20261220-005019
 version_golden	1	OK	preflight-20261220-071524
-zombie_reap	25	OK	chain-20261220-005019
+zombie_reap	27	OK	chain-20261223-050433
