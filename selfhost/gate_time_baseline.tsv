@@ -385,6 +385,7 @@ m530_win_quic	11	OK	m530-r2-dy
 m530_win_rand	27	OK	m530-r1-dy
 m530_win_spawn	15	OK	m530-r1-dy
 m531_win_argv_utf8	26	OK	chain-20261222-j8-dy
+m532_win_pxvm	229	OK	m532-pxvm-dy
 m63_langfix	6	OK	chain-20261220-005019
 m64_fmt	1	OK	chain-20261220-005019
 m64_lint	1	OK	chain-20261220-081533
