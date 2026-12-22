@@ -170,11 +170,11 @@ fallback_hint() {   # $1=arch
       say "       tar xzf $(basename "$a64") && cd \$(basename $(basename "$a64") .tar.gz)"
     elif [ -n "$tag" ]; then
       say "       ⚠️ 镜像暂未同步该包 ⇒ 走上游 GitHub（国内可能较慢）："
-      say "       curl -fsSLO https://github.com/$GH_REPO/releases/download/${tag}/puxian-bootstrap-aarch64-${tag}.tar.gz"
-      say "       sha256sum -c puxian-bootstrap-aarch64-${tag}.tar.gz.sha256   # 可选校验"
-      say "       tar xzf puxian-bootstrap-aarch64-${tag}.tar.gz && cd puxian-bootstrap-aarch64-${tag}"
+      say "       curl -fsSLO https://github.com/$GH_REPO/releases/download/${tag}/puxian-${tag#v}-linux-aarch64-bootstrap.tar.gz"
+      say "       curl -fsSLO https://github.com/$GH_REPO/releases/download/${tag}/sha256sums.txt && sha256sum -c --ignore-missing sha256sums.txt   # 可选校验（M532：清单唯一权威，不再有单件 .sha256）"
+      say "       tar xzf puxian-${tag#v}-linux-aarch64-bootstrap.tar.gz && cd puxian-${tag#v}-linux-aarch64-bootstrap"
     else
-      say "       打开 https://github.com/$GH_REPO/releases/latest 下载 puxian-bootstrap-aarch64-<tag>.tar.gz"
+      say "       打开 https://github.com/$GH_REPO/releases/latest 下载 puxian-<ver>-linux-aarch64-bootstrap.tar.gz"
     fi
     say "       export PATH=\$PWD/tools:\$PATH && px build hello.px && ./build/hello"
     say "  ② 或者用本机 gcc 自举一套原生工具链（只需 gcc，约 1-3 分钟）："
@@ -186,7 +186,7 @@ fallback_hint() {   # $1=arch
       if [ -n "$sha" ]; then say "       echo '$sha  $(basename "$rel")' | sha256sum -c"; fi
       say "       tar xzf $(basename "$rel") && cd \$(basename $(basename "$rel") .tar.gz)"
     else
-      say "       打开 https://github.com/$GH_REPO/releases/latest 取 puxian-<ver>-<里程碑>-<sha>.tar.gz"
+      say "       打开 https://github.com/$GH_REPO/releases/latest 取 puxian-<ver>-linux-x86_64.tar.gz"
     fi
     say "       export PATH=\$PWD/tools:\$PATH && px build hello.px && ./build/hello"
     say "  ② 或者用本机 gcc 自举：./selfhost/native_bootstrap.sh --portable"
