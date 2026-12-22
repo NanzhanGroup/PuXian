@@ -13,3 +13,4 @@ runtime.c	args[2].type == PX_BOOL) arg = args[2].as.b ? 1 : 0	guard	fcntl：if I
 runtime.c	args[2].type == PX_BOOL) group = args[2].as.b ? 1 : 0	guard	os_spawn / os_kill：末支均 px_error（"os_spawn 第 3 参需要 bool 或 opts dict{…}" / "os_kill 的 group 需要 bool"）
 runtime.c	args[2].type == PX_STR) ? args[2].as.obj->as.str.data : NULL	guard	tls_server：兜底**已由显式守卫包住**（缺陷 237 本分支修复：`if (nargs == 3 && args[2].type != PX_STR && args[2].type != PX_NULL) px_error(...)`；null 仍表示"不启用 SNI"）
 runtime_quic.c	args[3].type == PX_STR ? args[3].as.obj->as.str.data : N	guard	quic_connect：兜底**已由显式守卫包住**（缺陷 237 本分支修复：非 str/null 的 session 响亮；null 仍表示"不恢复会话"）
+runtime_quic_msquic.c	args[3].type == PX_STR) ? args[3].as.obj->as.str.data : NULL	guard	quic_connect（msquic 后端）：同 runtime_quic.c —— 兜底已由显式守卫包住（M530：`if (nargs >= 4 && args[3].type != PX_STR && args[3].type != PX_NULL) px_error(...)`；null 仍表示"不恢复会话"）
