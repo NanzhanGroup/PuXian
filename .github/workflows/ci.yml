@@ -1300,6 +1300,19 @@ jobs:
           if [ $rc -ne 0 ]; then echo "❌ m530_win_quic rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m530_win_quic PASS"
 
+      - name: m531_win_argv_utf8（Windows argv → UTF-8 · M531）
+        #   判据：S1-S3 静态守卫（GetCommandLineW/CommandLineToArgvW/CP_UTF8 · px_args_init 走 px_win_argv_utf8 · -lshell32）
+        #         · L1 Linux 正控（中文实参 hex == UTF-8）· wine 正控 W1 / 负控 W2(PX_WIN_ARGV_ANSI=1) / 前提自证 W3。
+        #   ⚠ CI runner 无 pxwin / 无 wine 镜像 ⇒ 门 rc=2（ENV-UNJUDGED）⇒ 本步记 ENV 不判红（与 m530_win_quic 同口径）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m531_win_argv_utf8/verify.sh
+          rc=$?
+          if [ $rc -eq 2 ]; then echo "⚠ m531_win_argv_utf8 ENV（无 pxwin/wine，wine 段跳过 rc=2）"; exit 0; fi
+          if [ $rc -ne 0 ]; then echo "❌ m531_win_argv_utf8 rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m531_win_argv_utf8 PASS"
+
 
 
 
