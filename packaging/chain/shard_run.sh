@@ -763,10 +763,10 @@ fi
 #   旧口径的代价（实测）：M410 r1 一轮 9 红，其中 2 门是负载敏感
 #     （m128_unlock_grow 分片 pass=90 fail=4，quiet 车道复跑 94/0；
 #       m324_tls_failclosed 负控 build 期链接失败）⇒ 100min 的链白跑 + 人工逐门定性。
-#   新口径：失败门在**同一 HEAD、同一 worktree** 上串行复跑一次。
-#     复跑绿   ⇒ LOAD-SENSITIVE：不计产品红，但**计数 + 门名单必须打印**；
-#                同一门连续两轮 LOAD-SENSITIVE ⇒ 升级为红（不许长期靠复跑掩盖）
-#     复跑仍红 ⇒ 产品红（照旧判整轮 RED）
+#   新口径（2026-12-22 用户令收紧 · 口径 v2）：失败门在**同一 HEAD、同一 worktree** 上
+#     低负载串行复跑 **2 次**，两次都绿 + 失败类型是超时/容量型 ⇒ LOAD-SENSITIVE：
+#     不计产品红，但**计数 + 门名单必须打印**；断言型 / 两次里一次红 ⇒ 产品红；
+#     同一门连续第 3 轮还靠复跑绿 ⇒ 升级为红（ESCALATED · 门要改）
 #   判据唯一实现在 packaging/chain/recheck_loadsensitive.sh；本段只读它的产物并调计数。
 #   ⚠️ 失败时必须**保持红**：脚本 rc≠0 / 产物缺失 ⇒ 不豁免（宁红不假绿）。
 RECHECK_NOTE="disabled"

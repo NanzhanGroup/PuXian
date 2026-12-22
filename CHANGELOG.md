@@ -89,6 +89,21 @@
 - **节点环境补齐（仓外，非代码）**：qg `numpy 2.0.2` / ll·qg·cx `onnx 1.19.1` / qg·ll `libasan` / ll·qg·cx·ws `git fetch --tags`（v0.2.529）
   ⇒ m315（qg）· m420（qg）· version_drift（ll）复验转绿（`/data/autodrive/20261222-NODE-ENV-PARITY.md`）
 
+### 九 轮3/轮4 口径调整（12-22 12:5x · 用户令「改吧」）
+
+- **LOAD-SENSITIVE 豁免收紧**（`packaging/chain/recheck_loadsensitive.sh`，M411 S2 口径 v2）：
+  - **只认性能型**：失败块必须是 超时（门行 ⏱ / rc=124 / 失败断言含 超时|timeout）或 容量·规模未达标
+    （少于 · 不足 · 未达标 · 压力失败 n/m）—— 断言型（值错 / 崩溃 / 判据自相矛盾）**照红**；判不出来 ⇒ other ⇒ 红（fail-closed）。
+  - **两次都绿**（`PASSES=2`）：同一 worktree / 同一 PIN 连跑两次都 rc=0 且 times.tsv=OK 才可豁免；两次里一次红 ⇒ 不稳定 ⇒ 照红。
+  - **3 轮封顶**（`ROUND_CAP=3`）：同一门连续第 3 轮还靠复跑绿 ⇒ ESCALATED（「门要改」：放大超时 / 改测法），
+    不许无限次靠复跑判过。（旧口径是「连续两轮即升级」）
+  - 自测 22/22（S4 改为封顶负控 · 新增 S4b 第 2 轮仍豁免 · S8 断言型不豁免 · S9 第 2 次红不豁免 · S10 超时型正控）；
+    `examples/m411_loadsensitive/verify.sh` 加 **P6** 静态守卫（PASSES=2 / ROUND_CAP=3 / 类型闸 / other 兜底 / S8–S10 在位）+ 两条负控。
+- **m223 正则假红**（`examples/m223_devbuild_fingerprint/verify.sh`）：`selfhost/devbuild.sh` 的「正好是」分支打的是
+  `回退挑中的 <picked> **正好是**当前源码 rt_key`（markdown 加粗、前后无空格）⇒ 旧正则 `(正好是|≠) ` 只在「≠」分支命中，
+  走「正好是」分支就假红（M530 轮3 实测 fb.log 13 行即此支）。改为 `回退挑中的 .*(正好是|≠).*当前源码 rt_key`
+  （覆盖两种行文；仍要求比对真出现 —— 无比对的日志不匹配）。
+
 ---
 
 ## M529（2026-12-21）：D1253 · h2 / h3 响应体 16MiB 上限（静默截断）⇒ 响应体流式

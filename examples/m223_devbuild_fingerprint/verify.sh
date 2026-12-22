@@ -178,7 +178,13 @@ if grep -q '主路径失效' "$W/fb.log"; then
 else
     bad "回退未提示（rc=$rcf）"
 fi
-if grep -qE '回退挑中的 .* (正好是|≠) 当前源码 rt_key' "$W/fb.log"; then
+# M530 修正（2026-12-22 · 用户令）：devbuild.sh 的「正好是」分支打的是
+#   `回退挑中的 <picked> **正好是**当前源码 rt_key`（markdown 加粗、前后**无空格**）
+#   ⇒ 旧正则 `回退挑中的 .* (正好是|≠) 当前源码 rt_key` 只在「≠」分支命中；
+#   走「正好是」分支（选料恰好等于当前 rt_key）时**假红** ⇒ 分片负载下挑到不同
+#   slot 就翻脸（M530 轮3 实测：fb.log 13 行 ⇒ 正是「正好是」支）。
+#   新正则覆盖两种行文；仍要求「回退挑中的 … 当前源码 rt_key」这条比对真出现。
+if grep -qE '回退挑中的 .*(正好是|≠).*当前源码 rt_key' "$W/fb.log"; then
     ok "回退后与「当前源码 rt_key」做了比对 ⇒ 选料**可判定**"
 else
     bad "回退未做 rt_key 比对（日志 $(wc -l < "$W/fb.log") 行）"
