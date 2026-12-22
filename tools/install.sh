@@ -67,7 +67,14 @@ echo "== 安装 PuXian $VERSION (arch=$ARCH) =="
 
 # ---- 资产定位 ----
 META="$(curl -fsSL "$API/releases/tags/$VERSION")"
-PKG_NAME="$(echo "$META" | grep -o '"name": *"[^"]*\.tar\.gz"' | head -1 | sed 's/.*"name": *"//; s/"//' || true)"
+# M532：资产统一命名 puxian-<ver>-<os>-<arch>.tar.gz ⇒ 按名精确挑主线包
+#   （旧写法「第一个 .tar.gz」靠资产排序侥幸：aarch64 引导包也是 .tar.gz，改名后必须精确匹配）
+VV="${VERSION#v}"
+PKG_NAME="$(printf '%s' "$META" | grep -o "\"name\": *\"puxian-${VV}-linux-x86_64.tar.gz\"" | head -1 | sed 's/.*"name": *"//; s/"//' || true)"
+if [ -z "$PKG_NAME" ]; then
+    # 旧命名回退（≤ v0.2.531：puxian-<ver>-<sha>.tar.gz，无架构段；仍须排除 aarch64 引导包）
+    PKG_NAME="$(printf '%s' "$META" | grep -o '"name": *"puxian-[0-9][^"]*\.tar\.gz"' | grep -v aarch64 | head -1 | sed 's/.*"name": *"//; s/"//' || true)"
+fi
 [ -n "$PKG_NAME" ] || { echo "错误: release $VERSION 无 tarball 资产"; exit 1; }
 
 # ---- 下载 + sha256 校验 ----

@@ -147,7 +147,7 @@ dnf/yum 安装校验链：公钥 → repomd.xml 签名（repo_gpgcheck）→ 按
 - [x] el7 签名仓库 + yum 真实验证（M77）
 - [x] **openEuler 22.03 / 24.03 支持**（M168：认脸 + 别名仓库 + 容器终验）
 - [ ] el8 / el10 目录铺开（release.yml matrix 加 dist=8/10 即可，结构已支持）
-- [ ] aarch64 仓库（rpm 侧；当前 aarch64 走**官方引导包** `puxian-bootstrap-aarch64-<tag>.tar.gz`）
+- [ ] aarch64 仓库（rpm 侧；当前 aarch64 走**官方引导包** `puxian-<ver>-linux-aarch64-bootstrap.tar.gz`）
 - [ ] Fedora（打包链与 EL 不同，未验证）
 
 > ⚠️ **el7 的契约（M168 实测登记，勿当"全绿"）**：仓库/安装/公钥验签/入库件静态性**全部 OK**，

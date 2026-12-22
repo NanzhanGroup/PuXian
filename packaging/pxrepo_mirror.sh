@@ -346,8 +346,8 @@ TARBALL=""
 A64_TARBALL=""
 # >>> asset-select >>>
 # 从一个 GitHub Release JSON 里挑出**两类**资产名（M277 · 用户报障）：
-#   · main = 主发布包（`puxian-<ver>-<sha>.tar.gz`）
-#   · a64  = aarch64 官方引导包（`puxian-bootstrap-aarch64-<tag>.tar.gz`）
+#   · main = 主发布包（`puxian-<ver>-linux-x86_64.tar.gz`；旧名 puxian-<ver>-<sha>.tar.gz 兼容）
+#   · a64  = aarch64 官方引导包（`puxian-<ver>-linux-aarch64-bootstrap.tar.gz`；旧名 puxian-bootstrap-aarch64-<tag>.tar.gz 兼容）
 # ⚠️ 修前只取「**第一个** .tar.gz」⇒ aarch64 包**从未进过镜像**
 #    （用户 2026-10-06 报障：openEuler aarch64 上提示「aarch64 包不在镜像上」）。
 # 本段被 `packaging/selftest_pxrepo_mirror.sh` **抽取**做离线回归（勿删标记行）。
@@ -355,6 +355,7 @@ pick_release_assets() {   # $1=release JSON 路径 → 两行 "main\t<名>" / "a
   grep -oE '"name"[[:space:]]*:[[:space:]]*"[^"]*\.tar\.gz"' "$1" 2>/dev/null \
     | sed -E 's/^"name"[[:space:]]*:[[:space:]]*"//; s/"$//' \
     | awk '
+        /-linux-aarch64-bootstrap\.tar\.gz$/ { if (a64 == "") a64 = $0; next }
         /^puxian-bootstrap-aarch64-/ { if (a64 == "") a64 = $0; next }
         /\.tar\.gz$/                { if (main == "") main = $0 }
         END { printf "main\t%s\na64\t%s\n", main, a64 }'
@@ -373,14 +374,21 @@ if curl -fsSL -o "$REL_JSON" "https://api.github.com/repos/$REPO_SLUG/releases/t
   fi
 else
   log "   ⚠ GitHub API 不可用（限流/离线）⇒ 退回按短 SHA 猜资产名（8 位 / 7 位各试一次）"
+  _v="${TAG#v}"
+  # M532 新命名优先：puxian-<ver>-linux-x86_64.tar.gz；404 再回退旧名（短 SHA 8/7 位）
+  _c="puxian-${_v}-linux-x86_64.tar.gz"
+  if curl -fsS -L -r 0-0 -o /dev/null "$DL_BASE/$TAG/$_c" 2>/dev/null; then TARBALL="$_c"
+  else
   for _n in 8 7; do
-    _c="puxian-${TAG#v}-$(printf '%s' "$SHA" | cut -c1-$_n).tar.gz"
+    _c="puxian-${_v}-$(printf '%s' "$SHA" | cut -c1-$_n).tar.gz"
     if curl -fsS -L -r 0-0 -o /dev/null "$DL_BASE/$TAG/$_c" 2>/dev/null; then TARBALL="$_c"; break; fi
   done
+  fi
   [ -n "$TARBALL" ] || die "取不到 $TAG 的 tarball 资产名（API 不可用，短 SHA 8/7 位猜测均 404）"
   log "   猜中资产名 = $TARBALL"
   # aarch64 引导包**按 tag 命名**（不含短 SHA）⇒ 猜法固定；取不到只记 ℹ️（老 tag 可能没有）
-  _a64="puxian-bootstrap-aarch64-${TAG}.tar.gz"
+  _a64="puxian-${_v}-linux-aarch64-bootstrap.tar.gz"
+  curl -fsS -L -r 0-0 -o /dev/null "$DL_BASE/$TAG/$_a64" 2>/dev/null || _a64="puxian-bootstrap-aarch64-${TAG}.tar.gz"
   if curl -fsS -L -r 0-0 -o /dev/null "$DL_BASE/$TAG/$_a64" 2>/dev/null; then
     A64_TARBALL="$_a64"; log "   aarch64 引导包（按 tag 猜中）= $_a64"
   else

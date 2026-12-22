@@ -3,7 +3,7 @@
 # selfhost/check_pkg_arch.sh —— 发布包**架构卫生门**（M199，缺陷 239）
 # ------------------------------------------------------------
 # 存在理由（用户报障的延伸，2026-09-24）：
-#   aarch64 引导包（`puxian-bootstrap-aarch64-<tag>.tar.gz`）里**夹带 x86-64 的构建输入**：
+#   aarch64 引导包（`puxian-<ver>-linux-aarch64-bootstrap.tar.gz`）里**夹带 x86-64 的构建输入**：
 #     runtime/third_party/sqlite3/sqlite3.o        （x86-64 ELF 对象）
 #     runtime/third_party/sqlite3/sqlite3-windows.o（COFF 对象）
 #     runtime/mbedtls/lib/*.a、runtime/third_party/zlib/lib/*.a（x86-64 静态库）

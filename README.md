@@ -89,7 +89,7 @@ PuXian 采用 **Apache License 2.0** 开源 —— 任何人可自由使用、�
 | 🔢 **语言能力** | 渐进类型 · 枚举 / 模式匹配 · Result/Option（`?` / `!` / `?.`）· 切片 `a[i:j:k]` · 生成器表达式（惰性）· 推导式 · 字符串插值 `${expr}` · 可选链 / 空合并 / 管道 `\|>` · 位运算 · 正则 · 锁原语 · fd / mmap 原语 · `in` / `not in` |
 | 🔌 **边缘设备** | fd 原语（`open` / `ioctl` / `os_errno`，ioctl arg 三形态）· `read`/`write` 直通 · **mmap 活映射**（GC 自动 munmap）· GPIO / I2C / PWM / serial · **四架构交叉编译 + qemu 验证** |
 | 🚀 **应用平台** | `px_serve` 应用服务器（Cookie/Session/基础认证 · `.px` 脚本执行 · 进程池热更新）· 路由表 + 中间件 · cron 调度 · `unix socket HTTP` 服务端 |
-| 🪟 **Windows** | 工具包 `PuXianWin-<ver>-x86_64.zip`（编译器 / 解释器 / fmt / lint / LSP / test）· 产物 PE `.exe`（依赖仅 WS2_32 与 UCRT）· IOCP 完成端口 |
+| 🪟 **Windows** | 工具包 `puxian-<ver>-windows-x86_64.zip`（编译器 / 解释器 / fmt / lint / LSP / test）· 产物 PE `.exe`（依赖仅 WS2_32 与 UCRT）· IOCP 完成端口 |
 
 > 详细的语义规则、错误码与三轨口径见 [docs/spec.md](docs/spec.md)、[docs/ERROR_CODES.md](docs/ERROR_CODES.md)、[docs/PUXIAN_CHEATSHEET.md](docs/PUXIAN_CHEATSHEET.md)。
 
@@ -190,7 +190,7 @@ selfhost/native_bootstrap.sh --cc aarch64-linux-musl-gcc --target aarch64
 
 - `tools/px` **自动识别宿主架构**（选 `lib-<arch>`、非 x86_64 默认落 C 轨、自动 `--no-quic`），`--print-plan` 可打印本次编译计划用于归因；
 - CI 的 **`native-arm64` 真机 job**：真机 aarch64 上自举 + 自证 + 现编 + 冒烟 + **包架构卫生门** + 打包；
-- Release 附 **`puxian-bootstrap-aarch64-<tag>.tar.gz`** 并列资产（ARM 机器上免预置工具链）。
+- Release 附 **`puxian-<ver>-linux-aarch64-bootstrap.tar.gz`** 并列资产（ARM 机器上免预置工具链）。
 
 ### 4. 一键验证（CI 四档矩阵同款）
 
@@ -202,7 +202,7 @@ bash examples/m67_multiarch/verify.sh --arch aarch64 # 单档
 
 > **`--target x86_64-windows`**：OS 维度交叉，折叠 `cc=x86_64-w64-mingw32-gcc`
 > （EPEL mingw64-gcc 或 zig wrapper）+ `lib-windows/` 库布局 + 默认 `--no-quic` ⇒ 产出 PE `.exe`。
-> Windows 正式分发走独立工具包 `PuXianWin-<ver>-x86_64.zip`（现状见 [docs/PORTING_WINDOWS.md](docs/PORTING_WINDOWS.md)：P0/P1 已完成、P2 服务面功能全通、P3 ONNX 已过真机、QUIC 尚未支持）。
+> Windows 正式分发走独立工具包 `puxian-<ver>-windows-x86_64.zip`（现状见 [docs/PORTING_WINDOWS.md](docs/PORTING_WINDOWS.md)：P0/P1 已完成、P2 服务面功能全通、P3 ONNX 已过真机、QUIC 尚未支持）。
 >
 > **要点**：交叉编译默认配 `--no-quic`（H3/QUIC 的 ngtcp2 只有 x86_64 预编译库；边缘场景不依赖 H3，语义不受裁剪影响）；
 > 非 x86_64 默认落 C 轨（VM 轨需目标架构的运行期支持）；musl 默认产出 static-pie 属正常形态；

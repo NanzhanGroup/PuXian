@@ -28,7 +28,7 @@ cd "$(dirname "$0")/../.." || exit 1
 VER="0.3.9"
 [ "${1:-}" = "--ver" ] && VER="$2"
 IMG="${PXWIN_IMAGE:-localhost/wine-px:8.0}"
-PKG="dist/PuXianWin-$VER-x86_64"
+PKG="dist/puxian-$VER-windows-x86_64"
 TOL_REC="${W33_TOL:-8.0}"      # 记录档：无所谓（没基线时不比）
 TOL_CMP="${W33_TOL_CMP:-30.0}" # 比较档：只证机制，放宽躲 wine 噪声
 TOL_NEG="${W33_TOL_NEG:-2.0}"  # 负控档：这才是判据力度的证明

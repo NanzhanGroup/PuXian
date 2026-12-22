@@ -117,7 +117,7 @@ check "opencloudos 7：rc=0 且标注未验证" "$([ "$(cat "$WORK/rc")" = 0 ] &
 echo "── [5] aarch64（无 rpm 仓库 ⇒ 必须指路 aarch64 引导包）"
 ARCH_OVERRIDE=aarch64 run "$WORK/os-oe2203.release" --dry-run
 check "aarch64+oe22.03：rc≠0" "$([ "$(cat "$WORK/rc")" != 0 ] && echo 1 || echo 0)"
-check "aarch64：指路 puxian-bootstrap-aarch64 引导包" "$(has 'puxian-bootstrap-aarch64' && echo 1 || echo 0)"
+check "aarch64：指路 puxian-<ver>-linux-aarch64-bootstrap 引导包" "$(has 'linux-aarch64-bootstrap' && echo 1 || echo 0)"
 check "aarch64：点明包内为静态件" "$(has '静态件' && echo 1 || echo 0)"
 check "aarch64：同时给自举路线（native_bootstrap --portable）" "$(has 'native_bootstrap.sh --portable' && echo 1 || echo 0)"
 
@@ -128,17 +128,17 @@ check "aarch64：同时给自举路线（native_bootstrap --portable）" "$(has 
 #   （反向对照放最后：不注入时**必须**回到 GitHub 兜底 ⇒ 证明前一条不是恒成立）。
 echo "── [5b] aarch64 + 注入 version.json（M277 用户报障）"
 _VJ='{"tag":"v0.2.277","tarball":"releases/puxian-0.2.277-b2c4c7c.tar.gz","tarball_sha256":"aaaa",'\
-'"bootstrap_aarch64_tarball":"releases/puxian-bootstrap-aarch64-v0.2.277.tar.gz",'\
+'"bootstrap_aarch64_tarball":"releases/puxian-0.2.277-linux-aarch64-bootstrap.tar.gz",'\
 '"bootstrap_aarch64_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","bootstrap_aarch64_size":22774577}'
 export PUXIAN_VERSION_JSON="$_VJ"
 ARCH_OVERRIDE=aarch64 run "$WORK/os-oe2203.release" --dry-run
 unset PUXIAN_VERSION_JSON
 check "aarch64+镜像坐标：给**国内镜像** URL（soft.xiusoft.cn/puxian/releases/…）" \
-      "$(has 'soft.xiusoft.cn/puxian/releases/puxian-bootstrap-aarch64-' && echo 1 || echo 0)"
+      "$(has 'soft.xiusoft.cn/puxian/releases/puxian-0.2.277-linux-aarch64-bootstrap' && echo 1 || echo 0)"
 check "aarch64+镜像坐标：给 sha256 校验命令（含登记值）" "$(has 'bbbbbbbb' && echo 1 || echo 0)"
 check "aarch64+镜像坐标：**整条输出不得出现 GitHub**（镜像可用时）" \
       "$(hasnt 'github.com/NanzhanGroup/PuXian' && echo 1 || echo 0)"
-check "aarch64+镜像坐标：仍给解压 + 试跑两步" "$(has 'tar xzf puxian-bootstrap-aarch64-' && echo 1 || echo 0)"
+check "aarch64+镜像坐标：仍给解压 + 试跑两步" "$(has 'tar xzf puxian-0.2.277-linux-aarch64-bootstrap.tar.gz' && echo 1 || echo 0)"
 # 反向对照（**必须有牙**）：离线且不注入 ⇒ 必须回到 GitHub 兜底
 ARCH_OVERRIDE=aarch64 run "$WORK/os-oe2203.release" --dry-run
 check "aarch64 无镜像坐标：回到 GitHub 兜底（证明上一条不是恒成立）" \

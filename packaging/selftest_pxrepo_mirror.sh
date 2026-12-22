@@ -351,6 +351,13 @@ A1="$(printf '%s\n' "$OUT1" | awk -F'\t' '$1=="a64"{print $2}')"
 [ "$M1" = "puxian-0.2.277-b2c4c7c.tar.gz" ] && as_ok "主包挑中（未被 aarch64 顶掉）" 1 || as_ok "主包挑中（实得「$M1」）" 0
 [ "$A1" = "puxian-bootstrap-aarch64-v0.2.277.tar.gz" ] && as_ok "aarch64 引导包挑中（**.sha256 不被误选**）" 1 || as_ok "aarch64 挑中（实得「$A1」）" 0
 [ -n "$A1" ] && [ "$A1" != "$M1" ] && as_ok "A ≠ MAIN（旧行为 head -1 必判红）" 1 || as_ok "A ≠ MAIN（旧行为未修）" 0
+# 夹具 1b（M532 统一命名）：puxian-<ver>-linux-x86_64.tar.gz + puxian-<ver>-linux-aarch64-bootstrap.tar.gz
+mk_json "$W/rel1b.json" "puxian-0.2.532-windows-x86_64.zip" "puxian-0.2.532-linux-aarch64-bootstrap.tar.gz" "puxian-0.2.532-linux-x86_64.tar.gz" "sha256sums.txt"
+OUT1B="$(bash -c ". \"$BLOCK6\"; pick_release_assets \"$W/rel1b.json\"")"
+M1B="$(printf '%s\n' "$OUT1B" | awk -F'\t' '$1=="main"{print $2}')"
+A1B="$(printf '%s\n' "$OUT1B" | awk -F'\t' '$1=="a64"{print $2}')"
+[ "$M1B" = "puxian-0.2.532-linux-x86_64.tar.gz" ] && as_ok "新命名：主包挑中（未被 aarch64 顶掉）" 1 || as_ok "新命名：主包挑中（实得「$M1B」）" 0
+[ "$A1B" = "puxian-0.2.532-linux-aarch64-bootstrap.tar.gz" ] && as_ok "新命名：aarch64 引导包挑中" 1 || as_ok "新命名：aarch64 挑中（实得「$A1B」）" 0
 # 夹具 2：老 tag（只有主包）⇒ a64 必须为空且**不 die**
 mk_json "$W/rel2.json" "puxian-0.2.0-m122-abc1234.tar.gz" "sha256sums.txt"
 OUT2="$(bash -c ". \"$BLOCK6\"; pick_release_assets \"$W/rel2.json\"")"

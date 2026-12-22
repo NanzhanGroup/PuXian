@@ -2,8 +2,8 @@
 # ============================================================
 # tools/win32/make_wintool_pkg.sh —— 打「Windows 开发工具包」
 # ------------------------------------------------------------
-# 产物：dist/PuXianWin-<ver>-x86_64.zip
-#   PuXianWin/
+# 产物：dist/puxian-<ver>-windows-x86_64.zip
+#   puxian-<ver>-windows-x86_64/
 #     px.cmd                 一条命令开发（build / run / doctor）
 #     bin/pxc.exe            编译器（selfhost/golden/compiler.c 链出）
 #     bin/pxi.exe            解释器（selfhost/interp.px --full 现编）
@@ -24,8 +24,8 @@
 #              Win 发行包与主版本同一口径，不再手工打 0.3.x 分叉号）
 #   --out DIR  产物根目录（默认 <仓库>/dist）。M519：门自己往临时目录出包，不依赖 untracked dist。
 #   --no-quic（M531 翻转后·手动）：打「不带 QUIC/H3」的 Windows 开发工具包
-#              （产物 PuXianWin-<ver>-x86_64-noquic.zip；lib/ 取 pick_rtdir.sh --no-quic）。
-#              **默认（不传）= 带 QUIC/H3**：发行资产 PuXianWin-<ver>-x86_64.zip 链 msquic
+#              （产物 puxian-<ver>-windows-x86_64-noquic.zip；lib/ 取 pick_rtdir.sh --no-quic）。
+#              **默认（不传）= 带 QUIC/H3**：发行资产 puxian-<ver>-windows-x86_64.zip 链 msquic
 #              （lib/msquic.lib · bin/msquic.dll · include/msquic/）。--with-quic 保留（M530 旧 flag）。
 # ============================================================
 set -uo pipefail
@@ -87,7 +87,7 @@ fi
 BESTN=$(ls "$BEST"/*.o 2>/dev/null | wc -l)
 echo "运行时对象: $BEST（$BESTN 个 .o，$(stat -c %y "$BEST/runtime.o" | cut -d. -f1)）"
 
-NAME="PuXianWin-$VER-x86_64"
+NAME="puxian-$VER-windows-x86_64"   # M532 统一命名 puxian-<ver>-<os>-<arch>
 [ "$WITH_QUIC" = 0 ] && NAME="$NAME-noquic"   # M531 翻转：默认包带 QUIC；--no-quic 包单独名字（不占发行资产名）
 case "$OUT" in /*) ;; *) OUT="$ROOT/$OUT" ;; esac   # --out 相对路径按仓库根解析
 DIST="$OUT"

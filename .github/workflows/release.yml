@@ -6,7 +6,7 @@
 #       构建发布包（版本号自 tag 派生，见脚本"版本来源"段）
 #       → 收集 tarball / SHA-256 / 上一 tag 起的提交列表
 #       → gh CLI 创建 GitHub Release 并上传 tarball（GITHUB_TOKEN，零第三方 action）
-# 产物：GitHub Release 资产 puxian-<VER>-<sha>.tar.gz（M274 起去冗余：里程碑号已在版本第三段）
+# 产物：GitHub Release 资产 puxian-<VER>-linux-x86_64.tar.gz（M532 统一命名：puxian-<ver>-<os>-<arch>）
 # 发布 SOP：
 #   git tag v0.1.0-m62            # 版本决策：v<主版本>-m<里程碑>
 #   git push origin v0.1.0-m62    # 触发本 workflow（main 需已含对应代码）
@@ -170,7 +170,7 @@ jobs:
                 [ -n "$name" ] || continue
                 case "$name" in
                   "$PKG_NAME"|sha256sums.txt) ;;
-                  puxian-bootstrap-aarch64-*) ;;
+                  puxian-*-linux-aarch64-bootstrap.tar.gz) ;;
                   *.tar.gz|*.tar.gz.sha256)
                     echo "🧹 清理陈旧资产（与当前 tag 提交不符）: $name"
                     gh release delete-asset "$TAG" "$name" -y --repo "$GITHUB_REPOSITORY" || true ;;
@@ -185,7 +185,7 @@ jobs:
   #   正是为填这条缝而生的第三方仓。
   # 本 job 在 GitHub **原生 arm64 runner** 上从源码现编一整套 aarch64 工具链（**含自证**：
   #   自举出的 pxc 编译 compiler.px 与入库 golden 逐字节一致），打成并列资产
-  #   `puxian-bootstrap-aarch64-<tag>.tar.gz`（包内 bootstrap/* 即 aarch64 原生件，解压即可用）。
+  #   `puxian-<ver>-linux-aarch64-bootstrap.tar.gz`（包内 bootstrap/* 即 aarch64 原生件，解压即可用）。
   # 为何不塞进主包：主包 bootstrap/* 受「全件源码链指纹门」（selfhost/rebake_bin.sh
   #   --check-all）与发布包可复现性守卫（Issue 56）约束 —— 跨 runner 现编件不进那套记账，
   #   故单独成资产、单独带 sha256。
@@ -315,7 +315,8 @@ jobs:
         run: |
           set -e
           TAG="${PX_RELEASE_TAG}"
-          STAGE="$RUNNER_TEMP/pkg/puxian-bootstrap-aarch64-${TAG}"
+          VER="${TAG#v}"
+          STAGE="$RUNNER_TEMP/pkg/puxian-${VER}-linux-aarch64-bootstrap"
           # 上面「现编 11 件」会把中间产物落在 tools/build/ 与仓库根的 .rtcache/
           #   ⇒ 发布包**不得夹带构建产物**（Issue 56 的同一口径，主包由白名单复制守；
           #      本包由下面这条硬断言守）。先删，再断言。
@@ -379,7 +380,7 @@ jobs:
           [ ! -e "$STAGE/.rtcache" ] || { echo "::error::包内夹带 .rtcache/"; exit 1; }
           [ -f VERSION ] && cp -f VERSION "$STAGE"/VERSION
           printf '%s\n' \
-            "# PuXian aarch64 自举件（bootstrap-aarch64 · ${TAG}）" "" \
+            "# PuXian aarch64 自举件（${VER} · linux-aarch64-bootstrap · ${TAG}）" "" \
             "本包由 GitHub 原生 arm64 runner **从源码现编**（gcc-only）·**包内 12 件全部为" \
             "aarch64 原生 **静态** 二进制**（零动态库依赖 ⇒ 不再绑定某个 glibc 版本）。" \
             "自证：自举出的 pxc 编译 selfhost/compiler.px 与入库 golden/compiler.c 逐字节一致。" "" \
@@ -397,12 +398,12 @@ jobs:
             "  产出；aarch64 上 `px build` 自动走 C 轨（等价产物，见 README「三轨」说明）。" \
             "- 其余可现编：./bootstrap/pxc build tools/pxfmt.px   # 产物落 tools/build/pxfmt" \
             "- 或在任意 aarch64 机器上自举整套：./selfhost/native_bootstrap.sh --portable --install" "" \
-            "校验：sha256sum -c puxian-bootstrap-aarch64-${TAG}.tar.gz.sha256" \
+            "校验：sha256sum -c sha256sums.txt（清单含本包一行）" \
             > "$STAGE/README-aarch64.md"
-          ( cd "$RUNNER_TEMP/pkg" && tar czf "puxian-bootstrap-aarch64-${TAG}.tar.gz" "puxian-bootstrap-aarch64-${TAG}" )
+          ( cd "$RUNNER_TEMP/pkg" && tar czf "puxian-${VER}-linux-aarch64-bootstrap.tar.gz" "puxian-${VER}-linux-aarch64-bootstrap" )
           cd "$RUNNER_TEMP/pkg"
-          sha256sum "puxian-bootstrap-aarch64-${TAG}.tar.gz" > "puxian-bootstrap-aarch64-${TAG}.tar.gz.sha256"
-          ls -l; cat "puxian-bootstrap-aarch64-${TAG}.tar.gz.sha256"
+          # M532：不再产单件 .sha256 sidecar —— 清单 sha256sums.txt 是唯一权威（本步之后会并入本包一行）
+          ls -l
 
       - name: 上传 aarch64 自举件到 Release（并列资产）
         env:
@@ -410,12 +411,13 @@ jobs:
         run: |
           set -e
           TAG="${PX_RELEASE_TAG}"
+          VER="${TAG#v}"
           cd "$RUNNER_TEMP/pkg"
-          PKG="puxian-bootstrap-aarch64-${TAG}.tar.gz"
+          PKG="puxian-${VER}-linux-aarch64-bootstrap.tar.gz"
           ls -l
           # ⚠ 必须显式 --repo：本步骤 cwd 在 $RUNNER_TEMP 下（**不在 git 仓库内**），
           #   gh 无法从本地仓库推断目标 ⇒ 会以 "not a git repository" 收场（m159 首跑即栽此）。
-          if ! gh release upload "$TAG" "$PKG" "$PKG.sha256" --clobber --repo "$GITHUB_REPOSITORY"; then
+          if ! gh release upload "$TAG" "$PKG" --clobber --repo "$GITHUB_REPOSITORY"; then
             echo "::error::gh release upload 失败（tag=$TAG repo=$GITHUB_REPOSITORY cwd=$PWD）"
             gh release view "$TAG" --repo "$GITHUB_REPOSITORY" 2>&1 | sed 's/^/::error::release /' || true
             exit 1
@@ -469,7 +471,7 @@ jobs:
           set -uo pipefail
           TAG="${PX_RELEASE_TAG}"
           VER="${TAG#v}"
-          WZIP="PuXianWin-${VER}-x86_64.zip"
+          WZIP="puxian-${VER}-windows-x86_64.zip"
           WAIT="${PX_WIN_ASSET_WAIT_SEC:-1200}"
           DEADLINE=$(( $(date +%s) + WAIT ))
           while :; do

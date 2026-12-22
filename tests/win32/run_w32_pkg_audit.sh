@@ -54,7 +54,7 @@ if ! bash "$ROOT/tools/win32/make_wintool_pkg.sh" "${MKARGS[@]}" \
     tail -20 "$TMP/mk.log"
     exit 1
 fi
-PKG="$TMP/PuXianWin-$VER-x86_64"
+PKG="$TMP/puxian-$VER-windows-x86_64"
 [ -d "$PKG" ] || { echo "run_w32: make_wintool_pkg.sh 没产出 $PKG"; exit 1; }
 echo "run_w32: 审定临时包 $PKG"
 
@@ -62,7 +62,7 @@ RC=0
 
 # 2b) 版本口径（M519）：包版本必须 == 主版本 SELFHOST_VER（缺省派生路径）
 if [ "$VER" = "$MAIN_VER" ]; then
-    echo "run_w32: 版本口径 OK（PuXianWin-$VER == tools/px SELFHOST_VER）"
+    echo "run_w32: 版本口径 OK（puxian-$VER-windows-x86_64 == tools/px SELFHOST_VER）"
 else
     echo "run_w32: ⚠ 包版本 $VER != 主版本 $MAIN_VER（W32_PKG_VER 显式覆盖 ⇒ 仅信息）"
 fi
@@ -140,9 +140,9 @@ else
 fi
 
 # 6) dist/ 里的包：只打印（产出物不是判据对象）。要严格审设 W32_AUDIT_DIST=1
-DISDN=$(ls -d "$ROOT"/dist/PuXianWin-*-x86_64 2>/dev/null | wc -l)
+DISDN=$(ls -d "$ROOT"/dist/puxian-*-windows-x86_64 2>/dev/null | wc -l)
 if [ "$DISDN" -gt 0 ]; then
-    DLAST=$(ls -dt "$ROOT"/dist/PuXianWin-*-x86_64 2>/dev/null | head -1)
+    DLAST=$(ls -dt "$ROOT"/dist/puxian-*-windows-x86_64 2>/dev/null | head -1)
     if bash "$ROOT/tests/win32/audit_pkg.sh" "$DLAST" --expect-dir "$BEST" > "$TMP/dist.log" 2>&1; then
         echo "run_w32: dist 最新包 $(basename "$DLAST") 与当前 rtdir 一致（信息）"
     else

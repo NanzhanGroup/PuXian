@@ -4,15 +4,15 @@
 #   （M524 · 缺陷 1235）
 # ------------------------------------------------------------
 # 病史（2026-12-17 17:3x · 20261217-D1235-winpkg-release-gap.md）：
-#   v0.2.476 起 43 个版本 Release 都没有 PuXianWin-<ver>-x86_64.zip —— release.yml
+#   v0.2.476 起 43 个版本 Release 都没有 Windows 发行包 —— release.yml
 #   只有主包 + aarch64；0.2.519 / 0.2.523 是人工补挂的（upload.sh 在 /data/autodrive）。
 #   本脚本 = 那套人工步骤的**唯一实现**；publish_on_green.sh 的 7c 段调它。
 #
 # 步骤（幂等）：
 #   1) 包不在 ⇒ tools/win32/make_wintool_pkg.sh --ver <ver> --skip-build
-#   2) sha256sum → dist/PuXianWin-<ver>-x86_64.zip.sha256
+#   2) （M532 起不再产单件 .sha256 sidecar）
 #   3) 取 Release（tag v0.2.<N>）→ 现有 sha256sums.txt 追加 zip 行（已有不重复）
-#   4) 删旧 sha256sums 资产 → 传 sha256sums.txt / zip / zip.sha256
+#   4) 删旧 sha256sums 资产 → 传 sha256sums.txt / zip
 #   5) 回验：重下全部资产 → packaging/check_release_assets.sh（含 A6）+ sha256sum -c
 #
 # 用法：publish_windows_asset.sh --ms N [--repo DIR] [--dist DIR] [--dry-run] [--verify-only] [--wait-sec N]
@@ -43,7 +43,7 @@ SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 [ -n "$DIST" ] || DIST="$REPO/dist"
 VER="0.2.$MS"; TAG="v0.2.$MS"
 GHREPO="${PX_GH_REPO:-NanzhanGroup/PuXian}"
-ZIP="PuXianWin-${VER}-x86_64.zip"
+ZIP="puxian-${VER}-windows-x86_64.zip"   # M532 统一命名 puxian-<ver>-<os>-<arch>
 ZIPF="$DIST/$ZIP"
 W="$(mktemp -d "${TMPDIR:-/tmp}/winasset.XXXXXX")"
 trap 'rm -rf "$W"' EXIT
@@ -84,15 +84,12 @@ else
     [ "$DRY" = "1" ] || [ -f "$ZIPF" ] || die "包仍不在：$ZIPF"
 fi
 
-# ── 2 sha256 sidecar ──────────────────────────────────────────────────────
-if [ "$DRY" != "1" ]; then
-    ( cd "$DIST" && sha256sum "$ZIP" > "$ZIP.sha256" ) || die "sha256 失败"
-fi
+# ── 2 包哈希（M532：不再产单件 .sha256 sidecar —— 清单 sha256sums.txt 是唯一权威）──
 ZIP_SHA="（无包）"
 [ -f "$ZIPF" ] && ZIP_SHA="$(sha256sum "$ZIPF" | awk '{print $1}')"
 
 if [ "$DRY" = "1" ]; then
-    echo "[dry] 将：取 Release $TAG → sha256sums.txt 追加 $ZIP（$ZIP_SHA）→ 删旧 sha256sums → 传 3 件 → 回验"
+    echo "[dry] 将：取 Release $TAG → sha256sums.txt 追加 $ZIP（$ZIP_SHA）→ 删旧 sha256sums → 传 2 件（清单 + zip）→ 回验"
     exit 0
 fi
 
@@ -117,7 +114,7 @@ names = {a.get("name") for a in d.get("assets", [])}
 # 就绪判据（缺陷 1248 二段 · 2026-12-20 M525 实测）：光有 sha256sums.txt 不够 ——
 #   release.yml 逐个上传，M525 23:53 时清单已在而 aarch64 引导包还没传完 ⇒ 回验 A4/A5 判红 rc=3。
 #   必须「清单 + aarch64 引导包」都在（清单是工作流后段产物，aarch64 落后于它）。
-print("ready" if ("sha256sums.txt" in names and any(n.startswith("puxian-bootstrap-aarch64-") for n in names)) else "assets-incomplete(%d,无sha256sums.txt或aarch64)" % len(names))
+print("ready" if ("sha256sums.txt" in names and any(n.endswith("-linux-aarch64-bootstrap.tar.gz") for n in names)) else "assets-incomplete(%d,无sha256sums.txt或aarch64)" % len(names))
 PY
 )"
         [ "$_st" = "ready" ] && { say "Release $TAG 就绪（等了 $(( $(date +%s) - _t0 ))s）"; break; }
@@ -163,11 +160,11 @@ fi
 if grep -q "$ZIP" "$W/sha256sums.txt" 2>/dev/null; then
     say "sha256sums.txt 已有 $ZIP 行"
 else
-    awk '{print $1"  "$2}' "$ZIPF.sha256" >> "$W/sha256sums.txt"
+    printf '%s  %s\n' "$ZIP_SHA" "$ZIP" >> "$W/sha256sums.txt"
     say "sha256sums.txt 追加 $ZIP 行"
 fi
 
-# ── 4 删同名旧资产 → 传 3 件（缺陷 1252：逐件删同名 + 上传失败必检+重试）──────
+# ── 4 删同名旧资产 → 传 2 件（缺陷 1252：逐件删同名 + 上传失败必检+重试）──────
 delete_by_name() {  # delete_by_name <name>：删 Release 上所有同名资产（幂等）
     local nm="$1" ids id
     ids="$(api "/releases/tags/$TAG" | python3 -c 'import sys,json
@@ -201,8 +198,6 @@ delete_by_name sha256sums.txt
 upload "$W/sha256sums.txt" "text/plain"
 delete_by_name "$ZIP"
 upload "$ZIPF" "application/zip"
-delete_by_name "$ZIP.sha256"
-upload "$ZIPF.sha256" "text/plain"
 
 # ── 5 回验：重下全部资产 → check_release_assets（含 A6）+ sha256sum -c ──────
 api "/releases/tags/$TAG" > "$W/rel2.json"

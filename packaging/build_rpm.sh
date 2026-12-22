@@ -112,7 +112,9 @@ else
     sed 's/^/    | /' "$REL_LOG" >&2
     exit "$_rc"
 fi
-TARBALL="${TARBALL:-$(ls -t /tmp/puxian-$VER-$MILESTONE-*.tar.gz 2>/dev/null | head -1 || true)}"
+TARBALL="${TARBALL:-$(ls -t /tmp/puxian-$VER-linux-x86_64.tar.gz 2>/dev/null | head -1 || true)}"
+# M532 旧名回退（≤ v0.2.531：puxian-<ver>-<里程碑>-<sha>.tar.gz）
+[ -n "$TARBALL" ] || TARBALL="$(ls -t /tmp/puxian-$VER-$MILESTONE-*.tar.gz 2>/dev/null | head -1 || true)"
 [ -f "$TARBALL" ] || {
     echo "❌ tarball 生成失败（输出里无路径，且无 $VER-$MILESTONE 历史包）" >&2
     sed 's/^/    | /' "$REL_LOG" >&2

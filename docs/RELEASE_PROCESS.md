@@ -58,11 +58,16 @@ v0.2.269 → v0.2.270 → v0.2.271 → v0.2.272 → …      （升次段后：v
 （`selfhost/*.px` 在源码链指纹里）。
 
 - **patch 段 = 里程碑号**（`v0.2.271` 即 M271 · M272 起）；旧形态 `v0.2.0-m167` 历史冻结。
-- 发布包名：`puxian-<版本>-<sha>.tar.gz`（M274 起去冗余：里程碑号已在版本第三段，不再重复；
-  如 `puxian-0.2.272-<sha>.tar.gz`；sha = tag 指向 commit 的短哈希）。
+- 发布包名（**M532 统一命名** `puxian-<ver>-<os>-<arch>[-<变体>].<ext>` · 小写 · 版本不带 v）：
+  - 主包：`puxian-<版本>-linux-x86_64.tar.gz`（例 `puxian-0.2.532-linux-x86_64.tar.gz`）
+  - aarch64 自举件：`puxian-<版本>-linux-aarch64-bootstrap.tar.gz`
+  - Windows 工具包：`puxian-<版本>-windows-x86_64.zip`
+  - 校验只有一份 `sha256sums.txt`（覆盖全部资产），**不再挂单件 `.sha256` sidecar**。
+  - ≤ v0.2.531 的旧名（`puxian-<ver>-<sha>.tar.gz` / `puxian-bootstrap-aarch64-<tag>.tar.gz` /
+    `PuXianWin-<ver>-x86_64.zip`）为历史冻结，已发布资产**不改名**；消费端脚本保留兼容回退。
   rpm 侧：`puxian-0.2.272-1.m272.el9.x86_64.rpm` —— **Release 里的 `.mNNN` 刻意保留**：
   它是 rpm 的**版本序载体**（改小会让已装机器判为降级而拒绝升级）。
-- 并列资产：`puxian-bootstrap-aarch64-<tag>.tar.gz`（**aarch64 原生工具链**，见下）。
+- 并列资产：`puxian-<版本>-linux-aarch64-bootstrap.tar.gz`（**aarch64 原生工具链**，见下）。
 
 ### ⚠ tag 命名规则（硬性 · M238 用户令 2026-10-01）
 
@@ -166,8 +171,8 @@ git push origin main v0.2.0-m167    # ⚠ main 与 tag **同一次** push（消 
 
 | Job | 产物 | 说明 |
 |---|---|---|
-| 主包（x86_64） | `puxian-<ver>-m<N>-<sha>.tar.gz` · `sha256sums.txt` | `tools/make_release.sh` 构建（版本自 tag 派生）+ 内置冒烟自检 |
-| **aarch64 自举件（M159 建立 · M168 静态化）** | `puxian-bootstrap-aarch64-<tag>.tar.gz` + `.sha256` | 在 GitHub **原生 arm64 runner** 上 **gcc-only 从源码自举**（含**自证**：新编 pxc 编 `compiler.px` 与 `golden/compiler.c` 逐字节一致）+ 现编**全部 12 件**原生工具 + **可移植性门**（全静态 + aarch64）+ 零参数冒烟 + 打包 |
+| 主包（x86_64） | `puxian-<ver>-linux-x86_64.tar.gz` · `sha256sums.txt` | `tools/make_release.sh` 构建（版本自 tag 派生）+ 内置冒烟自检 |
+| **aarch64 自举件（M159 建立 · M168 静态化）** | `puxian-<ver>-linux-aarch64-bootstrap.tar.gz` | 在 GitHub **原生 arm64 runner** 上 **gcc-only 从源码自举**（含**自证**：新编 pxc 编 `compiler.px` 与 `golden/compiler.c` 逐字节一致）+ 现编**全部 12 件**原生工具 + **可移植性门**（全静态 + aarch64）+ 零参数冒烟 + 打包 |
 
 > **为什么要有 aarch64 并列资产**：主包里的 `bootstrap/*` 是 x86_64 件，在 aarch64 上直接跑会
 > `Exec format error`。并列包内 `bootstrap/*` 即 aarch64 原生件，解压即可用；也可在任意 aarch64
@@ -448,7 +453,8 @@ bash packaging/chain/recheck_sample.sh --self-test  # 自证 4/0（全一致/不
 - [ ] CHANGELOG 已记录本版变更（含每轮缺陷编号与验证证据）
 - [ ] 打 tag 前 `git log --oneline <上一tag>..HEAD` 确认入版范围符合预期
 - [ ] 打完 tag 后：**CI / Release / Tag Guard 三个 run 全绿**，且 Release 资产齐全
-      （主包 + `sha256sums.txt` + **aarch64 并列包** + 其 `.sha256`）
+      （主包 `puxian-<ver>-linux-x86_64.tar.gz` + aarch64 并列包 `puxian-<ver>-linux-aarch64-bootstrap.tar.gz`
+       + Windows `puxian-<ver>-windows-x86_64.zip` + `sha256sums.txt`（唯一权威校验清单））
 - [ ] **推送次序**：`git push origin main v0.2.0-mNNN`（**一次推两个 ref**）——
       分批推会与 `push(main)` 触发的 checkout 竞态（M245 补 · run #192 实测）
 - [ ] **轮末复核**：`packaging/tag_guard.sh --ref HEAD` ⇒ `rc=0`（红即按「守卫」节处置，别留给定时任务）

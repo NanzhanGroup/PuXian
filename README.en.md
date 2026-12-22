@@ -87,7 +87,7 @@ Without prior written permission, these names may not be used to identify produc
 | 🔢 **Language** | Gradual types · enums / pattern matching · Result/Option (`?` / `!` / `?.`) · slicing `a[i:j:k]` · lazy generator expressions · comprehensions · string interpolation `${expr}` · optional chaining / null coalescing / pipe `\|>` · bitwise · regex · lock primitives · fd / mmap primitives · `in` / `not in` |
 | 🔌 **Edge devices** | fd primitives · `read` / `write` pass-through · **live mmap** · GPIO / I2C / PWM / serial · cross-compilation for four architectures + qemu verification |
 | 🚀 **Application platform** | `px_serve` (cookies/sessions/basic auth · `.px` script execution · pooled hot reload) · routing + middleware · cron · `unix socket HTTP` server |
-| 🪟 **Windows** | `PuXianWin-<ver>-x86_64.zip` toolkit (compiler / interpreter / fmt / lint / LSP / test) · PE `.exe` artifacts (only WS2_32 + UCRT) · IOCP |
+| 🪟 **Windows** | `puxian-<ver>-windows-x86_64.zip` toolkit (compiler / interpreter / fmt / lint / LSP / test) · PE `.exe` artifacts (only WS2_32 + UCRT) · IOCP |
 
 ---
 
@@ -152,8 +152,8 @@ selfhost/native_bootstrap.sh --cc aarch64-linux-musl-gcc --target aarch64
 
 - `tools/px` detects the host architecture automatically (non-x86_64 defaults to the C rail and `--no-quic`);
 - CI has a **`native-arm64` real-machine job** (bootstrap + self-proof + smoke + package hygiene + packaging);
-- Releases include `puxian-bootstrap-aarch64-<tag>.tar.gz`;
-- **`--target x86_64-windows`**: cross-compiles to a PE `.exe` (mingw64-gcc / zig wrapper, `lib-windows/`, `--no-quic` by default). Official Windows distribution goes through the separate toolkit `PuXianWin-<ver>-x86_64.zip` (status: [docs/PORTING_WINDOWS.md](docs/PORTING_WINDOWS.md) — P0/P1 done, P2 service surface functional, P3 ONNX verified on real hardware, QUIC not yet supported).
+- Releases include `puxian-<ver>-linux-aarch64-bootstrap.tar.gz`;
+- **`--target x86_64-windows`**: cross-compiles to a PE `.exe` (mingw64-gcc / zig wrapper, `lib-windows/`, `--no-quic` by default). Official Windows distribution goes through the separate toolkit `puxian-<ver>-windows-x86_64.zip` (status: [docs/PORTING_WINDOWS.md](docs/PORTING_WINDOWS.md) — P0/P1 done, P2 service surface functional, P3 ONNX verified on real hardware, QUIC not yet supported).
 
 ---
 

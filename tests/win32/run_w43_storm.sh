@@ -36,7 +36,7 @@ if ! bash tools/win32/make_wintool_pkg.sh --skip-build --out "$TMP" > "$TMP/mk.l
     tail -20 "$TMP/mk.log" >&2
     exit 2
 fi
-PKG=$(ls -d "$TMP"/PuXianWin-*-x86_64 2>/dev/null | head -1)
+PKG=$(ls -d "$TMP"/puxian-*-windows-x86_64 2>/dev/null | head -1)
 [ -n "$PKG" ] && [ -f "$PKG/storm.cmd" ] || { echo "临时包缺 storm.cmd（环境错）" >&2; exit 2; }
 echo "包：$PKG（门内自给临时包）"
 
