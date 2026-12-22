@@ -121,6 +121,10 @@
   - `m317_gc_time_trigger`（qg 4 核 quiet 车道）：负控 A `[7.A1]` 读 slope=2949 < 4096（同机同参数的
     `[7.C2]` harm 档读 7230，2.5× 噪声）。4096 是方案 A（用户 12-10 拍板，绝对锚点 → 1024）时**漏改的
     旧锚点**（同 [3.1] 病史：CI 2577–3724 恒假红）⇒ `[7.A1]` 与 `[7.C2]` 前提对齐 1024（[3.1]/[7.C1] 已是 1024）。
+- **`.githooks/pre-commit` 冻结集判据修正**（M530 轮6 实测）：旧实现用 `case "$f" in examples/*/*.px)`
+  —— bash `case` 的 `*` **跨 `/` 匹配**，把三层 `examples/m198_argface/probe/*.px` 误判进「两层」冻结集
+  （实际门 `files()` 是 `ls examples/*/*.px` 只展开两层，`emitc_freeze.sh --check` 实证 586 件一致）。
+  ⇒ 改为 `ls $PATS` 展开后精确比对（与门同口径）；`selfhost/check_emitc_hook.sh` 加 A11（三层路径不误拦）13/0。
 
 ---
 

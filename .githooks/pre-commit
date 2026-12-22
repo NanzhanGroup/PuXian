@@ -67,14 +67,13 @@ if [ -f "$GATE" ]; then
 fi
 [ -z "$PATS" ] && PATS=$(printf '%s\n%s\n' 'selfhost/cases/*.px' 'examples/*/*.px')
 
+# 实际冻结集 = 与门 files() 同口径的 ls 展开（不是 case glob：case 的 * 会跨 /
+#   ⇒ 把 examples/m198_argface/probe/*.px 这种三层路径误判进「两层」冻结集 —— M530 轮6 实测）。
+ACT="$(ls $PATS 2>/dev/null | sort -u)"
 HIT=""
 while IFS= read -r f; do
     [ -z "$f" ] && continue
-    while IFS= read -r p; do
-        [ -z "$p" ] && continue
-        # shellcheck disable=SC2254  # 这里就是要让 $p 当 glob 展开
-        case "$f" in $p) HIT="${HIT}${f}"$'\n'; break;; esac
-    done <<< "$PATS"
+    printf '%s\n' "$ACT" | grep -qxF -- "$f" && HIT="${HIT}${f}"$'\n'
 done <<< "$STAGED"
 
 [ -z "$HIT" ] && exit 0

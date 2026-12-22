@@ -124,6 +124,17 @@ else
 fi
 git reset -q
 
+# A11 同源集合 = ls 两层展开：三层 examples/x/y/z.px 不在冻结集 ⇒ 不得误拦（M530 轮6 实测）
+mkdir -p examples/m999_probe/probe
+echo 'fn main() {}' > examples/m999_probe/probe/deep.px; git add -A
+rc=$( ( cd "$W" && bash "$HOOK" >"$T/a11.txt" 2>&1 ); echo $? )
+if [ "$rc" -eq 0 ] && ! grep -q '发射冻结集' "$T/a11.txt"; then
+    ok "A11 三层路径 examples/x/y/z.px ⇒ rc=0（不在冻结集，不误拦）"
+else
+    bad "A11 三层路径被误拦（rc=$rc）"; sed 's/^/     /' "$T/a11.txt" | head -5
+fi
+git reset -q; rm -rf examples/m999_probe/probe
+
 echo "── 结果：通过 $PASS · 失败 $FAIL"
 [ "$FAIL" -eq 0 ] && { echo "HOOK-VERIFY-OK"; exit 0; }
 echo "HOOK-VERIFY-FAIL"; exit 1
