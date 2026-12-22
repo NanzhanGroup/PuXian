@@ -55,7 +55,7 @@ for t in pxc pxi pxfmt pxlint pxlsp pxcheck pxtest pxpar pxvm; do
 done
 if [ -z "$miss" ]; then ok "S1 bootstrap/win32 9 件齐（含 pxvm.exe）"
 else bad "S1 bootstrap/win32 缺件：$miss"; fi
-if [ -f "$BIN/pxvm.exe" ] && head -c2 "$BIN/pxvm.exe" | grep -q '^MZ$'; then
+if [ -f "$BIN/pxvm.exe" ] && [ "$(head -c2 "$BIN/pxvm.exe" 2>/dev/null)" = "MZ" ]; then
     ok "S1b pxvm.exe 是 PE（$(stat -c %s "$BIN/pxvm.exe") 字节）"
 else
     bad "S1b pxvm.exe 不在位或不是 PE"
@@ -206,14 +206,14 @@ cp -f "$BIN/pxc.exe" "$BIN/pxi.exe" "$BIN/pxvm.exe" "$PKG/bin/"
 cp -f "$D/hello.px" "$PKG/hello.px"
 rcb=$(cmdruncmd "$TMP/w4a.out" "$PKG" build hello.px --pxe)
 cmdout=$(tr -d '\r' < "$TMP/w4a.out")
-if [ "$rcb" = 0 ] && [ -f "$PKG/build/hello.pxe" ] && printf '%s' "$cmdout" | grep -q 'build OK'; then
+if [ "$rcb" = 0 ] && [ -f "$PKG/build/hello.pxe" ] && grep -q 'build OK' <<< "$cmdout"; then
     ok "W4a px.cmd build hello.px --pxe → build\\hello.pxe（$(stat -c %s "$PKG/build/hello.pxe") 字节）"
 else
     bad "W4a px.cmd build --pxe 失败 rc=$rcb：$(printf '%s' "$cmdout" | tail -2 | tr '\n' ' ')"
 fi
 rcr=$(cmdruncmd "$TMP/w4b.out" "$PKG" run build/hello.pxe)
 cmdout=$(tr -d '\r' < "$TMP/w4b.out")
-if [ "$rcr" = 0 ] && printf '%s' "$cmdout" | grep -q 'HELLO-M532'; then
+if [ "$rcr" = 0 ] && grep -q 'HELLO-M532' <<< "$cmdout"; then
     ok "W4b px.cmd run build/hello.pxe → HELLO-M532（rc=0）"
 else
     bad "W4b px.cmd run x.pxe 失败 rc=$rcr：$(printf '%s' "$cmdout" | tail -2 | tr '\n' ' ')"
@@ -241,14 +241,14 @@ cp -r "$PKG" "$PKG2"
 rm -f "$PKG2/bin/pxi.exe"
 rcr=$(cmdruncmd "$TMP/w6a.out" "$PKG2" run build/hello.pxe)
 cmdout=$(tr -d '\r' < "$TMP/w6a.out")
-if [ "$rcr" = 0 ] && printf '%s' "$cmdout" | grep -q 'HELLO-M532'; then
+if [ "$rcr" = 0 ] && grep -q 'HELLO-M532' <<< "$cmdout"; then
     ok "W6a 拿掉 pxi.exe 后 px.cmd run x.pxe 仍通（证明 .pxe 不走 pxi）"
 else
     bad "W6a 无 pxi 时 run x.pxe 失败 rc=$rcr：$(printf '%s' "$cmdout" | tail -2 | tr '\n' ' ')"
 fi
 rcr=$(cmdruncmd "$TMP/w6b.out" "$PKG2" run hello.px)
 cmdout=$(tr -d '\r' < "$TMP/w6b.out")
-if [ "$rcr" = 4 ] && printf '%s' "$cmdout" | grep -q 'missing bin\\pxi.exe'; then
+if [ "$rcr" = 4 ] && grep -q 'missing bin\\pxi.exe' <<< "$cmdout"; then
     ok "W6b 前提自证：同环境 run x.px 报 missing bin\\pxi.exe（rc=4）"
 else
     bad "W6b 前提不成立：run x.px 的 rc=$rcr 输出=$(printf '%s' "$cmdout" | tail -1)"
