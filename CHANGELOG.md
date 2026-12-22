@@ -78,6 +78,17 @@
 - win32 8 件重编 + PROVENANCE（W41 src_digest 109→110 件：新增 runtime_quic_msquic.c）
 - 文档：`docs/QUIC_WINDOWS_MSQUIC_PLAN.md` §7（S2）/ §8（S3）· README / README.en / CONTRIBUTING 版本与门数（418 门）
 
+### 八 轮2 全量门红门修正（12-22 11:xx）
+
+- **m199_argtype**：M530 S2 新增的 `runtime_quic_msquic.c` `quic_connect` sess 三元兜底未登记
+  `examples/m199_argtype/FALLBACK_ALLOW.tsv`（与 runtime_quic.c 同形、已有显式守卫）⇒ 补一行，扫描器「未登记 0 · 表漂移 0」
+- **m518_win32_gates / W63 ⑤（缺 pxpar 负控）**：D1254 让 Windows os_capture exec 失败 = rc 127 + 诊断（对齐 POSIX），
+  不再静默 null ⇒ `tools/pxfmt.px` `pxf_parse_gate` 的 `r == null` 分支不再命中（rc=1 而非 2）
+  ⇒ 改判 `r == null or r["rc"] == 127` 都走「找不到 pxpar」→ rc=2（Linux/Windows 一致）；重烘 `bootstrap/pxfmt` + `bootstrap/win32/pxfmt.exe`
+  （`tools/win32/run_w63_fmtparse.sh` W63 FMTPARSE: PASS 9/9）
+- **节点环境补齐（仓外，非代码）**：qg `numpy 2.0.2` / ll·qg·cx `onnx 1.19.1` / qg·ll `libasan` / ll·qg·cx·ws `git fetch --tags`（v0.2.529）
+  ⇒ m315（qg）· m420（qg）· version_drift（ll）复验转绿（`/data/autodrive/20261222-NODE-ENV-PARITY.md`）
+
 ---
 
 ## M529（2026-12-21）：D1253 · h2 / h3 响应体 16MiB 上限（静默截断）⇒ 响应体流式
