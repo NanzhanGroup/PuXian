@@ -59,7 +59,9 @@ def pxf_parse_gate(file):
         if ends_with(selfp, ".exe"):
             bin = bin + ".exe"
     let r = os_capture(bin, ["--check", file])
-    if r == null:
+    # M530（D1254）：Windows 轨 exec 失败改走 POSIX 语义（os_capture 返回 rc=127 + 诊断行，
+    #   不再静默 null）⇒ 找不到 pxpar 时也要走「找不到 pxpar」的 rc=2 分支（W63 ⑤ 的判据）。
+    if r == null or r["rc"] == 127:
         print_err("pxfmt: 无法运行语法预检（找不到 pxpar：“ + bin + ”）；拒绝格式化（未产出、未写盘）")
         return 2
     if r["rc"] != 0:
