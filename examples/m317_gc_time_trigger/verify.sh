@@ -444,7 +444,10 @@ else
     python3 "$HERE/negctl.py" --apply A > "$W/negA_apply.log" 2>&1 || bad "[7.A0] 打桩失败：$(tail -1 "$W/negA_apply.log")"
     if rebuild_dev && run_case negA "PX_GC_MAX_INTERVAL_MS=1000 PX_GC_TIME_FLOOR_BYTES=65536" 3000 0; then
         s=$(slope_of negA)
-        chkge "[7.A1] 撤判据后开启档分配器斜率 ≥ 4096 B/请求（缺陷复现；A 撤**两条**触发路径）" "${s:--1}" 4096
+        # M530 轮6（12-22 · qg 4 核 quiet 车道）：negA 实测 2949 < 4096 —— 同一台机、同一参数的
+        #   harm 档（[7.C2]）读 7230（2.5× 噪声）；4096 是方案 A 前的旧锚点（同 [3.1] 病灶：
+        #   CI 实测 2577–3724 恒假红）。方案 A（用户 12-10 拍板）把绝对锚点改 1024 时此处漏改 ⇒ 对齐 1024。
+        chkge "[7.A1] 撤判据后开启档分配器斜率 ≥ 1024 B/请求（缺陷复现；A 撤**两条**触发路径；绝对下限同 [3.1]）" "${s:--1}" 1024
         tr=$(statv "$W/pxy_negA.snap" 'time_runs')
         chk "[7.A2] 撤判据后 time_runs = 0（判据真的被撤掉了）" "${tr:--1}" "0"
     else
@@ -533,7 +536,8 @@ else
     if rebuild_dev && run_case harm "PX_GC_MAX_INTERVAL_MS=1000 PX_GC_TIME_FLOOR_BYTES=65536" 3000 0; then
         s=$(slope_of harm)
         bd=$(grep -oE 'bad=[0-9]+' "$W/harm.res" | cut -d= -f2)
-        if [ "${s:--1}" -ge 4096 ] 2>/dev/null && [ "${bd:--1}" = "0" ]; then
+        # 前提下限同 [3.1]（方案 A 的 1024 绝对下限；4096 旧锚点在 4 核机上是 2.5× 噪声内的假红）
+        if [ "${s:--1}" -ge 1024 ] 2>/dev/null && [ "${bd:--1}" = "0" ]; then
             ok "[7.C2] 判据自伤：同一份线性增长（$s B/请求）在「只看装置跑通」的判据下不再判红（bad=0）"
             ok "[7.C3] ⇒ 负控 A 的红确实来自「斜率比对」"
         else

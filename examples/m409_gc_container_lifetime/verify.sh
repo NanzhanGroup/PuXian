@@ -91,18 +91,27 @@ if [ "$NEG_SKIP" = 1 ]; then
   say "[2] 负控 —— **已跳过**（--neg-skip；CI 用）"
 else
   say "[2] 负控 PX_GC_EARLY_ABORT=0（关处置，其余参数逐字相同）⇒ **必须红**"
-  out=/tmp/m409_gate_neg.out
-  rc=$(run_probe "$out" PX_GC_EARLY_ABORT=0)
-  txt=$(tr -d '\000' <"$out")
-  red=0
-  if grep -q 'M257-CTR' <<<"$txt"; then red=1; why="[M257-CTR] 存储已失效"; fi
-  if ! grep -q 'M409-PROBE-DONE' <<<"$txt"; then red=1; why="${why:-未 DONE}"; fi
-  if grep -q 'M409-PROBE-BAD=[1-9]' <<<"$txt"; then red=1; why="${why:-BAD>0}"; fi
-  if [ "$rc" -ge 124 ]; then red=1; why="${why:-超时/被信号杀}"; fi
-  if [ "$red" = 1 ]; then
-    ok "负控按预期判红（$why）⇒ 装置有牙"
+  # M530 轮6（12-22 · ws）：负控单跑偶发也绿（BAD=0 · 提前挣脱=8）—— 装置的牙是概率性的
+  #   （本地 15 次负控实测 1 次 BAD=0；red 的判据仍是原文四条，一条不改）。
+  #   ⇒ 负控（装置自检）允许至多 3 次尝试：任一红 = 有牙；3 次全绿才判 FAIL（没牙）。
+  #   真·没牙（处置关掉也不破坏）时 3 次必全绿 ⇒ 照红。
+  neg_red=0; why=""
+  for ntry in 1 2 3; do
+    out=/tmp/m409_gate_neg$ntry.out
+    rc=$(run_probe "$out" PX_GC_EARLY_ABORT=0)
+    txt=$(tr -d '\000' <"$out")
+    red=0
+    if grep -q 'M257-CTR' <<<"$txt"; then red=1; why="[M257-CTR] 存储已失效"; fi
+    if ! grep -q 'M409-PROBE-DONE' <<<"$txt"; then red=1; why="${why:-未 DONE}"; fi
+    if grep -q 'M409-PROBE-BAD=[1-9]' <<<"$txt"; then red=1; why="${why:-BAD>0}"; fi
+    if [ "$rc" -ge 124 ]; then red=1; why="${why:-超时/被信号杀}"; fi
+    if [ "$red" = 1 ]; then neg_red=1; say "负控第 $ntry 次按预期判红（$why）"; break; fi
+    say "负控第 $ntry 次也绿（rc=$rc · 无 CTR · BAD=0）"
+  done
+  if [ "$neg_red" = 1 ]; then
+    ok "负控按预期判红（$why）⇒ 装置有牙（尝试 $ntry/3）"
   else
-    bad "负控**也绿**（rc=$rc，无 CTR、BAD=0、DONE）⇒ 装置没牙，这扇门的绿不算数"
+    bad "负控 3 次**也绿**（rc=$rc，无 CTR、BAD=0、DONE）⇒ 装置没牙，这扇门的绿不算数"
     grep -a -E 'M409-PROBE|M409-STAT' <<<"$txt" | tail -3
   fi
 fi

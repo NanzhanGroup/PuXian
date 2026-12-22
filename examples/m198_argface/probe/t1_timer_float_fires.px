@@ -1,6 +1,12 @@
 # set_timeout(fn, 1.5) 的 1.5ms 必须**真生效**（修前：`ms 需要整数` 报错）
+# M530 轮6（12-22 · ll 满载）：C 轨偶发 fired=0 —— set_timeout 起的是独立线程，
+#   满载机上该线程被调度起来可能晚于固定 sleep(60)；判据只看「1.5 被采纳且触发」
+#   （时延精度由 t2 守）⇒ 改轮询等 n==1，最多 2s（sleep 10ms × 200）。
 var n = 0
 let id = set_timeout(fn() { n = n + 1 }, 1.5)
-sleep(60)
+var w = 0
+while n == 0 and w < 200:
+    sleep(10)
+    w += 1
 clear_timer(id)
 print("fired=" + str(n))

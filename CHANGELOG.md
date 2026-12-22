@@ -104,6 +104,24 @@
   走「正好是」分支就假红（M530 轮3 实测 fb.log 13 行即此支）。改为 `回退挑中的 .*(正好是|≠).*当前源码 rt_key`
   （覆盖两种行文；仍要求比对真出现 —— 无比对的日志不匹配）。
 
+### 十 轮5/轮6 红门修正（12-22 14:1x–15:1x）
+
+- **轮5 红门 2 条**（9fcbd2c7 · 已推）：`m508_recursion`（ll · 失败块 `FAIL C5 … (rc=124)` 不以 ❌ 开头，
+  旧分类器只扫 ^❌ 行 ⇒ 判 other 照红）⇒ recheck 分类器认「整块出现 rc=124 即 timeout」；
+  同轮新增的管道 `grep -q` 被 `pkg_pipe_grep` 棘轮抓 ⇒ 改 here-string（`check_pipe_grep` OK）。
+- **轮6 红门 2 条（门装置加固，判据语义不变）**：
+  - `m198_argface`（ll）：t1 C 轨偶发 `fired=0` —— `set_timeout(fn, 1.5)` 起独立线程，满载机线程调度
+    可迟到于固定 `sleep(60)`（ms）⇒ `examples/m198_argface/probe/t1_timer_float_fires.px` 改轮询等
+    `n==1`（`sleep(10)` × ≤200 = ≤2s）。判据仍 `fired=1`；时延精度仍由 t2 守。负控 [4D] 仍 PASS。
+    本地 20/20（含 28 路 CPU 满载）· 门 36/0。
+  - `m409_gc_container_lifetime`（ws）：负控单跑偶发也绿（BAD=0 · 提前挣脱=8）—— 装置的牙是概率性的
+    （本地 15 次负控实测 1 次 BAD=0）⇒ `examples/m409_gc_container_lifetime/verify.sh` 负控**至多 3 次
+    尝试，任一红=有牙，3 次全绿才判 FAIL**（判红四条一字未改：CTR / 非 DONE / BAD≥1 / rc≥124）；
+    真·没牙时 3 次必全绿 ⇒ 照红。`gates.registry.sh` m409 注释同步。
+  - `m317_gc_time_trigger`（qg 4 核 quiet 车道）：负控 A `[7.A1]` 读 slope=2949 < 4096（同机同参数的
+    `[7.C2]` harm 档读 7230，2.5× 噪声）。4096 是方案 A（用户 12-10 拍板，绝对锚点 → 1024）时**漏改的
+    旧锚点**（同 [3.1] 病史：CI 2577–3724 恒假红）⇒ `[7.A1]` 与 `[7.C2]` 前提对齐 1024（[3.1]/[7.C1] 已是 1024）。
+
 ---
 
 ## M529（2026-12-21）：D1253 · h2 / h3 响应体 16MiB 上限（静默截断）⇒ 响应体流式

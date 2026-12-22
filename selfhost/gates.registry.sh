@@ -2375,7 +2375,8 @@ step "M409 · 容器生命周期（缺陷 267：提前挣脱暂停 ⇒ 必须放
 #     而本轮 mark 的根面快照里没有它（根4 只扫 `paused` 的线程）⇒ sweep 把仍存活的容器回收复用。
 #   处置（S3b/S3d）：判据 =「自上一次 sweep 以来发生过挣脱」⇒ 放弃本轮 sweep（只清 mark 位）。
 #   门三层牙：N1 前提自证（挣脱>0 且 放弃 sweep>0，否则 PREMISE-FAIL）· N2 负控
-#     （PX_GC_EARLY_ABORT=0 ⇒ 必红，若也绿则判红=装置没牙）· N3 反假绿（DONE + BAD=0 + 无 CTR，连跑 2 次）。
+#     （PX_GC_EARLY_ABORT=0 ⇒ 必红，若也绿则判红=装置没牙；M530 轮6 加固：牙是概率性的（本地 15 次
+#      负控 1 次 BAD=0 · ws 轮6 实测）⇒ 负控至多 3 次尝试，任一红=有牙，3 次全绿才判红）· N3 反假绿（DONE + BAD=0 + 无 CTR，连跑 2 次）。
 #   ⚠️ 驱动器必须是**真注册 OS 线程**（信号处理器线程）。协程版证不了：根 4b 无条件标全部存活
 #      协程帧槽 ⇒ 未暂停也被标 ⇒ 负控恒绿（假绿）。实测记录见 probe_lifetime.px 文件头。
 run m409_gc_container_lifetime bash examples/m409_gc_container_lifetime/verify.sh
