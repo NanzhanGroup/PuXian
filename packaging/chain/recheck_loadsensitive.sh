@@ -315,15 +315,17 @@ fail_block_of() {   # $1=门名 → stdout = 该门在本轮日志里的失败�
 }
 
 kind_of_failblock() {   # stdin=失败块 → timeout | capacity | other
-  local blk first
+  local blk first fonly
   blk="$(cat)"
-  first="$(printf '%s\n' "$blk" | head -1)"
-  if printf '%s' "$first" | grep -qE '^(⏱)|rc=124'; then echo timeout; return 0; fi
-  if printf '%s\n' "$blk" | grep -E '^[[:space:]]*❌' | grep -qE '超时|timeout|timed out'; then
+  first="${blk%%$'\n'*}"
+  # 超时硬证据：rc=124 出现在整块任意位置（如「FAIL  C5 … (rc=124 )」），或首行 ⏱ 标记
+  if grep -qE '(^|[^0-9])rc=124([^0-9]|$)' <<< "$blk"; then echo timeout; return 0; fi
+  if grep -qE '^⏱' <<< "$first"; then echo timeout; return 0; fi
+  fonly="$(grep -E '^[[:space:]]*(❌|FAIL)' <<< "$blk" || true)"
+  if grep -qE '超时|timeout|timed out' <<< "$fonly"; then
     echo timeout; return 0
   fi
-  if printf '%s\n' "$blk" | grep -E '^[[:space:]]*❌' \
-      | grep -qE '少于|不足|未达标|压力失败|失败 [0-9]+/[0-9]+|[0-9]+/[0-9]+ 未'; then
+  if grep -qE '少于|不足|未达标|压力失败|失败 [0-9]+/[0-9]+|[0-9]+/[0-9]+ 未' <<< "$fonly"; then
     echo capacity; return 0
   fi
   echo other

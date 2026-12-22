@@ -194,8 +194,8 @@ if grep -q 'echo other' "$RECHECK" 2>/dev/null; then
 else
     bad "P6 缺 other 兜底（判不出类型会被放水）"
 fi
-if printf '%s\n' "${s_out:-}" | grep -q '✅ S8 ' && printf '%s\n' "${s_out:-}" | grep -q '✅ S9 ' \
-   && printf '%s\n' "${s_out:-}" | grep -q '✅ S10 '; then
+if grep -q '✅ S8 ' <<< "${s_out:-}" && grep -q '✅ S9 ' <<< "${s_out:-}" \
+   && grep -q '✅ S10 ' <<< "${s_out:-}"; then
     ok "P6 新口径负控在位（S8 断言型 · S9 第二次红 · S10 超时正控）"
 else
     bad "P6 分类器自测缺 S8/S9/S10（新口径的负控被删/没跑）"
