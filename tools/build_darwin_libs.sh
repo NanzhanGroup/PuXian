@@ -43,7 +43,7 @@ if [ "$(uname -s 2>/dev/null)" != "Darwin" ]; then
     exit 1
 fi
 CC="${CC:-clang}"
-command -v "$CC" >/dev/null 2>&1 || { echo "错误: 找不到编译器 $CC（装 Xcode Command Line Tools）" >&2; exit 1; }
+command -v "$CC" >/dev/null 2>&1 || { echo "错误: 找不到编译器 ${CC}（装 Xcode Command Line Tools）" >&2; exit 1; }
 
 MB_OUT="$RT/mbedtls/lib-darwin"
 ZL_OUT="$RT/third_party/zlib/lib-darwin"
@@ -62,7 +62,7 @@ fetch() {  # $1=url $2=out $3=sha
     if [ -f "$2" ] && [ "$(shasum -a 256 "$2" | awk '{print $1}')" = "$3" ]; then return 0; fi
     curl -fsSL -o "$2" "$1" || { echo "❌ 下载失败: $1" >&2; return 1; }
     local got; got="$(shasum -a 256 "$2" | awk '{print $1}')"
-    [ "$got" = "$3" ] || { echo "❌ sha256 不符: $2（got $got）" >&2; return 1; }
+    [ "$got" = "$3" ] || { echo "❌ sha256 不符: $2（got ${got}）" >&2; return 1; }
 }
 fetch "$MB_URL" "$WORK/mbedtls-$MB_VER.tar.bz2" "$MB_SHA" || exit 1
 fetch "$ZL_URL" "$WORK/zlib-$ZL_VER.tar.gz" "$ZL_SHA" || exit 1
@@ -99,7 +99,7 @@ fail=0
 for f in "$MB_OUT/libmbedtls.a" "$MB_OUT/libmbedx509.a" "$MB_OUT/libmbedcrypto.a" \
          "$ZL_OUT/libz.a" "$SQ_OUT"; do
     [ -f "$f" ] || { echo "❌ 缺 $f" >&2; fail=1; continue; }
-    lipo -info "$f" 2>/dev/null | grep -q "$ARCH" || { echo "❌ $f 架构不是 $ARCH：$(lipo -info "$f" 2>&1)" >&2; fail=1; }
+    lipo -info "$f" 2>/dev/null | grep -q "$ARCH" || { echo "❌ $f 架构不是 ${ARCH}：$(lipo -info "$f" 2>&1)" >&2; fail=1; }
 done
 [ "$fail" = 0 ] || exit 1
 echo "DARWIN-LIBS-OK cached=0 arch=$ARCH mbedtls=$MB_VER zlib=$ZL_VER"

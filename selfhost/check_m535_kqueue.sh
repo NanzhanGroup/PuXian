@@ -76,7 +76,7 @@ PY
         bad "$name 变异后编不过（负控无效：应红在断言，不是编译）"; tail -3 "$TMP/mut.cc.log"; return
     fi
     if [ "$rc" != 0 ] && grep -q "FAIL $expect" "$TMP/mut.out"; then
-        ok "$name 负控成立：rc=$rc，红在 $expect"
+        ok "$name 负控成立：rc=${rc}，红在 $expect"
     elif [ "$rc" != 0 ]; then
         bad "$name 负控红因不对：rc=$rc 但没有 FAIL $expect"; grep 'FAIL' "$TMP/mut.out" | head -3
     else

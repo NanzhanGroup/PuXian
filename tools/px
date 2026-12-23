@@ -160,7 +160,7 @@ px_memo_why() { [ "${PX_MEMO_DEBUG:-0}" = "1" ] && echo "[px run --fast] memo �
 px_memo_try() {
     local abs="$1"; shift
     local memo="$RUN_CACHE/idx/${abs#/}/memo"
-    [ -f "$memo" ] || { px_memo_why "无备忘文件（$memo）"; return 1; }
+    [ -f "$memo" ] || { px_memo_why "无备忘文件（${memo}）"; return 1; }
     local TAB=$'\t' l ver="" envl="" key="" prog="" r
     local -a L=() paths=() psig=()
     mapfile -t L < "$memo" 2>/dev/null || return 1
@@ -177,9 +177,9 @@ px_memo_try() {
     done
     [ -n "$key" ] && [ -n "$prog" ] && [ "${#paths[@]}" -gt 0 ] \
         || { px_memo_why "备忘缺 key/prog/输入项"; return 1; }
-    [ "$ver" = "$RELEASE_VER" ] || { px_memo_why "版本变了（$ver → $RELEASE_VER）"; return 1; }
+    [ "$ver" = "$RELEASE_VER" ] || { px_memo_why "版本变了（$ver → ${RELEASE_VER}）"; return 1; }
     [ "$envl" = "$(px_memo_env)" ] || { px_memo_why "覆盖口环境变了"; return 1; }
-    [ -x "$prog" ] || { px_memo_why "产物不存在或不可执行（$prog）"; return 1; }
+    [ -x "$prog" ] || { px_memo_why "产物不存在或不可执行（${prog}）"; return 1; }
     local cur
     cur="$(px_stat_sig "${paths[@]}" 2>/dev/null)"
     local -a cl=(); mapfile -t cl <<< "$cur"
@@ -191,7 +191,7 @@ px_memo_try() {
             || { px_memo_why "输入变了：${paths[j]}（签名 ${psig[j]} → ${cl[j]:-空}）"; return 1; }
     done
     if [ "${PX_MEMO_DEBUG:-0}" = "1" ]; then
-        echo "[px run --fast] memo 命中 key=$key（${#paths[@]} 项输入签名全等：跳过 AST/子集/key/完整性）" >&2
+        echo "[px run --fast] memo 命中 key=${key}（${#paths[@]} 项输入签名全等：跳过 AST/子集/key/完整性）" >&2
     fi
     exec "$prog" "$@"
 }
@@ -210,9 +210,9 @@ esac
 # 产物完整性：stat 签名优先（1 fork ≈1 ms），签名不符才付 sha256(3.1 MB) 的 27 ms
 px_prog_intact() { # $1=prog $2=progsum（sha16 记录）⇒ 0=完好；1=不可信（按未命中处理）
     local p="$1" sum="$2" st cur
-    [ -f "$sum" ] || { px_memo_why "产物缺 sha 记录（$sum）"; return 1; }
+    [ -f "$sum" ] || { px_memo_why "产物缺 sha 记录（${sum}）"; return 1; }
     cur="$(px_stat_sig "$p" 2>/dev/null)"
-    [ -n "$cur" ] || { px_memo_why "产物 stat 取不到（$p）"; return 1; }
+    [ -n "$cur" ] || { px_memo_why "产物 stat 取不到（${p}）"; return 1; }
     st="$p.stat"
     if [ -f "$st" ] && [ "$cur" = "$(cat "$st" 2>/dev/null)" ]; then return 0; fi
     local a b
@@ -457,7 +457,7 @@ mod_macro() { # $1=mod → -DPX_NO_<MOD>
     echo "-DPX_NO_$(echo "$1" | tr '[:lower:]' '[:upper:]')"
 }
 rt_src_files() {
-    # 参数：cuts（空格分隔已裁项）→ 输出需进缓存的 runtime 源（相对 $RT_DIR）
+    # 参数：cuts（空格分隔已裁项）→ 输出需进缓存的 runtime 源（相对 ${RT_DIR}）
     local cuts="$1"
     local list="runtime.h locktrack.h runtime.c runtime_aes.c runtime_xml.c runtime_zip.c \
         runtime_ws.c runtime_rsa.c runtime_sqlite.c runtime_route.c runtime_h2.c \
@@ -684,7 +684,7 @@ rt_cache_compile() {
         # 源文件在缓存目录里是**扁平化**的（win32/shim/win32_compat.c → win32_compat.c），
         # 故编译路径取 basename；其余（runtime.c / miniz.c）basename 与原名一致。
         if ! eval "$cc -c $common -o \"$dir/$base.o\" \"$dir/$(basename "$src")\"" 2>>"$_err"; then
-            echo "错误: runtime 预编译失败 $src（$cc）—— 日志 $_err" >&2
+            echo "错误: runtime 预编译失败 ${src}（${cc}）—— 日志 $_err" >&2
             tail -20 "$_err" >&2
             return 1
         fi
@@ -712,7 +712,7 @@ const char* px_rt_fp_$key(void) { return "PXRT-$key"; }
 EOF
     local _err; _err="$(px_cc_err_log)"
     eval "$cc -c $common -o \"$dir/__rtfp.o\" \"$dir/__rtfp.c\"" 2>"$_err" || {
-        echo "错误: runtime 缓存指纹编译失败（$cc）—— 日志 $_err" >&2
+        echo "错误: runtime 缓存指纹编译失败（${cc}）—— 日志 $_err" >&2
         tail -20 "$_err" >&2
         return 1
     }
@@ -857,7 +857,7 @@ target_defaults() {
             echo "zlib_lib=$RT_DIR/third_party/zlib/lib-darwin"
             return 0 ;;
         *)
-            echo "错误: 未知 --target $arch（支持 x86_64|x86_64-windows|aarch64|armv7|riscv64|x86_64-macos|arm64-macos）" >&2
+            echo "错误: 未知 --target ${arch}（支持 x86_64|x86_64-windows|aarch64|armv7|riscv64|x86_64-macos|arm64-macos）" >&2
             return 1 ;;
     esac
 }
@@ -908,7 +908,7 @@ cmd_build_pxe() { # $1=file.px $2=cc
     fi
     if [ "$hit" = 1 ]; then
         if [ "${PX_BUILD_VERBOSE:-0}" = "1" ]; then
-            echo "[px build --pxe] 缓存命中 key=$bkey（跳过 emit-pxe）" >&2
+            echo "[px build --pxe] 缓存命中 key=${bkey}（跳过 emit-pxe）" >&2
         fi
         echo "编译成功(PXE): $out （$(stat -c %s "$out" 2>/dev/null || echo 0) 字节）"
         return 0
@@ -917,7 +917,7 @@ cmd_build_pxe() { # $1=file.px $2=cc
     # ---- 发射（tmp → mv，读者不会看到半个文件）----
     local tmp="$out.tmp.$$" terr="$out.tmp.$$.err"
     if ! "$cmp_bin" --emit-pxe --out "$tmp" "$file" >/dev/null 2>"$terr"; then
-        echo "错误: .pxe 发射失败（$file）" >&2
+        echo "错误: .pxe 发射失败（${file}）" >&2
         [ -s "$terr" ] && head -10 "$terr" >&2
         echo "  若提示未知子命令 --emit-pxe：当前编译器不带 .pxe 发射能力" >&2
         echo "  ⇒ 仓库内：./selfhost/rebake_bin.sh --entries=pxc,pxc_vm  重新烘出" >&2
@@ -925,11 +925,11 @@ cmd_build_pxe() { # $1=file.px $2=cc
         return 1
     fi
     if [ -s "$terr" ]; then
-        echo "警告: 编译期诊断（$file）:" >&2
+        echo "警告: 编译期诊断（${file}）:" >&2
         head -10 "$terr" >&2
     fi
     rm -f "$terr"
-    [ -s "$tmp" ] || { echo "错误: 编译器产出了空文件（$file）" >&2; rm -f "$tmp"; return 1; }
+    [ -s "$tmp" ] || { echo "错误: 编译器产出了空文件（${file}）" >&2; rm -f "$tmp"; return 1; }
     mv -f "$tmp" "$out" || { rm -f "$tmp"; return 1; }
 
     # ---- 写缓存 ----
@@ -1041,7 +1041,7 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
     case "${PX_BUILD_LTO:-0}" in 1|true|yes|on) lto=1 ;; esac
     case "$engine" in
         c|vm) ;;
-        *) echo "警告: 未知 PX_BUILD_ENGINE=$engine（取 c|vm，退默认 vm）" >&2; engine=vm ;;
+        *) echo "警告: 未知 PX_BUILD_ENGINE=${engine}（取 c|vm，退默认 vm）" >&2; engine=vm ;;
     esac
     local mods="" cuts=""
     local cc_set=0 no_quic_set=0 print_plan=0 gcs=0 pxe=0 with_quic=0
@@ -1165,11 +1165,11 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         [ "$zlib_lib" = "" ] && zlib_lib="$t_zl"
         # 交叉 cc 不在 PATH → 友好指引（不联网下载；CI/用户自备工具链）
         if ! command -v "$cc" >/dev/null 2>&1; then
-            echo "错误: --target $target 需要交叉编译器 $cc（不在 PATH）" >&2
+            echo "错误: --target $target 需要交叉编译器 ${cc}（不在 PATH）" >&2
             echo "  获取方式（任一）：" >&2
             echo "    1) musl.cc：https://musl.cc/ 下载 ${cc%-gcc}-cross.tgz，解压把 bin 加入 PATH" >&2
             echo "    2) zig cc：装 zig 后建 wrapper（${cc%-gcc}-gcc → 'zig cc -target <triple>'）入 PATH（CI 已用此路）" >&2
-            echo "    3) 交叉静态库：armv7/riscv64 先 tools/cross_multiarch.sh --arch $target --outdir /opt/px-multiarch/$target（aarch64 库仓库已预置）" >&2
+            echo "    3) 交叉静态库：armv7/riscv64 先 tools/cross_multiarch.sh --arch $target --outdir /opt/px-multiarch/${target}（aarch64 库仓库已预置）" >&2
             return 1
         fi
         # 目标架构静态库完整性检查
@@ -1292,14 +1292,14 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
     #     warning: implicit declaration of function 'px_dict_get_ci' / 'px_exit_code_final'
     #   成因：生成 C 里的 `#include "runtime.h"` 搜索顺序是「**包含者所在目录** → -I 列表」，
     #     而输出目录里若躺着**旧版 px 留下的** runtime.{h,c}（本仓 tools/build/ 就有
-    #     2026-09-05 那一批），它会盖过「按当前源码生成的 -I $cache_dir」⇒ 生成的 C 对着
+    #     2026-09-05 那一批），它会盖过「按当前源码生成的 -I ${cache_dir}」⇒ 生成的 C 对着
     #     **旧头**编译（新增的原型对它不可见）。`selfhost/rebake_bin.sh`（M155/缺陷 151）
     #     早已有同名清理；此处把同一条纪律搬到用户面，免得用户以为"编译器坏了"。
     local _sf
     for _sf in runtime.h runtime.c vm.h vm.c; do
         if [ -e "$build_dir/$_sf" ]; then
             rm -f "$build_dir/$_sf"
-            echo "提示: 已清理输出目录里的运行时影子副本 $_sf（旧头会遮蔽 -I 解析 ⇒ 误报 implicit declaration）" >&2
+            echo "提示: 已清理输出目录里的运行时影子副本 ${_sf}（旧头会遮蔽 -I 解析 ⇒ 误报 implicit declaration）" >&2
         fi
     done
 
@@ -1345,7 +1345,7 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         [ -f "$bdir/prog.c" ] && cp -f "$bdir/prog.c" "$c_path" 2>/dev/null
         [ -f "$bdir/prog.o" ] && cp -f "$bdir/prog.o" "$build_dir/$base.o" 2>/dev/null
         if [ "${PX_BUILD_VERBOSE:-0}" = "1" ]; then
-            echo "[px build] 缓存命中 key=$bkey（跳过 emit-c + gcc + 链接）" >&2
+            echo "[px build] 缓存命中 key=${bkey}（跳过 emit-c + gcc + 链接）" >&2
         fi
         local _csz; _csz=$(stat -c %s "$out_path" 2>/dev/null || echo 0)
         echo "编译成功: $out_path （$_csz 字节）"
@@ -1359,7 +1359,7 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
     # M159（R45）：编译轨解析 + **可执行性预检**（跨架构解压即用的核心诊断）
     local cmp_bin="" cmp_sub=""
     IFS='|' read -r cmp_bin cmp_sub <<< "$(resolve_cmp_bin "$engine")"
-    require_runnable "$cmp_bin" "编译轨（engine=$engine）" || {
+    require_runnable "$cmp_bin" "编译轨（engine=${engine}）" || {
         if [ "$engine" = "vm" ] && [ -n "$host_a" ] && [ "$host_a" != "x86_64" ]; then
             echo "  本机非 x86_64 ⇒ VM 轨不可用；加 PX_BUILD_ENGINE=c 走 C 轨（配本机自举件）" >&2
         fi
@@ -1371,13 +1371,13 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
     #   （cg_perr 旧实现用 print）→ 错误文本被当作 C 源码存进 .c。
     local cerr_log="${c_path}.stderr"
     if ! "$cmp_bin" $cmp_sub "$file" > "$c_path" 2> "$cerr_log"; then
-        echo "错误: 编译失败（$file）" >&2
+        echo "错误: 编译失败（${file}）" >&2
         head -20 "$cerr_log" >&2
         return 1
     fi
     # M112-S0（Issue 42）：编译成功但有非致命诊断（如模块缺失）→ 透传给用户，不再吞掉
     if [ -s "$cerr_log" ]; then
-        echo "警告: 编译期诊断（$file）:" >&2
+        echo "警告: 编译期诊断（${file}）:" >&2
         head -20 "$cerr_log" >&2
     fi
     # 2) M71-S1：runtime 预编译 .o 缓存（命中 → 只编 base.c + 链接；miss → 现编入缓存）
@@ -2079,7 +2079,7 @@ cmd_run_fast() {
     #   ⚠️ 代价：每次 --fast 多一次 AST 解析（毫秒级），换的是语义中性 —— 值得。
     local viol
     if ! viol="$(run_subset_ok "$abs")"; then
-        echo "[px run --fast] 本脚本含 Mini 子集之外的构造（$viol）⇒ **回落解释轨**" >&2
+        echo "[px run --fast] 本脚本含 Mini 子集之外的构造（${viol}）⇒ **回落解释轨**" >&2
         echo "  · 理由：缓存只许影响快慢，不许影响语义（解释轨同样会拒绝这些构造）" >&2
         "$PXI_BIN" "$@" "$file"
         return $?
@@ -2161,12 +2161,12 @@ cmd_run_fast() {
         echo "[px run --fast] ❌ 沙箱内仍缺模块 —— 产物必然 R1001，**不写缓存、不回落**" >&2
         grep -hs '找不到模块' "$rundir/build"/*.c.stderr 2>/dev/null | head -5 >&2
         echo "  · 日志：$work/build.log  产物目录：$rundir/build（保留供排查）" >&2
-        echo "  · 逃生舱：px build $file（在源目录编译，任意相对路径都能解析）" >&2
+        echo "  · 逃生舱：px build ${file}（在源目录编译，任意相对路径都能解析）" >&2
         return 1
     fi
     local out="$rundir/build/${base%.px}"
     if [ ! -x "$out" ]; then
-        echo "[px run --fast] ❌ 产物缺失（$out）—— 同上，**不回落解释轨**" >&2
+        echo "[px run --fast] ❌ 产物缺失（${out}）—— 同上，**不回落解释轨**" >&2
         echo "  · 日志：$work/build.log（保留供排查）" >&2
         return 1
     fi
@@ -2174,7 +2174,7 @@ cmd_run_fast() {
         # 缓存写不进去（只读 FS / 配额）⇒ 直接跑编译产物：**语义与 --fast 完全一致**
         # （编译产物就是 --fast 的语义），只是下次还要重编。
         # ⚠️ 这**不是**「回落解释轨」—— 回落到解释轨才是语义改变。
-        echo "[px run --fast] ⚠️ 缓存写入失败（$dir）⇒ 直接执行编译产物（语义不变）" >&2
+        echo "[px run --fast] ⚠️ 缓存写入失败（${dir}）⇒ 直接执行编译产物（语义不变）" >&2
         exec "$out" "$@"
     fi
     sha256sum "$prog" 2>/dev/null | cut -c1-16 > "$progsum.tmp" && mv "$progsum.tmp" "$progsum"
@@ -2433,7 +2433,7 @@ cmd_refs() {
     local _err; _err="$(px_cc_err_log)"
     if ! "$PXC_BIN" build "$file" > "$c" 2>"$_err"; then
         rm -f "$c"
-        echo "错误: 编译失败（$file）—— 自动裁剪退全量" >&2
+        echo "错误: 编译失败（${file}）—— 自动裁剪退全量" >&2
         tail -20 "$_err" >&2
         return 1
     fi

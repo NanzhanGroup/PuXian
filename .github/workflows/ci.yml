@@ -4197,6 +4197,18 @@ jobs:
           uname -a; sw_vers; clang --version | head -1
           echo "GITHUB_ARCH=${{ matrix.arch }}"
 
+      # M535 实测（run 51306424756）：runner 只有 BSD 工具 + bash 3.2。
+      #   ① bash 3.2 把 `$VAR（` 的全角括号吞进变量名 ⇒ `LINK_MODE（: unbound variable`（set -u）
+      #      —— 脚本侧已改 `${VAR}`；这里仍备 bash 5（tools/px 用到 mapfile）。
+      #   ② 无 sha256sum/md5sum/GNU stat/readlink -f（tools/px 的缓存键与指纹都靠它们）⇒ brew coreutils gnubin。
+      - name: 工具链宿主依赖（GNU coreutils + bash 5）
+        run: |
+          command -v gsha256sum >/dev/null 2>&1 || brew install coreutils
+          [ "$(bash -c 'echo ${BASH_VERSINFO:-0}' 2>/dev/null)" -ge 4 ] 2>/dev/null || brew install bash
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
+          echo "coreutils=$(brew --prefix coreutils) bash=$(brew --prefix bash)"
+
       - name: 现编 darwin 三方静态库（mbedtls 3.6.2 / zlib 1.3.1 / sqlite3）
         run: |
           set -o pipefail

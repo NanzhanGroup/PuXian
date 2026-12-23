@@ -142,7 +142,7 @@ esac
 # M535：macOS 不支持 -static（libSystem 不提供静态版）⇒ 原生 Darwin 档一律动态
 [ "$IS_DARWIN" = 1 ] && { LINK_EXTRA=""; say "── macOS：不传 -static（libSystem 只有动态版）"; }
 [ -n "$NQ" ] && say "── 裁剪 QUIC/H3（$TA 无预编译 ngtcp2/openssl-quictls 静态库）"
-say "── 链接形态：$LINK_MODE（${LINK_EXTRA:-动态}）· 可移植性基线 glibc $GLIBC_BASE"
+say "── 链接形态：${LINK_MODE}（${LINK_EXTRA:-动态}）· 可移植性基线 glibc $GLIBC_BASE"
 
 # ---- 步骤 1：runtime 目标文件（**原地编译**：源取自 runtime/，头路径按 include 语义全给）
 say "── 步骤 1/4：编译 runtime（$(ls "$RT"/*.c | wc -l) 个 .c + miniz 3 个）"
@@ -204,7 +204,7 @@ done
 say "   ✅ runtime 对象 $(ls "$OUTDIR/obj"/*.o | wc -l) 个"
 
 # ---- 步骤 2：golden/compiler.c → pxc0（链 runtime 对象 + sqlite/mbedtls/zlib）
-say "── 步骤 2/4：编译基准编译器 → pxc0（目标 $TA）"
+say "── 步骤 2/4：编译基准编译器 → pxc0（目标 ${TA}）"
 CPX_LOG="$OUTDIR/pxc0.log"
 $CC -c -O2 $DEFS $NQ $INC "$GOLDEN" -o "$OUTDIR/compiler_golden.o" > "$CPX_LOG" 2>&1 || { say "❌ golden 编译失败"; tail_log "$CPX_LOG"; exit 1; }
 # 目标架构静态库：x86_64 用仓库默认布局；aarch64 用 lib-aarch64；armv7/riscv64 需先交叉编库
@@ -277,7 +277,7 @@ elif [ -x "$PORT_CHECK" ] || [ -f "$PORT_CHECK" ]; then
         if [ "$LINK_MODE" = dynamic ]; then
             say "   （--dynamic 已显式接受动态件；**不要**把它当发布资产）"
         else
-            say "❌ 可移植性门判红：产物未达「全静态/≤glibc $GLIBC_BASE」口径。"
+            say "❌ 可移植性门判红：产物未达「全静态/≤glibc ${GLIBC_BASE}」口径。"
             say "   修法：装 static libc 后重跑（debian/ubuntu: libc6-dev；RHEL: glibc-static），"
             say "         或换 musl 交叉工具链（--target-arch $TA 会自动找 /opt/$TA-linux-musl-cross）。"
             say "   仅当**明确自用**、不在意目标机 glibc 时，才用 --dynamic 显式放行。"
@@ -324,9 +324,9 @@ say "         $OUTDIR/pxc build selfhost/interp.px（其余同理）"
 if [ "$INSTALL" = 1 ]; then
     if [ "$CROSS" = 1 ]; then
         cp -f "$OUTDIR/pxc" "$ROOT/bootstrap/pxc-$TA"
-        say "   ✅ 已装成 bootstrap/pxc-$TA（$TA 用；本机 $HOST_A 不受影响）"
+        say "   ✅ 已装成 bootstrap/pxc-${TA}（$TA 用；本机 $HOST_A 不受影响）"
     else
-        say "   ⚠ 本机架构（$HOST_A）的入库件 bootstrap/pxc 由 selfhost/rebake_bin.sh 重烘（带出厂"
+        say "   ⚠ 本机架构（${HOST_A}）的入库件 bootstrap/pxc 由 selfhost/rebake_bin.sh 重烘（带出厂"
         say "     源码链指纹 + 行为对拍）—— 本脚本**不覆盖**它。若要手动顶上：cp $OUTDIR/pxc bootstrap/pxc"
     fi
 fi
