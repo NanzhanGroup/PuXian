@@ -99,7 +99,8 @@ fail=0
 for f in "$MB_OUT/libmbedtls.a" "$MB_OUT/libmbedx509.a" "$MB_OUT/libmbedcrypto.a" \
          "$ZL_OUT/libz.a" "$SQ_OUT"; do
     [ -f "$f" ] || { echo "❌ 缺 $f" >&2; fail=1; continue; }
-    lipo -info "$f" 2>/dev/null | grep -q "$ARCH" || { echo "❌ $f 架构不是 ${ARCH}：$(lipo -info "$f" 2>&1)" >&2; fail=1; }
+    lipo_info="$(lipo -info "$f" 2>/dev/null || true)"
+    grep -q "$ARCH" <<< "$lipo_info" || { echo "❌ $f 架构不是 ${ARCH}：$(lipo -info "$f" 2>&1)" >&2; fail=1; }
 done
 [ "$fail" = 0 ] || exit 1
 echo "DARWIN-LIBS-OK cached=0 arch=$ARCH mbedtls=$MB_VER zlib=$ZL_VER"

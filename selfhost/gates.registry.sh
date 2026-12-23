@@ -3473,3 +3473,14 @@ run m532_win_pxvm bash examples/m532_win_pxvm/verify.sh
 # ══════════════════════════════════════════════════════════════════════
 gate_timeout m535_kqueue 300
 run m535_kqueue bash selfhost/check_m535_kqueue.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M535（2026-12-23）：examples/m535_kqueue 覆盖入口（Darwin 专属示例）
+#   · 动态判据（hello 逐字节对拍 + kqueue keep-alive 冒烟）在 GitHub CI 的 macos job 跑
+#     （.github/workflows/ci.yml · macos → examples/m535_kqueue/run.sh）
+#   · Linux 宿主只做静态守卫 + 响亮跳过（[585-SKIP-LOUD]）—— 本门就是 examples 覆盖账
+#     （m421_examples_coverage）要的「已注册 run 入口」
+#   判据：见 examples/m535_kqueue/verify.sh 头注。
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m535_kqueue_example 300
+run m535_kqueue_example bash examples/m535_kqueue/verify.sh

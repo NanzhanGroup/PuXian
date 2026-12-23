@@ -60,6 +60,37 @@
 #     `px build --print-plan` 打印解析后的计划（不编译），宿主架构这类决策据此可断言。
 # ============================================================
 set -u
+
+# ══════════════════════════════════════════════════════════════
+# M535：stock macOS 兼容垫片（BSD 工具 + bash 3.2；Linux 上全部不生效）
+#   macOS 无 sha256sum / md5sum / GNU stat；命令缺失时定义同形函数。
+#   （CI 实测 run 51309189343：brew 装 coreutils 太慢 ⇒ 改脚本自带垫片）
+# ══════════════════════════════════════════════════════════════
+if [ "${PX_OS_OVERRIDE:-$(uname -s 2>/dev/null)}" = "Darwin" ]; then
+    if ! command -v sha256sum >/dev/null 2>&1; then
+        sha256sum() { shasum -a 256 "$@"; }
+    fi
+    if ! command -v md5sum >/dev/null 2>&1; then
+        md5sum() { md5 -q; }     # 只被管道调用（读 stdin）
+    fi
+    if ! stat -c %s / >/dev/null 2>&1; then
+        stat() {
+            local fmt="" _f=() _a b
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    -c) fmt="$2"; shift 2 ;;
+                    -c*) fmt="${1#-c}"; shift ;;
+                    --printf=*) fmt="${1#--printf=}"; shift ;;
+                    --) shift; while [ $# -gt 0 ]; do _f+=("$1"); shift; done; break ;;
+                    *) _f+=("$1"); shift ;;
+                esac
+            done
+            b="$fmt"
+            b="${b//%n/%N}"; b="${b//%s/%z}"; b="${b//%Y/%m}"
+            /usr/bin/stat -f "$b" "${_f[@]}"
+        }
+    fi
+fi
 # ── 缺陷 573（M324 补 5）：编译器 stderr 日志**不得**用固定 /tmp 名 ──
 #   实锤：CI run 39977180550 · step 90（m324 用 sudo 以 root 跑）
 #     tools/px: line 821: /tmp/pxc_gcc_err.log: Permission denied
@@ -102,7 +133,7 @@ RT_DIR="$PXC_HOME/runtime"
 # 0=非 Windows；1=Windows（cc 名含 mingw/windows）。rt_src_files / rt_key /
 # rt_cache_compile / 链接分支都读它，避免在多处重复判 cc 名。
 PX_TARGET_WIN=0
-SELFHOST_VER="0.2.534"
+SELFHOST_VER="0.2.535"
 SELFHOST_MILESTONE="M-B9a"   # 自举内核血统标识（M87 起用户可见版本=RELEASE_VER，此标识留内部诊断用）
 
 # 用户可见版本号（M87：对齐 go/python 单版本号心智，一行、无括号长文案）。
@@ -144,7 +175,34 @@ RUN_CACHE="${PX_RUNCACHE_DIR:-$PXC_HOME/.runcache}"
 #   2026-11-24 本机实测踩到：同一秒内覆写产物并复原 mtime ⇒ %Z 完全相同 ⇒ 备忘命中
 #   被篡改的产物（exec 报 Exec format error）。换成纳秒级后 ctime 差异可见。
 PX_STATFMT='%s:%i:%y:%z'
-px_stat_sig() { stat -c "$PX_STATFMT" -- "$@"; }
+if [ "${PX_OS_OVERRIDE:-$(uname -s 2>/dev/null)}" = "Darwin" ]; then
+    # macOS（BSD stat 无 %y/%z 纳秒口径）⇒ 用 python3 出同口径签名（size:ino:mtime_ns:ctime_ns）
+    px_stat_sig() { python3 - "$@" <<'PXPY'
+import os, sys
+for p in sys.argv[1:]:
+    try:
+        st = os.stat(p)
+        print("%d:%d:%d:%d" % (st.st_size, st.st_ino, st.st_mtime_ns, st.st_ctime_ns))
+    except OSError:
+        pass
+PXPY
+    }
+else
+    px_stat_sig() { stat -c "$PX_STATFMT" -- "$@"; }
+fi
+
+# name<TAB>size<TAB>mtime<TAB>ino（逐行）；Linux 用一条 stat --printf，Darwin 逐文件拼
+px_stat_nts() {
+    if [ "${PX_OS_OVERRIDE:-$(uname -s 2>/dev/null)}" = "Darwin" ]; then
+        local f
+        for f in "$@"; do
+            [ -e "$f" ] || continue
+            printf '%s\t%s\t%s\t%s\n' "$f" "$(stat -c %s -- "$f")" "$(stat -c %Y -- "$f")" "$(stat -c %i -- "$f")"
+        done
+    else
+        stat --printf='%n\t%s\t%Y\t%i\n' -- "$@" 2>/dev/null
+    fi
+}
 
 px_memo_env() {
     printf 'engine=%s|stdlib=%s|strict=%s|pi=%s|pxc=%s|vmb=%s|par=%s|norm=%s|ms=%s|ttl=%s' \
@@ -163,7 +221,7 @@ px_memo_try() {
     [ -f "$memo" ] || { px_memo_why "无备忘文件（${memo}）"; return 1; }
     local TAB=$'\t' l ver="" envl="" key="" prog="" r
     local -a L=() paths=() psig=()
-    mapfile -t L < "$memo" 2>/dev/null || return 1
+    L=(); while IFS= read -r _pxl || [ -n "$_pxl" ]; do L+=("$_pxl"); done < "$memo" 2>/dev/null || return 1
     [ "${L[0]:-}" = "#PX-MEMO 1" ] || { px_memo_why "备忘首行不是 #PX-MEMO 1"; return 1; }
     for l in "${L[@]:1}"; do
         case "$l" in
@@ -182,7 +240,7 @@ px_memo_try() {
     [ -x "$prog" ] || { px_memo_why "产物不存在或不可执行（${prog}）"; return 1; }
     local cur
     cur="$(px_stat_sig "${paths[@]}" 2>/dev/null)"
-    local -a cl=(); mapfile -t cl <<< "$cur"
+    local -a cl=(); while IFS= read -r _pxl; do cl+=("$_pxl"); done <<< "$cur"
     [ "${#cl[@]}" -eq "${#psig[@]}" ] \
         || { px_memo_why "输入项数量变了（${#psig[@]} → ${#cl[@]}：有文件被删/改名）"; return 1; }
     local j
@@ -260,7 +318,7 @@ px_memo_write() {
     local sig
     sig="$(px_stat_sig "${all[@]}" 2>/dev/null)"
     [ -n "$sig" ] || return 0
-    local -a sg=(); mapfile -t sg <<< "$sig"
+    local -a sg=(); while IFS= read -r _pxl; do sg+=("$_pxl"); done <<< "$sig"
     mkdir -p "${memo%/*}" 2>/dev/null || return 0
     {
         printf '#PX-MEMO 1\nv\t%s\ne\t%s\nk\t%s\ng\t%s\n' \
@@ -1688,13 +1746,13 @@ comp_fp() { # stdout: "comp=<sha16>"（编译器）与 "std=<sha16>"（stdlib �
     fi
     local -A det=() mem=() res=()
     local stl
-    stl="$(stat --printf='%n\t%s\t%Y\t%i\n' -- "${paths[@]}" 2>/dev/null)"
+    stl="$(px_stat_nts "${paths[@]}" 2>/dev/null)"
     while IFS=$'\t' read -r p size mt ino; do
         [ -n "$p" ] || continue
         det["$p"]="$size"$'\t'"$mt"$'\t'"$ino"
     done <<< "$stl"
     if [ -f "$memo" ]; then
-        local -a _l=(); mapfile -t _l < "$memo" 2>/dev/null
+        local -a _l=(); while IFS= read -r _pxl || [ -n "$_pxl" ]; do _l+=("$_pxl"); done < "$memo" 2>/dev/null
         for l in "${_l[@]}"; do
             [ -n "$l" ] || continue
             mem["${l%$'\t'*}"]="${l##*$'\t'}"
@@ -1984,7 +2042,7 @@ toolchain_fp() { # stdout=5 行指纹（与旧实现逐字节同流）
         now="${EPOCHSECONDS:-$(date +%s 2>/dev/null || echo 0)}"
         age=$(( now - $(stat -c %Y "$stamp" 2>/dev/null || echo 0) ))
         # mapfile 是内建（零 fork）—— 快路径每省一次 fork 都是真金白银：这条路径走 N 次
-        local -a _fp; mapfile -t _fp < "$fp" 2>/dev/null
+        local -a _fp=(); while IFS= read -r _pxl || [ -n "$_pxl" ]; do _fp+=("$_pxl"); done < "$fp" 2>/dev/null
         if [ "$age" -lt "$ttl" ] \
            && [ "${_fp[0]:-}" = "#SIG $sig" ] && [ "${_fp[1]:-}" = "#FP" ]; then
             if [ -z "$(find "$RT_DIR" "$PXC_HOME/bootstrap/pxc_vm" \

@@ -70,13 +70,14 @@ px build --target x86_64-macos app.px     # x86_64（Intel）
 bash tools/build_darwin_libs.sh     # 仅 macOS；mbedtls 3.6.2 / zlib 1.3.1 / sqlite3 amalgamation
 ```
 
-宿主工具依赖（stock macOS 自带 bash 3.2 + BSD 工具，**不够**）：
+宿主工具依赖（stock macOS 自带 bash 3.2 + BSD 工具，已由脚本自带垫片兜住）：
 
-- `tools/px` / 自举脚本用了 `sha256sum` `md5sum` `stat -c` `readlink -f` 与 `mapfile`（bash ≥4）
-  ⇒ `brew install coreutils bash`，把 `$(brew --prefix coreutils)/libexec/gnubin` 与
-  `$(brew --prefix bash)/bin` 放到 PATH 前（ci.yml `macos` job 已自动做这一步）。
+- `tools/px` 顶部 Darwin 垫片：无 `sha256sum` → `shasum -a 256`；无 `md5sum` → `md5 -q`；
+  无 GNU `stat -c` → BSD `stat -f` 小翻译（%z/%m/%N）；`px_stat_sig` 走 python3（纳秒）·
+  无 `mapfile` → `while read` 循环。**不需要 brew**（brew install coreutils 实测 >20min）。
 - 脚本里 `$VAR` 紧贴非 ASCII 字符（如 `$LINK_MODE（`）在 bash 3.2 会被吞进变量名 ⇒ `unbound variable`；
   全脚本已统一改成 `${VAR}` 形式（M535 CI 实测 run 51306424756 抓到）。
+- 读 / 写 / 链接：macOS 15 自带 `readlink -f`；`shasum` / `md5` / `python3` 均在系统内。
 源码包 sha256 钉死在脚本里（mbedtls 3.6.2 = `8b54fb9b…85ccdca` · zlib 1.3.1 = `9a93b2b7…72df23`），
 产物落在 `runtime/*/lib-darwin`，脚本末行 `DARWIN-LIBS-OK`。
 

@@ -485,3 +485,4 @@ version_drift	0	OK	chain-20261220-005019
 version_golden	1	OK	preflight-20261220-071524
 zombie_reap	27	OK	chain-20261223-050433
 m535_kqueue	4	OK	manual-20261223
+m535_kqueue_example	1	OK	manual-20261223
