@@ -1518,6 +1518,11 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
     if [ "${PX_TARGET_WIN:-0}" = 1 ]; then
         common_def="-I\"$RT_DIR/win32/shim\" $common_def -D_WIN32_WINNT=0x0601 -DPX_SPAWN_HAVE_CHDIR=1"
     fi
+    # M535：macOS —— 生成的 hello.c 也 include <sys/epoll.h> / runtime.h 的 darwin shim
+    #   （CI run 51324094809 实测：只给 runtime 编译加了 -I，用户程序这段没加 ⇒ 找不到 sys/epoll.h）
+    if [ "${PX_TARGET_MAC:-0}" = 1 ]; then
+        common_def="-I\"$RT_DIR/darwin/shim\" -I\"$RT_DIR\" $common_def"
+    fi
     local m2
     for m2 in quic sqlite ws zip xml aes rsa ed25519 img font route zlib h2 onnx; do
         if cut_has "$cuts" "$m2"; then
