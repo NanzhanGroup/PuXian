@@ -47,7 +47,8 @@ echo "── ② kqueue 冒烟（keep-alive 事件循环）"
 if ! PX_BUILD_ENGINE=c tools/px build --target "$TGT" examples/m535_kqueue/kq_smoke.px > "$TMPD/kq.build.log" 2>&1; then
     tail -20 "$TMPD/kq.build.log" >&2; echo "❌ kq_smoke 构建失败" >&2; exit 1
 fi
-./examples/build/kq_smoke > "$TMPD/kq.out" 2>&1
+# 产物落 <源目录>/build/<name>（tools/px build_dir=$parent/build）⇒ kq_smoke 在 examples/m535_kqueue/build/
+./examples/m535_kqueue/build/kq_smoke > "$TMPD/kq.out" 2>&1
 cat "$TMPD/kq.out"
 grep -q "M535 KQUEUE SMOKE PASSED" "$TMPD/kq.out" || { echo "❌ kqueue 冒烟未过" >&2; exit 1; }
 
