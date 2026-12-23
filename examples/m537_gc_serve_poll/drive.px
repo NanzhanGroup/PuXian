@@ -1,0 +1,23 @@
+# drive.px —— M537 判据体：驱动（顺序发 N 个请求，逐个 connect/send/recv/close）
+#   N = M537_N（缺省 6000）· 端口 = M537_PORT（缺省 18337）
+#   用 px 客户端而不是 shell+curl：进程启动开销 ~18ms/次会把门拖到几分钟。
+var port = 18337
+var pe = env("M537_PORT")
+if pe != "":
+    port = int(pe)
+var n = 6000
+var ne = env("M537_N")
+if ne != "":
+    n = int(ne)
+var req = "GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\nX-A: 1\r\nX-B: 2\r\n\r\n"
+var ok = 0
+var i = 0
+while (i < n):
+    var fd = tcp_connect("127.0.0.1", port)
+    tcp_send(fd, req)
+    var r = tcp_recv(fd, 8192)
+    if contains(r, "200 OK"):
+        ok = ok + 1
+    tcp_close(fd)
+    i = i + 1
+print("DRIVE ok=" + str(ok) + " n=" + str(n))

@@ -3495,3 +3495,14 @@ run m535_kqueue_example bash examples/m535_kqueue/verify.sh
 # ══════════════════════════════════════════════════════════════════════
 gate_timeout m536_http_serve 300
 run m536_http_serve bash examples/m536_http_serve/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M537（2026-12-24）：examples/m537_gc_serve_poll（缺陷 1017 收尾 · serve 程序 GC 回收粒度）
+#   判据：见 examples/m537_gc_serve_poll/verify.sh 头注
+#     C1 静态（去 g_active_threads 闸门 / gcap 判据 / bi_tcp_accept 的 px_gc_poll）
+#     C3 正向 6000 请求 RSS 增量 ≤ 8192KB · C4 全 200 · C5 静置 5s ≤ 起始+4096KB
+#     N1/N2 负控（打桩回修前 ⇒ 增量 ≥ 16384KB 且 5s 不回）
+#   ⚠️ 负控要重建一次 devbuild（约 1–2 分钟）⇒ CI 侧用 --neg-skip（同 m317/m318）。
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m537_gc_serve_poll 900
+run m537_gc_serve_poll bash examples/m537_gc_serve_poll/verify.sh

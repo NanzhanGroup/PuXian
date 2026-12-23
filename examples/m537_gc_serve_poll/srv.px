@@ -1,0 +1,58 @@
+# M537 判据体：裸 tcp + 每连接 spawn（与 ws-backup httpd.px 同形：accept 循环 + spawn conn_worker）
+#
+# 用途：缺陷 1017「裸 tcp 长驻进程的 GC 回收粒度」的判据装置。
+#   · 形态与现场一致：tcp_listen → while(tcp_accept) → spawn 每连接一条线程 → 读头 split/parse → 应答
+#   · 每请求人为造出几十 KB 短期垃圾（读头 + split + 每头行 split + dict 写入 + 响应拼接），
+#     这样「30s 窗口内不再有回收点」时 RSS 会线性涨（未修：约 30–60KB/请求）。
+#   · 打印 READY <port>，收请求计数 served=N（每 50 条），驱动据此判就绪。
+# 端口：M537_PORT（缺省 18337）
+var port = 18337
+var pe = env("M537_PORT")
+if pe != "":
+    port = int(pe)
+
+def worker(cfd):
+    var buf = ""
+    while (true):
+        var c = tcp_recv(cfd, 16384)
+        if c == "":
+            tcp_close(cfd)
+            return
+        buf = buf + c
+        if contains(buf, "\r\n\r\n"):
+            break
+    var sp = split(buf, "\r\n\r\n")
+    var lines = split(sp[0], "\r\n")
+    var d = json_parse("{}")
+    d["headers"] = json_parse("{}")
+    var i = 1
+    while (i < len(lines)):
+        var hp = split(lines[i], ":")
+        if (len(hp) > 1):
+            d["headers"][to_lower(trim(hp[0]))] = trim(hp[1])
+        i = i + 1
+    var body = "{\"ok\":true}"
+    var resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)) + "\r\nConnection: close\r\n\r\n" + body
+    tcp_send(cfd, resp)
+    tcp_close(cfd)
+
+# 常驻协程（与 ws-backup 的 `spawn httpd_listen(...)` 同形）：永久阻塞在 tcp_accept 上。
+#   VM 轨的 spawn = 协程（coro worker）；worker「跑协程期间」才经 px_gc_thread_enter 注册，
+#   阻塞在 accept 的协程 = 一直登记着 ⇒ g_active_threads 恒 >0 —— 缺陷 1017 的前提
+#   「有 spawn 线程的程序」就是这个。⚠️ 不能写成 sleep 循环：sleep 会让出、worker 注销，
+#   g_active_threads 掉回 0 ⇒ 修前的 idle 档照样能进，负控就复现不了现场（实测踩过）。
+def bg(lfd2):
+    while (true):
+        var x = tcp_accept(lfd2)
+
+var lfd = tcp_listen(port)
+var lfd2 = tcp_listen(port + 1)
+print("READY " + str(port))
+spawn bg(lfd2)
+var n = 0
+while (true):
+    var cfd = tcp_accept(lfd)
+    n = n + 1
+    if n % 50 == 0:
+        print("served=" + str(n))
+    spawn worker(cfd)

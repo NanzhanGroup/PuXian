@@ -3541,6 +3541,14 @@ jobs:
           bash examples/m318_mem_layers/verify.sh --neg-skip > /tmp/v_m318.log 2>&1 || { echo "❌ m318_mem_layers 门失败（gc_diagnose 契约 / 分层判据 / 名册同步）"; grep -E '^(  ❌|     |      )' /tmp/v_m318.log | tail -25; export GHA_ANNOTATION_FAIL=1; exit 1; }
           grep -E '^  ✅' /tmp/v_m318.log | tail -8
           echo "✅ m318_mem_layers（14 字段契约 · 三轨一致 · 分层 3 判据）PASS"
+      - name: m537_gc_serve_poll（serve 程序 GC 回收粒度 · M537 · 缺陷 1017 收尾）
+        # 判据：静态（去 g_active_threads 闸门 / gcap / accept 轮询）+ 6000 请求 RSS 增量 ≤8MB
+        #      + 静置 5s ≤ 起始+4MB + 全 200；负控（打回修前 ⇒ ≥16MB）要重建一次 devbuild ⇒ CI 用 --neg-skip。
+        if: ${{ !cancelled() }}
+        run: |
+          bash examples/m537_gc_serve_poll/verify.sh --neg-skip > /tmp/v_m537.log 2>&1 || { echo "❌ m537_gc_serve_poll 门失败（serve GC 粒度）"; grep -E '^(  ❌|     )' /tmp/v_m537.log | tail -25; export GHA_ANNOTATION_FAIL=1; exit 1; }
+          grep -E '^  ✅' /tmp/v_m537.log | tail -8
+          echo "✅ m537_gc_serve_poll（裸 tcp+spawn 6000 请求 · 峰值 ≤8MB · 静置 5s）PASS"
       - name: m319_ws_eof_spin（WS 接管读循环在 EOF 自旋 · M319 · 缺陷 552）
         # 判据：静态（4 处 errno 契约 + ws_read_exact 无 errno 判据/无重试）
         #      + 动态双判据（utime ≥120 ticks 或 重试计数 ≥1000 ⇒ 自旋）

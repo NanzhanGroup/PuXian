@@ -2784,12 +2784,21 @@ void px_gc_poll(void) {
         //   ① 静止判定：分配停止 ≥200ms 且有 ≥floor 的垃圾 ⇒ 立刻回收（不等 30s 间隔）。
         //      现场形态：一次流量爆发后 RSS 钉在 179MB 不动 15s（实测本机复现）。
         //   ② 页归还追赶：零分配 + 仍有空 slab 待归还 ⇒ 200ms 粒度把 SLAB_FREE_STREAK 轮次补齐。
+        // M537（缺陷 1017）：上面那条「serve/spawn 程序一字不动」的闸门（g_active_threads <= 0）已去 ——
+        //   1017 的现场（ws-backup 裸 tcp + 每连接 spawn）正是被这道闸门关死空闲档，只剩 30s 时间触发
+        //   ⇒ 30s 窗口内 RSS ≈ 请求数 × 每请求垃圾（实测 57.6KB/请求）。服务程序同吃下面三条。
+        //   ③ 垃圾量上限（新）：自上次 GC 的分配 ≥ max(floor, 存活集/2) ⇒ 分配活跃期也收
+        //      （高水位 = 存活 + 速率 × 间隔，docs/GC_TRIGGER.md §4；间隔 30s 时速率一高就顶到几十 MB）。
         int idle_run = 0;
         long long interval = g_gc_max_interval_ms;
-        if (g_active_threads <= 0) {
+        {
             long long la = __atomic_load_n(&g_gc_last_alloc_ms, __ATOMIC_RELAXED);
+            long long now = gc_now_ms();
+            long long gcap = __atomic_load_n(&g_gc_live_bytes, __ATOMIC_RELAXED) / 2;
+            if (gcap < g_gc_time_floor) gcap = g_gc_time_floor;
             if (idle && ab == 0) idle_run = 1;
-            else if (ab >= g_gc_time_floor && la > 0 && gc_now_ms() - la >= GC_IDLE_QUIESCE_MS) idle_run = 1;
+            else if (ab >= g_gc_time_floor && la > 0 && now - la >= GC_IDLE_QUIESCE_MS) idle_run = 1;
+            else if (ab >= gcap) idle_run = 1;
             if (idle_run && __atomic_load_n(&g_gc_idle_budget, __ATOMIC_RELAXED) > 0)
                 interval = GC_IDLE_CATCHUP_MS;
         }
@@ -20149,6 +20158,10 @@ static LXValue bi_tcp_accept(LXValue* args, int nargs, void* ctx) {
     int cfd = px_io_accept(lfd, (struct sockaddr*)&cli, &cli_len);
     if (cfd < 0) px_error("net: accept 失败");
     if (px_fd_own) px_fd_own(cfd);   // M463（缺陷 1037）
+    // M537（缺陷 1017）：裸 tcp 长驻进程的「请求间安全点」——心跳线程只有 1s 粒度，
+    //   accept 每收一条连接过一遍轮询（pending / 垃圾量上限 / 静止档都在 px_gc_poll 里判）。
+    //   与 px_serve/fserve worker 的 ISSUE28-B1 同义：GC 只落在请求边界，不落在请求处理中。
+    px_gc_poll();
     return px_int(cfd);
 }
 
