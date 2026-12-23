@@ -7,7 +7,7 @@
 
 | 项 | 状态 |
 |---|---|
-| 构建档 | ✅ 就绪（Linux x86_64 默认链入 ngtcp2/nghttp3；**Windows x86_64 自 M531 起默认带 QUIC/H3** —— `runtime_quic_msquic.c` 后端 + msquic 2.6.5 OpenSSL flavor，`msquic.dll` 运行期动态加载、产物同目录随带，`--no-quic` 可显式裁；aarch64 合法缺席：`quic_*`/`h3_*` = 0，见 M201 `native_symbols()` 门） |
+| 构建档 | ✅ 就绪（Linux x86_64 默认链入 ngtcp2/nghttp3；**Windows x86_64 自 M531 起默认带 QUIC/H3** —— `runtime_quic_msquic.c` 后端 + msquic 2.6.5 OpenSSL flavor，`msquic.dll` 运行期动态加载、产物同目录随带，`--no-quic` 可显式裁；aarch64 合法缺席：`quic_*`/`h3_*` = 0，见 M201 `native_symbols()` 门；缺件清单实测 `docs/AARCH64_GAPS.md`（M533 · 差集 66 = 整族 quic/h3，无其它缺件） |
 | 配置入口 | ✅ `px_serve(port, docroot, timeout, {"http3": {"port": N}})`；Mahesvara 侧 `"http3": true` 透传 |
 | Alt-Svc 通告 | ✅ 自动（未显式配置时 `h3=":N"`） |
 | 端到端 H3 | ✅ 可用（握手 / QPACK / 请求响应 / 与 HTTP/1.1 同一条 vhost·路由·静态·.px 管道） |

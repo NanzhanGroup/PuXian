@@ -81,8 +81,6 @@
 #      （ceil(1.5 × 实测最坏 / 60) × 60，P2 回落到 64% / 62%，P3 仍 ≥1.5×）；
 #   ② 给新门 m510_lang_generics 回灌基线首行（缺行 ⇒ P6「基线缺 1/373 门」）。
 # 到期：2026-12-15 —— 推送后 CI 复绿即**删除本节两条**（删除而非延期）；届时仍红必须重新定性。
-gate_timeouts	真红（P2/P3）：回灌 chain-20261218-214925 后 5 门超限；已上调 m199/m216/m217/m220/m317 声明并本地复绿（check_gate_timeouts 124/0），等推送后 CI 复验即删本行	2026-12-22
-m400_baseline_feedback	连带假红：正控拿真基线当「期望绿」对照，真基线（gate_timeouts）判红即 4 条正控假红（同源；上游复绿即连带转绿）	2026-12-22
 
 # ── 2026-12-13 19:xx 过账（临时 · 短到期 3 天 · CI 对账 dy-ops-m511-gate-no-go）──
 # 依据：CI @27be3ee（run 49082856226 · job 150981579191）`m511_str_slice_big` [4] 负控 691121us
@@ -94,7 +92,6 @@ m400_baseline_feedback	连带假红：正控拿真基线当「期望绿」对照
 #   [4] 绝对下限 1s → **200ms**（保留 [5] 相对 ≥5× 不改），已落地 selfhost/check_m511_str_slice_big.sh；
 #   本机复跑：[4] 1577042us（下限 200000）· [5] 258× ⇒ 14/14 通过（/data/autodrive/m512-m511-floor-200ms.log）。
 #   本行保留到 2026-12-16 只为等这轮改动推上去后的 CI 复验；CI 绿即删除本行（删除而非延期）。
-m511_str_slice_big	负控墙钟裕度：CI 691ms vs 旧门槛 1s（本地 1.6s；[5] 250×）；非结构红；下限已改 200ms（2026-12-14 拍板），等 CI 复验后删本行	2026-12-16
 
 # ── 2026-12-14 05:5x 过账（临时 · 短到期 2 天 · CI 对账 dy-ops-ci-parity-gap）──
 # 依据：CI @61bb6ba（run 49157435004 · job 151218132511）step「示例即文档 · 顶层示例真跑」红，日志原文
@@ -132,5 +129,18 @@ m511_str_slice_big	负控墙钟裕度：CI 691ms vs 旧门槛 1s（本地 1.6s�
 #       ② rec：C 轨把递归编成原生 C 递归 ⇒ 8MB 栈溢处 SIGSEGV(139)，无 R2003（C4b 红）。
 #     ⇒ D1082/D1081 的语义只在 VM 轨/解释轨落地，C 轨（逃生舱）未同步。修 = 产品改编（C 轨去重/帧深），
 #     非运维当轮可收；已入 NEXT-QUEUE 待立项。到期 2026-12-22 重新定性（不许沉默续期）。
-m523_dup_toplevel	aarch64 CI 自动走 C 轨：重复顶层定义时 gcc fn_f redefinition ⇒ rc=1（VM 轨 rc=0）；C 轨遗留面，待产品修	2026-12-22
-m523_fatal_uncatchable	aarch64 CI 自动走 C 轨：无限递归原生 C 栈溢处 SIGSEGV 139（VM 轨 R2003）；C 轨遗留面，待产品修	2026-12-22
+
+# ── 2026-12-23 09:xx 清零（M533 · 删除而非延期）──
+# 依据（两条独立证据，删除前实测）：
+#   ① 本地全量门 @ db47706f（五机联跑 j7 · shard-m532-joint/merged.times.tsv）：
+#      gate_timeouts OK 73s · m400_baseline_feedback OK 592s（420 门 418 OK + 2 豁免）
+#   ② 远端 CI @ db47706f（run 51213848030）：「工具链自举质量门」success ⇒ check_gate_timeouts 绿；
+#      「原生 aarch64 自举自证 + 裸 build」success ⇒ aarch64 C 轨两门（m523_dup_toplevel /
+#      m523_fatal_uncatchable）绿（M528 的 C 轨同步已落地）② 中 m511_str_slice_big 亦已不在红门表
+# 删除条目：gate_timeouts（2026-12-22）· m400_baseline_feedback（2026-12-22）·
+#   m523_dup_toplevel（2026-12-22）· m523_fatal_uncatchable（2026-12-22）· m511_str_slice_big（2026-12-16）
+# 说明：删除而非延期。aarch64 CI 两门转绿 = M533 验收判据 #1 的实证。
+# 本轮唯一仍在红的 job：「多架构交叉编译 + qemu 验证（armv7，M67）」
+#   （qemu-arm 起服 >10s，curl 000；M533 已把轮询窗口 40→160 ≈ 40s；未修好前由
+#     /data/autodrive/ci-known-red-auto.tsv 的「交叉编译 + qemu 验证」行兜着，到期 2026-12-29）
+

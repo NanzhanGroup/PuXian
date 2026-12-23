@@ -1,3 +1,52 @@
+## M533（2026-12-23）：aarch64 余项 —— S0 缺件清单实测 · S2 维持合法缺席 · S4 qemu 对拍 · 两处 CI 红收口
+
+> **一句话**：aarch64 到底缺什么，这轮**量了**（不是推论）——v0.2.532 aarch64 `bootstrap/pxi`
+> 报 `native_symbols()` **383** 名，x86_64 同版本 **449** 名，差 **66** 名**全部**是 `quic_*`(27) + `h3_*`(39)，
+> 与源码派生的 66 个 quic/h3 名逐名一致，反向差集 **0** ⇒ 除「合法缺席」外为空。
+> S2 定 **路线 B**（维持 aarch64 = no-quic；路线 A 的代价与触发条件写进文档）。
+> 顺带收掉 M532 遗留的 Release el7 RPM 红（spec Source0 没跟新命名）与 armv7 CI 偶发红（qemu 起服 >10s）。
+
+### 一 S0 · 缺件清单实测 → `docs/AARCH64_GAPS.md`
+- 方法：发布件 `puxian-0.2.532-linux-aarch64-bootstrap.tar.gz` 的 `bootstrap/pxi` 在
+  `qemu-aarch64-static` 下跑 `examples/m201_interp_ffi/probe/dump_symbols.px`，对 x86_64 同版本 `bootstrap/pxi`
+- 结果：383 vs 449 · 差 66 = `quic_*` 27 + `h3_*` 39 · 反向 0 · 源码派生 quic/h3 名 = 66（逐名一致）
+- 不是缺口的一处：源码派生 454 比 x86_64 的 449 多 6 名（`chan` · `chan_try_recv` · `mutex` ·
+  `rwlock` · `select_try` · `spawn`）来自 `runtime/vm.c`（VM 轨内建），**两架构解释器都不含**，与 aarch64 无关
+- 同轮把 `docs/HTTP3_STANCE.md` 的 aarch64 行补上本文档指针
+
+### 二 S2 · 决策：维持 aarch64 = no-quic（路线 B）
+- 依据：H3 现状口径「实验性 · **不建议生产启用**」（`docs/HTTP3_STANCE.md`）；`docs/spec.md` 已把 aarch64 裁剪记为设计；
+  路线 A 要交叉编 ngtcp2/nghttp3/openssl-quictls 三件套（仓库预置只有 x86_64）+ 改 `tools/px` aarch64 档 + CI/gate；
+  Windows 的 msquic 后端（`runtime_quic_msquic.c`）是 Winsock 面，不能照搬 Linux arm64
+- 触发条件写清：H3 转正、或出现「aarch64 必须 H3」的实需 → 再排路线 A
+
+### 三 S4 · qemu-aarch64 台架对拍
+- `pxi` 跑 `zlib_roundtrip.px` 两端输出**逐字节一致**
+- `pxc --emit-pxe` 同一 hello.px：两端产出的 `.pxe` **sha256 相同**（375 B）
+- `pxvm` 跨跑（x86 件跑 arm 发的 .pxe / arm 件（qemu）跑 x86 发的 `.pxe`）：输出逐字节一致 · rc 0
+- 真机：无 aarch64 真机（集群 5 台全 x86_64）；原生侧证据在 CI `native-arm64` job
+
+### 四 CI 红收口（ci_known_red.tsv：删 5 行 · 删除而非延期）
+- 删 `m523_dup_toplevel` / `m523_fatal_uncatchable`（到期 2026-12-22）：M528 的 C 轨同步落地后
+  CI `原生 aarch64 自举自证` job **success**（run 51213848030 @ db47706f）⇒ **M533 验收判据 #1 实证**
+- 删 `gate_timeouts` / `m400_baseline_feedback`（到期 2026-12-22）：本地全量门 j7 两门 OK（73s / 592s）
+  + CI「工具链自举质量门」success（check_gate_timeouts 在该 job）
+- 删 `m511_str_slice_big`（到期 2026-12-16）：最新 CI run 红门表里已无它
+- 唯一仍红 job：`多架构交叉编译 + qemu 验证（armv7，M67）` —— 见 §五；未修好前由仓外自动登记表兜着（到期 2026-12-29）
+
+### 五 两处 CI 红修复
+- **Release el7 RPM 红**（M532 命名统一的漏改）：`packaging/puxian.spec` 的 `Source0` / `%setup -n`
+  还是 `puxian-%{version}-%{pxsha}`，而 M532 起主包叫 `puxian-<ver>-linux-x86_64.tar.gz`
+  ⇒ `error: File /root/rpmbuild/SOURCES/puxian-0.2.532-db47706.tar.gz: No such file or directory`
+  - 修：spec 改 `puxian-%{version}-linux-%{_target_cpu}.tar.gz` + `%setup -q -n puxian-%{version}-linux-%{_target_cpu}`；
+    `packaging/build_rpm.sh` 把 SOURCES 内的名钉成 `puxian-$VER-linux-$(uname -m).tar.gz` 并**校验 tarball 顶层目录同名**
+    （不等即响亮报错）—— 本地 rpmbuild -bb 实测出 `puxian-0.2.532-1.m532.el9.x86_64.rpm`
+- **armv7 CI 偶发红**（连续 3 轮：`curl 000 ≠ 200（10s 内未就绪）`）：qemu-arm 模拟下 http 起服 >10s
+  - 修：`examples/m67_multiarch/verify.sh` 轮询窗口 40 → 160（约 40s）· 文案同步
+
+### 六 版本
+- bump `0.2.532 → 0.2.533` · `rebake_bin.sh --rebake-all` 14 件 · golden 重定基 · `emitc_freeze` 重定基
+
 ## M532（2026-12-23）：Windows 发布包补 pxvm.exe —— `.pxe` 轻轨在 Windows 上可跑
 
 > **一句话**：Windows 侧 pxc.exe 早已能 `--emit-pxe`、VM 引擎也在 Windows runtime 对象里，**缺的只是宿主件**。

@@ -124,7 +124,16 @@ echo "   tarball: $TARBALL ($(du -h "$TARBALL" | cut -f1))"
 
 # ---- 2) rpmbuild -bb（Release 后缀带 .el<dist>，与仓库目录 dist 对齐）----
 mkdir -p "$RPM_TOP"/{SPECS,SOURCES,RPMS,SRPMS,BUILD,BUILDROOT}
-cp "$TARBALL" "$RPM_TOP/SOURCES/$(basename "$TARBALL")"
+# M533：spec 的 Source0/%setup 按统一命名（puxian-<ver>-linux-<arch>）钉死 ⇒
+#   SOURCES 里的文件名与 tarball 顶层目录名都必须是它（M532 改 tarball 名后漏改 spec，
+#   Release el7 job 红：error: File /root/rpmbuild/SOURCES/puxian-0.2.532-db47706.tar.gz）。
+_SRC_NAME="puxian-$VER-linux-$(uname -m)"
+_TAR_TOP="$(tar tzf "$TARBALL" 2>/dev/null | head -1 | cut -d/ -f1)"
+[ "$_TAR_TOP" = "$_SRC_NAME" ] || {
+    echo "❌ tarball 顶层目录（$_TAR_TOP）≠ spec/Source0 期望（$_SRC_NAME）—— 命名漂移，rpmbuild 必红" >&2
+    exit 1
+}
+cp "$TARBALL" "$RPM_TOP/SOURCES/$_SRC_NAME.tar.gz"
 RPM_ARGS=(--define "_topdir $RPM_TOP" --define "pxver $VER" --define "pxtag $MILESTONE" --define "pxsha $SHA")
 [ -n "$DL" ] && RPM_ARGS+=(--define "dist .el$DL")
 rpmbuild -bb "${RPM_ARGS[@]}" packaging/puxian.spec

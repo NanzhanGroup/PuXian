@@ -5,7 +5,7 @@
 #   rpmbuild -bb \
 #     --define "_sourcedir <dir>" \
 #     --define "pxtag m72"          # 里程碑（Release 字段）
-#     --define "pxsha 2e6ac8d"      # commit short sha（Source 名拼接）
+#     --define "pxsha 2e6ac8d"      # commit short sha（仅日志/追溯用；M533 起不再进 Source 名）
 #     packaging/puxian.spec
 # 布局（对齐 tools/px argv0 自发现：软链 /usr/bin/px → 包根/tools/px，
 #   /usr/bin/pxc → px（兼容别名，M86-S0），任意 cwd 可用，免 PX_STDLIB）：
@@ -29,7 +29,10 @@ License:        Apache-2.0
 URL:            https://github.com/NanzhanGroup/PuXian
 # M274：tarball 名去冗余（版本第三段已含里程碑号）⇒ Source0/%setup 必须同步，
 #   否则 rpmbuild 报 Source0 缺失。**Release 段刻意保留 %{pxtag}**（版本序载体，见文件头）。
-Source0:        puxian-%{version}-%{pxsha}.tar.gz
+# M533：主包 tarball 名 M532 起是 puxian-<ver>-linux-<arch>.tar.gz（统一命名）⇒
+#   Source0/%setup 必须跟着走，否则 Release el7 job 红在
+#   「error: File /root/rpmbuild/SOURCES/puxian-0.2.532-db47706.tar.gz: No such file」。
+Source0:        puxian-%{version}-linux-%{_target_cpu}.tar.gz
 
 # pxc build 需要 C 编译器（gcc 静态链接 .px → ELF）
 Requires:       gcc
@@ -72,7 +75,7 @@ locates its package root via argv[0] resolution, so it works from any
 directory without PX_STDLIB.
 
 %prep
-%setup -q -n puxian-%{version}-%{pxsha}
+%setup -q -n puxian-%{version}-linux-%{_target_cpu}
 
 %install
 rm -rf %{buildroot}

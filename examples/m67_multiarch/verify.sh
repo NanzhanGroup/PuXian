@@ -107,13 +107,15 @@ run_arch() {
     local SRV=$!
     local RESP=""
     local n=0
-    while [ "$RESP" != "200" ] && [ "$n" -lt 40 ]; do
+    # M533：armv7 CI 连续 3 轮红在「curl 000 ≠ 200（10s 内未就绪）」——
+    #   qemu-arm 模拟下 http 服务起服超过 10s（本地快、CI 4 vCPU 慢）；轮询窗口 40 ⇒ 160（~40s）
+    while [ "$RESP" != "200" ] && [ "$n" -lt 160 ]; do
         sleep 0.25
         RESP=$(curl -s -m 2 -o "$TMPD/$arch-body" -w "%{http_code}" "http://127.0.0.1:$port/" 2>/dev/null)
         n=$((n + 1))
     done
     kill "$SRV" 2>/dev/null
-    [ "$RESP" = "200" ] || { cat "$TMPD/$arch-http.log"; fail "$arch curl $RESP ≠ 200（10s 内未就绪）"; }
+    [ "$RESP" = "200" ] || { cat "$TMPD/$arch-http.log"; fail "$arch curl $RESP ≠ 200（40s 内未就绪）"; }
     grep -q "m67-multiarch-http-ok" "$TMPD/$arch-body" || fail "$arch body 不符"
     ok "$arch http 200 + body"
 
