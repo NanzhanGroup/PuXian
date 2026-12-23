@@ -4243,6 +4243,37 @@ jobs:
           cp -f "$RUNNER_TEMP/nb/pxc" bootstrap/pxc
           file bootstrap/pxc
 
+      # M536（S4）：原生自举 12 件 + pxvm 在 Darwin 上跑通（与 native-arm64 job 同口径：
+      #   件清单只有一处 selfhost/build_native_tools.sh）。macOS 上不带 --no-check 的话
+      #   m201 能力面门要跑 Linux 版 timeout/耗时大 —— 这里用同判据的轻量版（native_symbols ≥300
+      #   + 关键家族逐个在），完整门仍在 Linux 宿主（m201_interp_ffi）。
+      - name: 原生自举 12 件 + pxvm（M536 · build_native_tools.sh）
+        run: |
+          set -eo pipefail
+          if ! bash selfhost/build_native_tools.sh --dir bootstrap --no-check 2>&1 | tee "$RUNNER_TEMP/bnt.log"; then
+            echo "::error::原生工具现编失败"
+            grep -E '❌' "$RUNNER_TEMP/bnt.log" | sed 's/^/::error::bnt /' || true
+            tail -30 "$RUNNER_TEMP/bnt.log" | sed 's/^/::error::bnt /'
+            exit 1
+          fi
+          for f in pxc pxi pxl pxpar pxfmt pxbench pxcheck pxdoc pxlint pxlsp pxmcp pxtest pxvm; do
+            test -x "bootstrap/$f" || { echo "::error::缺 bootstrap/$f"; exit 1; }
+          done
+          echo "── 解释器件能力面（pxi 必须 --full · 缺陷 241）"
+          ./bootstrap/pxi examples/m201_interp_ffi/probe/dump_symbols.px > "$RUNNER_TEMP/syms.txt" 2>&1 || {
+            tail -5 "$RUNNER_TEMP/syms.txt" | sed 's/^/::error::syms /'; exit 1; }
+          n="$(wc -l < "$RUNNER_TEMP/syms.txt" | tr -d ' ')"
+          echo "native_symbols count=$n"
+          test "$n" -ge 300 || { echo "::error::pxi native 能力面太小（$n < 300）⇒ --full 没生效"; exit 1; }
+          miss=""
+          for k in zlib_compress sqlite_open aes_encrypt rsa_gen_key ed25519_keygen xml_parse ws_serve zip_pack img_decode; do
+            grep -qx "$k" "$RUNNER_TEMP/syms.txt" || miss="$miss $k"
+          done
+          test -z "$miss" || { echo "::error::pxi 缺 native:$miss"; exit 1; }
+          echo "── pxvm（.pxe 宿主）"
+          ./bootstrap/pxvm --version | head -1 || { echo "::error::pxvm 起不来"; exit 1; }
+          echo "NATIVE-TOOLS-OK"
+
       - name: hello 对拍 + kqueue 事件循环冒烟（examples/m535_kqueue/run.sh）
         run: |
           set -o pipefail

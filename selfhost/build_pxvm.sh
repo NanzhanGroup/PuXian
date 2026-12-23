@@ -76,11 +76,18 @@ if [ "${1:-}" = "--self-test" ]; then
 fi
 
 ARCH="$(uname -m)"
+# M536：Darwin（macOS）分支 —— cc=clang、无 -static、三方库 lib-darwin、一律无 QUIC
+#   （同 selfhost/native_bootstrap.sh 的 M535 口径：macOS 没有 ngtcp2/openssl-quictls 静态库）
+IS_DARWIN=0
+[ "$(uname -s 2>/dev/null)" = "Darwin" ] && IS_DARWIN=1
 case "$ARCH" in
     x86_64)        TA=x86_64 ;  NQ="" ;            NQ_MODE=0 ;;
     aarch64|arm64) TA=aarch64 ; NQ="-DPX_NO_QUIC" ; NQ_MODE=1 ;;
     *) echo "build_pxvm: 不支持的宿主架构 $ARCH（已知 x86_64 / aarch64）" >&2; exit 3 ;;
 esac
+if [ "$IS_DARWIN" = 1 ]; then
+    NQ="-DPX_NO_QUIC"; NQ_MODE=1
+fi
 # M454（缺陷 976）：PXVM_NOQUIC=1 在 x86_64 上强制「无 QUIC」档 —— 这是**回归判据**用的开关：
 #   aarch64 的失败在 x86_64 上复现不出来（x86 有 QUIC 库，链接不会报未定义引用），
 #   而「无 QUIC 档是否真的把 QUIC 对象剔除干净」这个判据本身与架构无关，
@@ -94,9 +101,14 @@ fi
 NEG_OLD="${PXVM_REPRO_OLD:-0}"
 [ "$NEG_OLD" = 1 ] && echo "build_pxvm: [负控] 复现旧路径（默认档预热 + 空 cuts 取档 + 不过滤对象）" >&2
 
-CC="${PX_CC:-gcc}"
+if [ "$IS_DARWIN" = 1 ]; then CC="${PX_CC:-clang}"; else CC="${PX_CC:-gcc}"; fi
 # 目标架构静态库：x86_64 用仓库默认布局；aarch64 用 -aarch64 预置（同 native_bootstrap.sh）
-if [ "$TA" = x86_64 ]; then
+# M536：macOS 用 tools/build_darwin_libs.sh 现编的 lib-darwin 三件 + sqlite3-darwin.o
+if [ "$IS_DARWIN" = 1 ]; then
+    MB="$RT/mbedtls/lib-darwin"
+    ZL="$RT/third_party/zlib/lib-darwin"
+    SQLITE_O="$RT/third_party/sqlite3/sqlite3-darwin.o"
+elif [ "$TA" = x86_64 ]; then
     MB="$RT/mbedtls/lib"
     ZL="$RT/third_party/zlib/lib"
     SQLITE_O="$RT/third_party/sqlite3/sqlite3.o"
@@ -176,10 +188,15 @@ fi
 # 3) 编译 pxvm 侧两件（pxe.c loader + pxvm.c 宿主）
 INC="-I$SEM -I$RT/mbedtls/include -I$RT/third_party/miniz -I$RT/third_party/sqlite3 \
      -I$RT/third_party/zlib -I$RT/third_party/ngtcp2/include -I$RT/third_party/openssl/include -I$RT"
+# M536：macOS —— epoll→kqueue 垫片 + runtime.h 的 "darwin/shim/darwin_port.h"（同 tools/px 口径）
+[ "$IS_DARWIN" = 1 ] && INC="-I$RT/darwin/shim -I$RT $INC"
 # M442-S3：版本号由 tools/px 注入（发布自检 ⑥ 用 `pxvm --version` 判「件是否可执行」）
 PXVM_VER="$("$PX" --version 2>/dev/null | awk '{print $2}')"
 [ -n "$PXVM_VER" ] || PXVM_VER="0.0.0-dev"
-CF="-O2 -pthread -static -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DEFAULT_FOREIGN_KEYS=1 -DPXVM_VER=\"$PXVM_VER\" $NQ"
+CF="-O2 -pthread -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DEFAULT_FOREIGN_KEYS=1 -DPXVM_VER=\"$PXVM_VER\" $NQ"
+# M536：macOS 无 -static（libSystem 只提供动态版）、无 libdl
+LINK_STATIC="-static"; LINK_LIBS="-lm -ldl"
+if [ "$IS_DARWIN" = 1 ]; then LINK_STATIC=""; LINK_LIBS="-lm"; else CF="$CF -static"; fi
 for src in pxe pxvm; do
     if ! $CC -c $CF $INC -o "$WORK/$src.o" "$RT/$src.c" 2>"$WORK/$src.log"; then
         echo "build_pxvm: 编译 $src.c 失败 —— $(tail -5 "$WORK/$src.log" | tr '\n' ' ')" >&2
@@ -196,7 +213,8 @@ VFP=""
 if VFP="$("$PX" norm --join "$RT/pxe.c" "$RT/pxe.h" "$RT/pxvm.c" 2>/dev/null)" && [ -n "$VFP" ]; then
     :
 else
-    VFP="$(cat "$RT/pxe.c" "$RT/pxe.h" "$RT/pxvm.c" | sha256sum | cut -c1-16)"
+    # M536：macOS 无 sha256sum（有 shasum）—— 回落路径同口径
+    VFP="$(cat "$RT/pxe.c" "$RT/pxe.h" "$RT/pxvm.c" | { command -v sha256sum >/dev/null 2>&1 && sha256sum || shasum -a 256; } | cut -c1-16)"
 fi
 cat > "$WORK/fp.c" <<EOF
 /* M442-S3：入库 pxvm 的来源指纹（host-only 常量，不进任何语义） */
@@ -214,9 +232,9 @@ if [ "$NQ_MODE" = 1 ] && [ "$NEG_OLD" != 1 ]; then
     # 双保险（缺陷 976）：即使将来取档口径又漂了，对象集里也不许出现 QUIC 四件。
     OBJS="$(printf '%s\n' $OBJS | grep -vE '/(runtime_quic|runtime_h3|runtime_h3_qpack|runtime_h3_qpack_dyn)\.o$')"
 fi
-$CC -static -pthread -o "$OUT" "$WORK/pxvm.o" "$WORK/pxe.o" "$WORK/fp.o" $OBJS "$SQLITE_O" \
+$CC $LINK_STATIC -pthread -o "$OUT" "$WORK/pxvm.o" "$WORK/pxe.o" "$WORK/fp.o" $OBJS "$SQLITE_O" \
     "$MB/libmbedtls.a" "$MB/libmbedx509.a" "$MB/libmbedcrypto.a" \
-    $QUIC_LIBS "$ZL/libz.a" -lm -ldl 2>"$WORK/link.log" || {
+    $QUIC_LIBS "$ZL/libz.a" $LINK_LIBS 2>"$WORK/link.log" || {
     echo "build_pxvm: 链接失败 —— $(tail -5 "$WORK/link.log" | tr '\n' ' ')" >&2
     exit 3
 }
@@ -230,4 +248,4 @@ fi
 # 自证：指纹真的链进去了（否则 --check 会判「无内嵌指纹」）
 grep -aq "PXRT-${RTKEY}" "$OUT" 2>/dev/null || { echo "build_pxvm: 产物内缺 PXRT 指纹（链接被丢？）" >&2; exit 3; }
 grep -aq "PXVMFP-${VFP}" "$OUT" 2>/dev/null || { echo "build_pxvm: 产物内缺 PXVMFP 指纹" >&2; exit 3; }
-echo "pxvm OK: $OUT （$(stat -c %s "$OUT") B · $TA · PXRT-${RTKEY} · PXVMFP-${VFP}）"
+echo "pxvm OK: $OUT （$(stat -c %s "$OUT" 2>/dev/null || stat -f %z "$OUT") B · $TA · PXRT-${RTKEY} · PXVMFP-${VFP}）"

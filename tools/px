@@ -133,6 +133,19 @@ RT_DIR="$PXC_HOME/runtime"
 # 0=非 Windows；1=Windows（cc 名含 mingw/windows）。rt_src_files / rt_key /
 # rt_cache_compile / 链接分支都读它，避免在多处重复判 cc 名。
 PX_TARGET_WIN=0
+# ---- M536：Darwin 默认标记 ----
+# 为什么：rt_src_files / rt_cache_compile / 链接段都读 PX_TARGET_MAC。build 路径按 --target **重设**，
+#   但 `px rtcache` / `px rtkey` 这类 standalone 子命令不经过 build 的解析 ⇒ 在 macOS 宿主上原来
+#   会按「无 mac 垫片」算键并编译：rt_src_files 不含 darwin/shim/darwin_compat.c，common 也不带
+#   -I$RT_DIR/darwin/shim ⇒ runtime.h 的 #ifdef __APPLE__ include "darwin/shim/darwin_port.h"
+#   在扁平化的缓存目录里解析不到（build_pxvm.sh 在 Darwin 上正好走 rtcache）。
+#   与下面 BSD 垫片同口径：Linux 上可用 PX_OS_OVERRIDE=Darwin 模拟（自测用）。
+if [ -z "${PX_TARGET_MAC:-}" ]; then
+    case "${PX_OS_OVERRIDE:-$(uname -s 2>/dev/null)}" in
+        Darwin) PX_TARGET_MAC=1 ;;
+        *)      PX_TARGET_MAC=0 ;;
+    esac
+fi
 SELFHOST_VER="0.2.535"
 SELFHOST_MILESTONE="M-B9a"   # 自举内核血统标识（M87 起用户可见版本=RELEASE_VER，此标识留内部诊断用）
 
