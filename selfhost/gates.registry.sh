@@ -3484,3 +3484,14 @@ run m535_kqueue bash selfhost/check_m535_kqueue.sh
 # ══════════════════════════════════════════════════════════════════════
 gate_timeout m535_kqueue_example 300
 run m535_kqueue_example bash examples/m535_kqueue/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M536（2026-12-23）：examples/m536_http_serve 覆盖入口（Darwin 专属示例 · 服务面）
+#   · 动态判据（http_serve 起服 + keep-alive + 8 连接并发 + 64KB 大响应）在 GitHub CI 的
+#     macos job 跑（.github/workflows/ci.yml · macos → examples/m536_http_serve/run.sh）
+#   · Linux 宿主只做静态守卫 + 响亮跳过（[585-SKIP-LOUD]）—— 本门就是 examples 覆盖账
+#     （m421_examples_coverage）要的「已注册 run 入口」
+#   判据：见 examples/m536_http_serve/verify.sh 头注。
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m536_http_serve 300
+run m536_http_serve bash examples/m536_http_serve/verify.sh

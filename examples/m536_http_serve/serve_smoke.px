@@ -1,0 +1,84 @@
+# m536_http_serve/serve_smoke.px —— M536：macOS 服务面冒烟
+#   （http_serve 起服 + keep-alive + 8 连接并发 + 64KB 大响应）
+#
+# 为什么需要这一层（M535 只验了 hello 逐字节对拍 + kqueue keep-alive 冒烟）：
+#   http_serve 是「事件循环 → 分派 → 写回」整条服务面；macOS 上 epoll 原语由
+#   runtime/darwin/shim/darwin_compat.c 建在 kqueue 上（调用点零改动）。
+#   要证明**服务面**在 kqueue 后端上跑得通，最小充分用例 =
+#     A 同一连接 keep-alive 三轮（空闲连接必须挂回 kqueue 被事件唤醒）
+#     B 8 条连接同时在飞（事件循环必须同时盯住多个 fd）
+#     C 64KB 大响应（写路径 EVFILT_WRITE 要能写全）
+#
+# 负控：m535_kqueue 门（selfhost/check_m535_kqueue.sh）已在 mock kqueue 上对 shim 做
+#   四条变异（漏 DEL / 漏 RDHUP 映射 / 同 fd 不合并 / 漏 EV_CLEAR）—— 后端写错 ⇒ 本条必红。
+# 判据（全部要过）：见 run.sh 头注。
+
+def handler(req):
+    var p = req["path"]
+    if p == "/ping":
+        return {"status": 200, "body": "pong"}
+    if p == "/hello":
+        return {"status": 200, "body": "http-serve-ok"}
+    if p == "/big":
+        var b = ""
+        var i = 0
+        while i < 1024:
+            b = b + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            i = i + 1
+        return {"status": 200, "body": b}
+    return {"status": 404, "body": "not-found"}
+
+spawn http_serve(18536, handler)
+sleep(400)
+
+# ── A：keep-alive（同一连接三轮 —— 空闲连接必须挂回 kqueue 事件循环）──
+var s = tcp_connect("127.0.0.1", 18536)
+tcp_send(s, "GET /hello HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n")
+var a1 = tcp_recv(s, 65536)
+assert(contains(a1, "http-serve-ok"), "A1 keep-alive 第1请求 200")
+sleep(50)
+tcp_send(s, "GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n")
+var a2 = tcp_recv(s, 65536)
+assert(contains(a2, "pong"), "A2 同连接第2请求经事件循环派发")
+tcp_send(s, "GET /hello HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+var a3 = tcp_recv(s, 65536)
+assert(contains(a3, "http-serve-ok"), "A3 第3请求 200")
+tcp_close(s)
+
+# ── B：并发 8 条连接同时在飞 ──
+var socks = []
+var i = 0
+while i < 8:
+    var c = tcp_connect("127.0.0.1", 18536)
+    tcp_send(c, "GET /hello HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    socks.append(c)
+    i = i + 1
+var ok = 0
+i = 0
+while i < 8:
+    var rr = tcp_recv(socks[i], 65536)
+    if contains(rr, "http-serve-ok"):
+        ok = ok + 1
+    tcp_close(socks[i])
+    i = i + 1
+assert(ok == 8, "B 并发 8 连接全部 200（实得 " + str(ok) + "）")
+
+# ── C：64KB 大响应（写路径 EVFILT_WRITE 走全）──
+var c2 = tcp_connect("127.0.0.1", 18536)
+tcp_send(c2, "GET /big HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+var got = ""
+var guard = 0
+while guard < 200:
+    var r = tcp_recv_ex(c2, 65536)
+    var d = r["data"]
+    if d != "":
+        got = got + d
+    if r["eof"] == true:
+        break
+    if d == "":
+        break
+    guard = guard + 1
+tcp_close(c2)
+assert(len(got) >= 65536, "C 64KB 大响应收全（实得 " + str(len(got)) + "）")
+
+print("M536 HTTP_SERVE SMOKE PASSED")

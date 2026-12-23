@@ -4282,6 +4282,16 @@ jobs:
           fi
           grep -q "KQUEUE-BACKEND-OK" "$RUNNER_TEMP/m535.log" || { echo "::error::缺 KQUEUE-BACKEND-OK"; exit 1; }
 
+      # M536（S5）：服务面 —— http_serve 起服 + keep-alive + 8 连接并发 + 64KB 大响应
+      #   （同一份 epoll→kqueue 后端；Linux 宿主只做静态守卫，动态判据只在这里跑）
+      - name: 服务面冒烟（examples/m536_http_serve/run.sh）
+        run: |
+          set -o pipefail
+          if ! bash examples/m536_http_serve/run.sh ${{ matrix.arch }} 2>&1 | tee "$RUNNER_TEMP/m536.log"; then
+            tail -30 "$RUNNER_TEMP/m536.log" | sed 's/^/::error::m536 /'; exit 1
+          fi
+          grep -q "HTTP-SERVE-OK" "$RUNNER_TEMP/m536.log" || { echo "::error::缺 HTTP-SERVE-OK"; exit 1; }
+
       - name: 失败诊断（注解一条）
         if: failure()
         run: tail -30 "$RUNNER_TEMP/m535.log" 2>/dev/null | sed 's/^/::error::m535 /' || true

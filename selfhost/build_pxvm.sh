@@ -172,7 +172,12 @@ fi
 strings -n3 "$SEM"/*.o > "$WORK/objs.strings" 2>/dev/null
 miss=""
 for k in sqlite_open aes_encrypt rsa_gen_key ed25519_keygen zlib_compress xml_parse ws_serve zip_pack img_decode; do
-    grep -qx -- "$k" "$WORK/objs.strings" || miss="$miss $k"
+    # M536：Darwin（Mach-O）符号带前导下划线（_sqlite_open）—— 两种写法都认
+    if grep -qx -- "$k" "$WORK/objs.strings" || { [ "$IS_DARWIN" = 1 ] && grep -qx -- "_$k" "$WORK/objs.strings"; }; then
+        :
+    else
+        miss="$miss $k"
+    fi
 done
 [ -z "$miss" ] || { echo "build_pxvm: runtime 对象缺 $miss（选中 $SEM 不是全量档 ⇒ 检查 --full 预热是否生效）" >&2; exit 3; }
 # 自证 2（M454 · 缺陷 976）：无 QUIC 档取到的目录里**不许**有 QUIC 对象。
@@ -242,7 +247,7 @@ $CC $LINK_STATIC -pthread -o "$OUT" "$WORK/pxvm.o" "$WORK/pxe.o" "$WORK/fp.o" $O
 # 自证 3（M454 · 缺陷 976）：无 QUIC 档的产物里**不许**有 QUIC 符号。
 #   这一条与「链接成功」互补：链接成功只证明「缺的库没被引用」，符号扫描证明「QUIC 真的不在里面」。
 if [ "$NQ_MODE" = 1 ]; then
-    qs="$(nm "$OUT" 2>/dev/null | grep -E ' (ngtcp2_|nghttp3_|SSL_)' | head -3 | awk '{print $3}' | tr '\n' ' ')"
+    qs="$(nm "$OUT" 2>/dev/null | grep -E ' _?(ngtcp2_|nghttp3_|SSL_)' | head -3 | awk '{print $3}' | tr '\n' ' ')"
     [ -z "$qs" ] || { echo "build_pxvm: 无 QUIC 档的产物仍带 QUIC 符号（$qs）—— 对象过滤没生效" >&2; exit 3; }
 fi
 # 自证：指纹真的链进去了（否则 --check 会判「无内嵌指纹」）
