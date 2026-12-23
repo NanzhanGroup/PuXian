@@ -17,6 +17,8 @@
 #   A5 规模锚点：tarball ≥2 · 清单行 ≥2（防「空集 ⊇ 空集」的假绿）。
 #   A6 Windows 发行包 puxian-<ver>-windows-x86_64.zip 必须在位 + 在 sha256sums.txt + 哈希一致
 #      （M524 · 缺陷 1235：v0.2.476 起 43 版都没挂 zip，发布链从来不产/不挂）。
+#   A7 macOS 发行包 puxian-<ver>-macos-x86_64.tar.gz 必须在位 + 在 sha256sums.txt + 哈希一致
+#      （M536 判据 5 · 2026-12-23 用户追问后补：M535 只做到 CI 能跑，没有可下载的 Mac 包）。
 #
 # 用法：
 #   packaging/check_release_assets.sh <含发布资产的目录> <tag>
@@ -37,7 +39,8 @@ selftest() {
     printf 'main content\n' > "$W/good/puxian-1.0.0-linux-x86_64.tar.gz"
     printf 'arm content\n'  > "$W/good/puxian-1.0.0-linux-aarch64-bootstrap.tar.gz"
     printf 'win content\n'  > "$W/good/puxian-1.0.0-windows-x86_64.zip"
-    ( cd "$W/good" && sha256sum puxian-1.0.0-linux-x86_64.tar.gz puxian-1.0.0-linux-aarch64-bootstrap.tar.gz puxian-1.0.0-windows-x86_64.zip > sha256sums.txt )
+    printf 'mac content\n'  > "$W/good/puxian-1.0.0-macos-x86_64.tar.gz"
+    ( cd "$W/good" && sha256sum puxian-1.0.0-linux-x86_64.tar.gz puxian-1.0.0-linux-aarch64-bootstrap.tar.gz puxian-1.0.0-windows-x86_64.zip puxian-1.0.0-macos-x86_64.tar.gz > sha256sums.txt )
     sha256sum "$W/good/puxian-1.0.0-linux-aarch64-bootstrap.tar.gz" | awk '{print $1"  puxian-1.0.0-linux-aarch64-bootstrap.tar.gz"}' > "$W/good/puxian-1.0.0-linux-aarch64-bootstrap.tar.gz.sha256"
 
     if bash "$0" "$W/good" v1.0.0 > "$W/s1.log" 2>&1; then sok "S1 完整资产 ⇒ 绿"
@@ -80,6 +83,13 @@ selftest() {
     ( cd "$W/winnosum" && sha256sum puxian-1.0.0-linux-x86_64.tar.gz puxian-1.0.0-linux-aarch64-bootstrap.tar.gz > sha256sums.txt )
     if bash "$0" "$W/winnosum" v1.0.0 > "$W/s7.log" 2>&1; then sno "S7 zip 不在清单里应判红"
     else grep -q 'puxian-1.0.0-windows-x86_64.zip 不在 sha256sums.txt' "$W/s7.log" && sok "S7 zip 不在清单判红且指名（A6/A1）" || sno "S7 红但没指名清单"; fi
+
+    # S8 缺 macOS 发行包（M536 判据 5：再漏，assets-verify 自己红）
+    cp -r "$W/good" "$W/nomac"
+    rm -f "$W/nomac"/puxian-1.0.0-macos-x86_64.tar.gz
+    ( cd "$W/nomac" && sha256sum puxian-1.0.0-linux-x86_64.tar.gz puxian-1.0.0-linux-aarch64-bootstrap.tar.gz puxian-1.0.0-windows-x86_64.zip > sha256sums.txt )
+    if bash "$0" "$W/nomac" v1.0.0 > "$W/s8.log" 2>&1; then sno "S8 缺 macOS 包应判红"
+    else grep -q 'macOS' "$W/s8.log" && sok "S8 缺 macOS 发行包判红且指名（A7）" || sno "S8 红但没指名 macOS"; fi
 
     echo "══ 自证：$p 通过 / $f 失败 ══"
     rm -rf "$W"
@@ -161,6 +171,22 @@ if [ -f "$DIR/$WZIP" ]; then
     fi
 else
     bad "缺 Windows 发行包 $WZIP（发布链没产/没挂 —— 缺陷 1235）"
+fi
+
+# ── A7（M536 · 判据 5）：macOS x86_64 发行包必须在位 + 在清单里 + 哈希一致 ────────
+MZIP="puxian-${VER}-macos-x86_64.tar.gz"
+if [ -f "$DIR/$MZIP" ]; then
+    ok "macOS 发行包在位（$MZIP）"
+    mexp="$(awk -v n="$MZIP" '$2 == n || $2 == "*"n {print $1}' "$SUMS" | head -1)"
+    if [ -z "$mexp" ]; then
+        bad "$MZIP 不在 sha256sums.txt 里（下载者用清单核不到它）"
+    elif [ "$(sha256sum "$DIR/$MZIP" | awk '{print $1}')" = "$mexp" ]; then
+        ok "$MZIP 哈希与清单一致"
+    else
+        bad "$MZIP sha256 与清单不一致（清单 ${mexp:0:12}… ⇄ 实际）"
+    fi
+else
+    bad "缺 macOS 发行包 $MZIP（M536 判据 5：M535 只做到 CI 能跑，没有可下载的 Mac 包）"
 fi
 
 echo ""

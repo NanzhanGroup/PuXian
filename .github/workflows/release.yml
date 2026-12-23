@@ -453,8 +453,79 @@ jobs:
   # 判据见 packaging/check_release_assets.sh（A1 每个 tarball 在清单且哈希一致 ·
   #   A2 清单无悬空条目 · A3 sidecar ⇄ 清单不许矛盾 · A4 aarch64 包必须在 · A5 规模锚点）。
   # ============================================================
+  # ============================================================
+  # M536（2026-12-23 · 用户追问后补进 M536 验收判据 5）：macOS x86_64 发行包
+  # ------------------------------------------------------------
+  # 目的是给 Mac 用户一个能下载的产物（M535 只做到 CI 上能编能跑）。
+  # · runner = macos-15-intel（x86_64）
+  # · 与 Linux 主包同样：建三方库 → 原生自举 → 12 件+pxvm → 打包 → 包内自验
+  # · 未签名（codesign/公证属后续，见 M536-PLAN §六）；包内 README-macOS.md 写 xattr 放行
+  # · needs bootstrap-arm64：让 sha256sums.txt 的追加是**串行**的（两个 job 都改同一文件）
+  # ============================================================
+  macos-x86_64:
+    name: macOS x86_64 发行包（M536）
+    needs: [bootstrap-arm64]
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+          fetch-depth: 1
+
+      - name: 环境自述
+        run: |
+          uname -a; sw_vers; clang --version | head -1
+
+      - name: 现编 darwin 三方静态库
+        run: |
+          set -o pipefail
+          bash tools/build_darwin_libs.sh 2>&1 | tee "$RUNNER_TEMP/darwin-libs.log" | tail -2
+          grep -q "DARWIN-LIBS-OK" "$RUNNER_TEMP/darwin-libs.log" || { echo "::error::缺 DARWIN-LIBS-OK"; exit 1; }
+
+      - name: 原生自举 pxc
+        run: |
+          set -o pipefail
+          bash selfhost/native_bootstrap.sh --outdir "$RUNNER_TEMP/nb" --no-prove 2>&1 | tee "$RUNNER_TEMP/nb.log" | tail -2
+          grep -q "NATIVE-BOOTSTRAP-OK" "$RUNNER_TEMP/nb.log" || { echo "::error::缺 NATIVE-BOOTSTRAP-OK"; exit 1; }
+          cp -f "$RUNNER_TEMP/nb/pxc" bootstrap/pxc
+
+      - name: 原生自举 12 件 + pxvm
+        run: |
+          set -eo pipefail
+          bash selfhost/build_native_tools.sh --dir bootstrap --no-check 2>&1 | tee "$RUNNER_TEMP/bnt.log" | tail -3
+
+      - name: 打 macOS 发行包（含解包自检）
+        run: |
+          set -eo pipefail
+          VER="${PX_RELEASE_TAG#v}"
+          bash tools/make_release_macos.sh --ver "$VER" --out "$RUNNER_TEMP/puxian-${VER}-macos-x86_64.tar.gz" 2>&1 \
+            | tee "$RUNNER_TEMP/mkpkg.log" | tail -4
+          grep -q "MACOS-PKG-OK" "$RUNNER_TEMP/mkpkg.log" || { echo "::error::缺 MACOS-PKG-OK"; exit 1; }
+
+      - name: 上传资产 + 并入 sha256sums.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="$PX_RELEASE_TAG"
+          VER="${TAG#v}"
+          TAR="$RUNNER_TEMP/puxian-${VER}-macos-x86_64.tar.gz"
+          [ -f "$TAR" ] || { echo "::error::缺 $TAR"; ls -l "$RUNNER_TEMP" | sed 's/^/::error::ls /'; exit 1; }
+          gh release upload "$TAG" "$TAR" --clobber --repo "$GITHUB_REPOSITORY"
+          SD="$(mktemp -d)"
+          gh release download "$TAG" -p sha256sums.txt -D "$SD" --repo "$GITHUB_REPOSITORY"
+          HASH="$(shasum -a 256 "$TAR" | awk '{print $1}')"
+          awk -v n="$(basename "$TAR")" '$2 != n' "$SD/sha256sums.txt" > "$SD/sums.tmp" || true
+          mv "$SD/sums.tmp" "$SD/sha256sums.txt"
+          printf '%s  %s\n' "$HASH" "$(basename "$TAR")" >> "$SD/sha256sums.txt"
+          cat "$SD/sha256sums.txt"
+          gh release upload "$TAG" "$SD/sha256sums.txt" --clobber --repo "$GITHUB_REPOSITORY"
+          echo "✅ macOS 包已上传并入清单：$(basename "$TAR") $HASH"
+
   assets-verify:
-    needs: [release, bootstrap-arm64]
+    needs: [release, bootstrap-arm64, macos-x86_64]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

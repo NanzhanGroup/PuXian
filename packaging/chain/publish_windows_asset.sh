@@ -169,7 +169,9 @@ names = {a.get("name") for a in d.get("assets", [])}
 # 就绪判据（缺陷 1248 二段 · 2026-12-20 M525 实测）：光有 sha256sums.txt 不够 ——
 #   release.yml 逐个上传，M525 23:53 时清单已在而 aarch64 引导包还没传完 ⇒ 回验 A4/A5 判红 rc=3。
 #   必须「清单 + aarch64 引导包」都在（清单是工作流后段产物，aarch64 落后于它）。
-print("ready" if ("sha256sums.txt" in names and any(n.endswith("-linux-aarch64-bootstrap.tar.gz") for n in names)) else "assets-incomplete(%d,无sha256sums.txt或aarch64)" % len(names))
+#   M536：再加 macOS 名包（macos-x86_64 job 也要改 sha256sums.txt）—— 不等它就会
+#     本脚本取到旧清单→追加 zip→覆盖上传，与 macos job 的「下载-追加-上传」互踩（lost update）。
+print("ready" if ("sha256sums.txt" in names and any(n.endswith("-linux-aarch64-bootstrap.tar.gz") for n in names) and any(n.endswith("-macos-x86_64.tar.gz") for n in names)) else "assets-incomplete(%d,无sha256sums/aarch64/macos)" % len(names))
 PY
 )"
         [ "$_st" = "ready" ] && { say "Release $TAG 就绪（等了 $(( $(date +%s) - _t0 ))s）"; break; }
