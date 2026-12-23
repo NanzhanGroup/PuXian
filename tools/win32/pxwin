@@ -31,6 +31,9 @@ pxwin — 容器化 wine 运行器
 环境变量:
   PXWIN_IMAGE    覆盖镜像名（默认 localhost/wine-px:8.0）
   PXWIN_DEBUG    =1 时打开 WINEDEBUG 全量输出（默认 -all）
+  PXWIN_NET      容器网络模式（默认空＝podman 默认）；设 none 走 --network=none
+                 （wine 冒烟不需要网络；宿主 iptables 被占/不可用时 netavark
+                  会在起容器前报 "iptables: invalid version number" ⇒ 用 none 绕开）
   PXWIN_DISPLAY  X 显示号（默认 :99）
   PXWIN_SCREEN   Xvfb 分辨率（默认 1280x800x24）
 EOF
@@ -91,6 +94,11 @@ RUN=(podman run --rm -i
      --env LANG=C.UTF-8
      --env LC_ALL=C.UTF-8
      --env DISPLAY=)
+
+# M534：可选网络模式（默认空＝不改 podman 默认）。设 PXWIN_NET=none 时显式 --network=none
+#   —— wire 冒烟不需要网络；宿主 iptables 不可用（或 PATH 有拦截壳）时 netavark 在起容器前
+#   就报 "iptables: invalid version number" ⇒ 容器根本没起。
+[ -n "${PXWIN_NET:-}" ] && RUN+=(--network "${PXWIN_NET}")
 
 # 透传 PX_* 环境变量（垫片的运行时开关，如 PX_WIN_PATH_ANSI=1、PX_WIN_UNIX=native）。
 # 为什么需要：负控（negative control）要能一条命令打开「错误路径」，

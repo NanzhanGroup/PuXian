@@ -1,3 +1,31 @@
+## M534（2026-12-23）：补发轮 —— build_rpm.sh `tar | head` 在 pipefail 下 SIGPIPE(141) 修复（M533 引入）· 让 v0.2.534 的 Release 产出 rpm 仓库
+
+> **一句话**：M533（443b2006）为修 M532 的 spec Source0 红，新增了 tarball 顶层目录校验
+> `_TAR_TOP="$(tar tzf "$TARBALL" 2>/dev/null | head -1 | cut -d/ -f1)"`；脚本 `set -euo pipefail`，
+> `head` 读完首行即关管道 ⇒ 92M tarball 的 `tar` 后续写入吃 **SIGPIPE** ⇒ 整脚本 **exit 141**
+> （Release run 51250637968 · job 158308905261：`tarball: … (92M)` 之后立刻红）。
+> 后果：el9 代签等 4 个 job 全 skipped ⇒ v0.2.533 **无 rpm 资产**（el9=404 el7=404）⇒
+> 镜像停 v0.2.531（mirror-stale）/ release-watch TIMEOUT（m532-release-timeout）。
+> 本轮**产品面零改动**：只改 `packaging/build_rpm.sh` 一行 + 版本位 0.2.533 → 0.2.534。
+
+### 一 修法
+- `packaging/build_rpm.sh`：`tar tzf … | head -1 | cut -d/ -f1` → `tar tzf … | awk -F/ 'NR==1{print $1}'`
+  （awk **不早退**，读完整个流 ⇒ tar 正常写完，无 SIGPIPE；`pipefail` 保持开启不放水）
+- 其余 `| head -1` 点（`ls -t`、`grep -o` 于小输出）未触发（输出小/对端已 EOF），不动
+
+### 二 判据（都跑过）
+```
+C1  负控（旧写法，92M tarball，set -euo pipefail）：bash -c '… tar tzf … | head -1 | cut -d/ -f1' ⇒ rc=141
+C2  正控（新写法，同一 tarball）                                     ⇒ rc=0 top=puxian-0.2.533-linux-x86_64
+C3  本机整链 SKIP_SIGN=1 DIST=9 bash packaging/build_rpm.sh ⇒ rc=0 · 产 puxian-0.2.533-1.m533.el9.x86_64.rpm (71M) + createrepo 就绪
+C4  产品面零改动：runtime/ stdlib/ 零 diff；唯一源码 diff = 7 处版本字面量 + build_rpm.sh 1 行
+```
+
+### 三 由来（补发）
+- v0.2.533 tag 提交 443b2006 的 Release el7 job 红（run 51250637968 · 2026-12-23 12:54Z 起）
+- GATE_5 不许重推已发 tag ⇒ 要让「最新 tag 的 Release 全绿 + rpm 仓库存在」成立，只能补发 v0.2.534
+- Mac ①（原 M534）顺延为 **M535**（沿革见 /data/autodrive/M534-PLAN.md 头 · 沿用 M450→M451 做法）
+
 ## M533（2026-12-23）：aarch64 余项 —— S0 缺件清单实测 · S2 维持合法缺席 · S4 qemu 对拍 · 两处 CI 红收口
 
 > **一句话**：aarch64 到底缺什么，这轮**量了**（不是推论）——v0.2.532 aarch64 `bootstrap/pxi`
