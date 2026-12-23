@@ -567,7 +567,7 @@ rt_src_files() {
     fi
     # ---- M535：macOS 垫片（darwin/shim）随源码入缓存（同 win32 口径：改一字节就冷缓存）----
     if [ "${PX_TARGET_MAC:-0}" = 1 ]; then
-        list="$list darwin/shim/darwin_compat.c darwin/shim/sys/epoll.h"
+        list="$list darwin/shim/darwin_compat.c darwin/shim/sys/epoll.h darwin/shim/darwin_port.h"
     fi
     echo "$list"
 }
@@ -713,8 +713,10 @@ rt_cache_compile() {
         common="-I\"$RT_DIR/win32/shim\" $common -D_WIN32_WINNT=0x0601 -DPX_SPAWN_HAVE_CHDIR=1"
     fi
     # M535：macOS 垫片（sys/epoll.h → kqueue）放 -I 最前（同 win32 口径）
+    #   + -I$RT_DIR：runtime.h 写的是 #include "darwin/shim/darwin_port.h"（带相对路径）
+    #     ⇒ 只有 -I$RT_DIR/darwin/shim 解析不到（CI run 51320258722 实测 red）；补 -I$RT_DIR。
     if [ "${PX_TARGET_MAC:-0}" = 1 ]; then
-        common="-I\"$RT_DIR/darwin/shim\" $common"
+        common="-I\"$RT_DIR/darwin/shim\" -I\"$RT_DIR\" $common"
     fi
     local m
     for m in quic sqlite ws zip xml aes rsa ed25519 img font route zlib h2 onnx; do
