@@ -61,7 +61,7 @@ for f in runtime/mbedtls/lib-darwin/libmbedtls.a runtime/mbedtls/lib-darwin/libm
          runtime/third_party/sqlite3/sqlite3-darwin.o; do
     [ -f "$f" ] || miss="$miss $f"
 done
-[ -z "$miss" ] || { echo "错误: 前置缺件:$miss（先跑 build_darwin_libs.sh / native_bootstrap.sh / build_native_tools.sh）" >&2; exit 1; }
+[ -z "$miss" ] || { echo "错误: 前置缺件:${miss}（先跑 build_darwin_libs.sh / native_bootstrap.sh / build_native_tools.sh）" >&2; exit 1; }   # macOS bash 3.2：$VAR 紧跟多字节字符会被并入变量名 ⇒ ${VAR}
 
 echo "== macOS 发行包: ${NAME} =="
 
