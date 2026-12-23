@@ -149,11 +149,12 @@ if [ "$CHECK" = 1 ]; then
     trap 'rm -rf "$W"' EXIT
     tar -xzf "$PKG" -C "$W" || { echo "❌ 解包失败" >&2; exit 1; }
     cd "$W/$NAME" || exit 1
-    ./tools/px --version | grep -q "$VER" || { echo "❌ px --version 不含 $VER" >&2; exit 1; }
+    # M536：不用「生产 | grep -q」（pipefail 下 SIGPIPE 假红）—— here-string 形态（check_pipe_grep 不检出）
+    grep -q "$VER" <<< "$(./tools/px --version)" || { echo "❌ px --version 不含 $VER" >&2; exit 1; }
     printf 'print("macos-pkg-ok")\n' > hello.px
-    ./tools/px run hello.px | grep -q "macos-pkg-ok" || { echo "❌ 解释运行失败" >&2; exit 1; }
+    grep -q "macos-pkg-ok" <<< "$(./tools/px run hello.px)" || { echo "❌ 解释运行失败" >&2; exit 1; }
     ./tools/px build hello.px > "$W/build.log" 2>&1 || { tail -10 "$W/build.log" >&2; echo "❌ 包内 build 失败" >&2; exit 1; }
-    ./hello/build/hello | grep -q "macos-pkg-ok" || { echo "❌ 包内编译产物运行失败" >&2; exit 1; }
+    grep -q "macos-pkg-ok" <<< "$(./hello/build/hello)" || { echo "❌ 包内编译产物运行失败" >&2; exit 1; }
     echo "   解包自检 OK（px --version / run / build）"
 fi
 
