@@ -70,7 +70,7 @@ jobs:
             esac
           done <<< "$DIFF"
           [ "$BAD" = 0 ] || exit 1
-          echo "✅ 树差自证通过（源码树 = $TAG）"
+          echo "✅ 树差自证通过（源码树 = ${TAG}）"   # macOS /bin/bash 3.2：$VAR 紧跟多字节字符会被并入变量名 ⇒ 一律 ${VAR}
 
       - name: 环境自述
         run: |
