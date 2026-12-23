@@ -133,6 +133,22 @@ tail_for() {  # tail_for <OK|GRACE-OK> <waited_s>
     fi
 }
 
+# ── 主 tarball 体积：按资产名挑，不取 assets 数组首项（M533 超时真因之一）──────
+# 病史：旧实现 tgz=$(... grep -o '"size": *[0-9]*' | head -1) 取的是 API 里**第一个**
+#   资产的 size。M533 起 Release 多了 aarch64 自举件（28.9MB），API 按名字排序它排第一
+#   ⇒ tgz 恒 = 28947068 < TGZ_MIN(60MB) ⇒ judge 恒 FAIL（镜像齐了也判超时）。
+# 现在：按名字挑主包（默认 linux-x86_64.tar.gz）；挑不到返回空（probe 侧退回取最大 size）。
+pick_tgz_size() {  # pick_tgz_size <release-json> [name-substr]
+    local pat="${2:-linux-x86_64.tar.gz}"
+    printf '%s' "$1" | tr -d '\n' | sed 's/"name":/\n&/g' | awk -v pat="$pat" '
+        match($0, /"name": *"[^"]*"/) {
+            n = substr($0, RSTART, RLENGTH); sub(/^"name": *"/, "", n); sub(/"$/, "", n)
+            if (index(n, pat) > 0 && match($0, /"size": *[0-9]+/)) {
+                s = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", s); print s; exit
+            }
+        }'
+}
+
 # ── 自测：离线，不联网、不写真实日志、不通知 ─────────────────────────────
 if [ "$SELFTEST" = 1 ]; then
     # 自测期间日志落临时文件，绝不污染真实台账
@@ -161,6 +177,14 @@ if [ "$SELFTEST" = 1 ]; then
     chk "C4 资产不足(3)"       FAIL "$(judge 3 73943186 "$TAG" "$TAG" 200 200)"
     chk "C5 tarball 太小"      FAIL "$(judge 4 1000 "$TAG" "$TAG" 200 200)"
     chk "N1 空串不当 0（704）" FAIL "$(judge '' '' "$TAG" "$TAG" 200 200)"
+
+    # M533：主 tarball 体积必须按资产名挑（不能取 assets 数组首项）
+    FX1='{"assets":[{"name":"puxian-0.2.533-linux-aarch64-bootstrap.tar.gz","size":28947068},{"name":"puxian-0.2.533-linux-x86_64.tar.gz","size":95927655}]}'
+    chk "T4 tgz 取主包不是首项"   95927655 "$(pick_tgz_size "$FX1")"
+    FX2='{"assets":[{"name":"puxian-0.2.533-linux-x86_64.tar.gz","size":95927655},{"name":"puxian-0.2.533-linux-aarch64-bootstrap.tar.gz","size":28947068}]}'
+    chk "T5 tgz 与顺序无关"       95927655 "$(pick_tgz_size "$FX2")"
+    # 负控：若取到首项（28947068）judge 必 FAIL —— 证明这条判据能红
+    chk "T6 负控 取首项必 FAIL"   FAIL "$(judge 4 28947068 "$TAG" "$TAG" 200 200)"
 
     chk "N2 归一 m394"         394  "$(norm_ms m394)"
     chk "N2 归一 v0.2.394"     394  "$(norm_ms v0.2.394)"
@@ -240,7 +264,8 @@ probe() {  # 一行六个值：assets tgz latest mtag el9 el7
     rel=$(gh_get "/repos/$REPO/releases/tags/$TAG") || rel=""
     latest=$(gh_get "/repos/$REPO/releases/latest" | grep -o '"tag_name": *"[^"]*"' | head -1 | sed 's/.*"\(v[^"]*\)"/\1/')
     assets=$(printf '%s' "$rel" | grep -c '"browser_download_url"')
-    tgz=$(printf '%s' "$rel" | grep -o '"size": *[0-9]*' | head -1 | grep -o '[0-9]*')
+    tgz=$(pick_tgz_size "$rel")
+    [ -n "$tgz" ] || tgz=$(printf '%s' "$rel" | grep -o '"size": *[0-9]*' | grep -o '[0-9]*' | sort -n | tail -1)
     mtag=$(curl -s -m 20 "$MIRROR/version.json" | grep -o '"tag": *"[^"]*"' | head -1 | sed 's/.*"\(v[^"]*\)"/\1/')
     el9=$(curl -s -o /dev/null -m 25 -w '%{http_code}' -I "$MIRROR/rpm/9/x86_64/puxian-$VER-1.$RPM_MS.el9.x86_64.rpm")
     el7=$(curl -s -o /dev/null -m 25 -w '%{http_code}' -I "$MIRROR/rpm/7/x86_64/puxian-$VER-1.$RPM_MS.el7.x86_64.rpm")
