@@ -17,9 +17,9 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/px_s2probe.XXXXXX")" || exit 1
 trap 'rm -rf "${TMP}"' EXIT
 
 cat > "${TMP}/probe.c" <<'PROBE_C'
-#ifndef _XOPEN_SOURCE
-#define _XOPEN_SOURCE 600
-#endif
+/* ⚠️ 别在最顶上 #define _XOPEN_SOURCE —— macOS SDK 会因此把 LOCK_EX / MAP_ANON /
+ *    st_mtimespec / cfmakeraw 等 Darwin 符号一起藏掉（2026-12-23 实测整屏 undeclared）。
+ *    照 runtime 的做法：系统头先照常 include，最后再开 _XOPEN_SOURCE 引 ucontext.h。 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +33,11 @@ cat > "${TMP}/probe.c" <<'PROBE_C'
 #include <time.h>
 #include <unistd.h>
 #include <dirent.h>
+
+/* Darwin 的 ucontext.h 要求 _XOPEN_SOURCE（GC 暂停路径用的 getcontext/setcontext） */
+#ifndef _XOPEN_SOURCE
+#define _XOPEN_SOURCE 600
+#endif
 #include <ucontext.h>
 
 static const char *ename(int e) {
