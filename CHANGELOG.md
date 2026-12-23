@@ -1,3 +1,49 @@
+## M536（2026-12-24）：Mac 化 ② —— 原生自举 12 件 + pxvm · 服务面门 http_serve · S2 平台差异实测 · macOS 发行包进 Release
+
+> **一句话**：macOS 从「能编 hello」走到「**整条工具链能自举、能起服务、有可下载发行包**」——
+> CI macos job 在 Darwin 上现编 12 件 + pxvm（`NATIVE-TOOLS-OK` · native_symbols=383）、跑
+> `http_serve` 服务面门（keep-alive / 8 连接并发 / 64KB 大响应 · `HTTP-SERVE-OK`）、跑 S2 平台差异探针
+> （15 条读数落 `docs/PORTING_MACOS.md` §5）；release.yml 新增 `macos-x86_64` job 产
+> `puxian-<ver>-macos-x86_64.tar.gz`（未签名，README 写 `xattr -d com.apple.quarantine`）。
+
+### 一 S4 · 原生自举（bootstrap 12 件 + pxvm）
+- `selfhost/build_pxvm.sh` Darwin 分支：clang · 无 `-static`/`-ldl` · lib-darwin 三件 + `sqlite3-darwin.o` ·
+  `-I runtime/darwin/shim` + `darwin_compat.c` · `-DPX_NO_QUIC` · `shasum`/`stat -f` 回落
+- `tools/px` 的 `PX_TARGET_MAC` 补 Darwin 默认（rtcache 键 / rtkey 也按 mac 口径，不混用 Linux 对象缓存）
+- CI macos job 新增 step：`build_native_tools.sh --dir bootstrap --no-check` → 12 件 + pxvm 在位 →
+  `pxi dump_symbols.px` native_symbols ≥ 300（实测 383）· 9 关键家族逐个在 → 判据 `NATIVE-TOOLS-OK`
+- CI 实抓三个 darwin 坑（`build_pxvm.sh` 的 runtime 对象自证）：① Mach-O 符号下划线 ② `strings` 在 macOS
+  不扫 Mach-O 的 `__TEXT,__cstring` ③ `nm` 也救不了（函数名是字面量不是符号）⇒ 改 `grep -a` 直接搜对象字节
+- 实测：x86_64 run 51368251161 / 51370967816 success · arm64 run 51377294988 success
+
+### 二 S5 · 服务面门 `m536_http_serve`
+- `examples/m536_http_serve/{serve_smoke.px, run.sh, verify.sh}`：**A** keep-alive 3 轮 · **B** 8 连接并发 ·
+  **C** 64KB 大响应（`EVFILT_WRITE` 写全）；标记 `M536 HTTP_SERVE SMOKE PASSED` / `HTTP-SERVE-OK`
+- 门 `m536_http_serve` 进 `gates.registry`（422 → 423 门）· `gate_time_baseline.tsv`（1s）· `ci.yml`
+  （examples job 静态守卫 8 断言 + Linux 响亮跳过；macos job 动态真跑）
+- 实测：`HTTP-SERVE-OK target=x86_64-macos`（run 51368251161 / 51370967816）· `target=arm64-macos`（51377294988）
+
+### 三 S2 · 平台差异实测（`selfhost/darwin_probe.sh` · CI macos job step）
+- 探针 15 行 `S2PROBE` 读数（arm64 run 51377294988）：SIGRTMIN **absent** · SIGUSR1 ok · sigaltstack ok ·
+  ucontext ok（须 `_XOPEN_SOURCE`）· RWX mmap **EACCES** · MAP_JIT ok · flock ok（第二 fd EWOULDBLOCK）·
+  termios sizeof=72 · mmap 匿名 ok · st_mtim **absent**（用 st_mtimespec）· tm_gmtoff 有 ·
+  APFS **大小写不敏感** · NFC 创建 readdir 回 NFC、NFD 路径也能开（查找按归一化等价）
+- 坑（run 51375573932 实抓）：`#define _XOPEN_SOURCE` 放文件最顶会把 `LOCK_EX / MAP_ANON / st_mtimespec /
+  cfmakeraw` 全藏掉 ⇒ 系统头先 include、最后再定义（commit b4ed010c）
+- 表与「代码里怎么兜」写进 `docs/PORTING_MACOS.md` §5；S3 第三方库「不入库」口径 §6
+
+### 四 判据 5 · macOS 发行包进 Release
+- `tools/make_release_macos.sh`（打包 + 解包自检）· release.yml 新 job `macos-x86_64`（`macos-15-intel` ·
+  `needs: bootstrap-arm64` 串行追加 `sha256sums.txt`）· `assets-verify` needs 加 `macos-x86_64`
+- `packaging/check_release_assets.sh` 期望清单加 A7（macOS 资产 · selftest 8/0 含 S8 负控）·
+  `publish_windows_asset` 就绪条件加 macOS 包（避免与 macos job 改 sha256sums 互踩）
+- 未签名包：`README-macOS.md` 写 `xattr -d com.apple.quarantine`；签名/公证接入点见 PORTING_MACOS §11
+
+### 五 收口
+- 版本位 0.2.535 → 0.2.536（7 处：tools/px · compiler.px · interp.px · pxfmt/pxlsp/pxmcp）· 重烘 14 件 +
+  golden 双轨重定基 · emitc_freeze 重定基（+1 行 serve_smoke.px）· win32 9 件重编
+- 五机联合全量门 423 门（不跑 preflight · 12-21 11:22 用户令）
+
 ## M535（2026-12-23）：Mac 化 ① —— darwin epoll→kqueue 垫片（30 处调用点零改动）· tools/px --target *-macos · CI macos job hello 逐字节对拍
 
 > **一句话**：macOS 上第一次能 `px build` 出可执行文件 —— runtime 的 30 处 epoll 调用点**一行未改**，

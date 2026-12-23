@@ -146,7 +146,7 @@ if [ -z "${PX_TARGET_MAC:-}" ]; then
         *)      PX_TARGET_MAC=0 ;;
     esac
 fi
-SELFHOST_VER="0.2.535"
+SELFHOST_VER="0.2.536"
 SELFHOST_MILESTONE="M-B9a"   # 自举内核血统标识（M87 起用户可见版本=RELEASE_VER，此标识留内部诊断用）
 
 # 用户可见版本号（M87：对齐 go/python 单版本号心智，一行、无括号长文案）。
