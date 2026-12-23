@@ -4226,7 +4226,7 @@ jobs:
       #      （shasum / md5 -q / BSD stat -f 翻译），不依赖 brew（brew install 实测 >20min）。
       - name: 脚本兼容自检（bash 3.2 语法 + Darwin 垫片）
         run: |
-          for f in tools/px tools/build_darwin_libs.sh selfhost/native_bootstrap.sh examples/m535_kqueue/run.sh; do
+          for f in tools/px tools/build_darwin_libs.sh selfhost/native_bootstrap.sh examples/m535_kqueue/run.sh selfhost/darwin_probe.sh; do
             bash -n "$f" || exit 1
           done
           # 只数「非注释」的 mapfile 用法：grep -n 输出带行号前缀（123:   # ...），
@@ -4302,6 +4302,16 @@ jobs:
             tail -30 "$RUNNER_TEMP/m536.log" | sed 's/^/::error::m536 /'; exit 1
           fi
           grep -q "HTTP-SERVE-OK" "$RUNNER_TEMP/m536.log" || { echo "::error::缺 HTTP-SERVE-OK"; exit 1; }
+
+      # M536（S2）：macOS 平台差异实测探针（GC 信号 / W^X / flock / termios / mmap /
+      #   st_mtim / tm_gmtoff / APFS 大小写与 NFD）⇒ 读数抄进 docs/PORTING_MACOS.md §6
+      - name: 平台差异实测探针（M536 · selfhost/darwin_probe.sh）
+        run: |
+          set -o pipefail
+          if ! bash selfhost/darwin_probe.sh 2>&1 | tee "$RUNNER_TEMP/s2probe.log"; then
+            tail -30 "$RUNNER_TEMP/s2probe.log" | sed 's/^/::error::s2probe /'; exit 1
+          fi
+          grep -q "DARWIN-PROBE-OK" "$RUNNER_TEMP/s2probe.log" || { echo "::error::缺 DARWIN-PROBE-OK"; exit 1; }
 
       - name: 失败诊断（注解一条）
         if: failure()
