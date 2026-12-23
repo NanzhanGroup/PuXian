@@ -170,19 +170,16 @@ fi
 [ -f "$SEM/runtime.o" ] || { echo "build_pxvm: $SEM 里没有 runtime.o" >&2; exit 3; }
 # 自证：链接前先确认这份对象里真的带关键模块（否则又链出一个残缺 pxvm，而门要靠 strings 才看出来）
 strings -n3 "$SEM"/*.o > "$WORK/objs.strings" 2>/dev/null
-# M536：macOS 的 strings 不读 Mach-O 符号表（nlist 字符串表不在任何 section 里）⇒ 用 nm 补上
-#   （CI 实测 run 51364453912 x86_64：加了 _ 前缀匹配后仍全缺 ⇒ 是 strings 根本没吐符号名）
-if [ "$IS_DARWIN" = 1 ]; then
-    nm "$SEM"/*.o 2>/dev/null | awk 'NF {print $NF}' >> "$WORK/objs.strings"
-fi
 miss=""
 for k in sqlite_open aes_encrypt rsa_gen_key ed25519_keygen zlib_compress xml_parse ws_serve zip_pack img_decode; do
-    # M536：Darwin（Mach-O）符号带前导下划线（_sqlite_open）—— 两种写法都认
-    if grep -qx -- "$k" "$WORK/objs.strings" || { [ "$IS_DARWIN" = 1 ] && grep -qx -- "_$k" "$WORK/objs.strings"; }; then
-        :
+    # M536：macOS 的 strings 不保证扫到 Mach-O 的 __TEXT,__cstring（字面量表）⇒ 直接按字节搜对象
+    #   （CI 实测 run 51366369918 x86_64：strings/nm 两条都补过仍全缺 ⇒ 改为 grep -a 二进制搜）
+    if [ "$IS_DARWIN" = 1 ]; then
+        grep -aq -- "$k" "$SEM"/*.o && continue
     else
-        miss="$miss $k"
+        grep -qx -- "$k" "$WORK/objs.strings" && continue
     fi
+    miss="$miss $k"
 done
 [ -z "$miss" ] || { echo "build_pxvm: runtime 对象缺 $miss（选中 $SEM 不是全量档 ⇒ 检查 --full 预热是否生效）" >&2; exit 3; }
 # 自证 2（M454 · 缺陷 976）：无 QUIC 档取到的目录里**不许**有 QUIC 对象。
