@@ -1,3 +1,55 @@
+## M535（2026-12-23）：Mac 化 ① —— darwin epoll→kqueue 垫片（30 处调用点零改动）· tools/px --target *-macos · CI macos job hello 逐字节对拍
+
+> **一句话**：macOS 上第一次能 `px build` 出可执行文件 —— runtime 的 30 处 epoll 调用点**一行未改**，
+> 换后端全在 `runtime/darwin/shim/`（`sys/epoll.h` + `darwin_compat.c`：epoll API 建在 kqueue 上）；
+> `tools/px` 加 `--target arm64-macos / x86_64-macos`；GitHub CI 新增 `macos` job（macos-15 / macos-15-intel）
+> 跑「现编 darwin 三方库 → clang 原生自举 → hello 与 Linux 参考逐字节对拍 + kqueue keep-alive 冒烟」。
+> 新门 `m535_kqueue`（Linux 宿主机 mock kqueue 跑**同一份** shim：正控 32 断言 + 负控 4 条）与
+> `m535_kqueue_example`（examples 覆盖入口）。如实边界：**没有 Mac 真机**（唯一载体 = GitHub macos runner）；
+> codesign / notarization 不在本期。计划档 `M534-PLAN.md`（原 M534，顺延为 M535）。
+
+### 一 S0 · 验证载体
+- 原计划档写的 `macos-14` / `macos-13` 已不在公开仓库 runner 表 ⇒ 实读 GitHub 文档为准：
+  **`macos-15`（arm64 · 3 vCPU / 7 GB）** 与 **`macos-15-intel`（x86_64 · 4 vCPU / 14 GB）**（public 仓库免费不限量）
+
+### 二 S1 · kqueue 后端（epoll API 建在 kqueue 上）
+- `runtime/darwin/shim/sys/epoll.h`（56 行）· `runtime/darwin/shim/darwin_compat.c`（234 行）：
+  epoll_create1→kqueue() · EPOLL_CTL_ADD/MOD/DEL→kevent(EV_ADD/EV_DELETE) 增删 EVFILT_READ/WRITE ·
+  EPOLLIN|EPOLLRDHUP→EVFILT_READ · EPOLLOUT→EVFILT_WRITE · EPOLLET→EV_CLEAR ·
+  EV_EOF(读)→EPOLLRDHUP · EV_EOF(写)→EPOLLHUP · EV_ERROR→EPOLLERR
+- `runtime/runtime.c` 仅 2 行条件编译加 `|| defined(__APPLE__)` ⇒ **30 处 epoll 调用点零改动**
+
+### 三 构建口径（tools/px）
+- `px build --target arm64-macos|x86_64-macos`（target_defaults：cc=clang · no_quic=1 · mbedtls/sqlite3/zlib lib-darwin）
+- 只能在 macOS 宿主上构（Linux 没有 Apple SDK ⇒ 明确报错）；链接差异：不传 -static / -no-pie / -ldl；
+  `-I runtime/darwin/shim` 排最前
+- `tools/build_darwin_libs.sh`：现编 mbedtls 3.6.2 / zlib 1.3.1 / sqlite3（sha256 钉死）→ `runtime/*/lib-darwin`（不入库）
+- `selfhost/native_bootstrap.sh` 加 Darwin 分支：clang · -DPX_NO_QUIC · darwin shim · 跳 ELF 可移植性门
+
+### 四 门与 CI
+- 新门 `m535_kqueue`（`selfhost/check_m535_kqueue.sh` · 4s）：Linux 用 mock kqueue（`tests/darwin/mock_include` + `kq_mock.c`）
+  跑**同一份** `darwin_compat.c` —— 正控 32 断言（读/写/DEL/MOD/EOF/合并/ET）· 负控 4 条（漏 DEL / 漏 RDHUP / 不合并 / 漏 EV_CLEAR）
+- 新门 `m535_kqueue_example`（`examples/m535_kqueue/verify.sh`）：静态守卫 6 断言 + Linux 响亮跳过（[585-SKIP-LOUD]）；
+  动态判据在 CI macos job（补 m421 examples 覆盖账的「已注册 run 入口」）
+- `.github/workflows/ci.yml` 新增 `macos` job ×2（arm64 / x86_64）：build_darwin_libs → native_bootstrap →
+  `examples/m535_kqueue/run.sh`（hello 逐字节 cmp · kq_smoke keep-alive 两轮 · `HELLO-BYTEEQ-OK` / `KQUEUE-BACKEND-OK`）
+
+### 五 CI 上抓到的两轮修（真跑出来的，非推演）
+- run 51306424756：macOS runner 是 bash 3.2 + BSD 工具 —— `$VAR（` 全角括号被吞进变量名 ⇒ 脚本统一 `${VAR}`；
+  brew 装 coreutils（sha256sum/stat）+ bash 5（mapfile）
+- run 51307564586：Darwin 编译 20 错 —— `runtime/darwin/shim/darwin_port.h`（st_mtimespec / CLOCK_MONOTONIC_COARSE /
+  MSG_NOSIGNAL / POLLRDHUP）· 栈边界改 pthread_get_stack*_np · Darwin 寄存器布局 · SIG_GC_STOP→SIGUSR1 ·
+  execvpe 回退 · B460800/B921600 守卫
+- `tools/build_darwin_libs.sh` 的 `lipo -info | grep -q` 撞 pipe_grep 棘轮（pipefail ⇒ SIGPIPE）⇒ 改 here-string
+- run 51311852566：macOS arm64 job 红在 CI 自己的 mapfile 守卫 —— `grep -n ... | grep -v '^ *#'` 对**带行号**的输出无效
+  （注释里的 mapfile 也算命中）⇒ 改 `grep -vE '^[0-9]+:[[:space:]]*#'`；另把 m535_kqueue_example 补进 ci.yml step（check_gate_registry）
+
+### 六 收口
+- 版本位 0.2.534 → 0.2.535（7 处：tools/px · compiler.px · interp.px · pxfmt/pxlsp/pxmcp）
+- 重烘 14 件（--check-all 14/14）· golden 双轨重定基 · emitc_freeze 重冻 · win32 9 件重编（源变 ⇒ check_bin_src 指纹重算）
+- `selfhost/gate_time_baseline.tsv` 补 m535_kqueue / m535_kqueue_example 两行 · 宿主机 `times_t16.tsv` 同步
+- 已知 CI 偶发：m521_ws_serve_host T2（localhost 解析，Linux 本地 PASS=9/0；重跑看是否复现）
+
 ## M534（2026-12-23）：补发轮 —— build_rpm.sh `tar | head` 在 pipefail 下 SIGPIPE(141) 修复（M533 引入）· 让 v0.2.534 的 Release 产出 rpm 仓库
 
 > **一句话**：M533（443b2006）为修 M532 的 spec Source0 红，新增了 tarball 顶层目录校验

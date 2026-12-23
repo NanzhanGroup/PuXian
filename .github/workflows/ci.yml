@@ -1327,6 +1327,17 @@ jobs:
           if [ $rc -ne 0 ]; then echo "❌ m532_win_pxvm rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m532_win_pxvm PASS"
 
+      - name: m535_kqueue_example（macOS kqueue 示例的覆盖入口 · M535）
+        #   判据：静态守卫 6 断言（kq_smoke.px / hello.linux.expected / run.sh / 两个 OK 标记 / ci.yml macos job）。
+        #   Linux 宿主：响亮跳过（[585-SKIP-LOUD]）—— 动态判据在 macos job（examples/m535_kqueue/run.sh）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m535_kqueue/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m535_kqueue_example rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m535_kqueue_example PASS"
+
 
 
 
@@ -4207,7 +4218,11 @@ jobs:
           for f in tools/px tools/build_darwin_libs.sh selfhost/native_bootstrap.sh examples/m535_kqueue/run.sh; do
             bash -n "$f" || exit 1
           done
-          ! grep -n 'mapfile' tools/px | grep -v '^ *#' || { echo "::error::tools/px 仍含 mapfile（bash 3.2 无此内建）"; exit 1; }
+          # 只数「非注释」的 mapfile 用法：grep -n 输出带行号前缀（123:   # ...），
+          #   旧的 `grep -v '^ *#'` 对带行号的输出无效 ⇒ 注释里的 mapfile 历史说明会假红（run 51311852566）。
+          if grep -n 'mapfile' tools/px | grep -vE '^[0-9]+:[[:space:]]*#' | grep -q .; then
+            echo "::error::tools/px 仍含 mapfile（bash 3.2 无此内建）"; exit 1
+          fi
           echo "SCRIPT-COMPAT-OK bash=$(bash --version | head -1)"
 
       - name: 现编 darwin 三方静态库（mbedtls 3.6.2 / zlib 1.3.1 / sqlite3）
