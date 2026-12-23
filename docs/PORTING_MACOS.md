@@ -1,8 +1,12 @@
-# macOS（Darwin）移植 —— 载体 · kqueue 后端 · 构建口径（M535 · 进行中）
+# macOS（Darwin）移植 —— 载体 · kqueue 后端 · 构建口径
 
-> 状态（2026-12-23）：**M535 开发中**。本地可验部分（shim + 门 + 工具链接线）已落码并过门；
-> **尚未在 GitHub macos runner 上跑过一次**（需 push 后在 ci.yml 的 `macos` job 出结论）。
-> 本文件按「已验 / 未验」如实分栏，未验的不写成已验。
+> 状态（2026-12-23 · **M535 已发布 v0.2.535**；M536 = Mac 化 ② 进行中）：
+> 本文件是 macOS 移植的**唯一入口**。按「已验 / 未验」分栏，未验的不写成已验。
+> M535 已验：CI `macos` job（`macos-15-intel` · x86_64）实跑 **success**（run 51342644720 @5493697c）：
+> `tools/build_darwin_libs.sh` → `native_bootstrap.sh` → `examples/m535_kqueue/run.sh`
+> （`HELLO-BYTEEQ-OK` + `KQUEUE-BACKEND-OK`）。
+> arm64（`macos-15`）该轮 job 结论 = cancelled（未取到结论，不是红）；
+> ⚠️ 未在 Apple 真机上验过（唯一载体 = GitHub macos runner）。
 
 ## 1 S0 · 验证载体（已钉死）
 
@@ -92,11 +96,11 @@ bash tools/build_darwin_libs.sh     # 仅 macOS；mbedtls 3.6.2 / zlib 1.3.1 / s
 | `m535_kqueue`（`selfhost/check_m535_kqueue.sh`） | Linux | mock kqueue（`tests/darwin/mock_include` + `tests/darwin/kq_mock.c`）跑**同一份** `darwin_compat.c`：正控 32 断言 + 负控 4 条（漏 DEL / 漏 RDHUP / 不合并 / 漏 EV_CLEAR） |
 | CI `macos` job | GitHub `macos-15` / `macos-15-intel` | `tools/build_darwin_libs.sh` → `native_bootstrap.sh` → `examples/m535_kqueue/run.sh`（hello 逐字节对拍 + keep-alive 事件循环冒烟） |
 
-## 5 未做 / 边界（M536 及以后）
+## 5 M536 待办（Mac 化 ②）
 
 - S2 平台差异逐条实测（GC 信号 sigaltstack/ucontext、W^X、flock/termios/mmap/st_mtim/tm_gmtoff、APFS NFD 归一化）
 - S3 第三方库「入库」决策（当前是 CI 现编，不入库）
-- S4 原生自举的其余件（bootstrap 12 件 + pxvm darwin）
+- S4 原生自举的其余件（bootstrap 12 件 + pxvm darwin；M535 CI 只编了 pxc）
 - S5 `http_serve` 并发/keep-alive 正式门（M535 只到最小冒烟）
+- macOS 发行包进 Release（`puxian-<ver>-macos-x86_64.tar.gz` + sha256sums + check_release_assets 期望）
 - codesign / notarization（不在本期）
-- **未验**：macOS runner 上的真实结果（待 push 后看 ci.yml `macos` job）；真机一台都没验过
