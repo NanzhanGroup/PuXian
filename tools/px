@@ -23,6 +23,11 @@
 #                                           M530 S2：Windows QUIC/H3 走 msquic 后端
 #                                           （runtime/runtime_quic_msquic.c + msquic.lib，
 #                                           msquic.dll 随产物复制到同目录；明说才开）
+#   px build --target x86_64-macos|arm64-macos <file.px>
+#                                           M535：macOS 原生（Darwin）—— cc=clang + darwin 垫片
+#                                           （sys/epoll.h→kqueue，调用点零改动）+ --no-quic；
+#                                           三方静态库 lib-darwin 由 tools/build_darwin_libs.sh 现编；
+#                                           只能在 macOS 宿主上构（Linux 无 Apple SDK）
 #   px build --cc <cc> [--mbedtls-lib <dir>] [--sqlite-obj <file>] --no-quic <file.px>
 #                                           交叉编译（M57-S4）：cc 指定交叉编译器，
 #                                           mbedtls-lib/sqlite-obj 指定目标架构静态库
@@ -502,6 +507,10 @@ rt_src_files() {
             win32/shim/sys/syscall.h win32/shim/sys/poll.h \
             win32/shim/linux/futex.h"
     fi
+    # ---- M535：macOS 垫片（darwin/shim）随源码入缓存（同 win32 口径：改一字节就冷缓存）----
+    if [ "${PX_TARGET_MAC:-0}" = 1 ]; then
+        list="$list darwin/shim/darwin_compat.c darwin/shim/sys/epoll.h"
+    fi
     echo "$list"
 }
 # ---- M439-1（缺陷 921）：**语义指纹** —— 注释不计入缓存键/源码链指纹 ----
@@ -592,6 +601,7 @@ rt_cache_compile() {
     for f in $(rt_src_files "$cuts"); do
         case "$f" in
             win32/*.h) continue ;;                       # 垫片头：-I 直读
+            darwin/*.h) continue ;;                      # M535：同 win32 —— 垫片头 -I 直读
             *.c) cp "$RT_DIR/$f" "$dir/$(basename "$f")" || return 1 ;;   # .c 扁平化
             *)   cp "$RT_DIR/$f" "$dir/" || return 1 ;;
         esac
@@ -643,6 +653,10 @@ rt_cache_compile() {
     # <poll.h>/<sys/epoll.h>/<ucontext.h> 等 POSIX 头在 mingw 里根本不存在）。
     if [ "${PX_TARGET_WIN:-0}" = 1 ]; then
         common="-I\"$RT_DIR/win32/shim\" $common -D_WIN32_WINNT=0x0601 -DPX_SPAWN_HAVE_CHDIR=1"
+    fi
+    # M535：macOS 垫片（sys/epoll.h → kqueue）放 -I 最前（同 win32 口径）
+    if [ "${PX_TARGET_MAC:-0}" = 1 ]; then
+        common="-I\"$RT_DIR/darwin/shim\" $common"
     fi
     local m
     for m in quic sqlite ws zip xml aes rsa ed25519 img font route zlib h2 onnx; do
@@ -833,8 +847,17 @@ target_defaults() {
             fi
             echo "mbedtls_lib=$base"; echo "sqlite_obj=$so"; echo "zlib_lib=$zl"
             return 0 ;;
+        x86_64-macos|arm64-macos)
+            # M535：macOS 原生（Darwin）。cc=clang（Xcode CLT）；无 QUIC（ngtcp2/openssl 无 darwin 库，
+            #   同 aarch64 口径 --no-quic）；三方静态库 lib-darwin 由 tools/build_darwin_libs.sh
+            #   在 macOS 上现编（mbedtls 3.6.2 / zlib 1.3.1 / sqlite3 amalgamation）。
+            echo "cc=clang"; echo "no_quic=1"
+            echo "mbedtls_lib=$RT_DIR/mbedtls/lib-darwin"
+            echo "sqlite_obj=$RT_DIR/third_party/sqlite3/sqlite3-darwin.o"
+            echo "zlib_lib=$RT_DIR/third_party/zlib/lib-darwin"
+            return 0 ;;
         *)
-            echo "错误: 未知 --target $arch（支持 x86_64|x86_64-windows|aarch64|armv7|riscv64）" >&2
+            echo "错误: 未知 --target $arch（支持 x86_64|x86_64-windows|aarch64|armv7|riscv64|x86_64-macos|arm64-macos）" >&2
             return 1 ;;
     esac
 }
@@ -1099,10 +1122,32 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         cmd_build_pxe "$file" "$cc"
         return $?
     fi
+    # M535：macOS 宿主未给 --target ⇒ 按 uname -m 自动落 x86_64-macos / arm64-macos
+    #   （与 M159 宿主架构自适应同族：macOS 上裸 `px build x.px` 直接可用）
+    if [ -z "$target" ] && [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
+        case "$(uname -m 2>/dev/null)" in
+            arm64|aarch64) target=arm64-macos ;;
+            x86_64|amd64)  target=x86_64-macos ;;
+        esac
+    fi
+    # M535：Darwin 目标判定（供 rt_src_files / rt_cache_compile / 链接段共用）
+    case "${target:-}" in
+        *-macos) PX_TARGET_MAC=1 ;;
+        *)       PX_TARGET_MAC=0 ;;
+    esac
     # M71-S2：--target 高层折叠（显式 flag 优先于 target 默认；缺省 x86_64 语义 = 现状）
     if [ -n "$target" ]; then
         local t_out t_cc="" t_mb="" t_so="" t_zl="" t_nq=""
         t_out="$(target_defaults "$target")" || return 1
+        # M535：macOS 目标只能在 Darwin 宿主上构（clang + macOS SDK；Linux 没有 Apple SDK）
+        case "$target" in
+            *-macos)
+                if [ "$(uname -s 2>/dev/null)" != "Darwin" ]; then
+                    echo "错误: --target $target 只能在 macOS 宿主上构建（Linux 上无 Apple SDK）" >&2
+                    echo "  验证载体：GitHub Actions macos-15（arm64）/ macos-15-intel（x86_64）—— ci.yml 的 macos job" >&2
+                    return 1
+                fi ;;
+        esac
         local t_line
         while IFS= read -r t_line; do
             case "$t_line" in
@@ -1132,6 +1177,7 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
             echo "错误: --target $target 缺目标架构静态库（mbedtls/sqlite3/zlib）" >&2
             echo "  仓库预置：aarch64 已含 runtime/mbedtls/lib-aarch64 + sqlite3-aarch64.o + zlib/lib-aarch64" >&2
             echo "  armv7/riscv64：先 tools/cross_multiarch.sh --arch $target --outdir /opt/px-multiarch/$target 现编" >&2
+            echo "  macOS（*-macos）：先在 macOS 上跑 tools/build_darwin_libs.sh（现编 mbedtls 3.6.2 / zlib 1.3.1 / sqlite3）" >&2
             return 1
         fi
     fi
@@ -1210,7 +1256,7 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
             *)         zlib_lib="$RT_DIR/third_party/zlib/lib" ;;
         esac
     fi
-    [ -f "$zlib_lib/libz.a" ] || { echo "错误: 缺少 zlib 静态库 $zlib_lib/libz.a（先跑 tools/build_zlib.sh）" >&2; return 1; }
+    [ -f "$zlib_lib/libz.a" ] || { echo "错误: 缺少 zlib 静态库 $zlib_lib/libz.a（Linux 先跑 tools/build_zlib.sh；macOS 跑 tools/build_darwin_libs.sh）" >&2; return 1; }
     # M159：--print-plan（或 PX_BUILD_PRINT_PLAN=1）—— 打印"解析后的构建计划"后退出（不编译）。
     #   存在理由：宿主架构自适应这类决策**无法在 x86_64 上端到端验证**（跨架构库装不进本机
     #   链接器）⇒ 把决策本身做成可断言输出，配合 PX_HOST_ARCH 覆盖即可在任意宿主上把关。
@@ -1450,12 +1496,16 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
     #   加 `-no-pie` ⇒ rc=0。⇒ 口径：**显式声明非 PIE**（mingw/Win 无 PIE 选项，除外）。
     local pie_flag=" -no-pie"
     case "$cc" in *mingw*) pie_flag="" ;; esac
+    # M535：macOS（Darwin）链接口径 —— 无 -static（libSystem 不提供静态版）、默认 PIE（无 -no-pie）、
+    #   无 libdl（dlopen 在 libSystem 内）⇒ 这三样只在非 mac 目标加
+    local static_flag=" -static" libdl_flag=" -lm -ldl"
+    if [ "${PX_TARGET_MAC:-0}" = 1 ]; then static_flag=""; pie_flag=""; libdl_flag=" -lm"; fi
     # ---- M168：静态 libc 预检（**响亮报因**，不让用户对着 gcc 的 "cannot find -lc" 发呆）----
     #   `px build` 一律以 -static 链接产物（口径见文件头）⇒ 本机必须有静态 libc：
     #     RHEL / openEuler → glibc-static · Debian / Ubuntu → libc6-dev
     #   实锤（2026-09-21 报障同源）：rpm 的 Requires 只写了 gcc，用户装完就栽在这里。
     #   本次运行只探测一次（结果缓存在 _PX_STATIC_LIBC_OK）。
-    if [ "${_PX_STATIC_LIBC_OK:-}" != 1 ]; then
+    if [ "${_PX_STATIC_LIBC_OK:-}" != 1 ] && [ "${PX_TARGET_MAC:-0}" != 1 ]; then
         # M191（缺陷 215）：同上 —— 固定名 ⇒ 并发构建互相踩，实测「缺静态 libc」假报。
         local _probe_c _probe_b
         _probe_c="$(mktemp --suffix=.c "${TMPDIR:-/tmp}/.px_static_probe.XXXXXX")" || { echo "错误: mktemp 失败" >&2; return 1; }
@@ -1473,9 +1523,9 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
             return 1
         fi
     fi
-    cc_cmd="$cc -static -O2 -pthread$pie_flag$lto_flag -o \"$out_path\" \"$build_dir/$base.o\" $objs"
+    cc_cmd="$cc$static_flag -O2 -pthread$pie_flag$lto_flag -o \"$out_path\" \"$build_dir/$base.o\" $objs"
     # M441：--gc-sections（opt-in）—— .o 已按 function/data 分节 ⇒ 此处按引用集回收未用节
-    [ "$gcs" = 1 ] && cc_cmd="$cc_cmd -Wl,--gc-sections"
+    [ "$gcs" = 1 ] && [ "${PX_TARGET_MAC:-0}" != 1 ] && cc_cmd="$cc_cmd -Wl,--gc-sections"
     if ! cut_has "$cuts" sqlite; then
         cc_cmd="$cc_cmd \"$sqlite_src\""
     fi
@@ -1496,7 +1546,7 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
     if ! cut_has "$cuts" zlib; then
         cc_cmd="$cc_cmd \"$zlib_lib/libz.a\""
     fi
-    cc_cmd="$cc_cmd -lm -ldl"
+    cc_cmd="$cc_cmd$libdl_flag"
     # Windows（mingw/zig cc）无 libdl，libm 已并入 CRT ⇒ 去掉这两个 -l，
     # 否则链接期报 "unable to find library -ldl"。其余（-static/-pthread）保留。
     if [ "${PX_TARGET_WIN:-0}" = 1 ]; then

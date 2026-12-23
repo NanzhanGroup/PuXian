@@ -26234,7 +26234,8 @@ static void fserve_ensure(void) {
 //   任意态收尾（close/超时/HUP）必经 FREE，防 fd 复用后串扰旧上下文。
 // S1 落地本内核（ConnCtx 表 + 状态机 + 事件循环线程 + 接口）；http_conn_worker 请求级接入在
 // B-S2、SSE 在 B-S3（见 docs/M88_PLAN.md §三）。未接入前事件循环不启动、行为零变化。
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(_WIN32) || defined(__APPLE__)
+// M535：macOS 也走这条内核 —— runtime/darwin/shim/sys/epoll.h 把 epoll API 建在 kqueue 上
 // W19：事件驱动 keep-alive 内核上 Windows —— 垫片的 epoll_* 已按 WSAPoll/PeekNamedPipe
 //   真实现（W08/W18：登记表开放寻址哈希 + 按需扩容），调用点零改动。此前 Windows 走
 //   `#else` 空操作 ⇒ 空闲 keep-alive 连接**占住 worker 直到 15s 空闲超时**，并发超过
@@ -26597,7 +26598,8 @@ static void px_conn_pend_put(int fd, const char* data, int n) {
     fprintf(stderr, "[px-conn] pend_put 连续 4 轮撞并发变更，本次余留字节未能发布（fd=%d n=%d)\n", fd, n);
 }
 
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(_WIN32) || defined(__APPLE__)
+// M535：macOS 也走这条内核 —— runtime/darwin/shim/sys/epoll.h 把 epoll API 建在 kqueue 上
 // 事件循环唤醒（注册/摘除/关闭后写一字节，epoll_wait 立即醒来重算）
 // W24（5.1 根因）：这里原来用**裸 write()/read()**。POSIX 上套接字与文件同一组调用，
 //   所以 Linux 上一直正常；但 Windows 的 CRT `_write/_read` 不认套接字句柄（EBADF）

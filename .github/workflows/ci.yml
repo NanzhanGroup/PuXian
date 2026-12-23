@@ -4161,3 +4161,68 @@ jobs:
         run: |
           bash examples/m67_multiarch/verify.sh --arch x86_64 >/dev/null
           echo "✅ M67 x86_64 档（含 gc_stress 并发 4 worker + gc_single 3 万迭代 GC 压力）PASS"
+
+  # ============================================================
+  # M535（Mac 化 ①）：macOS runner 上的 kqueue 后端 + hello 逐字节对拍
+  #   载体钉死（2026-12-23 核 GitHub 文档「Standard GitHub-hosted runners for public repositories」）：
+  #     arm64  → macos-15
+  #     x86_64 → macos-15-intel
+  #   （计划档里写的 macos-14 / macos-13 已不在公开仓库 runner 列表 ⇒ 以本 job 为准。）
+  #   公开仓库免费不限量。步骤：
+  #     ① tools/build_darwin_libs.sh（现编 mbedtls 3.6.2 / zlib 1.3.1 / sqlite3，sha256 钉死）
+  #     ② selfhost/native_bootstrap.sh（clang + golden/compiler.c 原生自举 pxc）
+  #     ③ examples/m535_kqueue/run.sh（hello 输出与 Linux 参考逐字节对拍 + keep-alive 事件循环冒烟）
+  #   负控（kqueue 后端写错必红）在门 selfhost/check_m535_kqueue.sh（Linux 宿主上用 mock kqueue 跑）。
+  # ============================================================
+  macos:
+    name: macOS 原生（kqueue 后端 + hello 对拍，M535 · ${{ matrix.label }}）
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64-macos
+            label: arm64
+          - os: macos-15-intel
+            arch: x86_64-macos
+            label: x86_64
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 环境自述（宿主 / clang / SDK）
+        run: |
+          uname -a; sw_vers; clang --version | head -1
+          echo "GITHUB_ARCH=${{ matrix.arch }}"
+
+      - name: 现编 darwin 三方静态库（mbedtls 3.6.2 / zlib 1.3.1 / sqlite3）
+        run: |
+          set -o pipefail
+          if ! bash tools/build_darwin_libs.sh 2>&1 | tee "$RUNNER_TEMP/darwin-libs.log"; then
+            grep -E '失败|错误' "$RUNNER_TEMP/darwin-libs.log" | sed 's/^/::error::dl /' ; exit 1
+          fi
+          grep -q "DARWIN-LIBS-OK" "$RUNNER_TEMP/darwin-libs.log" || { echo "::error::缺 DARWIN-LIBS-OK"; exit 1; }
+
+      - name: 原生自举 pxc（clang + golden/compiler.c）
+        run: |
+          set -o pipefail
+          if ! bash selfhost/native_bootstrap.sh --outdir "$RUNNER_TEMP/nb" --no-prove 2>&1 | tee "$RUNNER_TEMP/nb.log"; then
+            tail -30 "$RUNNER_TEMP/nb.log" | sed 's/^/::error::nb /'; exit 1
+          fi
+          grep -q "NATIVE-BOOTSTRAP-OK" "$RUNNER_TEMP/nb.log" || { tail -20 "$RUNNER_TEMP/nb.log" | sed 's/^/::error::nb /'; exit 1; }
+          cp -f "$RUNNER_TEMP/nb/pxc" bootstrap/pxc
+          file bootstrap/pxc
+
+      - name: hello 对拍 + kqueue 事件循环冒烟（examples/m535_kqueue/run.sh）
+        run: |
+          set -o pipefail
+          if ! bash examples/m535_kqueue/run.sh ${{ matrix.arch }} 2>&1 | tee "$RUNNER_TEMP/m535.log"; then
+            tail -30 "$RUNNER_TEMP/m535.log" | sed 's/^/::error::m535 /'; exit 1
+          fi
+          grep -q "KQUEUE-BACKEND-OK" "$RUNNER_TEMP/m535.log" || { echo "::error::缺 KQUEUE-BACKEND-OK"; exit 1; }
+
+      - name: 失败诊断（注解一条）
+        if: failure()
+        run: tail -30 "$RUNNER_TEMP/m535.log" 2>/dev/null | sed 's/^/::error::m535 /' || true

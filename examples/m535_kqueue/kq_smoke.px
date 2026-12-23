@@ -1,0 +1,43 @@
+# m535_kqueue/kq_smoke.px —— M535：macOS kqueue 后端的最小可验（事件驱动 keep-alive 内核）
+#
+# 为什么是这个形状：runtime.c 的 keep-alive 事件循环（M88/M99）走 epoll 原语，macOS 上
+#   由 runtime/darwin/shim/{sys/epoll.h,darwin_compat.c} 把 epoll API 建在 kqueue 上
+#   （调用点零改动）。要证明「kqueue 后端跑通」，最小充分用例 = 同一 TCP 连接上连发两次
+#   请求：第一条响应写完后连接交还 IDLE（登记进 epoll/kqueue），第二条到达必须由
+#   **事件循环**唤醒并派回 worker —— 若 kqueue 后端不工作，第二次请求会一直等不到响应。
+#
+# 判据：两条响应都含 kqueue-ok；第二条必须走 IDLE→事件循环→派发（不是新连接）。
+# 负控（run.sh 里跑）：PX_EV_OFF=1 关掉事件循环 ⇒ 连接占住 worker 但仍能回（走阻塞路径），
+#   因此本用例只作**正控**；负控由 shim 自身的单测/mock 门负责（见 run.sh）。
+
+def handler(req):
+    let path = req["path"]
+    if path == "/a":
+        return {"status": 200, "body": "kqueue-ok-a"}
+    if path == "/b":
+        return {"status": 200, "body": "kqueue-ok-b"}
+    return {"status": 200, "body": "kqueue-ok"}
+
+spawn http_serve(18535, handler)
+sleep(400)
+
+let s = tcp_connect("127.0.0.1", 18535)
+
+# 第一条请求（连接进入 IDLE 之前）
+tcp_send(s, "GET /a HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n")
+let r1 = tcp_recv(s, 65536)
+assert(contains(r1, "kqueue-ok-a"), "1 keep-alive 首请求 200")
+
+# 第二条：同一连接（此刻该连接正躺在事件循环里等可读）
+sleep(50)
+tcp_send(s, "GET /b HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n")
+let r2 = tcp_recv(s, 65536)
+assert(contains(r2, "kqueue-ok-b"), "2 同连接第二请求经事件循环派发 200")
+
+# 第三条：再一轮（覆盖「派发→再交还 IDLE」循环）
+tcp_send(s, "GET /a HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+let r3 = tcp_recv(s, 65536)
+assert(contains(r3, "kqueue-ok-a"), "3 第三请求 200")
+
+tcp_close(s)
+print("M535 KQUEUE SMOKE PASSED")

@@ -78,11 +78,14 @@ HOST_A="$(norm_arch "$(uname -m)")"
 [ -n "$TA" ] || TA="$HOST_A"
 TA="$(norm_arch "$TA")"
 CROSS=0; [ "$TA" != "$HOST_A" ] && CROSS=1
+# M535：Darwin（macOS）分支 —— cc=clang、无 -static、三方库 lib-darwin、跳 ELF 口径的门
+IS_DARWIN=0
+[ "$(uname -s 2>/dev/null)" = "Darwin" ] && IS_DARWIN=1
 
 # ---- 交叉档自动找编译器（musl 交叉，产物静态零依赖）----
 if [ -z "$CC" ]; then
     if [ "$CROSS" = 0 ]; then
-        CC=gcc
+        if [ "$IS_DARWIN" = 1 ]; then CC=clang; else CC=gcc; fi
     else
         for cand in \
             "/opt/$TA-linux-musl-cross/bin/$TA-linux-musl-gcc" \
@@ -111,7 +114,7 @@ tail_log() { [ -s "$1" ] && tail -12 "$1" | sed 's/^/     /' >&2; }
 
 say "══ 自举（M159）══ 本机=$HOST_A 目标=$TA $([ "$CROSS" = 1 ] && echo '（交叉档）' || echo '（原生档）') cc=$CC jobs=$JOBS outdir=$OUTDIR"
 say "   编译器：$($CC --version 2>&1 | head -1)"
-say "   内核：$(uname -sr) · libc：$(ldd --version 2>&1 | head -1)"
+say "   内核：$(uname -sr) · libc：$(ldd --version 2>/dev/null | head -1 || true)$([ "$IS_DARWIN" = 1 ] && echo "（macOS: $(sw_vers -productVersion 2>/dev/null || true)）")"
 say "── 基准：golden/compiler.c（$(wc -l < "$GOLDEN") 行）"
 
 # ---- QUIC 裁剪判定：aarch64/armv7/riscv64（及任何非 x86_64 目标）无 ngtcp2/openssl-quictls
@@ -122,6 +125,8 @@ case "$TA" in
     *) NQ="-DPX_NO_QUIC" ;;
 esac
 [ -n "$FORCE_NQ" ] && NQ="-DPX_NO_QUIC"
+# M535：macOS 无 ngtcp2/openssl-quictls 静态库 ⇒ 一律裁 QUIC（同 tools/px 的 --target *-macos）
+[ "$IS_DARWIN" = 1 ] && NQ="-DPX_NO_QUIC"
 # 交叉档产物一律静态（musl 默认静态，显式写出避免 glibc 交叉链出动态件）
 # ---- 链接形态：**默认静态**（M168）----
 # 为什么改默认（2026-09-21 用户报障）：本脚本原先只对**交叉档**加 -static，原生档
@@ -134,6 +139,8 @@ case "$LINK_MODE" in
     dynamic) LINK_EXTRA="" ;;
     static|auto) LINK_EXTRA="-static" ;;
 esac
+# M535：macOS 不支持 -static（libSystem 不提供静态版）⇒ 原生 Darwin 档一律动态
+[ "$IS_DARWIN" = 1 ] && { LINK_EXTRA=""; say "── macOS：不传 -static（libSystem 只有动态版）"; }
 [ -n "$NQ" ] && say "── 裁剪 QUIC/H3（$TA 无预编译 ngtcp2/openssl-quictls 静态库）"
 say "── 链接形态：$LINK_MODE（${LINK_EXTRA:-动态}）· 可移植性基线 glibc $GLIBC_BASE"
 
@@ -141,6 +148,7 @@ say "── 链接形态：$LINK_MODE（${LINK_EXTRA:-动态}）· 可移植性�
 say "── 步骤 1/4：编译 runtime（$(ls "$RT"/*.c | wc -l) 个 .c + miniz 3 个）"
 DEFS="-O2 -pthread -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DEFAULT_FOREIGN_KEYS=1"
 INC="-I$RT -I$RT/mbedtls/include -I$RT/third_party/sqlite3 -I$RT/third_party/zlib/include -I$RT/third_party/miniz -I$RT/third_party/stb"
+[ "$IS_DARWIN" = 1 ] && INC="-I$RT/darwin/shim $INC"     # M535：epoll→kqueue 垫片
 [ -n "$NQ" ] || INC="$INC -I$RT/third_party/ngtcp2/include -I$RT/third_party/openssl/include"
 mkdir -p "$OUTDIR/obj"
 rm -f "$OUTDIR"/obj/*.o "$OUTDIR"/compiler_golden.o
@@ -178,6 +186,7 @@ for f in $(ls "$RT"/*.c); do
     SRCS="$SRCS $f"
 done
 SRCS="$SRCS $RT/third_party/miniz/miniz.c $RT/third_party/miniz/miniz_tinfl.c $RT/third_party/miniz/miniz_tdef.c"
+[ "$IS_DARWIN" = 1 ] && SRCS="$SRCS $RT/darwin/shim/darwin_compat.c"   # M535：epoll→kqueue 垫片实现
 pids=0
 for f in $SRCS; do
     b="$(basename "$f" .c)"
@@ -200,7 +209,12 @@ CPX_LOG="$OUTDIR/pxc0.log"
 $CC -c -O2 $DEFS $NQ $INC "$GOLDEN" -o "$OUTDIR/compiler_golden.o" > "$CPX_LOG" 2>&1 || { say "❌ golden 编译失败"; tail_log "$CPX_LOG"; exit 1; }
 # 目标架构静态库：x86_64 用仓库默认布局；aarch64 用 lib-aarch64；armv7/riscv64 需先交叉编库
 libs=""
-if [ "$TA" = "x86_64" ]; then
+if [ "$IS_DARWIN" = 1 ]; then
+    # M535：macOS —— tools/build_darwin_libs.sh 现编的 lib-darwin 三件 + sqlite3 amalgamation .o
+    libs="$RT/third_party/sqlite3/sqlite3-darwin.o"
+    libs="$libs $RT/mbedtls/lib-darwin/libmbedtls.a $RT/mbedtls/lib-darwin/libmbedx509.a $RT/mbedtls/lib-darwin/libmbedcrypto.a"
+    libs="$libs $RT/third_party/zlib/lib-darwin/libz.a"
+elif [ "$TA" = "x86_64" ]; then
     libs="$RT/third_party/sqlite3/sqlite3.o"
     libs="$libs $RT/mbedtls/lib/libmbedtls.a $RT/mbedtls/lib/libmbedx509.a $RT/mbedtls/lib/libmbedcrypto.a"
     libs="$libs $RT/third_party/zlib/lib/libz.a"
@@ -252,7 +266,9 @@ fi
 #   判据：全静态 ✅；动态件最高 GLIBC > 基线 ❌。auto/static 档判红即**退出**，
 #   不给「警告了但还是发出去」的暗门 —— 这正是第三方撞的那个坑。
 PORT_CHECK="$ROOT/selfhost/check_bin_portability.sh"
-if [ -x "$PORT_CHECK" ] || [ -f "$PORT_CHECK" ]; then
+if [ "$IS_DARWIN" = 1 ]; then
+    say "── 可移植性门：macOS 跳过（check_bin_portability 是 ELF/readelf 口径；darwin 恒链 libSystem）"
+elif [ -x "$PORT_CHECK" ] || [ -f "$PORT_CHECK" ]; then
     _pflags=(--arch "$TA" -b "$GLIBC_BASE")
     [ "$LINK_MODE" != dynamic ] && _pflags+=(--require-static)
     if bash "$PORT_CHECK" "${_pflags[@]}" "$OUTDIR/pxc0" | sed 's/^/   /'; then
@@ -271,13 +287,15 @@ if [ -x "$PORT_CHECK" ] || [ -f "$PORT_CHECK" ]; then
 else
     say "⚠ 未找到可移植性门 $PORT_CHECK ⇒ 跳过静态性断言（**不静默**：发布链必须带此门）"
 fi
-say "   ✅ $OUTDIR/pxc0（$(stat -c %s "$OUTDIR/pxc0") 字节）· $(file -b "$OUTDIR/pxc0" 2>/dev/null | cut -c1-60)"
+say "   ✅ $OUTDIR/pxc0（$(wc -c < "$OUTDIR/pxc0" | tr -d ' ') 字节）· $(file -b "$OUTDIR/pxc0" 2>/dev/null | cut -c1-60)"
 
 # ---- 步骤 3：自证（pxc0 编译 compiler.px 与基准逐字节一致）—— 仅同架构可跑
 if [ "$PROVE" = 1 ] && [ "$CROSS" = 0 ]; then
     say "── 步骤 3/4：自证（pxc0 编译 compiler.px ↔ golden/compiler.c）"
     norm() { grep -vE '^/\* 由普贤' "$1" | sed -E 's/[[:space:]]+$//'; }
-    if ! timeout 1800 "$OUTDIR/pxc0" build "$SRC" > "$OUTDIR/B.c" 2> "$OUTDIR/B.err"; then
+    _TCMD="timeout 1800"     # M535：macOS 无 timeout(1) ⇒ 空串即直接跑
+    command -v timeout >/dev/null 2>&1 || _TCMD=""
+    if ! $_TCMD "$OUTDIR/pxc0" build "$SRC" > "$OUTDIR/B.c" 2> "$OUTDIR/B.err"; then
         say "❌ 自证失败：pxc0 编译 compiler.px 报错（**这正是第三方报告的 R1002 现场**）"
         tail_log "$OUTDIR/B.err"
         exit 1
@@ -313,6 +331,12 @@ if [ "$INSTALL" = 1 ]; then
     fi
 fi
 _is_static=0
-if ! grep -q NEEDED <<< "$(readelf -d "$OUTDIR/pxc" 2>/dev/null)"; then _is_static=1; fi
-_glibc="$(objdump -T "$OUTDIR/pxc" 2>/dev/null | grep -o 'GLIBC_[0-9]\+\.[0-9]\+' | sed 's/GLIBC_//' | sort -Vu | tail -1)"
+if [ "$IS_DARWIN" = 1 ]; then
+    # M535：macOS 无 readelf/objdump —— 静态性口径不适用（darwin 恒动态链 libSystem）
+    _is_static="na"
+    _glibc=""
+elif ! grep -q NEEDED <<< "$(readelf -d "$OUTDIR/pxc" 2>/dev/null)"; then
+    _is_static=1
+fi
+_glibc="${_glibc:-$(objdump -T "$OUTDIR/pxc" 2>/dev/null | grep -o 'GLIBC_[0-9]\+\.[0-9]\+' | sed 's/GLIBC_//' | sort -Vu | tail -1)}"
 say "NATIVE-BOOTSTRAP-OK host=$HOST_A target=$TA cross=$CROSS no_quic=$([ -n "$NQ" ] && echo 1 || echo 0) static=$_is_static link=$LINK_MODE glibc=${_glibc:-none}"

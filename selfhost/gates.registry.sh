@@ -3463,3 +3463,13 @@ run m531_win_argv_utf8 bash examples/m531_win_argv_utf8/verify.sh
 # ══════════════════════════════════════════════════════════════════════
 gate_timeout m532_win_pxvm 1200
 run m532_win_pxvm bash examples/m532_win_pxvm/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M535（2026-12-23）：Mac 化 ① —— darwin epoll→kqueue 垫片门（Linux 宿主可跑）
+#   · 被测 = runtime/darwin/shim/darwin_compat.c（与 macOS 产品构建同一份源码）
+#   · 办法：<sys/event.h> 换成 tests/darwin/mock_include + tests/darwin/kq_mock.c（poll 驱动 mock）
+#   · 判据：正控 32 断言 · 负控 4 条（漏 DEL / 漏 RDHUP 映射 / 同 fd 不合并 / 漏 EV_CLEAR）
+#   判据：见 selfhost/check_m535_kqueue.sh 头注。
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m535_kqueue 300
+run m535_kqueue bash selfhost/check_m535_kqueue.sh
