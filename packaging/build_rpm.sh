@@ -128,7 +128,11 @@ mkdir -p "$RPM_TOP"/{SPECS,SOURCES,RPMS,SRPMS,BUILD,BUILDROOT}
 #   SOURCES 里的文件名与 tarball 顶层目录名都必须是它（M532 改 tarball 名后漏改 spec，
 #   Release el7 job 红：error: File /root/rpmbuild/SOURCES/puxian-0.2.532-db47706.tar.gz）。
 _SRC_NAME="puxian-$VER-linux-$(uname -m)"
-_TAR_TOP="$(tar tzf "$TARBALL" 2>/dev/null | head -1 | cut -d/ -f1)"
+# ⚠️ 不能写 `tar tzf … | head -1`：set -o pipefail 下 head 读完首行就关管道，
+#   tar 后续写入吃 SIGPIPE ⇒ 整脚本 exit 141（M533 Release el7 job 实测红在
+#   `Process completed with exit code 141`，92M tarball 必然触发）。
+#   awk 不早退（读完整流）⇒ tar 正常写完，无 SIGPIPE。
+_TAR_TOP="$(tar tzf "$TARBALL" 2>/dev/null | awk -F/ 'NR==1{print $1}')"
 [ "$_TAR_TOP" = "$_SRC_NAME" ] || {
     echo "❌ tarball 顶层目录（$_TAR_TOP）≠ spec/Source0 期望（$_SRC_NAME）—— 命名漂移，rpmbuild 必红" >&2
     exit 1
