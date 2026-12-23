@@ -1,0 +1,123 @@
+# ============================================================
+# Backfill macOS asset —— 给已发布 Release 补 macOS x86_64 发行包
+# ------------------------------------------------------------
+# 背景（M536 · 2026-12-24）：
+#   v0.2.536 的 release.yml run 51431182472 里 `macos-x86_64` job 红在
+#   tools/make_release_macos.sh 的解包自检产物路径（./hello/build/hello 应为 ./build/hello）
+#   ⇒ Release 上缺 macos 包 · sha256sums.txt 缺 macos 行 · assets-verify skipped
+#   · publish_windows_asset 的 readiness 判据（含 macos 包）永不满足 ⇒ Windows 包也挂不上。
+#
+# 为什么单独一个 workflow：
+#   release.yml 的 release job 有「HEAD == tag」自证 ⇒ 不能拿修过的分支当 tag 发；
+#   而原 run 重跑用的还是 tag 树里的旧脚本（仍红）。
+#   本通道只重建 macOS 包：源码树 = tag，**唯一允许的树差是打包脚本**（见「树差自证」步）；
+#   打包后的上传 + 并入 sha256sums.txt 与 release.yml 的 macos job 同一套步骤。
+#
+# 用法：
+#   gh workflow run backfill_macos_asset.yml --ref main \
+#       -f tag=v0.2.536 -f src_ref=backfill-macos-536
+#   src_ref = 从该 tag 切出、只 cherry-pick 打包脚本修补的临时分支（不传 = 直接用 tag 树）
+# 收尾：本机 bash packaging/chain/publish_windows_asset.sh --ms 536
+#       （补 Windows zip + 全资产回验 check_release_assets / sha256sum -c）
+# ============================================================
+name: Backfill macOS asset
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要补资产的 tag（如 v0.2.536，必须已在远端）'
+        required: true
+        type: string
+      src_ref:
+        description: '构建源码 ref（默认=tag；若给分支，其与 tag 的树差只许 tools/make_release_macos.sh）'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  PX_RELEASE_TAG: ${{ github.event.inputs.tag }}
+
+jobs:
+  macos-x86_64-backfill:
+    name: macOS x86_64 发行包补发
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - name: 检出代码（src_ref 或 tag）
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.src_ref || github.event.inputs.tag }}
+          fetch-depth: 1
+
+      - name: 树差自证（只许打包脚本差）
+        run: |
+          set -euo pipefail
+          TAG="$PX_RELEASE_TAG"
+          git fetch --depth 1 origin "refs/tags/$TAG" >/dev/null 2>&1 || { echo "::error::远端无 tag $TAG"; exit 1; }
+          DIFF="$(git diff --name-only FETCH_HEAD HEAD || true)"
+          echo "tag 树 → HEAD 树差："
+          printf '%s\n' "${DIFF:-（无）}"
+          BAD=0
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            case "$f" in
+              tools/make_release_macos.sh) ;;
+              *) echo "::error::树差越界（只允许 tools/make_release_macos.sh）：$f"; BAD=1 ;;
+            esac
+          done <<< "$DIFF"
+          [ "$BAD" = 0 ] || exit 1
+          echo "✅ 树差自证通过（源码树 = $TAG）"
+
+      - name: 环境自述
+        run: |
+          uname -a; sw_vers; clang --version | head -1
+
+      - name: 现编 darwin 三方静态库
+        run: |
+          set -o pipefail
+          bash tools/build_darwin_libs.sh 2>&1 | tee "$RUNNER_TEMP/darwin-libs.log" | tail -2
+          grep -q "DARWIN-LIBS-OK" "$RUNNER_TEMP/darwin-libs.log" || { echo "::error::缺 DARWIN-LIBS-OK"; exit 1; }
+
+      - name: 原生自举 pxc
+        run: |
+          set -o pipefail
+          bash selfhost/native_bootstrap.sh --outdir "$RUNNER_TEMP/nb" --no-prove 2>&1 | tee "$RUNNER_TEMP/nb.log" | tail -2
+          grep -q "NATIVE-BOOTSTRAP-OK" "$RUNNER_TEMP/nb.log" || { echo "::error::缺 NATIVE-BOOTSTRAP-OK"; exit 1; }
+          cp -f "$RUNNER_TEMP/nb/pxc" bootstrap/pxc
+
+      - name: 原生自举 12 件 + pxvm
+        run: |
+          set -eo pipefail
+          bash selfhost/build_native_tools.sh --dir bootstrap --no-check 2>&1 | tee "$RUNNER_TEMP/bnt.log" | tail -3
+
+      - name: 打 macOS 发行包（含解包自检）
+        run: |
+          set -eo pipefail
+          VER="${PX_RELEASE_TAG#v}"
+          bash tools/make_release_macos.sh --ver "$VER" --out "$RUNNER_TEMP/puxian-${VER}-macos-x86_64.tar.gz" 2>&1 \
+            | tee "$RUNNER_TEMP/mkpkg.log" | tail -4
+          grep -q "MACOS-PKG-OK" "$RUNNER_TEMP/mkpkg.log" || { echo "::error::缺 MACOS-PKG-OK"; exit 1; }
+
+      - name: 上传资产 + 并入 sha256sums.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="$PX_RELEASE_TAG"
+          VER="${TAG#v}"
+          TAR="$RUNNER_TEMP/puxian-${VER}-macos-x86_64.tar.gz"
+          [ -f "$TAR" ] || { echo "::error::缺 $TAR"; ls -l "$RUNNER_TEMP" | sed 's/^/::error::ls /'; exit 1; }
+          gh release upload "$TAG" "$TAR" --clobber --repo "$GITHUB_REPOSITORY"
+          SD="$(mktemp -d)"
+          gh release download "$TAG" -p sha256sums.txt -D "$SD" --repo "$GITHUB_REPOSITORY"
+          HASH="$(shasum -a 256 "$TAR" | awk '{print $1}')"
+          awk -v n="$(basename "$TAR")" '$2 != n' "$SD/sha256sums.txt" > "$SD/sums.tmp" || true
+          mv "$SD/sums.tmp" "$SD/sha256sums.txt"
+          printf '%s  %s\n' "$HASH" "$(basename "$TAR")" >> "$SD/sha256sums.txt"
+          cat "$SD/sha256sums.txt"
+          gh release upload "$TAG" "$SD/sha256sums.txt" --clobber --repo "$GITHUB_REPOSITORY"
+          echo "✅ macOS 包已上传并入清单：$(basename "$TAR") $HASH"
