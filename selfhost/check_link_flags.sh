@@ -43,17 +43,19 @@ SCAN_GLOBS=(
 )
 
 # ---- 豁免：变量（口径参数化，值由调用方决定）----
-EXEMPT_VARS=( '$st' '$FLAGS' '$pie_flag' '$fl' )
+EXEMPT_VARS=( '$st' '$FLAGS' '$pie_flag' '$fl' '$LINK_STATIC' )
 EXEMPT_VARS_WHY=( 'rebake_bin.sh：static|dynamic 两档参数化（M114-S2 有意）'
                   'linkit.sh：MODE 参数化，默认 static'
                   'tools/px：$pie_flag 默认 -no-pie（M422 补3 缺陷 858：默认 PIE 宿主上预置非 PIC 库必须显式关 PIE）；mingw 档置空（PE 无 PIE 选项）'
-                  'M219 门：探针的 flag 段由 extract_flags **从被测脚本源码抽出**（抽出的串就是被测对象；$fl2 是故意去掉 -static 的负例，必须失败）' )
+                  'M219 门：探针的 flag 段由 extract_flags **从被测脚本源码抽出**（抽出的串就是被测对象；$fl2 是故意去掉 -static 的负例，必须失败）'
+                  'build_pxvm.sh：LINK_STATIC 口径参数化（Linux 档 -static；M536 S4 Darwin 档置空——macOS 无静态 libSystem）' )
 
 # ---- 豁免：行级（**必须窄**，逐条带理由；失效即判红）----
 EXEMPT_LINES=(
     'selfhost/check_bin_portability.sh:140|动态对照件——该门**故意**产一个动态件，用来证明可移植性判据有区分力'
     'selfhost/native_bootstrap.sh:237|特性探测（只问 -ldl/-lpthread 在不在），源文件无三方非 PIC 资产 ⇒ 与 PIE 无关'
     'selfhost/native_bootstrap.sh:250|静态 flag 由 `_link_pxc0` 的 `$1`（= $LINK_EXTRA）传入；动态回退档有**响亮警告 + 全静态硬门**兜底；M535 Darwin 档 LINK_EXTRA=""（macOS 无静态 libSystem，属有意）'
+    'selfhost/darwin_probe.sh:201|S2 darwin 探针只在 macOS CI 编译（clang）；macOS 无静态 libSystem ⇒ -static 不可用（本文件非 Darwin 宿主不会执行）'
 )
 
 # ---- 合规正则（**单点**定义 ⇒ 负控「判据自伤」只能改这一处）----
