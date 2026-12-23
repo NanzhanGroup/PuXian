@@ -18,6 +18,8 @@
 set -uo pipefail
 cd "$(cd "$(dirname "$0")/.." && pwd)" || exit 3
 ROOT=$PWD
+# M276：门级互斥锁（本门在 mktemp 副本上跑，不就地改仓库；但 GATE-LOCK-GUARD J1 要求每门都 source）
+. "$ROOT/selfhost/gate_lock.sh" || { echo "❌ 门级互斥锁 source 失败（selfhost/gate_lock.sh）" >&2; exit 2; }
 SHIM="$ROOT/runtime/darwin/shim/darwin_compat.c"
 HDR="$ROOT/runtime/darwin/shim/sys/epoll.h"
 TEST="$ROOT/tests/darwin/test_epoll_shim.c"

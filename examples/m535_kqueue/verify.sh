@@ -16,6 +16,7 @@ export PX_DEFCHK="${PX_DEFCHK:-warn}"
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
+. "$ROOT/selfhost/gate_lock.sh" || { echo "❌ 门级互斥锁 source 失败（selfhost/gate_lock.sh）" >&2; exit 2; }
 D=examples/m535_kqueue
 pass=0; fail=0
 ok()  { echo "  ✅ $1"; pass=$((pass+1)); }
