@@ -43,10 +43,27 @@ echo "== [2/4] 编译 px（runtime.c 变更 → pxc 自动重建 runtime）=="
 $PX build --no-quic s3_verify.px >/tmp/m84s3_build.log 2>&1 || { echo "FAIL build"; tail -30 /tmp/m84s3_build.log; exit 1; }
 
 echo "== [3/4] 运行编译产物验证（全断言）=="
-OUT=$(./build/s3_verify 2>&1); RC=$?
+# M536 修（2026-12-24）：S3 外网对拍是 CDN 域 www.qq.com ⇒ 答案是**时间轮转**的。Go oracle 在 [1/4] 取、
+#   px 在 [3/4] 取，中间隔着 pxc 编译 ⇒ 两边可能拿到互不相交的两组合法答案
+#   （2026-12-24 03:24 实测：Go=43.169.32.67 · px 另一组 ⇒ 「共享 ≥1」假红，连带 m403_orphan_batch 串红）。
+#   处置：**只**对 S3 交集类失败重采样（重取 Go oracle → 重跑 px），最多 3 次；其余断言失败立即判红，不回退。
+#   判据没被放松（负控）：go_v4_qq.txt 换成不可达 IP ⇒ 3 次采样后仍「共享 ≥1」红
+#     （echo 192.0.2.1 > artifacts/go_v4_qq.txt; ./build/s3_verify  ⇒ rc=1 共享 ≥1）。
+ATT=0
+while :; do
+    ATT=$((ATT + 1))
+    OUT=$(./build/s3_verify 2>&1); RC=$?
+    if [ "$RC" != 0 ] && [ "$ATT" -lt 3 ] && grep -q '共享 ≥1' <<< "$OUT"; then
+        echo "（S3 交集红 · 第 $ATT 次采样 ⇒ 重取 Go oracle 再采一次）"
+        "$GOBIN" gen artifacts >/dev/null 2>&1 || true
+        sleep 2
+        continue
+    fi
+    break
+done
 echo "$OUT"
-[ $RC -eq 0 ] || { echo "FAIL px 运行 rc=$RC"; exit 1; }
-echo "$OUT" | grep -q 'M84-S3-VERIFY-OK' || { echo "FAIL px 断言未全过"; exit 1; }
+[ $RC -eq 0 ] || { echo "FAIL px 运行 rc=$RC（采样 $ATT 次）"; exit 1; }
+grep -q 'M84-S3-VERIFY-OK' <<< "$OUT" || { echo "FAIL px 断言未全过"; exit 1; }
 
 echo "== [4/4] native 表对账（dns_lookup 计入，基线 ≥301；最终精确值 S4 收口统一核）=="
 cd ../..
