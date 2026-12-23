@@ -39,6 +39,10 @@ GTHRESH=100000000          # 拉高 GC 阈值：保证存活对象数能涨过 g
 pass=0; fail=0
 ok()  { echo "  ✅ $1"; pass=$((pass+1)); }
 bad() { echo "  ❌ $1"; fail=$((fail+1)); }
+diag_log() {   # $1=tag $2=相位名 —— 失败时把该相位日志尾部打到门输出（红必须自带证据）
+  echo "     ── $2 失败诊断：/tmp/m127_$1.log 尾部 ──"
+  tail -20 "/tmp/m127_$1.log" 2>/dev/null | sed 's/^/       /'
+}
 
 probe() {   # → "HTTP/1.1 200 OK" 或空（不用 curl：避免管道依赖）
   ( exec 3<>/dev/tcp/127.0.0.1/$PORT 2>/dev/null &&
@@ -63,7 +67,25 @@ start_bin() {   # $1=tag $2=wait(1=等 READY) [env=val ...]
   local i
   if [ "$need_ready" = 1 ]; then
     for i in $(seq 1 60); do grep -q "M127 READY" "$LOG" && break; sleep 0.25; done
-    grep -q "M127 READY" "$LOG" || { bad "$tag 启动失败（无 READY）"; PID=""; }
+    if ! grep -q "M127 READY" "$LOG"; then
+      bad "$tag 启动失败（无 READY）"; PID=""; return 0
+    fi
+    # M536 缺陷：READY 只是 main 打印的**字样** —— `spawn http_serve` 的 bind/listen 在另一线程，
+    #   并发全量门下可能滞后于 READY ⇒ 立刻发请求 connect 被拒（假红：A 两断言 / B 七断言 ·
+    #   2026-12-24 M536 轮2 实测；轮1 亦有 A 同型）。判据不变 ⇒ 先等端口真 LISTEN（≤60s）。
+    #   ⚠ 只读 /proc/net/tcp 判 LISTEN，**不发任何 HTTP 请求**：B 档 PX_ALLOC_FAIL_IN_LOCK 下
+    #     /health 里 7 字节的分配也会命中注入（实测），探活请求本身会把 B 的进程打掉。
+    local up=0
+    for i in $(seq 1 240); do
+      if awk -v h=":$(printf '%04X' "$PORT")" '$2 ~ (h"$") && $4 == "0A" {f=1} END{exit !f}' /proc/net/tcp 2>/dev/null; then
+        up=1; break
+      fi
+      kill -0 "$PID" 2>/dev/null || break
+      sleep 0.25
+    done
+    if [ "$up" != 1 ]; then
+      bad "$tag READY 后 60s 内端口 $PORT 仍未 LISTEN（服务未就绪）"; PID=""
+    fi
   fi
 }
 wait_gone() {   # $1=秒 → 0=已退出 1=仍在
@@ -90,6 +112,7 @@ fi
 
 echo
 echo "[1/6] A 正控：**无锁在身**时注入分配失败（PX_ALLOC_FAIL_MIN）"
+a_fail0=$fail
 start_bin A 1 PX_ALLOC_FAIL_MIN=8388610
 if [ -n "$PID" ]; then
   H=$(req_full /plain /tmp/m127_A_plain.out); echo "     /plain → '$H'"
@@ -103,12 +126,14 @@ if [ -n "$PID" ]; then
       && ok "A 主循环跑到自然退出、退出码 0（隔离未影响宿主）" || bad "A 退出异常 rc=$RC"
   else bad "A 未自然退出（假死）"; kill9; fi
 fi
+[ "$fail" = "${a_fail0:-0}" ] || diag_log A "A 相位"
 
 echo
 echo "[2/6] B 关键：**持 g_gc_mu** 时注入失败 ⇒ 必须 _exit(1)（绝不留锁假死）"
 # M128 说明：默认路径上 px_list_push/px_dict_set/gc_register 的扩容分配已移到**临界区之外**
 #   （这正是 M128 的成果，见 examples/m128_unlock_grow）⇒ 本用例需显式把扩容压回**锁内**
 #   （PX_GROW_RETRY_MAX=0 = 兜底路径，与 M127 及以前的行为逐字一致）才能验收审计闸本身。
+b_fail0=$fail
 start_bin B 1 PX_GROW_RETRY_MAX=0 PX_ALLOC_FAIL_IN_LOCK=g_gc_mu
 if [ -n "$PID" ]; then
   R=$(req_full /grow /tmp/m127_B_grow.out); echo "     /grow → '${R:-（无响应：进程已退出）}'"
@@ -121,6 +146,7 @@ if [ -n "$PID" ]; then
   grep -q "处理建议" "$LOG" && ok "B 给出了处理建议（移出临界区）" || bad "B 无处理建议"
   grep -q "px-coro" "$LOG" && bad "B 竟走了 longjmp（审计未生效）" || ok "B 未走 longjmp（审计已拦截）"
 fi
+[ "$fail" = "${b_fail0:-0}" ] || diag_log B "B 相位"
 
 echo
 echo "[3/6] C 负控：同一注入 + PX_UNWIND_LOCK_GUARD=0 ⇒ **必须复现假死**"
