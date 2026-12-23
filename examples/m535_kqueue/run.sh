@@ -16,6 +16,7 @@ TMPD="${TMPDIR:-/tmp}/m535-kqueue.$$"
 mkdir -p "$TMPD"
 
 ARCH="${1:-$(uname -m)}"
+ARCH="${ARCH%-macos}"   # 也接受 --target 名（arm64-macos / x86_64-macos；CI matrix.arch 就是它）
 case "$ARCH" in
     arm64|aarch64) TGT=arm64-macos ;;
     x86_64|amd64)  TGT=x86_64-macos ;;
