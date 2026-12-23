@@ -41,7 +41,7 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/m535_kqueue.XXXXXX")" || exit 3
 trap 'rm -rf "$TMP"' EXIT
 
 build_run() {   # $1=shim 源 $2=输出前缀 → 写出 $2.out；返回单测 rc
-    "$CC" -O1 -g -Wall -Wextra -I "$MOCKINC" -I "$ROOT/runtime/darwin/shim" \
+    "$CC" -O1 -g -Wall -Wextra -static -I "$MOCKINC" -I "$ROOT/runtime/darwin/shim" \
         -o "$2.bin" "$TEST" "$MOCK" "$1" >"$2.cc.log" 2>&1 || { echo "BUILD-FAIL"; return 99; }
     "$2.bin" > "$2.out" 2>&1
     return $?
