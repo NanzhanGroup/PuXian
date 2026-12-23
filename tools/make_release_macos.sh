@@ -128,7 +128,7 @@ xattr -dr com.apple.quarantine .
 ./tools/px --version
 printf 'print("hello from puxian")\\n' > hello.px
 ./tools/px run hello.px
-./tools/px build hello.px && ./hello/build/hello
+./tools/px build hello.px && ./build/hello
 \`\`\`
 
 ## 边界（M536 实况）
@@ -154,7 +154,10 @@ if [ "$CHECK" = 1 ]; then
     printf 'print("macos-pkg-ok")\n' > hello.px
     grep -q "macos-pkg-ok" <<< "$(./tools/px run hello.px)" || { echo "❌ 解释运行失败" >&2; exit 1; }
     ./tools/px build hello.px > "$W/build.log" 2>&1 || { tail -10 "$W/build.log" >&2; echo "❌ 包内 build 失败" >&2; exit 1; }
-    grep -q "macos-pkg-ok" <<< "$(./hello/build/hello)" || { echo "❌ 包内编译产物运行失败" >&2; exit 1; }
+    # M536 修正：产物落 <hello.px 所在目录>/build/<base>（tools/px cmd_build: build_dir="$parent/build"）
+    #   ⇒ 这里是 ./build/hello，不是 ./hello/build/hello（v0.2.536 发布 run 51431182472 就栽在这条路径上）
+    [ -x build/hello ] || { echo "❌ 包内编译产物缺失: build/hello（build/ 里现有: $(ls build 2>/dev/null | tr '\n' ' ')）" >&2; exit 1; }
+    grep -q "macos-pkg-ok" <<< "$(./build/hello)" || { echo "❌ 包内编译产物运行失败" >&2; exit 1; }
     echo "   解包自检 OK（px --version / run / build）"
 fi
 
