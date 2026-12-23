@@ -45,6 +45,33 @@
 #include <sys/syscall.h>   //   —— handler 内用裸 syscall（async-signal-safe）
 #endif
 
+/* M535：Darwin 没有 execvpe(3)（glibc 扩展）⇒ 按 glibc 语义补一个：
+ *   cmd 含 '/' 直接 execve；否则沿 PATH 逐个 execve（不存在就继续试下一项）。 */
+#if defined(__APPLE__)
+#include <paths.h>
+static void px_darwin_execvpe(const char* cmd, char* const argv[], char* const envp[]) {
+    if (!cmd) return;
+    if (strchr(cmd, '/')) { execve(cmd, argv, envp); return; }
+    const char* path = getenv("PATH");
+    if (!path || !*path) path = _PATH_DEFPATH;
+    const char* p = path;
+    for (;;) {
+        const char* e = strchr(p, ':');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        if (n == 0) {
+            execve(cmd, argv, envp);           /* 空项 = 当前目录（PATH 语义） */
+        } else if (n + 1 + strlen(cmd) < 1024) {
+            char buf[1024];
+            memcpy(buf, p, n); buf[n] = '/'; strcpy(buf + n + 1, cmd);
+            execve(buf, argv, envp);
+        }
+        if (!e) break;
+        p = e + 1;
+    }
+}
+#define execvpe px_darwin_execvpe
+#endif
+
 // M10 HTTPS：mbedtls 静态库（compiler/runtime/mbedtls/）
 #include "mbedtls/net_sockets.h"
 #include "mbedtls/ssl.h"
@@ -2166,7 +2193,11 @@ static int g_active_threads = 0;   // spawn 活跃线程数（>0 时进入并发
 // 并发安全：首次分配在 gc_init_env（各并发入口均先调用，持 g_gc_mu 或单线程阶段）；
 //   此后 g_threads/g_thread_cap 只读恒定 → 信号处理器 / GC 遍历读到的始终是同一稳定表，
 //   无 realloc/use-after-free 竞态面（比按需 ×2 扩容更稳，代价是默认 1024 槽 ≈1MB 常驻）。
+#ifdef __APPLE__
+#define SIG_GC_STOP SIGUSR1          // M535 Darwin：无实时信号，借 SIGUSR1（runtime 未另用）
+#else
 #define SIG_GC_STOP (SIGRTMIN + 2)   // 实时信号：暂停线程（可排队，不与用户信号冲突）
+#endif
 
 static volatile int g_gc_stop_in_progress;   /* 定义在下方（GC 状态区）；此处前置声明供探测函数用 */
 
@@ -3142,14 +3173,34 @@ static void gc_mark_obj(GCHash* set, LXObject* o) {
 // 当前线程栈保守扫描：把栈上"看起来像对象地址"的 word 标记为根。
 // 只扫描活跃帧 [当前 RSP, 栈底)——整栈（默认 8MB）逐 word 哈希查找太慢
 // （每次 GC 多线程 × 百万 word），且未使用栈区无有效指针。
-static void gc_scan_stack(GCHash* set) {
+
+// M535：线程栈边界（Linux: pthread_getattr_np；Darwin: pthread_get_stackaddr_np 返回的是栈底高地址）
+static int px_thread_stack_bounds(pthread_t t, void** base, size_t* size) {
+#ifdef __APPLE__
+    void* top = pthread_get_stackaddr_np(t);
+    size_t sz = pthread_get_stacksize_np(t);
+    if (!top || sz == 0) return -1;
+    *base = (void*)((char*)top - sz);
+    *size = sz;
+    return 0;
+#else
     pthread_attr_t attr;
+    void* a = NULL;
+    size_t s = 0;
+    if (pthread_getattr_np(t, &attr) != 0) return -1;
+    pthread_attr_getstack(&attr, &a, &s);
+    pthread_attr_destroy(&attr);
+    if (!a || s == 0) return -1;
+    *base = a;
+    *size = s;
+    return 0;
+#endif
+}
+
+static void gc_scan_stack(GCHash* set) {
     void* stackaddr = NULL;
     size_t stacksize = 0;
-    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
-        pthread_attr_getstack(&attr, &stackaddr, &stacksize);
-        pthread_attr_destroy(&attr);
-    }
+    (void)px_thread_stack_bounds(pthread_self(), &stackaddr, &stacksize);
     if (!stackaddr || stacksize == 0) return;
     // M67-S4：架构抽象（arch.h）—— 内联汇编直接读 SP，跨 glibc/musl/arch
     uintptr_t rsp = arch_read_sp();
@@ -3503,13 +3554,9 @@ static GCThreadInfo* gc_my_slot(void) {
 //   /proc/self/maps，热路径不能每轮都调。
 static void* gc_cur_stack_end(void) {
     if (t_gc_stack_end) return t_gc_stack_end;
-    pthread_attr_t attr;
     void* base = NULL;
     size_t sz = 0;
-    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
-        pthread_attr_getstack(&attr, &base, &sz);
-        pthread_attr_destroy(&attr);
-    }
+    (void)px_thread_stack_bounds(pthread_self(), &base, &sz);
     if (base && sz) t_gc_stack_end = (void*)((char*)base + sz);
     return t_gc_stack_end;
 }
@@ -3699,13 +3746,9 @@ static void gc_scan_registers(GCHash* set, ucontext_t* uc) {
 
 // 扫描单个暂停线程的栈（pthread_getattr_np 获取边界；只扫活跃帧 [RSP, 栈底)）
 static void gc_scan_thread_stack(GCHash* set, pthread_t tid, ucontext_t* uc) {
-    pthread_attr_t attr;
     void* stackaddr = NULL;
     size_t stacksize = 0;
-    if (pthread_getattr_np(tid, &attr) == 0) {
-        pthread_attr_getstack(&attr, &stackaddr, &stacksize);
-        pthread_attr_destroy(&attr);
-    }
+    (void)px_thread_stack_bounds(tid, &stackaddr, &stacksize);
     if (!stackaddr || stacksize == 0) return;
     uintptr_t rsp = arch_uc_sp(uc);   // M67-S4：arch.h 按架构取暂停线程 SP
     uintptr_t start = rsp & ~(uintptr_t)7;
@@ -5772,12 +5815,9 @@ static void px_c_stack_guard_probe(void) {
         if (getrlimit(RLIMIT_STACK, &rl) != 0 || rl.rlim_cur == RLIM_INFINITY) return;
     }
 #endif
-    pthread_attr_t attr;
     void* base = NULL;
     size_t sz = 0;
-    if (pthread_getattr_np(pthread_self(), &attr) != 0) return;
-    pthread_attr_getstack(&attr, &base, &sz);
-    pthread_attr_destroy(&attr);
+    if (px_thread_stack_bounds(pthread_self(), &base, &sz) != 0) return;
     if (base == NULL) return;
     size_t margin = sz / 128;                        // 8MiB 栈 ⇒ 64KiB；大栈（px run 抬到 256MiB）⇒ 封顶 1MiB
     if (margin < 64u * 1024u) margin = 64u * 1024u;
@@ -11653,8 +11693,12 @@ static LXValue bi_tty_config(LXValue* args, int nargs, void* ctx) {
         case 57600:  sp = B57600;  break;
         case 115200: sp = B115200; break;
         case 230400: sp = B230400; break;
+#ifdef B460800
         case 460800: sp = B460800; break;
+#endif
+#ifdef B921600
         case 921600: sp = B921600; break;
+#endif
         default:
             px_error("R1002: tty_config 不支持的波特率 %lld（支持 9600/19200/38400/57600/115200/230400/460800/921600）", (long long)baud);
             return px_bool(false);

@@ -22,16 +22,31 @@ static inline uintptr_t arch_read_sp(void) {
 static inline void arch_scan_registers(ucontext_t* uc,
                                        void (*mark)(void* ctx, uintptr_t w),
                                        void* ctx) {
+#ifdef __APPLE__
+    /* M535 Darwin：uc_mcontext 是指针，寄存器在 __ss（__darwin_arm_thread_state64） */
+    const struct __darwin_arm_thread_state64* ss = &uc->uc_mcontext->__ss;
+    for (int i = 0; i <= 28; i++) {
+        mark(ctx, (uintptr_t)ss->__x[i]);
+    }
+    mark(ctx, (uintptr_t)ss->__fp);
+    mark(ctx, (uintptr_t)ss->__lr);
+    mark(ctx, (uintptr_t)ss->__sp);
+#else
     const uintptr_t* regs = (const uintptr_t*)uc->uc_mcontext.regs;
     for (int i = 0; i <= 30; i++) {
         mark(ctx, regs[i]);
     }
     mark(ctx, (uintptr_t)uc->uc_mcontext.sp);
+#endif
 }
 
 // 暂停线程栈扫描起点 SP（ucontext 独立 sp 字段）
 static inline uintptr_t arch_uc_sp(ucontext_t* uc) {
+#ifdef __APPLE__
+    return (uintptr_t)uc->uc_mcontext->__ss.__sp;
+#else
     return (uintptr_t)uc->uc_mcontext.sp;
+#endif
 }
 
 #endif /* PX_ARCH_AARCH64_H */

@@ -43,6 +43,9 @@
 #ifdef _WIN32
 #include "pxcompat.h"
 #endif
+#ifdef __APPLE__
+#include "darwin/shim/darwin_port.h"   /* M535：st_mtim → st_mtimespec 等名字/常量对齐 */
+#endif
 
 // 文件修改时间（纳秒）：Linux 用 struct stat 的 st_mtim；Windows 无该字段，
 // 只能退到秒级 st_mtime（精度损失已在 PORTING_WINDOWS.md §5 第 1 条登记）。

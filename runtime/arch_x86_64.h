@@ -23,6 +23,18 @@ static inline uintptr_t arch_read_sp(void) {
 static inline void arch_scan_registers(ucontext_t* uc,
                                        void (*mark)(void* ctx, uintptr_t w),
                                        void* ctx) {
+#ifdef __APPLE__
+    /* M535 Darwin：uc_mcontext 是指针，寄存器在 __ss（__darwin_x86_thread_state64） */
+    const struct __darwin_x86_thread_state64* ss = &uc->uc_mcontext->__ss;
+    mark(ctx, (uintptr_t)ss->__rax); mark(ctx, (uintptr_t)ss->__rbx);
+    mark(ctx, (uintptr_t)ss->__rcx); mark(ctx, (uintptr_t)ss->__rdx);
+    mark(ctx, (uintptr_t)ss->__rsi); mark(ctx, (uintptr_t)ss->__rdi);
+    mark(ctx, (uintptr_t)ss->__rbp);
+    mark(ctx, (uintptr_t)ss->__r8);  mark(ctx, (uintptr_t)ss->__r9);
+    mark(ctx, (uintptr_t)ss->__r10); mark(ctx, (uintptr_t)ss->__r11);
+    mark(ctx, (uintptr_t)ss->__r12); mark(ctx, (uintptr_t)ss->__r13);
+    mark(ctx, (uintptr_t)ss->__r14); mark(ctx, (uintptr_t)ss->__r15);
+#else
     greg_t* regs = uc->uc_mcontext.gregs;
     static const int reg_ids[] = {
         REG_RAX, REG_RBX, REG_RCX, REG_RDX, REG_RSI, REG_RDI,
@@ -32,11 +44,16 @@ static inline void arch_scan_registers(ucontext_t* uc,
     for (unsigned i = 0; i < sizeof(reg_ids) / sizeof(reg_ids[0]); i++) {
         mark(ctx, (uintptr_t)regs[reg_ids[i]]);
     }
+#endif
 }
 
 // 暂停线程栈扫描起点 SP（ucontext gregs[REG_RSP]）
 static inline uintptr_t arch_uc_sp(ucontext_t* uc) {
+#ifdef __APPLE__
+    return (uintptr_t)uc->uc_mcontext->__ss.__rsp;
+#else
     return (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
+#endif
 }
 
 #endif /* PX_ARCH_X86_64_H */
