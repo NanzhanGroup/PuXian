@@ -1338,6 +1338,17 @@ jobs:
           if [ $rc -ne 0 ]; then echo "❌ m535_kqueue_example rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
           echo "✅ m535_kqueue_example PASS"
 
+      - name: m536_http_serve（macOS 服务面示例的覆盖入口 · M536）
+        #   判据：静态守卫 8 断言（serve_smoke.px / run.sh / A-B-C 断言标记 / OK 标记 / ci.yml 引用）。
+        #   Linux 宿主：响亮跳过（[585-SKIP-LOUD]）—— 动态判据在 macos job（examples/m536_http_serve/run.sh）。
+        if: always()
+        run: |
+          set +e
+          bash examples/m536_http_serve/verify.sh
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "❌ m536_http_serve rc=$rc"; export GHA_ANNOTATION_FAIL=1; exit 1; fi
+          echo "✅ m536_http_serve PASS"
+
 
 
 
