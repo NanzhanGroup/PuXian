@@ -17,12 +17,15 @@
 #
 # 用法：publish_windows_asset.sh --ms N [--repo DIR] [--dist DIR] [--dry-run] [--verify-only] [--wait-sec N]
 #   --wait-sec N（或环境变量 PX_WIN_ASSET_WAIT_SEC，默认 0）：轮询等 Release 就绪（含 sha256sums.txt），最多 N 秒（缺陷 1248）
+#   --selftest：离线自证清单校验器（正控 1 + 负控 4）
+#   缺陷 1256（M535）：下载 sha256sums.txt 得到 "Not Found" 文本时旧版会直接追加 zip 行再覆盖上传
+#     ⇒ 清单只剩 1 行（tarball 行全丢）。现：验 http + 清单形状 + 重试，取不回就 die（rc=3）。
 #   token：环境变量 GH_TOKEN；没有则读 $DY_PAT_FILE（默认 /data/pat.md）
 # 退出码：0 挂好且回验绿 / 1 失败 / 2 用法错 / 3 前提不成立
 # ============================================================
 set -uo pipefail
 
-MS=""; REPO=""; DIST=""; DRY=0; VERIFY_ONLY=0; WAIT_SEC="${PX_WIN_ASSET_WAIT_SEC:-0}"
+MS=""; REPO=""; DIST=""; DRY=0; VERIFY_ONLY=0; SELFTEST=0; WAIT_SEC="${PX_WIN_ASSET_WAIT_SEC:-0}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --ms)          MS="${2:-}"; shift 2 ;;
@@ -30,11 +33,63 @@ while [ $# -gt 0 ]; do
         --dist)        DIST="${2:-}"; shift 2 ;;
         --dry-run)     DRY=1; shift ;;
         --verify-only) VERIFY_ONLY=1; shift ;;
+        --selftest)    SELFTEST=1; shift ;;
         --wait-sec)    WAIT_SEC="${2:-0}"; shift 2 ;;
         -h|--help)     sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "未知参数: $1" >&2; exit 2 ;;
     esac
 done
+# ── 清单校验器（缺陷 1256 · M535：下载 sha256sums.txt 拿到 9 字节 "Not Found" 文本，
+#    脚本不看 http/内容就往后追加 zip 行 ⇒ 覆盖上传 109 字节坏清单，两条 tarball 行全丢，
+#    check_release_assets A1/A2/A5/A6 全红）。判据：每行 "<64hex>  <名字>"，且
+#    Release 上每个 *.tar.gz 资产都必须在清单里（给了资产 json 时才查）。
+#    用法：validate_sums <sums 文件> [release json]；rc=0 合法 / 1 不合法（stdout 打原因）
+validate_sums() {
+    python3 - "$1" "${2:-}" <<'PY'
+import json, os, re, sys
+path = sys.argv[1]; rel = sys.argv[2] if len(sys.argv) > 2 else ""
+try:
+    raw = open(path, "rb").read().decode("utf-8", "replace")
+except Exception as e:
+    print("读不到清单: %s" % e); raise SystemExit(1)
+lines = [l for l in raw.splitlines() if l.strip()]
+if not lines:
+    print("空清单"); raise SystemExit(1)
+names = set()
+for l in lines:
+    m = re.match(r'^([0-9a-f]{64})[ ]+[ *]?(\S+)$', l)
+    if not m:
+        print("非清单行: %r" % l[:80]); raise SystemExit(1)
+    names.add(m.group(2))
+if rel and os.path.isfile(rel):
+    try:
+        d = json.load(open(rel))
+    except Exception:
+        d = {}
+    for a in d.get("assets", []):
+        n = a.get("name", "")
+        if n.endswith(".tar.gz") and n not in names:
+            print("清单缺 tarball 行: %s" % n); raise SystemExit(1)
+raise SystemExit(0)
+PY
+}
+selftest() {  # 离线自证：正控 1 条 + 负控 4 条
+    local W p=0 f=0; W="$(mktemp -d "${TMPDIR:-/tmp}/pwas.XXXXXX")" || exit 3
+    _a="$(printf '%064d' 1)"; _b="$(printf '%064d' 2)"
+    printf '%s  a-linux-x86_64.tar.gz\n%s  a-linux-aarch64-bootstrap.tar.gz\n' "$_a" "$_b" > "$W/good.txt"
+    printf '{"assets":[{"name":"a-linux-x86_64.tar.gz"},{"name":"a-linux-aarch64-bootstrap.tar.gz"}]}' > "$W/rel.json"
+    if validate_sums "$W/good.txt" "$W/rel.json" >/dev/null; then p=$((p+1)); echo "  ✅ S1 合法清单 ⇒ 通过"; else f=$((f+1)); echo "  ❌ S1 合法清单被拒"; fi
+    printf 'Not Found\n' > "$W/notfound.txt"
+    if validate_sums "$W/notfound.txt" "$W/rel.json" >/dev/null; then f=$((f+1)); echo "  ❌ S2 'Not Found' 文本应判非法"; else p=$((p+1)); echo "  ✅ S2 'Not Found' 文本判非法（M535 形态）"; fi
+    printf '%s  a-linux-x86_64.tar.gz\nDEADBEEF  x.tar.gz\n' "$_a" > "$W/badhash.txt"
+    if validate_sums "$W/badhash.txt" "$W/rel.json" >/dev/null; then f=$((f+1)); echo "  ❌ S3 坏行应判非法"; else p=$((p+1)); echo "  ✅ S3 坏行（非 64hex）判非法"; fi
+    printf '%s  a-linux-x86_64.tar.gz\n' "$_a" > "$W/missarm.txt"
+    if validate_sums "$W/missarm.txt" "$W/rel.json" >/dev/null; then f=$((f+1)); echo "  ❌ S4 缺 aarch64 行应判非法"; else p=$((p+1)); echo "  ✅ S4 清单缺 tarball 行判非法"; fi
+    : > "$W/empty.txt"
+    if validate_sums "$W/empty.txt" "$W/rel.json" >/dev/null; then f=$((f+1)); echo "  ❌ S5 空清单应判非法"; else p=$((p+1)); echo "  ✅ S5 空清单判非法"; fi
+    echo "══ 自证：$p 通过 / $f 失败 ══"; rm -rf "$W"; [ "$f" = 0 ] || exit 1; exit 0
+}
+[ "$SELFTEST" = "1" ] && selftest
 [ -n "$MS" ] || { echo "--ms 必填" >&2; exit 2; }
 case "$MS" in *[!0-9]*) echo "--ms 必须纯数字：$MS" >&2; exit 2 ;; esac
 
@@ -151,8 +206,19 @@ fi
 say "Release $TAG · 现有资产 $NASSETS 项"
 
 if [ -n "${SUM_URL:-}" ]; then
-    curl -sSL --max-time 60 -H "Authorization: token $PAT" -H "Accept: application/octet-stream" \
-        "$SUM_URL" -o "$W/sha256sums.txt" || die "下载 sha256sums.txt 失败"
+    # 缺陷 1256（M535）：刚出的 Release 资产可能取回 "Not Found" 文本（http 200 也算）⇒
+    # 必须验 http + 内容形状 + 重试；取不回合法清单就 die，绝不拿坏底稿追加/覆盖。
+    _sum_ok=0; _code=000; _why=""
+    for _i in 1 2 3 4 5 6; do
+        _code="$(curl -sSL --max-time 60 -H "Authorization: token $PAT" -H "Accept: application/octet-stream" \
+            "$SUM_URL" -o "$W/sha256sums.txt" -w '%{http_code}' 2>/dev/null || echo 000)"
+        if [ "$_code" = "200" ] && _why="$(validate_sums "$W/sha256sums.txt" "$W/rel.json")"; then
+            _sum_ok=1; break
+        fi
+        say "sha256sums.txt 取回无效（第 $_i 次：http=$_code ${_why:-}）⇒ 10s 后重试"
+        sleep 10
+    done
+    [ "$_sum_ok" = "1" ] || die "sha256sums.txt 取回无效（6 次）—— 拒绝在坏清单上追加/覆盖"
 else
     : > "$W/sha256sums.txt"
 fi
