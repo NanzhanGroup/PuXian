@@ -71,6 +71,13 @@ INDIRECT_RX = re.compile(r'\b(px_str_len|px_str|px_str_int_pool|px_str_from_cstr
                          r'px_func_env|px_struct|px_ok|px_err|px_some|px_float)\s*\(')
 LOCK_RX = re.compile(r'\b(pthread_mutex_lock|pthread_rwlock_wrlock|pthread_rwlock_rdlock|'
                      r'pthread_spin_lock)\s*\(\s*&?\s*([A-Za-z_][A-Za-z0-9_]*)')
+# ── M537 轮7 修（2026-12-24）：g_gc_mu 的加锁点**统一走 px_gc_mu_lock()**（runtime.c 35 处，
+#   M537 轮2 commit 6ac9faef）⇒ 守卫必须同源认它。此前只认 pthread_*_lock，换入口后
+#   「锁内分配」整族判据**失明**：实测（M537 轮7 dy）本门报「待收口 0 + 有意保留 0；基线 2 处 · 已收口 2 处」
+#   ⇒ 基线账对不上判红。口径：把 px_gc_mu_lock() 视为「锁住 g_gc_mu」（与它配套的 unlock 仍是
+#   pthread_mutex_unlock(&g_gc_mu)）。
+WRAP_LOCK_RX = re.compile(r'\bpx_gc_mu_lock\s*\(\s*\)')
+WRAP_LOCK_NAME = 'g_gc_mu'
 UNLOCK_RX = re.compile(r'\b(pthread_mutex_unlock|pthread_rwlock_unlock|'
                        r'pthread_spin_unlock)\s*\(\s*&?\s*([A-Za-z_][A-Za-z0-9_]*)')
 FN_RX = re.compile(r'^[A-Za-z_][\w\s\*]*\b([A-Za-z_][A-Za-z0-9_]*)\s*\([^;]*\)\s*\{')
@@ -105,6 +112,8 @@ def scan_file(path):
         ml = LOCK_RX.search(ln)
         if ml:
             stack.append((ml.group(2), i))
+        elif WRAP_LOCK_RX.search(ln):
+            stack.append((WRAP_LOCK_NAME, i))
         mu = UNLOCK_RX.search(ln)
         if mu:
             name = mu.group(2)
@@ -173,7 +182,7 @@ def do_self_test():
     rt = os.path.join(d, 'runtime', 'rt.c')
     base = os.path.join(d, 'selfhost', 'lock_alloc_baseline.txt')
     n = 0
-    tot = 7
+    tot = 8
 
     def run(*extra):
         return subprocess.run([sys.executable, sys.argv[0], '--root', d] + list(extra),
@@ -252,6 +261,15 @@ def do_self_test():
     ok7 = (nbase == 2 and r.returncode == 0 and '❌' not in r.stdout)
     n += 1 if ok7 else 0
     print("  ⑦ 同函数同被调两处 ⇒ 基线 %d 行、重扫 rc=%d（期望 2 行 / 0）" % (nbase, r.returncode))
+    # ⑧ M537 轮7：统一入口 px_gc_mu_lock() 必须被认成「锁住 g_gc_mu」⇒ 其区间内分配必须报出
+    io.open(rt, 'w', encoding='utf-8').write(
+        "void w(void) {\n    px_gc_mu_lock();\n    void* p = xmalloc(8);\n"
+        "    pthread_mutex_unlock(&g_gc_mu);\n}\n")
+    r = run()
+    ok8 = (r.returncode == 1 and '❌' in r.stdout and '新增' in r.stdout and 'w' in r.stdout)
+    n += 1 if ok8 else 0
+    print("  ⑧ px_gc_mu_lock() 区间内分配 ⇒ rc=%d（期望 1，指名 w） %s"
+          % (r.returncode, "PASS" if ok8 else "BAD::" + r.stdout[:160]))
     print("self-test: %d/%d" % (n, tot))
     print("LOCK-ALLOC-SELFTEST-OK" if n == tot else "LOCK-ALLOC-SELFTEST-FAIL")
     shutil.rmtree(d, ignore_errors=True)

@@ -177,8 +177,13 @@ assert s.count(old) == 1, "负控 C 锚点不唯一"
 open(p, "w", encoding="utf-8").write(s.replace(old, new))
 PYEOF
     run1c e1_read_at_float
+    # M537 轮7 修（2026-12-24 · qg 实测）：原写法 `grep -q 'ong'` **写死了宿主机 hostname**
+    #   （探针读 /etc/hostname 偏移 1 的 3 字节；dy 的 hostname=dongyue ⇒ "ong"，
+    #     qg 的 hostname=qingge ⇒ "ing" ⇒ 负控在 qg 上必红，已非产品问题而是门依赖环境）。
+    #   改为动态算期望串（同一文件、同一偏移、同一长度），门不再依赖哪台机器跑。
+    EXP3="$(head -c 4 /etc/hostname 2>/dev/null | tail -c +2)"
     chk "[3C] px_arg_int 退回截断语义 ⇒ e1 C 轨静默（rc=0 且判据失效）" \
-        "[ \"\$(cat '$W/nc_e1_read_at_float.c.rc')\" = 0 ] && grep -q 'ong' '$W/nc_e1_read_at_float.c.out'"
+        "[ \"\$(cat '$W/nc_e1_read_at_float.c.rc')\" = 0 ] && [ -n '$EXP3' ] && grep -qF -- '$EXP3' '$W/nc_e1_read_at_float.c.out'"
 
     # D 动态：改码 R1002 → R1007 ⇒ 仍然响亮但**码不符** ⇒ 同码判据必须失效
     restore_all; snapshot

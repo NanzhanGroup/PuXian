@@ -37,6 +37,10 @@ except Exception:
 ALLOC_RX = re.compile(r'\b(xmalloc|xrealloc|xcalloc|xstrdup|m128_alloc)\s*\(')
 LOCK_RX = re.compile(r'\bpthread_(?:mutex|rwlock|spin)_lock\s*\(\s*&?\s*([A-Za-z_]\w*)')
 UNLOCK_RX = re.compile(r'\bpthread_(?:mutex|rwlock|spin)_unlock\s*\(\s*&?\s*([A-Za-z_]\w*)')
+# M537 轮7 修（2026-12-24）：g_gc_mu 的加锁点改走统一入口 px_gc_mu_lock()（M537 轮2 6ac9faef）
+#   ⇒ 不认它的话「锁区间」恒空 ⇒ 「锁区间内零分配」锚点**空跑恒绿**（判据失明）。
+WRAP_LOCK_RX = re.compile(r'\bpx_gc_mu_lock\s*\(\s*\)')
+WRAP_LOCK_NAME = 'g_gc_mu'
 
 
 def _strip_lits(s):
@@ -97,6 +101,8 @@ def lock_regions(body):
         ml = LOCK_RX.search(ln)
         if ml:
             stack.append((ml.group(1), i))
+        elif WRAP_LOCK_RX.search(ln):
+            stack.append((WRAP_LOCK_NAME, i))
         mu = UNLOCK_RX.search(ln)
         if mu:
             for k in range(len(stack) - 1, -1, -1):
