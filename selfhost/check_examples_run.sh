@@ -46,6 +46,7 @@ MIN_RUN=${MIN_RUN:-50}
 JOBS=${JOBS:-1}          # 示例内端口写死（如 net_demo 7891/7892）⇒ 默认串行，避免与并发门撞
 EXEMPT_MAX=${EXEMPT_MAX:-40}
 RUN_TIMEOUT=${RUN_TIMEOUT:-20}
+BUILD_TIMEOUT=${BUILD_TIMEOUT:-300}   # 2026-12-24 M537 轮5：原写死 90s · 冷缓存（rtkey 换代后）下 quic/h3/qpack 大示例单条实测 97s+ ⇒ rc=124 误红 9 条
 MODE=check
 ROOT=""
 while [ $# -gt 0 ]; do
@@ -218,7 +219,7 @@ run_one() {
   cp "$TMP/src/$f" "$d/$f" 2>/dev/null || { echo "MISS	$f	复制失败"; return; }
   cd "$d" || { echo "MISS	$f	进不去临时目录"; return; }
   rt0=$(date +%s%N)
-  timeout --kill-after=5 90 "$PX" build "$f" > "$d/build.log" 2>&1
+  timeout --kill-after=5 "$BUILD_TIMEOUT" "$PX" build "$f" > "$d/build.log" 2>&1
   rc=$?
   if [ "$rc" != 0 ] || [ ! -x "$d/build/$base" ]; then
     first=$(printf '%s' "$(head -3 "$d/build.log" 2>/dev/null)" | tr '\n' ' ' | cut -c1-120)
