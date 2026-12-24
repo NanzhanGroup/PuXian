@@ -47,8 +47,16 @@ machine_model() {
     printf '%s' "$m"
 }
 
-machine_sig() {
-    machine_model | tr 'A-Z' 'a-z' \
+# model_to_sig：把「一条 CPU 型号串」归一化成档签名（**归一化规则的唯一实现**）。
+#   machine_sig() = model_to_sig "$(machine_model)"；
+#   check_spec_consistency.sh 的 [D] 也要把档头注「生成机：」里的型号串归一化后比对
+#   （M537 轮9：同一签名不同写法不再判不一致），故抽成可复用函数。
+model_to_sig() {
+    printf '%s' "$1" | tr 'A-Z' 'a-z' \
       | sed -E 's/\(r\)|\(tm\)//g; s/[0-9]+-core//g; s/@.*//g; s/\b(cpu|processor)\b//g' \
       | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//; s/-+/-/g'
+}
+
+machine_sig() {
+    model_to_sig "$(machine_model)"
 }

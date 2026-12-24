@@ -12,7 +12,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SPEC="${SPEC_FILE:-$ROOT/docs/PERF_BASELINE_METRICS_SPEC.md}"   # SPEC_FILE 可覆盖（负控自测用）
 VERIFY="$ROOT/examples/m267_perf/verify.sh"
-BASELINES="$ROOT/examples/m267_perf/baselines"     # ⭐ M305：环境感知档目录（每机一档）
+BASELINES="${M267_BASELINES:-$ROOT/examples/m267_perf/baselines}"     # ⭐ M305：环境感知档目录（每机一档）· M267_BASELINES 供 --neg 负控指沙箱
 REG="$ROOT/selfhost/gates.registry.sh"
 PX="$ROOT/tools/px"
 # machine_sig() 与 verify.sh 共用**同一份实现**（避免“同一条语义两份实现”）
@@ -31,6 +31,40 @@ echo "══ 口径一致性自校验 ══  spec=$SPEC"
 [ -f "$VERIFY" ] || { echo "❌ 缺 verify.sh"; exit 2; }
 [ -d "$BASELINES" ] || { echo "❌ 缺 baselines/ 目录（M305 环境感知档）"; exit 2; }
 [ -f "$REG" ] || { echo "❌ 缺 gates.registry.sh"; exit 2; }
+
+# ── [D] 判据负控自测（--neg · M537 轮9）──────────────────────────
+#   为什么有：M537 轮9 把 [D] 的两条判据按用户拍板改写（CPU 型号归一化比 / 工具链降记录项），
+#   必须自证「改完仍带牙、且放掉的确实是该放的那条」。
+#   做法：造一份本机签名的临时档（真档拷贝 + 改 machine-sig / 生成机 / 工具链），
+#   用 M267_BASELINES 指过去跑本脚本，逐例断言 rc；P1 是前提自证（沙箱本身能绿）。
+if [ "${1:-}" = "--neg" ]; then
+  SIG0=$(machine_sig); RAW0=$(machine_model)
+  T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+  SRC_TSV="$ROOT/examples/m267_perf/baselines/intel-xeon-e5-2682-v4.tsv"
+  mk() { # $1=子目录名 $2=生成机型号串 $3=工具链版本 → 回显沙箱根
+    local d="$T/$1"; mkdir -p "$d/baselines"
+    awk -v sig="$SIG0" -v model="$2" -v pv="$3" '
+      /^# machine-sig: /{print "# machine-sig: " sig; next}
+      /^# 生成机：/{print "# 生成机：testhost · " model " · 8 核 · gcc 11.5.0 · Test Linux"; next}
+      /^# 工具链：/{print "# 工具链：px " pv; next}
+      {print}' "$SRC_TSV" > "$d/baselines/$SIG0.tsv"
+    printf '%s' "$d"
+  }
+  nP=0; nF=0
+  run() { # $1=标签 $2=期望rc $3=沙箱根
+    local out rc
+    out=$(M267_BASELINES="$3/baselines" bash "$0" 2>&1); rc=$?
+    if [ "$rc" = "$2" ]; then echo "  ✅ $1（rc=$rc 期望=$2）"; nP=$((nP+1))
+    else echo "  ❌ $1（rc=$rc 期望=$2）"; printf '%s\n' "$out" | grep -E '❌|结果' | head -5; nF=$((nF+1)); fi
+  }
+  V="${RAW0//CPU /}"; V="${V// @*/}"          # 同一签名、不同写法（去 CPU 与 @频率）
+  run "P1 正控：原文型号一致 ⇒ rc=0"           0 "$(mk p1 "$RAW0" 0.2.537)"
+  run "P2 正控：同签名不同写法 ⇒ rc=0"         0 "$(mk p2 "$V" 0.2.537)"
+  run "N1 负控：归一化后型号不同 ⇒ rc=1"       1 "$(mk n1 "Zzz Fake CPU 9999" 0.2.537)"
+  run "P3 降级项：工具链 px 旧版本 ⇒ 仍 rc=0"  0 "$(mk p3 "$RAW0" 0.1.0)"
+  echo "══ --neg 结果：$nP 通过 / $nF 失败 ══"
+  [ "$nF" = 0 ]; exit $?
+fi
 
 # ── 解析 SPEC-PARAMS 块 ────────────────────────────────────────
 declare -A D
@@ -106,11 +140,17 @@ if [ ! -f "$OWN_TSV" ]; then
 else
   ok "本机档存在：$SIG.tsv"
   A=$(grep -m1 '^# machine-sig: ' "$OWN_TSV" | sed 's/^# machine-sig: //'); eq "档 machine-sig" "$SIG" "$A"
-  M=$(machine_model)
-  A=$(grep -m1 '^# 生成机：' "$OWN_TSV" | grep -cF "$M")
-  eq "档记载的 CPU 型号" "1" "$A"
-  A=$(grep -m1 '^# 工具链：' "$OWN_TSV" | grep -oE 'px [0-9]+\.[0-9]+\.[0-9]+' | awk '{print $2}')
-  eq "档工具链 px 版本" "$("$PX" --version 2>/dev/null | head -1 | awk '{print $2}')" "$A"
+  # 档头注：「# 生成机：<host> · <CPU 型号> · <N> 核 · ...」
+  #   ⭐ M537 轮9（2026-12-24 用户拍板）：型号按 model_to_sig() **归一化后**比对，
+  #     不再要求原文子串一致 —— 「AMD EPYC 7K62」vs 原文「AMD EPYC 7K62 48-Core Processor」
+  #     是同一签名的两种写法，不是不一致。判据仍有牙：归一化后签名不同即红（--neg N1）。
+  M_RAW=$(grep -m1 '^# 生成机：' "$OWN_TSV" | sed 's/^# 生成机：//' | awk -F' · ' '{print $2}')
+  eq "档记载的 CPU 型号（归一化）" "$SIG" "$(model_to_sig "$M_RAW")"
+  # ⭐ M537 轮9：工具链 px 版本 = **记录项，不判红**（原为硬判据）。
+  #   档是冻结点快照，px 版本只增不减 ⇒ 这条等式在任何有本机档的机器上每轮必红、追不上；
+  #   它想防的「跨工具链比值无意义」由「换 px 版本必须重定基」的纪律 + m267_perf 比值判据承担。
+  TV=$(grep -m1 '^# 工具链：' "$OWN_TSV" | grep -oE 'px [0-9]+\.[0-9]+\.[0-9]+' | awk '{print $2}')
+  echo "  ℹ️  记录项：档工具链 px ${TV:-?} · 实机 px $("$PX" --version 2>/dev/null | head -1 | awk '{print $2}')（不判红）"
 fi
 
 echo
