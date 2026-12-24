@@ -354,7 +354,7 @@ for g in $(cat "$CAND"); do
   for _i in $(seq 1 "$PASSES"); do
     rm -f "$_tsv"
     _t0=$SECONDS
-    ( cd "$WT" && GATE_TSV="$_tsv" GATE_TIMEOUT_DEFAULT=900 GATE_LOG_DIR_HINT="$RC_DIR/$g" \
+    ( cd "$WT" && GATE_TSV="$_tsv" GATE_TIMEOUT_DEFAULT=${GATE_TIMEOUT_DEFAULT:-900} GATE_LOG_DIR_HINT="$RC_DIR/$g" \
         bash "$RUNNER" --only "$g" ) > "$_log" 2>&1
     _rc=$?
     _sec=$((SECONDS-_t0)); _secs="$_secs #$_i:${_sec}s"

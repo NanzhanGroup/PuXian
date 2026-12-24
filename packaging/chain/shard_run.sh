@@ -27,7 +27,7 @@
 #     ⇒ 4×2 = 8 线程恰好占满 8 核（不超订）· 实测 118 min → 87 min（1.36×）
 #     覆盖：SHARD_JOBS=3 / SHARD_CPUS="0-3,4-7" ｜ **退回旧行为：SHARD_NO_CLAMP=1**
 #
-# 超时：GATE_TIMEOUT_DEFAULT=900（分片与 quiet 档同口径）。
+# 超时：GATE_TIMEOUT_DEFAULT（默认 900；M537 轮9 起尊重外层环境变量 · 分片与 quiet 档同口径）。
 #   ⭐ M305：`upstream_tests` **单独放宽到 1200s** —— 2026-10-12 宿主冷迁移后机器慢 1.4–2.3×，
 #      该门实测从 525s（EPYC）涨到 **>901s** ⇒ 在 shard1 撞 900s 上限被判超时（rc=124）。
 #      放宽依据是**实测**，不是“怕红”；其余门仍 900s。
@@ -541,7 +541,7 @@ for i in $(seq 1 "$N"); do
       mount --bind $BASE/tmp$i /tmp
       ip link set lo up 2>/dev/null
       cd $BASE/wt$i || exit 9
-      GATE_TSV=/tmp/times.tsv GATE_TIMEOUT_DEFAULT=900 \
+      GATE_TSV=/tmp/times.tsv GATE_TIMEOUT_DEFAULT=${GATE_TIMEOUT_DEFAULT:-900} \
       GATE_LOG_DIR_HINT=$GLOG/tmp$i \
       ${JOBS_ENV}${TSET}bash selfhost/run_gates.sh --only '$ONLY'
       _rc=\$?
@@ -660,7 +660,7 @@ PY
         unshare --mount --pid --fork --mount-proc bash -c "
           mount --bind $_td /tmp
           cd $BASE/wt$k || exit 9
-          GATE_TSV=/tmp/times.tsv GATE_TIMEOUT_DEFAULT=900 GATE_JOBS=$QLANE_CORES \
+          GATE_TSV=/tmp/times.tsv GATE_TIMEOUT_DEFAULT=${GATE_TIMEOUT_DEFAULT:-900} GATE_JOBS=$QLANE_CORES \
           GATE_LOG_DIR_HINT=$GLOG/quiet$k \
           taskset -c $_c0-$_c1 bash selfhost/run_gates.sh --only '$_lk'
           _rc=\$?
@@ -679,7 +679,7 @@ PY
 
   if [ -n "${QSOLO// /}" ]; then
     echo "── quiet 独占档：串行跑（$QSOLO）──"
-    ( cd "$BASE/wt1" && GATE_TSV="$LOG/quiet.times.tsv" GATE_TIMEOUT_DEFAULT=900 \
+    ( cd "$BASE/wt1" && GATE_TSV="$LOG/quiet.times.tsv" GATE_TIMEOUT_DEFAULT=${GATE_TIMEOUT_DEFAULT:-900} \
         GATE_LOG_DIR_HINT="$GLOG/quiet" \
         bash selfhost/run_gates.sh --only "$QSOLO" ) > "$LOG/quiet.log" 2>&1
     _qrc=$?
