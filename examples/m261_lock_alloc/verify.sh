@@ -59,7 +59,7 @@ else
 fi
 
 echo
-echo "[2/7] 守卫自证（7/7）"
+echo "[2/7] 守卫自证（8/8 · M537 轮7 增「px_gc_mu_lock() 区间内分配必报」）"
 if python3 selfhost/check_lock_alloc.py --self-test >"$W/selftest.log" 2>&1 \
    && grep -q 'LOCK-ALLOC-SELFTEST-OK' "$W/selftest.log"; then
   ok "check_lock_alloc.py 自证 $(grep -o 'self-test: [0-9]*/[0-9]*' "$W/selftest.log")"
