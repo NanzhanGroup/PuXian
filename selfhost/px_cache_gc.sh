@@ -21,8 +21,15 @@
 #
 # 内部单位一律 KB（du -sm 对小于 1MB 的目录取整为 0，会把判据变哑）。
 #
-# 用法：dy-px-cache-gc.sh [--check] [--self-test] [--repo DIR]
-# 退出码：0 成功 / 1 判据失败（保护项缺失等）/ 3 环境不成立 / 4 上限未达成
+# M538（· 866-2 收尾）新增三件事（原来只有「超上限才删」）：
+#   P6 自动保护**当前 sem 键**：没有显式 PX_KEEP_KEY 时，调 tools/px rtkey 取当前 rtkey，
+#      从 .rtcache 的候选里排除（原来只有环境变量口，服务单元没给 ⇒ 等于没保护）
+#   P7 超龄淘汰：MAX_AGE_DAYS（默认 30 天，0 = 关）—— 即使没超上限，长期不用的键也清掉
+#   P8 清完冒烟（--smoke）：真跑一次 px build 小探针，耗时 ≤ SMOKE_MAX_MS（默认 8000ms）才算过
+#      ⇒ 「清缓存没把当前 sem 键清没」由**实测命中**证明，不靠「目录大小看着没事」
+#
+# 用法：dy-px-cache-gc.sh [--check] [--self-test] [--smoke] [--repo DIR]
+# 退出码：0 成功 / 1 判据失败（保护项缺失等）/ 3 环境不成立 / 4 上限未达成 / 5 冒烟失败（冷编译）
 # ============================================================
 set -uo pipefail
 
@@ -31,11 +38,15 @@ MAX_BUILD_MB=${MAX_BUILD_MB:-6000}
 MAX_RT_MB=${MAX_RT_MB:-5000}
 YOUNG_MIN=${YOUNG_MIN:-120}
 HEADROOM_MB=${HEADROOM_MB:-300}   # 裕度（缺陷 1002）：目标=上限-裕度，留给回收期间的并发增量
+MAX_AGE_DAYS=${MAX_AGE_DAYS:-30}  # M538：超龄即删（0=关）
+SMOKE_MAX_MS=${SMOKE_MAX_MS:-8000} # M538：冒烟 build 上限（热命中 ~0.3–1.6s；冷编译 30s+）
+SMOKE=0
 MODE=apply
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --check)     MODE=check; shift ;;
+    --smoke)     SMOKE=1; shift ;;
     --self-test) MODE=selftest; shift ;;
     --repo)      REPO="$2"; shift 2 ;;
     *) echo "❌ 未知参数：$1" >&2; exit 3 ;;
@@ -130,6 +141,63 @@ selftest() {
 
   rm -rf "$T2"
 
+  # ── M538 · N5 超龄淘汰（MAX_AGE_DAYS）──
+  local old45; old45=$(date -d '45 days ago' '+%Y%m%d%H%M' 2>/dev/null) || old45=197001010000
+  local T5; T5=$(mktemp -d /tmp/pxcachegc5.XXXXXX) || { echo "❌ N5 夹具创建失败"; rc=2; }
+  if [ -n "${T5:-}" ]; then
+    mkdir -p "$T5/.rtcache/bin" "$T5/.buildcache"; touch "$T5/.rtcache/.semmap"
+    local i5 k5
+    for i5 in 51000000000000000000000000000001 51000000000000000000000000000002; do
+      mkdir -p "$T5/.buildcache/$i5"; dd if=/dev/zero of="$T5/.buildcache/$i5/o" bs=1M count=1 2>/dev/null
+      touch -t "$old45" "$T5/.buildcache/$i5" "$T5/.buildcache/$i5/o"
+    done
+    mkdir -p "$T5/.buildcache/51000000000000000000000000000003"; dd if=/dev/zero of="$T5/.buildcache/51000000000000000000000000000003/o" bs=1M count=1 2>/dev/null
+    MAX_BUILD_MB=9999 MAX_RT_MB=9999 YOUNG_MIN=120 MAX_AGE_DAYS=30 PX_KEEP_KEY= _run_gc "$T5" quiet >/dev/null 2>&1
+    local rc5=$?
+    local left5; left5=$(ls -1 "$T5/.buildcache" 2>/dev/null | grep -cE '^[0-9a-f]{32}$')
+    if [ "$rc5" = 0 ] && [ "$left5" = 1 ] && [ -d "$T5/.buildcache/51000000000000000000000000000003" ]; then
+      echo "✅ N5 超龄键（45d）被清、新键保留（额度没超也清）"
+    else
+      echo "❌ N5 期望 rc=0 且只剩新键，实际 rc=$rc5 left=$left5"; rc=2
+    fi
+    rm -rf "$T5"
+  fi
+
+  # ── M538 · N6 自动保护当前 sem 键（没有 PX_KEEP_KEY，问 tools/px rtkey）──
+  local T6; T6=$(mktemp -d /tmp/pxcachegc6.XXXXXX) || { echo "❌ N6 夹具创建失败"; rc=2; }
+  if [ -n "${T6:-}" ]; then
+    mkdir -p "$T6/.rtcache/bin" "$T6/.buildcache" "$T6/tools"; touch "$T6/.rtcache/.semmap"
+    printf '#!/bin/bash\n[ "$1" = rtkey ] && echo 1111000000000001\nexit 0\n' > "$T6/tools/px"; chmod +x "$T6/tools/px"
+    mkdir -p "$T6/.rtcache/1111000000000001" "$T6/.rtcache/2222000000000002"
+    dd if=/dev/zero of="$T6/.rtcache/1111000000000001/o" bs=1M count=1 2>/dev/null
+    dd if=/dev/zero of="$T6/.rtcache/2222000000000002/o" bs=1M count=1 2>/dev/null
+    touch -t "$old" "$T6/.rtcache/1111000000000001" "$T6/.rtcache/2222000000000002"
+    MAX_BUILD_MB=9999 MAX_RT_MB=0 YOUNG_MIN=120 MAX_AGE_DAYS=0 PX_KEEP_KEY= _run_gc "$T6" quiet >/dev/null 2>&1
+    local rc6=$?
+    if [ -d "$T6/.rtcache/1111000000000001" ] && [ ! -d "$T6/.rtcache/2222000000000002" ]; then
+      echo "✅ N6 没给 PX_KEEP_KEY 时自动保护当前 sem 键（rtkey 1111 留、2222 删）"
+    else
+      echo "❌ N6 自动保护没生效（rc=$rc6）"; rc=2
+    fi
+    rm -rf "$T6"
+  fi
+
+  # ── M538 · N7 清完冒烟：热命中过 / 慢就是冷（负控）──
+  local T7; T7=$(mktemp -d /tmp/pxcachegc7.XXXXXX) || { echo "❌ N7 夹具创建失败"; rc=2; }
+  if [ -n "${T7:-}" ]; then
+    mkdir -p "$T7/tools"
+    printf '#!/bin/bash\necho "[px build] 缓存命中 key=x"\nexit 0\n' > "$T7/tools/px"; chmod +x "$T7/tools/px"
+    smoke_build "$T7" >/dev/null 2>&1; local rc7a=$?
+    printf '#!/bin/bash\nsleep 0.5\necho "[px build] 缓存命中 key=x"\nexit 0\n' > "$T7/tools/px"
+    SMOKE_MAX_MS=200 smoke_build "$T7" >/dev/null 2>&1; local rc7b=$?
+    if [ "$rc7a" = 0 ] && [ "$rc7b" = 5 ]; then
+      echo "✅ N7 冒烟有牙：快（命中）rc=0 · 慢（>上限=冷编译）rc=5"
+    else
+      echo "❌ N7 冒烟判据不对（快=$rc7a 期望 0 · 慢=$rc7b 期望 5）"; rc=2
+    fi
+    rm -rf "$T7"
+  fi
+
   [ $rc = 0 ] && echo "SELFTEST-OK" || echo "SELFTEST-FAIL"
   return $rc
 }
@@ -153,22 +221,81 @@ _sweep() {
 }
 
 
+# ── M538 · P7：超龄淘汰（$1=目录 $2=键名十六进制位数 $3=天数 $4=保护键）→ "removed freed" ──
+#    即使没超上限，mtime 早于 N 天的键也清（长期不用的键不占额度）。
+_sweep_age() {
+  local D="$1" HEXN="$2" days="$3" keep="$4"
+  local removed=0 freed=0 kb d
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    [ -n "$keep" ] && [ "$(basename "$d")" = "$keep" ] && continue
+    kb=$(dir_kb "$d")
+    rm -rf "$d" && { removed=$((removed+1)); freed=$((freed+kb)); }
+  done < <(find "$D" -maxdepth 1 -type d -regextype posix-extended -regex ".*/[0-9a-f]{$HEXN}" \
+              -mtime +"$days" -printf '%T@ %p\n' 2>/dev/null | sort -n | cut -d' ' -f2- 2>/dev/null)
+  echo "$removed $freed"
+}
+
+# ── M538 · P6：当前 sem 键（显式 PX_KEEP_KEY 优先；否则问 tools/px rtkey）──
+#    原来只有环境变量口而服务单元没给 ⇒ 等于没保护。rtkey 算一次 ~90ms；失败返回空（不拦回收）。
+_cur_keep_key() {
+  local R="$1"
+  if [ -n "${PX_KEEP_KEY:-}" ]; then printf '%s' "$PX_KEEP_KEY"; return 0; fi
+  [ -f "$R/tools/px" ] || return 0
+  local k
+  k="$(timeout 30 bash "$R/tools/px" rtkey 2>/dev/null | head -1 | tr -dc '0-9a-f' | cut -c1-16 || true)"
+  case "$k" in [0-9a-f][0-9a-f]*) printf '%s' "$k" ;; esac
+}
+
+# ── M538 · P8：清完冒烟（真跑一次 px build 小探针）──
+#    判据是**耗时**（热命中 0.3–1.6s vs 冷编译 30s+）：≤ SMOKE_MAX_MS 才算「当前 sem 键还命中」。
+#    $1=repo → 0 通过 / 5 冒烟失败（冷编译或 build 失败）
+smoke_build() {
+  local R="$1" T t0 t1 ms rc hit=no
+  [ -f "$R/tools/px" ] || { echo "SMOKE-SKIP: $R/tools/px 不存在（夹具/CI）"; return 0; }
+  T="$(mktemp -d /tmp/pxgc-smoke.XXXXXX)" || { echo "SMOKE-FAIL: mktemp 失败"; return 5; }
+  printf 'print("px-gc-smoke")\n' > "$T/pxgc_smoke.px"
+  t0=$(date +%s%N)
+  ( cd "$T" && PX_BUILD_VERBOSE=1 timeout 120 bash "$R/tools/px" build pxgc_smoke.px ) > "$T/out.log" 2>&1
+  rc=$?
+  t1=$(date +%s%N)
+  ms=$(( (t1 - t0) / 1000000 ))
+  if grep -q '缓存命中' "$T/out.log" 2>/dev/null; then hit=yes; fi
+  rm -rf "$T"
+  log "smoke: build_ms=$ms hit=$hit rc=$rc max_ms=$SMOKE_MAX_MS keep=$(_cur_keep_key "$R")"
+  if [ "$rc" != 0 ]; then echo "SMOKE-FAIL: px build rc=$rc"; return 5; fi
+  if [ "$ms" -gt "$SMOKE_MAX_MS" ]; then
+    echo "SMOKE-FAIL: build_ms=$ms > ${SMOKE_MAX_MS}ms（冷编译 ⇒ 当前 sem 键没命中）"; return 5
+  fi
+  return 0
+}
+
+
 # ── 真回收（$1=repo $2=quiet）────────────────────────────────
 _run_gc() {
   local R="$1" Q="${2:-}"
   local B="$R/.buildcache" RT="$R/.rtcache"
   [ -d "$B" ] || { echo "ENV: 缺 $B"; return 3; }
   [ -d "$RT" ] || { echo "ENV: 缺 $RT"; return 3; }
-  local keep="${PX_KEEP_KEY:-}"
+  local keep; keep="$(_cur_keep_key "$R")"
+  local _KEEP_WAS_PRESENT=0
+  if [ -n "$keep" ] && [ -d "$RT/$keep" ]; then _KEEP_WAS_PRESENT=1; fi
 
   local bkb rkb; bkb=$(dir_kb "$B"); rkb=$(dir_kb "$RT")
-  [ -z "$Q" ] && log "before: buildcache=$(mb "$bkb")MB rtcache=$(mb "$rkb")MB keep=${keep:-none} headroom=${HEADROOM_MB}MB"
+  [ -z "$Q" ] && log "before: buildcache=$(mb "$bkb")MB rtcache=$(mb "$rkb")MB keep=${keep:-none} headroom=${HEADROOM_MB}MB age_days=${MAX_AGE_DAYS}"
 
   local max_b=$(( MAX_BUILD_MB * 1024 )) max_r=$(( MAX_RT_MB * 1024 ))
   local hr=$(( HEADROOM_MB * 1024 ))
   local tgt_b=$(( max_b - hr )); [ "$tgt_b" -lt 0 ] && tgt_b=0
   local tgt_r=$(( max_r - hr )); [ "$tgt_r" -lt 0 ] && tgt_r=0
   local removed=0 freed=0 pass=0 prev=-1 out r f rest
+
+  # P7（M538）：超龄淘汰（先做，免得额度被旧键占着）
+  if [ "$MODE" != check ] && [ "${MAX_AGE_DAYS:-0}" -gt 0 ]; then
+    out=$(_sweep_age "$B" 32 "$MAX_AGE_DAYS" ""); r=${out%% *}; f=${out##* }; removed=$((removed+r)); freed=$((freed+f))
+    out=$(_sweep_age "$RT" 16 "$MAX_AGE_DAYS" "$keep"); r=${out%% *}; f=${out##* }; removed=$((removed+r)); freed=$((freed+f))
+    bkb=$(dir_kb "$B"); rkb=$(dir_kb "$RT")
+  fi
 
   # P5（缺陷 1002）：目标=上限-裕度；收工后**重新实测**，仍超上限⇒再收一趟（至多 3 趟，无进展即停）。
   #   旧口径「正好收到上限」把回收期间的并发增量漏在计数外 ⇒ 收工实测回到上限之上，
@@ -191,11 +318,13 @@ _run_gc() {
     done
   fi
 
-
   local rc=0
   [ -d "$RT/bin" ]    || { echo "P1-FAIL: .rtcache/bin 缺失"; rc=1; }
   [ -f "$RT/.semmap" ]|| { echo "P1-FAIL: .rtcache/.semmap 缺失"; rc=1; }
-  if [ -n "$keep" ] && [ ! -d "$RT/$keep" ]; then echo "P1-FAIL: 显式保护键 $keep 被删"; rc=1; fi
+  # P6 判据：当前 sem 键若在回收前在场，回收后必须仍在（不在场=本来就冷，不判红）
+  if [ -n "$keep" ] && [ "${_KEEP_WAS_PRESENT:-0}" = 1 ] && [ ! -d "$RT/$keep" ]; then
+    echo "P1-FAIL: 当前 sem 键 $keep 被删"; rc=1
+  fi
 
   bkb=$(dir_kb "$B"); rkb=$(dir_kb "$RT")
   if [ "$MODE" != check ]; then
@@ -209,5 +338,11 @@ _run_gc() {
 case "$MODE" in
   selftest) selftest; exit $? ;;
   check)    _run_gc "$REPO"; exit $? ;;
-  apply)    _run_gc "$REPO"; exit $? ;;
+  apply)
+    _run_gc "$REPO"; rc=$?
+    # M538 · P8：清完冒烟（--smoke）—— 真跑一次 px build，热命中 ≤ SMOKE_MAX_MS 才算过
+    if [ "$SMOKE" = 1 ] && [ "$rc" = 0 ]; then
+      smoke_build "$REPO" || rc=5
+    fi
+    exit "$rc" ;;
 esac

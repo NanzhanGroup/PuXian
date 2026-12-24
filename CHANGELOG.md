@@ -23,6 +23,25 @@
   `gate_inputs` 464 文件 OK · `m410_criteria_scan` nscan=321 R1=45 OK · `pipe_grep` 无新增
 - **文档**：`docs/RELEASE_PROCESS.md`「第五道防线」节
 
+### ② 866-2 · 编译缓存有界回收收尾（`selfhost/px_cache_gc.sh` · 常驻 timer 已在跑）
+- **现状核对（12-25 02:0x 实测）**：M446 已建脚本 + `dy-px-cache-gc.timer`（每 6h，日志
+  `/var/log/dy-px-cache-gc.log` 一直在跑）· 上限按 2026-11-26 用户令 = `MAX_BUILD_MB=12000` /
+  `MAX_RT_MB=5000`（策略稿「建议 6G/4G」未采纳 —— 上限是环境属性，用户令优先）
+  ⇒ 当前 `.buildcache` 11700MB / `.rtcache` 4695MB，在限内。
+- **本轮补三缺口**（原来只有「超上限才删」，且只认环境变量保护键）：
+  1. **P6 自动保护当前 sem 键**：无 `PX_KEEP_KEY` 时调 `tools/px rtkey`（~90ms）取当前 rtkey；
+     回收前在场 ⇒ 回收后必须在（`P1-FAIL`）
+  2. **P7 超龄淘汰**：`MAX_AGE_DAYS=30`（默认 · 0=关）—— 没超上限，mtime >30d 的键也清
+     （`.rtcache` 4.7G 贴着 5G 上限，这是它的主要回收路径）
+  3. **P8 清完冒烟**：`--smoke`（部署单元 ExecStart 已加）—— 真跑一次 `px build` 小探针，
+     `≤ SMOKE_MAX_MS`（8000ms；热命中 0.3–1.6s vs 冷编译 30s+）才算过，超时 rc=5
+- **实测**：`systemctl start dy-px-cache-gc` → before 11717.2/4695.1MB → after 11697.7/4695.1MB
+  removed=6 freed=19.5MB rc=0 · `smoke: build_ms=1454 hit=no rc=0 keep=bab2c4bee3a5b5e0`（热命中）
+- **门**：`m446_cache_bounded` 扩到 8 条（+ C3s 单元带 `--smoke` · + N2 负控「关掉超龄淘汰 ⇒ 自测必红」）；
+  自测 8 项（+ N5 超龄 · N6 自动保护 sem 键 · N7 冒烟有牙）
+- **文档**：新 `docs/CACHE_BOUNDED.md`（上限表 / 保护项 / 机械段 / **du 判据：看 px build 命中时间，不看目录大小** / 回滚）
+- **回滚**：unit 备份 `/etc/systemd/system/dy-px-cache-gc.service.bak-20261225`
+
 ## M537（2026-12-24）：缺陷 1017 收尾 —— serve 程序 GC 回收粒度（去 g_active_threads 闸门 + 垃圾量上限 + tcp_accept 请求间 poll）
 
 > **一句话**：`px_gc_poll` 的「空闲/追赶档」被 `g_active_threads <= 0` 闸门关死 ⇒ **凡有 spawn 线程的程序

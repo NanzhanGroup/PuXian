@@ -9,10 +9,13 @@
 #
 # 判据：
 #   C1 仓库内 selfhost/px_cache_gc.sh 存在、语法可过（权威副本在仓库里，CI 也能跑）
-#   C2 --self-test 全绿（N1 只删过期键 / P1 保护项 / N2 上限不可达 rc=4 / N3 显式保护键）
+#   C2 --self-test 全绿（N1 只删过期键 / P1 保护项 / N2 上限不可达 rc=4 / N3 显式保护键 /
+#      N4 裕度 / N5 超龄淘汰 / N6 自动保护当前 sem 键 / N7 冒烟有牙）
 #   C3 部署面（仅本机）：/usr/local/sbin/dy-px-cache-gc.sh 与仓库内逐字节一致（防漂移）
 #      + dy-px-cache-gc.timer 存在 —— 不存在时记 SKIP（CI 无 systemd 单元，不判红）
+#      + unit 的 ExecStart 带 --smoke（M538：清完实测命中，不靠目录大小）
 #   N1 负控：把「保护年轻键」的 -mmin +YOUNG_MIN 改成 +0 ⇒ 自测必须变红（判据有牙）
+#   N2 负控（M538）：把超龄淘汰的 -mtime +"$days" 改成 -mtime +99999 ⇒ 自测必须变红
 #   G1 缺脚本 ⇒ rc=3（不降级成 0）
 #
 # 用法：check_cache_bounded.sh [--repo DIR]
@@ -115,6 +118,23 @@ if [ -f "$DEPLOY" ]; then
       bad "C3b 缺 $TIMER（机制没有驱动力）"
     fi
   fi
+
+  # C3s（M538）：unit 的 ExecStart 必须带 --smoke（清完真跑一次 px build 证明命中）
+  if [ "$BUS_OK" = 1 ]; then
+    if systemctl cat "$UNIT" >/dev/null 2>&1; then
+      if systemctl cat "$UNIT" 2>/dev/null | grep -qE '^ExecStart=.*--smoke'; then
+        ok "C3s 单元 ExecStart 带 --smoke（清完冒烟实测命中）"
+      else
+        bad "C3s $UNIT 的 ExecStart 缺 --smoke ⇒ 清完没有实测命中（M538）"
+      fi
+    fi
+  else
+    if [ -f "$UDIR/$UNIT" ] && grep -qsE '^[[:space:]]*ExecStart=.*--smoke' "$UDIR/$UNIT" "$UDIR/$UNIT.d"/*.conf 2>/dev/null; then
+      ok "C3s 文件级判据（bus 不可用 ⇒ 降级）：unit 的 ExecStart 带 --smoke"
+    elif [ -f "$UDIR/$UNIT" ]; then
+      bad "C3s 文件级判据：unit 在场但 ExecStart 缺 --smoke（M538）"
+    fi
+  fi
 else
   echo "⏭  C3 跳过：本机未部署（CI 环境正常）"
 fi
@@ -130,6 +150,18 @@ else
     bad "N1 负控：去掉年轻键保护后自测仍绿 ⇒ 判据没牙"
   else
     ok "N1 负控：去掉年轻键保护 ⇒ 自测转红"
+  fi
+fi
+
+# N2（M538）：破坏「超龄淘汰」⇒ 自测必须红（N5 判据有牙）
+sed 's/-mtime +"\$days"/-mtime +99999/g' "$GC" > "$TMP/gc_neg2.sh"
+if cmp -s "$TMP/gc_neg2.sh" "$GC"; then
+  bad "N2 负控未生效（替换没命中，判据无法自证）"
+else
+  if bash "$TMP/gc_neg2.sh" --self-test >/dev/null 2>&1; then
+    bad "N2 负控：关掉超龄淘汰后自测仍绿 ⇒ 判据没牙"
+  else
+    ok "N2 负控：关掉超龄淘汰 ⇒ 自测转红"
   fi
 fi
 
