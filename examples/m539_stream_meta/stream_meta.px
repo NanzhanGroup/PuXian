@@ -1,0 +1,127 @@
+# m539_stream_meta —— 缺陷 1024 · http_get_stream 支持 headers / Range / 响应头回调（M539）
+#   修前：http_get_stream(url, on_chunk[, opts]) 只能发固定四行请求头（不能带 Range），
+#         响应头与状态码拿不到 ⇒ 断点续传 / 条件请求 / 内容类型判断全做不了。
+#   修后：opts.headers（dict 附加请求头，值 str/list[str]）· opts.range（"bytes=0-4" 便利键）·
+#         opts.on_headers(fn(status:int, headers:dict))（头部解析完、body 前回调一次；返回 false 中止）。
+#   用法：stream_meta <port>   （逐条打印判据，verify.sh 逐条 grep）
+#   注：本探针用 `px build` 轨跑（http_get_stream 的 chunk_handler 回调不在 pxi Mini 子集里）。
+
+total = 0
+hs_status = 0
+hs_hdrs = null
+
+def on_chunk(c):
+    total = total + len(c)
+    return true
+
+def on_hdr(status, hdrs):
+    hs_status = status
+    hs_hdrs = hdrs
+    return true
+
+def on_hdr_stop(status, hdrs):
+    hs_status = status
+    hs_hdrs = hdrs
+    return false
+
+def hget(hd, name):
+    var want = to_lower(name)
+    for k in hd.keys():
+        if to_lower(str(k)) == want:
+            return str(hd[k])
+    return "<none>"
+
+BODY10 = "0123456789"
+
+def handler(req):
+    var p = req["path"]
+    if p == "/range":
+        var r = hget(req["headers"], "Range")
+        if r == "bytes=0-4":
+            return {"status": 206, "body": "01234", "headers": {"Content-Range": "bytes 0-4/10", "Accept-Ranges": "bytes"}}
+        return {"status": 200, "body": BODY10, "headers": {"Accept-Ranges": "bytes"}}
+    if p == "/dup":
+        return {"status": 200, "body": "d", "headers": {"X-Multi": ["a", "b"]}}
+    if p == "/echo":
+        var q = hget(req["headers"], "X-Probe")
+        return {"status": 200, "body": "e", "headers": {"X-Seen": q}}
+    return {"status": 200, "body": "plain-ok"}
+
+def main():
+    let a = args()
+    var port = 18539
+    if len(a) > 1:
+        port = int(a[1])
+    spawn http_serve(port, handler)
+    sleep(400)
+    let base = "http://127.0.0.1:" + str(port)
+
+    # C1 opts.range ⇒ 对端回 206 + Content-Range；on_headers 看得到状态码 206 与头
+    total = 0
+    hs_status = 0
+    hs_hdrs = null
+    let r1 = http_get_stream(base + "/range", on_chunk, {"range": "bytes=0-4", "on_headers": on_hdr})
+    var cr1 = ""
+    if hs_hdrs != null:
+        cr1 = hget(hs_hdrs, "Content-Range")
+    print("C1 " + str(r1 == true and total == 5 and hs_status == 206 and cr1 == "bytes 0-4/10") + " status=" + str(hs_status) + " total=" + str(total) + " cr=" + cr1)
+
+    # C2 opts.headers{"Range"} ⇒ 同样 206（headers 通道与 range 便利键等价）
+    total = 0
+    hs_status = 0
+    hs_hdrs = null
+    let r2 = http_get_stream(base + "/range", on_chunk, {"headers": {"Range": "bytes=0-4"}, "on_headers": on_hdr})
+    var cr2 = ""
+    if hs_hdrs != null:
+        cr2 = hget(hs_hdrs, "Content-Range")
+    print("C2 " + str(r2 == true and total == 5 and hs_status == 206 and cr2 == "bytes 0-4/10") + " status=" + str(hs_status) + " total=" + str(total))
+
+    # C3 负控：不带 Range ⇒ 对端回 200、无 Content-Range；on_headers 仍拿到状态码与头
+    total = 0
+    hs_status = 0
+    hs_hdrs = null
+    let r3 = http_get_stream(base + "/range", on_chunk, {"on_headers": on_hdr})
+    var cr3 = "<none>"
+    if hs_hdrs != null:
+        cr3 = hget(hs_hdrs, "Content-Range")
+    print("C3 " + str(r3 == true and total == 10 and hs_status == 200 and cr3 == "<none>") + " status=" + str(hs_status) + " total=" + str(total) + " cr=" + cr3)
+
+    # C4 on_headers 的 headers dict 含普通响应头（Accept-Ranges / Content-Length）
+    var ar4 = "<none>"
+    var cl4 = "<none>"
+    if hs_hdrs != null:
+        ar4 = hget(hs_hdrs, "Accept-Ranges")
+        cl4 = hget(hs_hdrs, "Content-Length")
+    print("C4 " + str(ar4 == "bytes" and cl4 == "10") + " ar=" + ar4 + " cl=" + cl4)
+
+    # C5 on_headers 返回 false ⇒ 中止下载（返回 false 且 body 回调一次都没调）
+    total = 0
+    hs_status = 0
+    hs_hdrs = null
+    let r5 = http_get_stream(base + "/range", on_chunk, {"on_headers": on_hdr_stop})
+    print("C5 " + str(r5 == false and total == 0 and hs_status == 200) + " r=" + str(r5) + " total=" + str(total))
+
+    # C6 两参旧调用零回归
+    total = 0
+    let r6 = http_get_stream(base + "/range", on_chunk)
+    print("C6 " + str(r6 == true and total == 10) + " total=" + str(total))
+
+    # C7 同名响应头合并（RFC 7230 §3.2.2：", "）
+    total = 0
+    hs_hdrs = null
+    let r7 = http_get_stream(base + "/dup", on_chunk, {"on_headers": on_hdr})
+    var xm7 = ""
+    if hs_hdrs != null:
+        xm7 = hget(hs_hdrs, "X-Multi")
+    print("C7 " + str(r7 == true and xm7 == "a, b") + " xmulti=" + xm7)
+
+    # C8 opts.headers 真的发到了对端（/echo 把它回显到 X-Seen）
+    total = 0
+    hs_hdrs = null
+    let r8 = http_get_stream(base + "/echo", on_chunk, {"headers": {"X-Probe": "p539"}, "on_headers": on_hdr})
+    var xs8 = ""
+    if hs_hdrs != null:
+        xs8 = hget(hs_hdrs, "X-Seen")
+    print("C8 " + str(r8 == true and xs8 == "p539") + " xseen=" + xs8)
+
+    exit(0)

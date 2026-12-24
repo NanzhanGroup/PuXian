@@ -3542,3 +3542,18 @@ run m538_tag_requires_chain bash packaging/selftest_tag_requires_chain.sh
 # ══════════════════════════════════════════════════════════════════════
 gate_timeout m538_win_coro_seh 600
 run m538_win_coro_seh bash examples/m538_win_coro_seh/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M539（2026-12-25）：能力缺口批 4 条（1024 · 1026 · 1028 · 1025；同族 1030 · 1029 · 1023）
+#   · 1024 http_get_stream 无 headers/Range ⇒ 本轮修：opts.headers / opts.range /
+#     opts.on_headers(status, headers)（2 参旧调用零变化）；docs/HTTP_STREAM_OPTS.md
+#   · 1026 ws_serve opts{host} + http_serve 同端口 WS upgrade —— 已具备（M521 / M236）
+#   · 1025 aarch64 缺 ngtcp2/openssl-quictls —— 已定口径（docs/AARCH64_GAPS.md + HTTP3_STANCE.md；tools/px 自动 --no-quic 并明确提示）
+#   · 1028 SSH/SFTP 内建 · 1023 index_of 内建名 —— 路线决策入档 docs/NON_GOALS.md（NG-1 / NG-3）
+#   · 判据（m539_stream_meta）：C1 range ⇒ 206+Content-Range · C2 headers{Range} 等价 · C3 负控无 Range ⇒ 200 ·
+#     C4 普通响应头可见 · C5 on_headers false ⇒ 中止 · C6 两参回归 · C7 同名头 ", " 合并 ·
+#     C8 headers 真发到对端 · E1/E2/E3 opts 类型契约 R1002 · S1/S2 静态守卫
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m539_stream_meta 300
+run m539_stream_meta bash examples/m539_stream_meta/verify.sh
+

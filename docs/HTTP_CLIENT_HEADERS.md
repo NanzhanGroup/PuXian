@@ -74,7 +74,9 @@ User-Agent: Ma/1.0
 
 ## 七 覆盖边界
 
-- `px_s3_exec` / `bi_http_get_stream` / `px_http_once` **不适用**：内部构造，无 `headers` 注入面
+- ~~`px_s3_exec` / `bi_http_get_stream` / `px_http_once` **不适用**：内部构造，无 `headers` 注入面~~
+  **M539（缺陷 1024）起 `http_get_stream` 有 `opts.headers` 注入面**（`opts.range` 便利键 + `opts.on_headers`），
+  自管头口径在本函数同样适用；见 `docs/HTTP_STREAM_OPTS.md`。`px_s3_exec` / `px_http_once` 仍无 headers 注入面
   （报障曾把它们列为「同族」，已核查排除）。
 - `Connection` 仍由运行时决定（见 §二）—— 改它要同步连接池回收语义，属独立改动。
 - 代理（`opts.proxy`）与 TLS（https）走**同一段构造代码**，未单独门覆盖。

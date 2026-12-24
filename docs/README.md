@@ -56,6 +56,8 @@
 | [`HTTP3_STANCE.md`](HTTP3_STANCE.md) | HTTP/3 立场与**能力自证**（`native_symbols()` 让「有没有某能力」可查询） |
 | [`HTTP_GZIP_NEGOTIATION.md`](HTTP_GZIP_NEGOTIATION.md) | gzip **内容协商**口径（q 值 / `*` 通配 / token 大小写 / `opts{"gzip": false}` 开关） |
 | [`HTTP_CLIENT_HEADERS.md`](HTTP_CLIENT_HEADERS.md) | **HTTP 客户端自管请求头口径**（M316 · 缺陷 550）：运行时补的头「调用方给了就不补、给了空值当没给」 |
+| [`HTTP_STREAM_OPTS.md`](HTTP_STREAM_OPTS.md) | **`http_get_stream` 的 opts 与响应元信息**（M539 · 缺陷 1024）：`headers` / `range` / `on_headers(status, headers)` · 断点续传样板 · 边界 |
+| [`NON_GOALS.md`](NON_GOALS.md) | **非目标清单**（能力缺口路线决策入档）：SSH/SFTP 内建（D1028 · 外部 scp/ssh 范式）· aarch64 QUIC（D1025）· `index_of` 内建名（D1023） |
 | [`WS_CONN_LIFECYCLE.md`](WS_CONN_LIFECYCLE.md) · [`WS_UPGRADE.md`](WS_UPGRADE.md) | WebSocket 连接生命周期（引用计数 + 延迟释放）· HTTP 请求 → WebSocket **升级接管** |
 | [`QUIC_CONN_LIFECYCLE.md`](QUIC_CONN_LIFECYCLE.md) | **QUIC listener / 连接 生命周期**（M296 · 缺陷 511/512）：listener 能否连收多连 · UDP socket 谁关（fd 归属判据）· 非法包丢弃不判死 |
 | [`MYSQL_DRIVER.md`](MYSQL_DRIVER.md) | **MySQL 驱动协议口径**（M313）：握手偏移 · `CONNECT_WITH_DB=0x8`（不是 `0x800`）· **读超时语义** · IO 出错即关连接 · `caching_sha2` 只支持 fast auth |

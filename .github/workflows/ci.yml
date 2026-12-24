@@ -3561,6 +3561,17 @@ jobs:
           bash examples/m538_win_coro_seh/verify.sh > /tmp/v_m538.log 2>&1 || { echo "❌ m538_win_coro_seh 门失败（SEH 隔离）"; grep -E '^(  ❌|     )' /tmp/v_m538.log | tail -25; export GHA_ANNOTATION_FAIL=1; exit 1; }
           grep -E '^  ✅' /tmp/v_m538.log | tail -8
           echo "✅ m538_win_coro_seh（SEH 编进去了 · 去 -fms-extensions 必红 · wine 不回归）PASS"
+      - name: m539_stream_meta（http_get_stream headers/Range/on_headers · M539 · 缺陷 1024）
+        # 修前：固定四行请求头（发不了 Range）· 响应状态码与头不可见。
+        # 修后：opts.headers / opts.range / opts.on_headers(status, headers)；2 参旧调用零变化。
+        # 判据：C1 range ⇒ 206+Content-Range · C2 headers{Range} · C3 负控无 Range ⇒ 200 ·
+        #      C4 普通头可见 · C5 返 false 中止 · C6 两参回归 · C7 同名头合并 · C8 头发到对端 ·
+        #      E1/E2/E3 opts 类型契约 R1002 · S1/S2 静态守卫。
+        if: ${{ !cancelled() }}
+        run: |
+          bash examples/m539_stream_meta/verify.sh > /tmp/v_m539.log 2>&1 || { echo "❌ m539_stream_meta 门失败（http_get_stream headers/Range）"; grep -E '^(  ❌|     )' /tmp/v_m539.log | tail -25; export GHA_ANNOTATION_FAIL=1; exit 1; }
+          grep -E '^  ✅' /tmp/v_m539.log | tail -8
+          echo "✅ m539_stream_meta（opts.headers/range/on_headers 绿 · 负控 200 · 两参回归）PASS"
       - name: m319_ws_eof_spin（WS 接管读循环在 EOF 自旋 · M319 · 缺陷 552）
         # 判据：静态（4 处 errno 契约 + ws_read_exact 无 errno 判据/无重试）
         #      + 动态双判据（utime ≥120 ticks 或 重试计数 ≥1000 ⇒ 自旋）

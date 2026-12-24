@@ -23451,6 +23451,14 @@ static LXValue bi_http_get_stream(LXValue* args, int nargs, void* ctx) {
     char proxy[256] = {0};
     // M136（qg-issue 87 缺陷 89）：opts.decode_gzip（默认 1 = 与既有行为/Go 透明解压一致）
     int gzip_decode = 1;
+    // M539（缺陷 1024）：opts.headers（附加请求头，如 Range / If-None-Match）·
+    //   opts.range（等价于 headers["Range"]；headers 里已有 Range 时以 headers 为准）·
+    //   opts.on_headers(fn(status:int, headers:dict))（响应状态码 + 响应头，头部解析完、body 前回调一次；
+    //   返回 false ⇒ 中止下载）。三者缺省即旧行为（2 参/3 参旧调用零变化）。
+    char extra_headers[4096];
+    extra_headers[0] = 0;
+    int hdr_off = 0;
+    LXValue on_headers = px_null();
     if (nargs == 3 && args[2].type == PX_DICT) {
         LXValue rv = px_dict_get(args[2], "retries");
         if (rv.type == PX_INT && rv.as.i >= 0) retries = (int)rv.as.i + 1;
@@ -23461,6 +23469,39 @@ static LXValue bi_http_get_stream(LXValue* args, int nargs, void* ctx) {
         if (pv.type == PX_STR) snprintf(proxy, sizeof(proxy), "%s", pv.as.obj->as.str.data);
         LXValue gv = px_dict_get(args[2], "decode_gzip");
         if (gv.type == PX_BOOL) gzip_decode = gv.as.b ? 1 : 0;
+        // M539（缺陷 1024）：opts.headers（dict；值 str/list[str] 同 http_request 口径）
+        LXValue hv = px_dict_get(args[2], "headers");
+        if (hv.type != PX_NULL && hv.type != PX_DICT)
+            px_error("R1002: http_get_stream 的 opts.headers 需要字典，实际是 %s", px_type_name(hv));
+        if (hv.type == PX_DICT) {
+            LXObject* ho = hv.as.obj;
+            for (int hi = 0; hi < ho->as.dict.len && hdr_off < 4095; hi++) {
+                LXValue hval = ho->as.dict.vals[hi];
+                if (hval.type == PX_LIST) {
+                    LXObject* lo = hval.as.obj;
+                    for (int hj = 0; hj < lo->as.list.len; hj++) {
+                        if (lo->as.list.items[hj].type != PX_STR) continue;
+                        px_extra_hdr_add(extra_headers, 4096, &hdr_off, ho->as.dict.keys[hi],
+                                         lo->as.list.items[hj].as.obj->as.str.data, "http_get_stream");
+                    }
+                    continue;
+                }
+                if (hval.type != PX_STR) continue;
+                px_extra_hdr_add(extra_headers, 4096, &hdr_off, ho->as.dict.keys[hi],
+                                 hval.as.obj->as.str.data, "http_get_stream");
+            }
+        }
+        // M539（缺陷 1024）：opts.range 便利键（"bytes=0-99"）；headers 已有 Range 时不重复
+        LXValue rgv = px_dict_get(args[2], "range");
+        if (rgv.type != PX_NULL && rgv.type != PX_STR)
+            px_error("R1002: http_get_stream 的 opts.range 需要字符串，实际是 %s", px_type_name(rgv));
+        if (rgv.type == PX_STR && !px_extra_hdr_has(extra_headers, "Range"))
+            px_extra_hdr_add(extra_headers, 4096, &hdr_off, "Range",
+                             rgv.as.obj->as.str.data, "http_get_stream");
+        LXValue ohv = px_dict_get(args[2], "on_headers");
+        if (ohv.type != PX_NULL && ohv.type != PX_FUNC && ohv.type != PX_NATIVE)
+            px_error("R1002: http_get_stream 的 opts.on_headers 需要函数，实际是 %s", px_type_name(ohv));
+        if (ohv.type == PX_FUNC || ohv.type == PX_NATIVE) on_headers = ohv;
     }
     int is_https = 0;
     char host[256];
@@ -23524,8 +23565,17 @@ static LXValue bi_http_get_stream(LXValue* args, int nargs, void* ctx) {
     }
     char req[8192];
     int rlen = snprintf(req, sizeof(req),
-        "GET %s HTTP/1.1\r\nHost: %s:%d\r\nUser-Agent: PuXian/0.1\r\nConnection: close\r\n\r\n",
+        "GET %s HTTP/1.1\r\nHost: %s:%d\r\nUser-Agent: PuXian/0.1\r\nConnection: close\r\n",
         path, host, port);
+    if (rlen < 0 || rlen >= (int)sizeof(req)) { if (tls) https_close(tls); else close(fd); return px_net_err("net: 请求行过长: %s", url); }
+    // M539（缺陷 1024）：opts.headers / opts.range 附在 Connection 之后、空行之前
+    if (extra_headers[0]) {
+        int nadd = snprintf(req + rlen, sizeof(req) - (size_t)rlen, "%s", extra_headers);
+        if (nadd < 0 || rlen + nadd >= (int)sizeof(req)) { if (tls) https_close(tls); else close(fd); px_error("R1002: http_get_stream 的请求头总长超过上限"); }
+        rlen += nadd;
+    }
+    if (rlen + 3 > (int)sizeof(req)) { if (tls) https_close(tls); else close(fd); px_error("R1002: http_get_stream 的请求头总长超过上限"); }
+    req[rlen++] = '\r'; req[rlen++] = '\n'; req[rlen] = 0;
     if (conn_send(tls, fd, req, rlen, NULL) < 0) { if (tls) https_close(tls); else close(fd); return px_net_err("net: 发送请求失败"); }
     // 读响应头
     int cap = 16384, len = 0;
@@ -23565,6 +23615,59 @@ static LXValue bi_http_get_stream(LXValue* args, int nargs, void* ctx) {
             if (strcasecmp(line, "Content-Encoding") == 0 && strstr(v, "gzip")) gzip = 1;
         }
         hline = eol + 2;
+    }
+    // M539（缺陷 1024）：opts.on_headers(status:int, headers:dict) —— status 行状态码 + 响应头字典
+    //   （同名头按 RFC 7230 §3.2.2 以 ", " 合并；头名大小写保留线上拼写）。返回 false ⇒ 中止下载。
+    if (on_headers.type == PX_FUNC || on_headers.type == PX_NATIVE) {
+        int rstatus = 0;
+        {
+            const char* sp1 = strchr(buf, ' ');
+            if (sp1) rstatus = atoi(sp1 + 1);
+        }
+        px_root_push();
+        LXValue rh = px_dict(); PX_KEEP(rh);
+        {
+            char* hl = buf;
+            char* nl = strstr(buf, "\r\n");
+            if (nl && nl < buf + header_end) hl = nl + 2;   // 跳过状态行
+            while (hl < buf + header_end) {
+                char* eol = strstr(hl, "\r\n");
+                if (!eol || eol > buf + header_end) break;
+                char line[4096];
+                int cl = (int)(eol - hl);
+                if (cl > 4095) cl = 4095;
+                memcpy(line, hl, (size_t)cl);
+                line[cl] = 0;
+                char* colon = strchr(line, ':');
+                if (colon) {
+                    *colon = 0;
+                    char* v = colon + 1;
+                    while (*v == ' ' || *v == '\t') v++;
+                    char* ve = v + strlen(v);
+                    while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+                    *ve = 0;
+                    LXValue cur = px_dict_get(rh, line);
+                    if (cur.type == PX_STR) {
+                        char comb[4352];
+                        snprintf(comb, sizeof(comb), "%s, %s", cur.as.obj->as.str.data, v);
+                        px_dict_set(rh, line, px_str(comb));
+                    } else {
+                        px_dict_set(rh, line, px_str(v));
+                    }
+                }
+                hl = eol + 2;
+            }
+        }
+        LXValue hcargs[2];
+        hcargs[0] = px_int(rstatus);
+        hcargs[1] = rh;
+        LXValue hcrv = px_call(on_headers, hcargs, 2);
+        px_root_pop();
+        if (hcrv.type == PX_BOOL && !hcrv.as.b) {
+            xfree(buf);
+            if (tls) https_close(tls); else close(fd);
+            return px_bool(false);
+        }
     }
     // 流式读 body 并分块回调
     bool complete = true;

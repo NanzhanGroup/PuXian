@@ -1,3 +1,54 @@
+## M539（2026-12-25）：能力缺口批 4 条（缺陷 1024 · 1026 · 1028 · 1025；同族 1030 · 1029 · 1023）
+
+> **一句话**：能力缺口清单里**真正还缺的只有 1024**（`http_get_stream` 发不了 `Range`、看不见响应头/状态码）
+> —— 本轮修：`opts.headers` / `opts.range` / `opts.on_headers(status, headers)`（2 参旧调用零变化）。
+> 1026（`ws_serve opts{host}` M521 + 同端口 WS upgrade M236）与 1025（aarch64 QUIC 合法缺席 M533）
+> **复核 = 已具备**；1028（SSH/SFTP）与 1023（`index_of` 内建名）**路线决策入档 `docs/NON_GOALS.md`**。
+> 动 `runtime/runtime.c` ⇒ 重烘 14 件 + win32 9 件 + golden 双轨重定基。
+
+### ① 1024 · `http_get_stream` 支持 headers / Range / 响应头回调（本轮新修）
+- **病**：请求行固定四行（`Host` / `User-Agent` / `Connection: close`）⇒ 发不了 `Range` / 条件头；
+  状态码与响应头**完全不可见** ⇒ 断点续传 / 内容类型判断 / 条件请求全做不了。
+- **修**（`runtime/runtime.c` `bi_http_get_stream`，opts 仅 3 参形态、新键全可选）：
+  - `opts.headers`（dict；值 `str`/`list[str]`，与 `http_request` 同口径 —— `px_extra_hdr_add` 接管：
+    tchar 名校验 / CTL 值校验 / 超 4096 字节报 `R1002`，不静默丢头）· 请求里附在 `Connection` 之后、空行之前
+  - `opts.range`（str，便利键，等价 `headers["Range"]`；`headers` 已有 `Range` 时不重复）
+  - `opts.on_headers(fn(status:int, headers:dict))`：头部解析完、body 回调**之前**调一次；
+    同名响应头按 RFC 7230 §3.2.2 以 `", "` 合并；返回 `false` ⇒ 中止下载（`http_get_stream` 回 `false`，chunk 回调 0 次）
+  - 类型契约响亮：`headers` 非 dict · `range` 非 str · `on_headers` 非函数 ⇒ `R1002`
+- **门**：`m539_stream_meta`（`examples/m539_stream_meta/verify.sh` · 16 断言 / 0 失败）
+  C1 `range` ⇒ 对端 206 + `Content-Range: bytes 0-4/10` · C2 `headers{"Range"}` 等价 · C3 负控 无 Range ⇒ 200 无 Content-Range ·
+  C4 `on_headers` 拿得到普通响应头（Accept-Ranges/Content-Length）· C5 返 false ⇒ 中止（body 0 字节）·
+  C6 两参旧调用回归 · C7 同名头 `"a, b"` 合并 · C8 `headers` 真发到对端（X-Probe 回显）·
+  E1/E2/E3 opts 类型契约 `R1002` · S1/S2 静态守卫（修前件必红）
+- **文档**：新 `docs/HTTP_STREAM_OPTS.md`（opts 表 / 响应元信息 / 断点续传样板 / 边界 / 回滚）·
+  `docs/HTTP_CLIENT_HEADERS.md` §七 更新（`http_get_stream` 现有 headers 注入面）
+
+### ② 1026 · `ws_serve opts{host}` + 同端口 WS upgrade —— 复核 = 已具备（无新码）
+- `ws_serve opts{host}`：**M521 已修**（`runtime/runtime_ws.c`，门 `m521_ws_serve_host`：绑 127.0.0.1 后 `ss -ltn` 只 loopback）
+- `http_serve` 同端口 WS upgrade：**M236 已有**（`ws_stream` / `ws_reply_101` 接管，`docs/WS_UPGRADE.md`，门 `m236_ws_stream`）
+  —— M539 计划里「upgrade 单独立项」的缺口在 10 月已由 M236 落地，本轮只复核不改码。
+
+### ③ 1025 · aarch64 缺 ngtcp2 / openssl-quictls —— 复核 = 口径已定（无新码）
+- `docs/AARCH64_GAPS.md`（M533 实测）：aarch64 比 x86_64 少的 **只有 `quic_*` + `h3_*` 整族 66 名**（合法缺席，`no_quic=1`）
+- `tools/px`：aarch64 目标自动 `--no-quic` **并明确提示**（不静默）；自备库 `PX_HOST_QUIC=1` 可保留
+- 口径：`docs/HTTP3_STANCE.md` 构建档行 · 本轮在 `docs/NON_GOALS.md` NG-2 落成「固定 no-quic，不是缺陷」
+
+### ④ 1028 · SSH/SFTP 内建 · 1023 · `index_of` 内建名 —— 路线决策（文档）
+- 新 `docs/NON_GOALS.md`：
+  - **NG-1 1028**：**不做内建 SSH/SFTP（否决引 libssh2）** —— 替代 = 外部 `scp` / `ssh` / `rsync` 经 `exec`（CLI 工具链已能）
+  - **NG-3 1023**：不加 `index_of` 全局内建名（`"".find()` / `str_index_of` / `import std.strings` 三路已等价；加内建会撞应用同名 def）
+  - **NG-2 1025**：aarch64 固定 `no-quic` 口径（见上）
+- `docs/README.md` 索引已登记两篇新文档。
+
+### ⑤ 同族（1030 · 1029）—— 复核 = M521 已修，无新码
+- 1030 `http_get_stream` opts 不可达（`nargs != 2` 前置）⇒ M521 修（门 `m521_stream_opts`）
+- 1029 `udp_recv` 无超时 ⇒ M521 修（opts `read_timeout_ms`，门 `m521_udp_recv_timeout`）
+
+### ⑥ 收口（gates / 版本）
+- `gates.registry.sh` + `ci.yml` + `gate_time_baseline.tsv` 已登记 `m539_stream_meta`
+- 收口：bump 0.2.539（7 处）· 重烘 14 件 · golden 双轨重定基 · win32 9 件重编
+
 ## M538（2026-12-25）：流程 / 架构债 3 条（缺陷 1033 · 866-2 · 1069）
 
 > **一句话**：三条都不是新功能，是发布链与运行时的债：① **1033** 发布链出口闸（本轮门链没判绿不许打 tag）
