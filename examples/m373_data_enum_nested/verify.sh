@@ -26,7 +26,8 @@
 #
 # 负控（证明判据有牙）：
 #   NC1 篡改 expected 副本一行 ⇒ A 必红（并自证篡改真发生）
-#   NC2 把 PX_GC_THRESHOLD 设为极大值 ⇒ runs==0 ⇒ **B3 必红**
+#   NC2 把 PX_GC_THRESHOLD 与 PX_GC_TIME_FLOOR_BYTES 设为极大值 ⇒ runs==0 ⇒ **B3 必红**
+#       （M537 起：光拉高对象阈值不够，新增的「垃圾量上限」按分配字节触发 ⇒ floor 一起拉高）
 #       （证明「前提自证」不是摆设：GC 没跑时门不会假绿）
 #
 # 用法：verify.sh [--neg-skip]
@@ -176,12 +177,14 @@ if [ "$NEG_SKIP" = "0" ]; then
     ok "NC1 篡改 expected 后必不相等（A 有牙，且自证篡改真发生）"
   fi
 
-  echo "  ·  NC2 PX_GC_THRESHOLD 极大 ⇒ runs==0 ⇒ B3 必须红"
+  echo "  ·  NC2 PX_GC_THRESHOLD / FLOOR 极大 ⇒ runs==0 ⇒ B3 必须红"
   if [ -x "$WORK/build/gcstress" ]; then :; else
     rm -rf "$WORK/build"
     ( cd "$WORK" && "$PX" build --c gcstress.px >/dev/null 2>&1 )
   fi
-  NOUT="$( cd "$WORK" && PX_GC_STATS=1 PX_GC_THRESHOLD=2000000000 timeout 60 ./build/gcstress 2>&1 )"
+  # M537：新增「垃圾量上限」触发（分配 ≥ max(floor, live/2)），光拉高对象阈值不够 ⇒
+  #   把 floor 也拉到 2e9（时间判据 30s 在 60s 内也不会到；gcstress 本轮分配远不到 2e9）
+  NOUT="$( cd "$WORK" && PX_GC_STATS=1 PX_GC_THRESHOLD=2000000000 PX_GC_TIME_FLOOR_BYTES=2000000000 timeout 60 ./build/gcstress 2>&1 )"
   NRUNS="$(printf '%s' "$NOUT" | sed -n 's/.*runs=\([0-9]\+\).*/\1/p' | head -1)"
   if [ "${NRUNS:-x}" = "0" ]; then
     ok "NC2 阈值拉高后 runs=0（B3 的前提自证有牙：GC 没跑就不会被算绿）"
