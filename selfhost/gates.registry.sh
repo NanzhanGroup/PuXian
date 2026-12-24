@@ -1301,6 +1301,13 @@ run m422_examples_compile bash selfhost/check_examples_compile.sh
 #        只减不增 EXEMPT_MAX）；category=local 的豁免项真跑通 ⇒ STALE 红（其余类别不跑，
 #        防网速抖动假红）；无文件 / 理由过短 / 非法 category ⇒ 红；零污染（不得在仓库树构建）；
 #        自测 10 条（含「编译过但跑挂」负控 + 前提自证：红必须来自运行期而非编译期）。
+# M537 轮5 前置（2026-12-24）：m426 此前**无 gate_timeout 声明** ⇒ 走默认 900s。实测（ws · 16 核）：
+#   · 热缓存 165s（preflight 10:32）· 冷缓存 842s（preflight 08:09 = 94% 默认上限，早触 P2 ≥80% 口径）
+#   · 冷缓存（14:38 · 重烘 e230cfc7 后 .buildcache 换代）900s 只跑完 29/87 个示例
+#     （.buildcache 逐条 mtime 14:47:26–14:59:26 共 29 条，中间夹着几个 ~90s 的长示例）⇒ rc=124 被掐，
+#     M537 轮4 preflight 唯一红。
+#   整轮冷跑外推 = 900×87/29 ≈ 2700s（无完整冷跑实测）⇒ 取 3600（=1.33×外推，与 m518 同口径）。
+gate_timeout m426_examples_run 3600
 run m426_examples_run bash selfhost/check_examples_run.sh
 # M427（缺陷 874）：**px_serve 的 opts 键名契约**。
 #   病史：opts 是用户唯一的服务配置面，而 runtime 逐键 px_dict_get 猜测 ——
