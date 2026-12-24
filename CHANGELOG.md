@@ -42,6 +42,33 @@
 - **文档**：新 `docs/CACHE_BOUNDED.md`（上限表 / 保护项 / 机械段 / **du 判据：看 px build 命中时间，不看目录大小** / 回滚）
 - **回滚**：unit 备份 `/etc/systemd/system/dy-px-cache-gc.service.bak-20261225`
 
+### ③ 1069（W55-A）· Windows 协程错误隔离改走 Win32 SEH（**真机已验**）
+- **病**：真 Windows 上 `spawn` 协程里一条运行时错误打死整进程（`0xC0000028 STATUS_BAD_STACK`）：
+  Linux 打印 `[px-coro] 协程运行时错误已隔离` 后继续；Windows 进程在出错那刻消失
+  （产品后果：pxfd 的 RPC serve / BT worker / udp_serve 回调里任何一条任务抛错 ⇒ 整个守护进程死）。
+- **机理与修法**（设计稿 `/data/autodrive/20261206-D1069-SEH/{DESIGN,PROPOSAL}.md`）：
+  - `runtime/runtime.c`：`px_error` 与 `px_alloc_fail` 在 `_WIN32` 且 `px_coro_active()` ⇒
+    `RaiseException(PX_CORO_EXC, 0, 0, NULL)`（不再跨栈 longjmp）；非协程上下文照旧
+  - `runtime/coro.c`：worker 的协程体包 `__try { … } __except (coro_seh_filter(GetExceptionCode()))`
+    —— 只接 `PX_CORO_EXC`（其它异常返回 0 继续搜索，不吞真崩溃）；落点调
+    `px_coro_isolate_after_exception()`（= longjmp 落点逐句同一份收尾：归还根栈深度 · 清隔离点 ·
+    置 errored · 同款 `[px-coro]` 文案）
+  - `runtime/runtime.h`：`#define PX_CORO_EXC 0xE0000001u` + 收尾声明（单一真相）
+  - `tools/px`：Windows 交叉的 runtime 编译加 `-fms-extensions`（`__try` 语法需要；不加 ⇒ 编译必失败）
+- **门** `m538_win_coro_seh`（`examples/m538_win_coro_seh/verify.sh` · 11 断言）：S1–S4 静态 ·
+  C1 编译面（带 `-fms-extensions` 目标含 `.pdata`/`.xdata`；**去掉必编译失败** = 负控）·
+  C2 Windows 交叉产物 `.pdata` + `RaiseException` 导入 + 同款文案 · W1 wine 不回归
+- **⚠️ 判定权在真机**：wine（8.0/10.0 两版都试过）**不复现**该缺陷 ⇒ wine 绿只证明不回归。
+  **真机回执（2026-12-25 02:22 · 84RM-UR2N / HONGFUYUAN · `ssh win` · 用户 02:17 报网络已恢复）**：
+  同一份 repro、同一台机、同一条构建管道，只差这个修：
+  - 修前（HEAD c7bc7826 的 runtime 编出的 `repro-old.exe`）：打印 `HOST-ALIVE-1` 后进程消失，
+    **退出码 -1073741784（0xC0000028）**，无 `[px-coro]` 行、无 HOST-ALIVE-2 / MAIN-END
+  - 修后（`repro-coro-spawn.exe` 2,060,288 B）：`[px-coro] 协程运行时错误已隔离` + HOST-ALIVE-1 + HOST-ALIVE-2 +
+    MAIN-END，**退出码 1**（末行「退出码修正：本次运行有 1 个协程因运行时错误被隔离终止」）
+  ⇒ 1069 的真机验收判据已满足（repro 用 `examples/m538_win_coro_seh/repro-coro-spawn.px`，与 `tools/win32/w55/` 同源）。
+- **回归**：Linux 编译 OK（55s 冷）；Windows 交叉 OK；wine 跑 repro 输出与 Linux 同（不回归）。
+  重烘 14 件 + golden 双轨 + win32 9 件重建（见下）
+
 ## M537（2026-12-24）：缺陷 1017 收尾 —— serve 程序 GC 回收粒度（去 g_active_threads 闸门 + 垃圾量上限 + tcp_accept 请求间 poll）
 
 > **一句话**：`px_gc_poll` 的「空闲/追赶档」被 `g_active_threads <= 0` 闸门关死 ⇒ **凡有 spawn 线程的程序

@@ -3529,3 +3529,16 @@ run m537_gc_serve_poll bash examples/m537_gc_serve_poll/verify.sh
 # ══════════════════════════════════════════════════════════════════════
 gate_timeout m538_tag_requires_chain 300
 run m538_tag_requires_chain bash packaging/selftest_tag_requires_chain.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M538（2026-12-25）：Windows 协程错误隔离改走 Win32 SEH（缺陷 1069 · W55-A）
+#   · 病：真 Windows 上 spawn 协程内运行时错误 → 0xC0000028（STATUS_BAD_STACK）打死整进程
+#     （wine 不复现该缺陷 ⇒ wine 绿不算修复判据）
+#   · 修：px_error/px_alloc_fail 在协程上下文 RaiseException(PX_CORO_EXC)；coro.c __try/__except 接；
+#     收尾 px_coro_isolate_after_exception（与 Linux longjmp 落点同一份）；tools/px 加 -fms-extensions
+#   · 判据（本门只验「SEH 编进去了 + 不回归」；修复判定权在真机）：
+#     S1-S4 静态 · C1 编译面（.pdata/.xdata；去 -fms-extensions 必编译失败 = 负控）·
+#     C2 Windows 交叉产物 .pdata + RaiseException 导入 · W1 wine 不回归（无 pxwin ⇒ SKIP）
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m538_win_coro_seh 600
+run m538_win_coro_seh bash examples/m538_win_coro_seh/verify.sh

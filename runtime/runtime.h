@@ -694,6 +694,14 @@ void px_spawn_isolate_end(void);
 int  px_isolate_errored(void);
 // M120（qg-issue 76 E1/E2）：隔离计数 + 退出码修正 + 隔离落点记录（详见 runtime.c）。
 void px_coro_err_note(const char* where);
+#ifdef _WIN32
+// M538 · 缺陷 1069（W55-A）：Windows 真机上「协程内 longjmp 回隔离点」以 0xC0000028
+//   （STATUS_BAD_STACK）打死整个进程 ⇒ 改走 Win32 SEH：px_error 在协程上下文里
+//   RaiseException(PX_CORO_EXC)，由 runtime/coro.c 的 __try/__except 在同一栈上接住。
+//   Linux/其它平台路径不变（longjmp）。收尾走同一份函数 + 同一款文案（三轨同文不变式）。
+#define PX_CORO_EXC 0xE0000001u
+void px_coro_isolate_after_exception(void);   // SEH 捕获后的收尾（= longjmp 落点那段逻辑）
+#endif
 int  px_coro_err_count(void);
 int  px_exit_code_final(int code);
 // 应用层消费一次隔离错误（handler/middleware → 500 的边界调用；消费后不计入退出码）。

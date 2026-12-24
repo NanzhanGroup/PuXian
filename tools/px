@@ -146,7 +146,7 @@ if [ -z "${PX_TARGET_MAC:-}" ]; then
         *)      PX_TARGET_MAC=0 ;;
     esac
 fi
-SELFHOST_VER="0.2.537"
+SELFHOST_VER="0.2.538"
 SELFHOST_MILESTONE="M-B9a"   # 自举内核血统标识（M87 起用户可见版本=RELEASE_VER，此标识留内部诊断用）
 
 # 用户可见版本号（M87：对齐 go/python 单版本号心智，一行、无括号长文案）。
@@ -722,8 +722,10 @@ rt_cache_compile() {
         -I\"$sqlite_dir\" -I\"$zlib_inc\"$([ "$lto" = 1 ] && echo " -flto")$([ "$gcs" = 1 ] && echo " -ffunction-sections -fdata-sections")"
     # Windows 交叉：把垫片目录放到 -I 最前（必须早于 mingw sysroot，否则
     # <poll.h>/<sys/epoll.h>/<ucontext.h> 等 POSIX 头在 mingw 里根本不存在）。
+    # M538 · 缺陷 1069：+ -fms-extensions —— runtime/coro.c 的 __try/__except 是 Win32 SEH
+    #   语法（设计稿实验 1 实测：zgc cc / clang 不带这个开关报 use of undeclared identifier '__try'）。
     if [ "${PX_TARGET_WIN:-0}" = 1 ]; then
-        common="-I\"$RT_DIR/win32/shim\" $common -D_WIN32_WINNT=0x0601 -DPX_SPAWN_HAVE_CHDIR=1"
+        common="-I\"$RT_DIR/win32/shim\" $common -D_WIN32_WINNT=0x0601 -DPX_SPAWN_HAVE_CHDIR=1 -fms-extensions"
     fi
     # M535：macOS 垫片（sys/epoll.h → kqueue）放 -I 最前（同 win32 口径）
     #   + -I$RT_DIR：runtime.h 写的是 #include "darwin/shim/darwin_port.h"（带相对路径）

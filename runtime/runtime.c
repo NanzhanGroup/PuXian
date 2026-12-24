@@ -6110,6 +6110,13 @@ void px_error(const char* fmt, ...) {
     // /无捕获点 → exit(1)（带现场）。隔离由 spawn_thread setjmp 提供。
     if (g_err_jmp_set) {
         px_unwind_lock_guard("px_error 运行时错误");   // M127：带锁回卷 ⇒ 留锁假死，宁可致命退出
+#ifdef _WIN32
+        // M538 · 缺陷 1069（W55-A）：Windows 真机上协程内 longjmp 回隔离点以 0xC0000028
+        //   （STATUS_BAD_STACK）打死整个进程 ⇒ 在协程上下文中改 RaiseException(PX_CORO_EXC)，
+        //   由 runtime/coro.c 的 __try/__except 在同一 worker 栈上接住（走同一份隔离收尾）。
+        //   非协程上下文（spawn_thread 的 pthread 等，px_coro_active()==0）保持原 longjmp。
+        if (px_coro_active()) RaiseException(PX_CORO_EXC, 0, 0, NULL);
+#endif
         longjmp(g_err_jmp, 1);
     }
     exit(1);
@@ -6181,6 +6188,9 @@ static void px_alloc_fail(size_t n, size_t total, const char* what) {
     fflush(stderr);
     if (g_err_jmp_set) {
         px_unwind_lock_guard("px_alloc_fail 分配失败");   // M127：带锁回卷 ⇒ 留锁假死，宁可致命退出
+#ifdef _WIN32
+        if (px_coro_active()) RaiseException(PX_CORO_EXC, 0, 0, NULL);   // M538 · 缺陷 1069（同 px_error）
+#endif
         longjmp(g_err_jmp, 1);
     }
     _exit(1);
@@ -19720,6 +19730,18 @@ int px_spawn_isolate_begin(void) {
     px_coro_err_note("px-coro");
     return 0;       // 错误路径：longjmp 回此，协程异常终止
 }
+#ifdef _WIN32
+// M538 · 缺陷 1069：Windows 上协程错误隔离走 SEH（px_error → RaiseException(PX_CORO_EXC)）。
+//   coro.c 的 __try/__except 捕获后调本函数 —— **与上面 longjmp 落点逐句同一份收尾**
+//   （归还根栈深度 · 清隔离点 · 置 errored · 同款 [px-coro] 文案），三轨同文不变式不破。
+void px_coro_isolate_after_exception(void) {
+    px_root_restore_iso();
+    g_err_jmp_set = 0;
+    t_isolate_kind = 0;
+    t_isolate_errored = 1;
+    px_coro_err_note("px-coro");
+}
+#endif
 void px_spawn_isolate_end(void) {
     g_err_jmp_set = 0;
     t_isolate_kind = 0;

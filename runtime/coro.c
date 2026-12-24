@@ -118,6 +118,14 @@ static int     g_coro_seq = 0;
 static volatile int g_coro_diag = -1;   // PX_CORO_DIAG=1 诊断输出
 static __thread PxCoro* g_cur_coro = NULL;  // M93-S3：当前 worker 正在执行的协程
 
+#ifdef _WIN32
+// M538 · 缺陷 1069（W55-A）：SEH 过滤器 —— 只接 PX_CORO_EXC（= EXCEPTION_EXECUTE_HANDLER），
+//   其它异常返回 0（EXCEPTION_CONTINUE_SEARCH ⇒ 交还系统，不吞访问违例这类真崩溃）。
+static int coro_seh_filter(unsigned long code) {
+    return (code == (unsigned long)PX_CORO_EXC) ? 1 : 0;
+}
+#endif
+
 // M123：当前执行上下文的 serve 连接 fd（-1 = 无）。
 //   · 协程会跨 worker 迁移 → 不能用「spawn 时线程的 TLS」当 fd 载体，必须随协程走
 //     （PxCoro::srv_fd 在 spawn 时**继承**调用方上下文，run 时装载到本 TLS）；
@@ -306,6 +314,26 @@ static void* coro_worker(void* arg) {
         //   此前错误协程被当成"正常跑完"，done_cb 收到 vm.ret_val 初值 PX_NULL ⇒
         //   HTTP handler 出错时客户端拿到 **204 No Content**（静默成功语义）。
         px_spawn_isolate_begin();
+#ifdef _WIN32
+        // M538 · 缺陷 1069（W55-A）：Windows 真机上协程内 longjmp 回隔离点以 0xC0000028
+        //   （STATUS_BAD_STACK）打死整个进程。改走 Win32 SEH：px_error 在这些条件下
+        //   RaiseException(PX_CORO_EXC)（见 runtime.c px_error），这里在同一 worker 栈上
+        //   接住 → 与 Linux longjmp 落点调**同一份**收尾（px_coro_isolate_after_exception）。
+        //   过滤器只接 PX_CORO_EXC；其它异常返回 0（继续搜索 ⇒ 交还系统，不吞真崩溃）。
+        __try {
+            if (!px_isolate_errored()) {
+                if (c->first) {                    // 首次：压顶层帧跑（可让出）
+                    c->first = 0;
+                    yield_rc = px_vm_run_coro(&c->vm, c->f, c->args, c->nargs);
+                } else {                            // 恢复：从让出点继续（不压帧）
+                    yield_rc = px_vm_resume(&c->vm);
+                }
+            }
+        } __except (coro_seh_filter(GetExceptionCode())) {
+            yield_rc = 0;
+            px_coro_isolate_after_exception();
+        }
+#else
         if (!px_isolate_errored()) {
             if (c->first) {                    // 首次：压顶层帧跑（可让出）
                 c->first = 0;
@@ -314,6 +342,7 @@ static void* coro_worker(void* arg) {
                 yield_rc = px_vm_resume(&c->vm);
             }
         }
+#endif
         int errored = px_isolate_errored();
         px_spawn_isolate_end();
         g_cur_coro = NULL;
