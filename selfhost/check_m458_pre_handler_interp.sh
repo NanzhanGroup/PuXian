@@ -61,9 +61,9 @@ def main():
     px_serve($PORT, "$W/www", 20000, o)
 EOF
 
-wait_port() { # $1=port → 最多 8s
+wait_port() { # $1=port → 最多 60s（M537 轮8：原 8s 在 16 分片同跑时不够 —— --fast 首跑要现场编译，8s 内起不来 ⇒ C4 假红）
     local i=0
-    while [ $i -lt 80 ]; do
+    while [ $i -lt 600 ]; do
         curl -s -o /dev/null -m 1 "http://127.0.0.1:$1/a.css" && return 0
         i=$((i+1)); sleep 0.1
     done
