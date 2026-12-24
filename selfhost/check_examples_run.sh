@@ -219,7 +219,7 @@ run_one() {
   cp "$TMP/src/$f" "$d/$f" 2>/dev/null || { echo "MISS	$f	复制失败"; return; }
   cd "$d" || { echo "MISS	$f	进不去临时目录"; return; }
   rt0=$(date +%s%N)
-  timeout --kill-after=5 "$BUILD_TIMEOUT" "$PX" build "$f" > "$d/build.log" 2>&1
+  timeout --kill-after=5 "${BUILD_TIMEOUT:-300}" "$PX" build "$f" > "$d/build.log" 2>&1
   rc=$?
   if [ "$rc" != 0 ] || [ ! -x "$d/build/$base" ]; then
     first=$(printf '%s' "$(head -3 "$d/build.log" 2>/dev/null)" | tr '\n' ' ' | cut -c1-120)
