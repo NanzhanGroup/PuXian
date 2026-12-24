@@ -1,3 +1,28 @@
+## M538（2026-12-25）：流程 / 架构债 3 条（缺陷 1033 · 866-2 · 1069）
+
+> **一句话**：三条都不是新功能，是发布链与运行时的债：① **1033** 发布链出口闸（本轮门链没判绿不许打 tag）
+> ② **866-2** 编译缓存有界淘汰（常驻机械段 + 硬上限）③ **1069（W55-A）** Windows 上 spawn 协程运行时错误
+> 打死整进程（SEH 隔离）。收口顺序：1033 → 866-2 → 1069（动 runtime ⇒ 重烘 14 件 + win32 9 件 + golden 重定基）。
+
+### ① 1033 · 发布链出口闸（`packaging/make_tag.sh` 3.6 段 · 门 `m538_tag_requires_chain`）
+- **病（M459 · 2026-12-03）**：preflight 03:25 判红（rc=4）→ 03:51 仍被手工打了 `v0.2.459`
+  ⇒ 全量 347 门与链尾收尾（release-watch / postupgrade）全跳；「宿主面假红」靠人判断，机器无闸。
+  1021 守入口（盖章后 20min 无链 ⇒ p1），本条守**出口**。
+- **修**：`make_tag.sh` 3.6 段（默认开；`DY_TAG_CHAIN_DIR`，默认 `/data/autodrive`）：
+  - A `M<MS>-GATE-DONE`（现行五机/六机链戳）或 `M<MS>-CHAIN-EXIT`（旧形态）判绿（GREEN · rc=0 · 无红 · 无超时 ·
+    green==listed==expect）**且**判绿头对得上被 tag 提交（口径 = `packaging/chain/tag_scope_check.sh`）⇒ 放行
+  - B 否则 `M<MS>-TAG-OVERRIDE.md` 三要素 `REASON=` / `EVIDENCE=` / `ACCEPT=` 齐 ⇒ 放行 + 记台账 `tag-override-ledger.tsv`
+  - C 都没有 ⇒ **exit 6**（零副作用：不建 tag；打印缺什么、怎么补）
+  - 豁免：证据目录不存在（夹具/CI）⇒ 响亮 SKIP；`SKIP_TAG_CHAIN_GATE=1`（仅限回补历史 tag）
+- **门**：`m538_tag_requires_chain`（`packaging/selftest_tag_requires_chain.sh` · 25 断言）
+  N1 无证据拒 · N2 判红拒 · N3 计数不齐拒 · N4 头不对拒 · N5 判绿后动码拒 · N6 OVERRIDE 缺要素拒 ·
+  P1 绿放行 · P2 只动基线 tsv 放行 · P3 OVERRIDE 齐放行+台账 · P4 旧 CHAIN-EXIT 放行 · P5 SKIP 旁路 · P6 目录缺失响亮 SKIP
+  （`selftest_make_tag.sh` 101/0 仍绿 —— 新增 `DY_TAG_CHAIN_DIR` 隔离一行）
+- **六处齐**：registry · ci.yml（`run_guard tag_requires_chain`）· gate_time_baseline（3s）· premise（0 违例）·
+  gate_lock（351 门 OK）· 无固定 /tmp。`gate_registry` 13/0 · `gate_timeouts` 151/0 · `gate_paths` 810 门 OK ·
+  `gate_inputs` 464 文件 OK · `m410_criteria_scan` nscan=321 R1=45 OK · `pipe_grep` 无新增
+- **文档**：`docs/RELEASE_PROCESS.md`「第五道防线」节
+
 ## M537（2026-12-24）：缺陷 1017 收尾 —— serve 程序 GC 回收粒度（去 g_active_threads 闸门 + 垃圾量上限 + tcp_accept 请求间 poll）
 
 > **一句话**：`px_gc_poll` 的「空闲/追赶档」被 `g_active_threads <= 0` 闸门关死 ⇒ **凡有 spawn 线程的程序

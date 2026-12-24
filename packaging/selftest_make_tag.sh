@@ -25,6 +25,8 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 # M514 批 1：收据闸默认读 /data/autodrive —— 自测必须隔离（否则宿主上真收据会污染夹具用例）
 export DY_RECEIPT_DIR="$TMP/receipts-none"
+# M538 · 缺陷 1033：发布链出口闸默认读 /data/autodrive（M<MS>-GATE-DONE）—— 同一理由隔离
+export DY_TAG_CHAIN_DIR="$TMP/tagchain-none"
 
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
 export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com

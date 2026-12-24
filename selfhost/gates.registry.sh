@@ -3516,3 +3516,16 @@ run m536_http_serve bash examples/m536_http_serve/verify.sh
 # ══════════════════════════════════════════════════════════════════════
 gate_timeout m537_gc_serve_poll 900
 run m537_gc_serve_poll bash examples/m537_gc_serve_poll/verify.sh
+
+# ══════════════════════════════════════════════════════════════════════
+# M538（2026-12-25）：发布链出口闸（缺陷 1033 · 设计稿代号 m460_tag_requires_chain）
+#   · 病（M459）：preflight 判红后仍被手工打 tag ⇒ 全量门与链尾收尾全跳（靠人判断，机器无闸）
+#   · 修：packaging/make_tag.sh 3.6 段 —— A 有 M<MS>-GATE-DONE/CHAIN-EXIT 且 GREEN、计数齐、
+#     判绿头对得上（tag_scope_check 口径）⇒ 放行；B 否则 M<MS>-TAG-OVERRIDE.md 三要素
+#     REASON=/EVIDENCE=/ACCEPT= 齐 ⇒ 放行并记台账；C 都没有 ⇒ rc=6 零副作用
+#   · 判据：packaging/selftest_tag_requires_chain.sh（N1 无证据拒 · N2 红拒 · N3 计数不齐拒 ·
+#     N4 头不对拒 · N5 判绿后动码拒 · N6 OVERRIDE 缺要素拒 · P1-P6 正控：绿放行 / 基线 tsv /
+#     OVERRIDE 齐放行+台账 / 旧 CHAIN-EXIT / SKIP 旁路 / 目录缺失响亮 SKIP）
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m538_tag_requires_chain 300
+run m538_tag_requires_chain bash packaging/selftest_tag_requires_chain.sh

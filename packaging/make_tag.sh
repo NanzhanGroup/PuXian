@@ -27,7 +27,8 @@
 #   packaging/make_tag.sh --push                   # 创建后推 main + tag（**同一次 push**）
 #   packaging/make_tag.sh --dry-run                # 只打印将要做什么（**无副作用**）
 #
-# 退出码: 0 = 成功 · 2 = 参数/环境错误 · 3 = 命名不合规 · 4 = tag 已存在（需 --move）
+# 退出码: 0 = 成功 · 2 = 参数/环境错误 · 3 = 命名不合规/版本链闸/收据闸 · 4 = tag 已存在（需 --move）
+#         · 5 = 推送失败 · 6 = 发布链出口闸拒绝（M538 · 缺陷 1033：本轮门链没有判绿证据）
 #         · 5 = 推送失败
 # ============================================================
 set -uo pipefail
@@ -212,6 +213,111 @@ if grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$TAG"; then
         EXIT_CODE=3 die "版本链闸拒绝"
     else
         say "✓ 版本链闸：源码 $_CURVER == tag $TAG"
+    fi
+fi
+
+
+# ---------- 3.6 发布链出口闸（M538 · 缺陷 1033）----------
+# 病（M459，2026-12-03 04:1x 实录）：preflight 判红（rc=4）→ 03:51 仍被手工打了 v0.2.459
+#   ⇒ 全量 347 门与链尾收尾（release-watch / postupgrade）全跳 —— 「这是宿主面假红」靠人判断，
+#     机器侧没有任何闸。1021 守入口（盖章后 20min 无链 ⇒ p1），本条守**出口**（链没起/红了不许打 tag）。
+# 判据（默认开；证据目录 = DY_TAG_CHAIN_DIR，默认 /data/autodrive）：
+#   A 本轮门链证据存在、判绿、且判绿头就是被 tag 的提交（口径同 packaging/chain/tag_scope_check.sh）：
+#       · M<MS>-GATE-DONE（现行五机/六机链收口戳：CHAIN-VERDICT=GREEN rc=0 green=G listed=G expect=G … head=<sha>）
+#       · 或 M<MS>-CHAIN-EXIT（旧形态 M432–M450：STAMP=CHAIN-VERDICT=GREEN … head=<sha>）
+#     ⇒ 放行
+#   B 否则要 M<MS>-TAG-OVERRIDE.md，三要素 REASON= / EVIDENCE= / ACCEPT= 全部非空
+#     ⇒ 放行，并把一条台账追加到 <dir>/tag-override-ledger.tsv（谁批的 / 凭什么 / 打了哪个 tag）
+#   C 都没有 ⇒ exit 6（零副作用：不创建 tag；打印缺什么、怎么补）
+# 豁免：证据目录不存在（夹具仓 / CI）⇒ 响亮 SKIP（与版本链闸「夹具仓无 tools/px」同口径）；
+#       SKIP_TAG_CHAIN_GATE=1 显式绕过（**仅限回补历史 tag**，故意要人写出来）。
+_TAG_GATE_DIR="${DY_TAG_CHAIN_DIR:-/data/autodrive}"
+if [ ! -d "$_TAG_GATE_DIR" ]; then
+    say "⏭  发布链出口闸（1033）SKIP：$_TAG_GATE_DIR 不存在（夹具仓/CI），这条没有验到"
+elif [ "${SKIP_TAG_CHAIN_GATE:-0}" = "1" ]; then
+    say "⚠️ SKIP_TAG_CHAIN_GATE=1 ⇒ **跳过**发布链出口闸（仅限回补历史 tag）"
+else
+    _GMS="$(printf '%s' "$TAG" | sed -nE 's/^v[0-9]+\.[0-9]+\.([0-9]+)$/\1/p')"
+    [ -n "$_GMS" ] || _GMS="$MILESTONE"
+    _ev_ok=0; _ev_file=""; _ev_why="未找到证据文件（M${_GMS}-GATE-DONE 或 M${_GMS}-CHAIN-EXIT）"
+    for _f in "$_TAG_GATE_DIR/M${_GMS}-GATE-DONE" "$_TAG_GATE_DIR/M${_GMS}-CHAIN-EXIT"; do
+        [ -f "$_f" ] || continue
+        _ev_file="$_f"
+        _v="$(grep -oE 'CHAIN-VERDICT=[A-Za-z-]+' "$_f" 2>/dev/null | head -1 | cut -d= -f2)"
+        _rcv="$(grep -oE '(^|[[:space:]])rc=[0-9]+' "$_f" 2>/dev/null | head -1 | grep -oE '[0-9]+')"
+        _redv="$(grep -oE '(^|[[:space:]])(red|fail)=[0-9]+' "$_f" 2>/dev/null | head -1 | grep -oE '[0-9]+')"
+        _tov="$(grep -oE '(^|[[:space:]])timeout=[0-9]+' "$_f" 2>/dev/null | head -1 | grep -oE '[0-9]+')"
+        _g="$(grep -oE '(^|[[:space:]])green=[0-9]+' "$_f" 2>/dev/null | head -1 | grep -oE '[0-9]+')"
+        _l="$(grep -oE '(^|[[:space:]])listed=[0-9]+' "$_f" 2>/dev/null | head -1 | grep -oE '[0-9]+')"
+        _e="$(grep -oE '(^|[[:space:]])expect=[0-9]+' "$_f" 2>/dev/null | head -1 | grep -oE '[0-9]+')"
+        if [ "$_v" != "GREEN" ]; then
+            _ev_why="$_f 的判词是 CHAIN-VERDICT=${_v:-读不到}（要 GREEN）"
+        elif [ -n "$_rcv" ] && [ "$_rcv" != "0" ]; then
+            _ev_why="$_f 的链 rc=$_rcv（要 0）"
+        elif [ -n "$_redv" ] && [ "$_redv" != "0" ]; then
+            _ev_why="$_f 有红门（red/fail=$_redv）"
+        elif [ -n "$_tov" ] && [ "$_tov" != "0" ]; then
+            _ev_why="$_f 有超时门（timeout=$_tov）"
+        elif [ -z "$_g" ]; then
+            _ev_why="$_f 里没有 green=<N> 计数（判据失效不放行）"
+        elif [ -n "$_e" ] && [ "$_g" != "$_e" ]; then
+            _ev_why="$_f 计数不齐：green=$_g ≠ expect=$_e"
+        elif [ -n "$_l" ] && [ "$_g" != "$_l" ]; then
+            _ev_why="$_f 计数不齐：green=$_g ≠ listed=$_l"
+        else
+            # 判绿头 ⇄ 被 tag 提交：口径 = tag_scope_check.sh（判绿头须是祖先；中间只许动基线 tsv）
+            _tsc="$(cd "$(dirname "$0")" && pwd)/chain/tag_scope_check.sh"
+            _hsha="$(grep -oE 'head=[0-9a-f]{7,40}' "$_f" 2>/dev/null | tail -1 | cut -d= -f2)"
+            if [ -z "$_hsha" ]; then
+                _ev_why="$_f 里没有 head=<sha>（判绿头不可判）"
+            elif [ -f "$_tsc" ]; then
+                _sout="$(bash "$_tsc" --repo "$REPO" --stamp "$_f" 2>&1)"; _src=$?
+                if [ "$_src" = 0 ]; then _ev_ok=1
+                else _ev_why="$_f 判绿头与被 tag 提交不符：$(printf '%s' "$_sout" | head -1)"; fi
+            else
+                if git merge-base --is-ancestor "$_hsha" "$SHA_FULL" 2>/dev/null; then
+                    _badf="$(git diff --name-only "$_hsha" "$SHA_FULL" 2>/dev/null | grep -v '^selfhost/gate_time_baseline\.tsv$' | head -3 | tr '\n' ' ')"
+                    if [ -z "$_badf" ]; then _ev_ok=1
+                    else _ev_why="$_f 判绿之后动了非基线面文件: $_badf"; fi
+                else
+                    _ev_why="$_f 判绿头 $_hsha 不是被 tag 提交 $SHA 的祖先"
+                fi
+            fi
+        fi
+        [ "$_ev_ok" = 1 ] && break
+        _ev_file="$_f"
+    done
+
+    if [ "$_ev_ok" = 1 ]; then
+        say "✓ 发布链出口闸（1033）：$(basename "$_ev_file") 判绿且判绿头对得上 ⇒ 放行"
+    else
+        _ovf="$_TAG_GATE_DIR/M${_GMS}-TAG-OVERRIDE.md"
+        _ov_ok=0
+        if [ -f "$_ovf" ]; then
+            for _k in REASON EVIDENCE ACCEPT; do
+                grep -qE "^[[:space:]]*${_k}=.*[^[:space:]]" "$_ovf" || { _ov_why="$_ovf 缺 ${_k}="; break; }
+                [ "$_k" = ACCEPT ] && _ov_ok=1
+            done
+        else
+            _ov_why="$_ovf 不存在"
+        fi
+        if [ "$_ov_ok" = 1 ]; then
+            _acc="$(grep -m1 -E '^[[:space:]]*ACCEPT=' "$_ovf" | sed -E 's/^[[:space:]]*ACCEPT=//')"
+            printf '%s\tM%s\t%s\t%s\t%s\n' "$(date -Is)" "$_GMS" "$TAG" "$SHA" "$_acc" \
+                >> "$_TAG_GATE_DIR/tag-override-ledger.tsv" 2>/dev/null || true
+            say "⚠️ 发布链出口闸（1033）：无判绿证据，但 $(basename "$_ovf") 三要素齐 ⇒ 放行并记账 ACCEPT=$_acc"
+        else
+            echo "❌ 拒绝打 tag $TAG：没有本轮门链判绿证据（缺陷 1033 的出口闸 · 退出码 6）" >&2
+            echo "   证据目录 $_TAG_GATE_DIR · 期望 M${_GMS}-GATE-DONE（或 M${_GMS}-CHAIN-EXIT）" >&2
+            echo "   实际：${_ev_why}" >&2
+            echo "   按 2026-12-23 用户令的顺序：六机 preflight 44 门绿 → 六机联合全量门判绿 → publish_on_green --ms ${_GMS}" >&2
+            echo "      （判绿收口会落 M${_GMS}-GATE-DONE，再打 tag 即放行）" >&2
+            echo "   确属必须绕过（如回补历史 tag）时二选一，勿默认绕过：" >&2
+            echo "     ① 写 $_ovf，三要素齐：REASON=… / EVIDENCE=… / ACCEPT=<dy-mutate-grant 签署>" >&2
+            echo "     ② SKIP_TAG_CHAIN_GATE=1（仅限回补历史 tag）" >&2
+            echo "   台账：$_TAG_GATE_DIR/tag-override-ledger.tsv" >&2
+            exit 6
+        fi
     fi
 fi
 

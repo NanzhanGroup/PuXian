@@ -114,6 +114,27 @@ git push --force origin v0.2.272           # ⚠ 用 --force 重定向（tag 已
 - 自测：`bash packaging/selftest_make_tag.sh`（**71 断言** · 覆盖三道防线 · 含负控：
   拆掉判据 ⇒ 必须真的建出/构建出不合规产物）。已注册进 `selfhost/gates.registry.sh` 与 `ci.yml`。
 
+**第五道防线（M538 · 缺陷 1033）—— 发布链出口闸：「本轮门链没判绿，不许打 tag」**
+
+病（M459，2026-12-03）：preflight 03:25 判红（rc=4）→ 03:51 仍被手工打了 `v0.2.459`
+⇒ 全量 347 门与链尾收尾（release-watch / postupgrade）全跳。1021 守入口（盖章后 20min 无链 ⇒ p1），
+这一条守**出口**：链没起 / 红了 / 计数不齐，`make_tag.sh` 直接拒（exit 6，零副作用）。
+
+`packaging/make_tag.sh` 3.6 段（默认开；证据目录 `DY_TAG_CHAIN_DIR`，默认 `/data/autodrive`）：
+
+| 情形 | 判据 | 结果 |
+|---|---|---|
+| A 有本轮证据且判绿 | `M<MS>-GATE-DONE`（五机/六机链收口戳：`CHAIN-VERDICT=GREEN rc=0 green=G listed=G expect=G … head=<sha>`）或旧形态 `M<MS>-CHAIN-EXIT`；无红、无超时、计数齐；**判绿头对得上被 tag 提交**（口径 = `packaging/chain/tag_scope_check.sh`：判绿头是祖先，中间只许动 `selfhost/gate_time_baseline.tsv`） | 放行 |
+| B 无证据，但有 `M<MS>-TAG-OVERRIDE.md` | 三要素 `REASON=` / `EVIDENCE=` / `ACCEPT=` 全非空 | 放行 + 记台账 `tag-override-ledger.tsv` |
+| C 都没有 | — | **exit 6**，打印缺什么 / 怎么补 |
+| 豁免 | 证据目录不存在（夹具仓 / CI）⇒ 响亮 SKIP；`SKIP_TAG_CHAIN_GATE=1`（仅限回补历史 tag） | 放行 |
+
+- 自测：`bash packaging/selftest_tag_requires_chain.sh`（N1 无证据拒 · N2 红拒 · N3 计数不齐拒 ·
+  N4 头不对拒 · N5 判绿后动码拒 · N6 OVERRIDE 缺要素拒 · P1–P6 正控）。已注册 `m538_tag_requires_chain`。
+- 设计稿：`/data/autodrive/20261203-M459-R4/1033-design.md`（当年排期号 `m460_tag_requires_chain`，
+  落地里程碑 M538 改名为 `m538_tag_requires_chain`；当时设想的 `M<MS>-CHAIN-EXIT` 已由现行
+  `M<MS>-GATE-DONE` 接管，闸两种都认）。
+
 **第四道防线（M288s1 · 2026-10-08 实测事故）—— 「最高里程碑必须是**合规形态**」：**
 
 事故：我**绕过 `make_tag.sh`** 手打 `git tag -a v0.2.0-m288` 并 push ——
