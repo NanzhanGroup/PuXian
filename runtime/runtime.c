@@ -3635,6 +3635,9 @@ void px_gc_block_leave(void) {
 //   处理办法：把「等这把锁」也当作「已停」。采集器持锁期间该线程不可能把对象挂进
 //   g_objs（挂表就要这把锁），所以本轮 mark/sweep 不会与它相交；它的栈此刻是稳定的。
 static void px_gc_mu_enter(void) {
+    if (g_gc_sp_disabled) return;   // M537 轮2 补（W14 负控口径）：PX_GC_NO_SP=1 拔掉**全部**协作式停机
+                                    //   —— 等锁采信也是「线程自己登记已停」，属协作式停机的一半，必须同被拔掉
+                                    //   （否则 w14_coop 负控：worker 在 35 处加锁点之一等锁 ⇒ 采信 ⇒ gc_ms≈1，负控假绿）
     if (__atomic_load_n(&g_active_threads, __ATOMIC_RELAXED) <= 0) return;
     GCThreadInfo* ti = gc_my_slot();
     if (!ti) return;
