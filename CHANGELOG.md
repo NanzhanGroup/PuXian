@@ -1,3 +1,48 @@
+## M537（2026-12-24）：缺陷 1017 收尾 —— serve 程序 GC 回收粒度（去 g_active_threads 闸门 + 垃圾量上限 + tcp_accept 请求间 poll）
+
+> **一句话**：`px_gc_poll` 的「空闲/追赶档」被 `g_active_threads <= 0` 闸门关死 ⇒ **凡有 spawn 线程的程序
+> （含全部 httpd / coro 服务）只剩 30s 那道时间触发**；30s 窗口内 RSS ≈ 请求数 × 每请求垃圾。
+> 三处改动（① 去闸门 ② 垃圾量上限 `max(g_gc_time_floor, live/2)` 也进 200ms 追赶档 ③ `bi_tcp_accept` 返回前
+> `px_gc_poll()`），**只改「何时调 px_gc_collect」，回收语义一字未动**；关闭开关 `PX_GC_MAX_INTERVAL_MS=0` 仍关全三条。
+
+### 一 S1 · 基线复量（0.2.536 · 本机自测 · ws-backup v0.2.4 真实接收端原版 httpd.px）
+- 1000×1KB PUT：RSS 6,504 → 64,168 KB（**+57,664 KB** = 57.7 KB/请求）· 墙钟 16.8 s
+- 100×1MB PUT：**+34,768 KB**（峰值；5s 静置后 10,040 KB）
+- 静置曲线（1000×1KB 后）：5s −620 · 10s −0 · 20s +12 · 30s −0 · **45s 8,920（−55,248）** ⇒ 只有 30s 那道时间触发
+  （gc-tick 心跳每秒叫 px_gc_poll，被 `g_active_threads > 0` 把静止/追赶档关死 ⇒ interval 恒 30s）
+- 与计划档/晨曦数不一致处照实记：计划档「0.2.536 约 36MB」是 1017-A2 打补丁后（原版 httpd.px 无该补丁 ⇒ 57.7KB/请求，
+  与原缺陷单 57KB 逐位对上）；缺陷单「100×1MB 现状 7.7MB」是压测后读数，本轮峰值 34.8MB / 静置 5s 10.0MB 两个数都记
+- 装置：`/data/work/m537-s1/`（脚本抄存 `/data/autodrive/20261224-M537-GC/`：s1_leakidle.sh · func_check.sh · recv.yaml · src.sha256）
+
+### 二 S2 · 修法（`runtime/runtime.c` 三处）
+- ① `px_gc_poll`：去掉 `if (g_active_threads <= 0)` 闸门（M455 当时写「serve/spawn 程序一字不动」；1017 现场就是它）
+- ② `px_gc_poll`：新判据**垃圾量上限** `ab >= max(g_gc_time_floor, g_gc_live_bytes/2)` ⇒ 进 200ms 追赶档（活跃期也能收；GOGC 式放宽）
+- ③ `bi_tcp_accept`：返回前 `px_gc_poll();`（裸 tcp 程序此前只有 1s 心跳粒度；同 fserve worker 的 ISSUE28-B1）
+- STW 安全：三条只改「何时调 px_gc_collect」，从 accept 线程调与从心跳线程调走同一条并发 GC 路径（g_gc_executor 自检 + 本线程栈/VM 帧槽在根2/根3/根3b 标记）
+
+### 三 S2 实测（同装置同一份源码 · 修前 0.2.536 ⇄ 修后）
+| 场景 | 0.2.536 | 修后 | 判据 |
+|---|---|---|---|
+| 1000 × 1KB 增量 | +57,664 KB | **+2,192 KB** | < 10 MB ✅ |
+| 静置 5s | 63,548 KB | **8,076 KB**（起 +1,572 KB） | ±2 MB 内 ✅ |
+| 100 × 1MB 增量 | +34,768 KB | **+4,732 KB** | < 8 MB ✅ |
+| 100×1MB 静置 5s | 10,040 KB | **7,116 KB** | — |
+| 吞吐（1000×1KB 墙钟） | 16,785 ms | 17,275 ms（+2.9%） | 无回归 ✅ |
+- 功能对拍（func_check.sh）：health 200 · PUT 1MB/1KB → 200 且 sha256 逐位一致 · sweep 200
+
+### 四 S3 · 新门 `m537_gc_serve_poll`
+- `examples/m537_gc_serve_poll/{srv.px, drive.px, negctl.py, verify.sh}`：裸 tcp + 常驻 accept 协程（g_active_threads 恒 >0）
+  + 每连接 spawn 判据体，N=3000 请求；实测 **10P/0F**
+  · C1 静态 3 条（闸门 0 处 / gcap 1 处 / bi_tcp_accept 有 px_gc_poll）· C3 增量 4,152KB ≤ 8192 · C4 全 200
+  · C5 静置 5s 起始 +1,636KB ≤ 4096 · N1/N2 负控（三处打回修前）：+29,620KB ≥ 16384 且 5s 后仍 +28,984KB ≥ 8192
+- 注册：`gates.registry.sh`（timeout 900）· `ci.yml`（--neg-skip 步）· `gate_time_baseline.tsv`
+- 判据面复验：**m317 46/46 绿** · **m318 27/0 绿**
+- 文档：`docs/GC_TRIGGER.md` §2.1（三判据 + 实测表）· §6.1（与 GOGC 软上限的区别）
+
+### 五 收口
+- 版本位 0.2.536 → 0.2.537（7 处：tools/px · compiler.px · interp.px · pxfmt/pxlsp/pxmcp）· 重烘 14 件 ·
+  golden 双轨重定基 · win32 9 件重编 · 五机 preflight（44 门）→ 五机联合全量门
+
 ## M536（2026-12-24）：Mac 化 ② —— 原生自举 12 件 + pxvm · 服务面门 http_serve · S2 平台差异实测 · macOS 发行包进 Release
 
 > **一句话**：macOS 从「能编 hello」走到「**整条工具链能自举、能起服务、有可下载发行包**」——
