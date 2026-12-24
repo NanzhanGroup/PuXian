@@ -119,6 +119,9 @@ static void px_darwin_execvpe(const char* cmd, char* const argv[], char* const e
  *   两个函数定义在 GC 区（需要 GCThreadInfo），此处只前置声明。 */
 static void px_gc_io_enter(void);
 static void px_gc_io_leave(void);
+// M537 轮2 修（2026-12-24）：g_gc_mu 的统一加锁入口（见 px_gc_mu_lock 定义 / 注释）
+static void px_gc_mu_lock(void);
+void px_gc_safepoint(void);   // M537 轮2：px_gc_mu_lock 在上文定义点之前被 px_gc_poll 用到
 
 static int64_t px_io_now_ms(void) {
     struct timespec ts;
@@ -2803,7 +2806,7 @@ void px_gc_poll(void) {
                 interval = GC_IDLE_CATCHUP_MS;
         }
         if (gc_now_ms() - g_gc_last_ms < interval) return;
-        pthread_mutex_lock(&g_gc_mu);
+        px_gc_mu_lock();
         if (!g_gc_pending) {
             g_gc_pending = 1;
             __atomic_fetch_add(&g_gcs_time_runs, 1, __ATOMIC_RELAXED);
@@ -2817,7 +2820,7 @@ void px_gc_poll(void) {
         }
         pthread_mutex_unlock(&g_gc_mu);
     }
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     int run = g_gc_pending;
     g_gc_pending = 0;
     pthread_mutex_unlock(&g_gc_mu);
@@ -3340,7 +3343,7 @@ d265_done:
 //     GC 执行者持 g_gc_mu → prepare 等它 → 信号来、handler 挂起本线程 → GC 完成解锁
 //     → 唤醒本线程 → prepare 拿到锁 → fork 继续。
 static void gc_atfork_prepare(void) {
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     pthread_mutex_lock(&g_slab_mu);
 }
 static void gc_atfork_parent(void) {
@@ -3638,13 +3641,37 @@ static void px_gc_mu_enter(void) {
     volatile char here = 0;
     ti->park_sp = (void*)&here;
     ti->stack_end = gc_cur_stack_end();
+    // M537 轮2 修（2026-12-24）：同 px_gc_io_enter —— 等 g_gc_mu 的线程被采信为「已停」，
+    //   它 VM 帧槽里的活对象（堆上）不在保守栈扫描可见范围 ⇒ 必须自带根面快照。
+    ti->tmp_root = g_tmp_root;
+    ti->vm_state = px_vm_cur_state ? px_vm_cur_state() : NULL;
+    ti->roots = g_px_roots;
+    ti->root_n = g_px_roots_n;
     __sync_synchronize();
     ti->wait_gc_mu = 1;
     __sync_synchronize();
 }
 static void px_gc_mu_leave(void) {
     GCThreadInfo* ti = t_gc_slot;
-    if (ti && ti->wait_gc_mu) { __sync_synchronize(); ti->wait_gc_mu = 0; }
+    if (ti && ti->in_use && pthread_equal(ti->tid, pthread_self()) && ti->wait_gc_mu) { __sync_synchronize(); ti->wait_gc_mu = 0; }
+}
+
+/* M537 轮2 修（2026-12-24）：g_gc_mu 的**统一加锁入口**。
+ *   轮2 现场（W20 · w15_keepalive_server · wine）：M537 让 px_gc_poll 变成高频（每 job/accept/200ms）
+ *   ⇒ 多个已注册 worker 同时来抢 g_gc_mu。没抢到的那个只是裸 pthread_mutex_lock：
+ *     · 不在 VM 安全点（不是它自己要停，是它根本不动）
+ *     · 没登记 wait_gc_mu（只有 gc_register 里那处用了 px_gc_mu_enter）
+ *     · 也没登记 io_depth
+ *   ⇒ 采集器每轮都只能等满 5s 超时跳过（W14-TIMEOUT 里的 tries=0 io=0 mu=0 那几槽），
+ *     job_ms_max=5s×5、2000 并发 100% timeout。
+ *   做法同 gc_register：先过安全点（有 GC 在等就地停），再登记「等锁」为可扫描静止态。
+ *   2026-12-24 全量替换：runtime.c 里全部 g_gc_mu 加锁点（35 处）统一走这里 ——
+ *   任何已注册线程等这把锁时，采集器都要能认出它「已停」，否则每轮 5s 超时。 */
+static void px_gc_mu_lock(void) {
+    px_gc_safepoint();
+    px_gc_mu_enter();
+    pthread_mutex_lock(&g_gc_mu);   /* 真加锁（不能递归调自己） */
+    px_gc_mu_leave();
 }
 
 // 协作式暂停本体：由线程**自己**调用（安全点处）。
@@ -4272,7 +4299,7 @@ void px_gc_collect(void) {
     long long _gcs_lock = 0, _gcs_stop = 0, _gcs_mark = 0, _gcs_sweep = 0;  // M312
     int _gcs_live = 0, _gcs_freed = 0, _gcs_thr = 0;                        // M312
     sigset_t gc_old;
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     if (g_gc_stats_on) _gcs_lock = gc_mono_us() - _gcs_t0;   // M312：等锁（被别的 collect 占着）
     gc_block_stop(&gc_old);
     g_gc_executor = pthread_self();   // 标记我是 GC 执行者（handler 自检防自打断）
@@ -5097,10 +5124,7 @@ static void gc_register(LXObject* o, long long est) {
     }
     long long _gcs_t0 = 0;
     if (g_gc_stats_on) _gcs_t0 = gc_mono_us();   // M312：等锁时长（晨曦现场 129 线程就堵在这里）
-    px_gc_safepoint();                           // W14：有 GC 在等 ⇒ 在这里停，不去抢锁
-    px_gc_mu_enter();                            // W14：把「等锁」登记成可扫描的静止态
-    pthread_mutex_lock(&g_gc_mu);
-    px_gc_mu_leave();
+    px_gc_mu_lock();                             // W14 + M537 轮2：安全点 → 登记等锁 → 加锁（见 px_gc_mu_lock）
     if (g_gc_stats_on) {
         long long _dt = gc_mono_us() - _gcs_t0;
         __atomic_fetch_add(&g_gcs_reg_n, 1, __ATOMIC_RELAXED);
@@ -5184,7 +5208,7 @@ static void gc_register(LXObject* o, long long est) {
 }
 
 int px_gc_stats(int* live, int* total) {
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     if (live) *live = g_obj_count;
     if (total) *total = g_gc_freed;
     int runs = g_gc_runs;
@@ -5194,7 +5218,7 @@ int px_gc_stats(int* live, int* total) {
 
 // 调试辅助：对象是否仍注册在对象表（未回收）
 int px_gc_contains(LXObject* o) {
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     int found = 0;
     for (int i = 0; i < g_obj_count; i++) {
         if (g_objs[i] == o) { found = 1; break; }
@@ -7625,7 +7649,7 @@ void px_index_set(LXValue obj, LXValue idx, LXValue val) {
         // 等锁期间不能屏蔽 SIG_GC_STOP，否则 GC 无法暂停该线程（信号 pending），
         // 导致 stop-the-world 空转/降级/漏扫描。
         sigset_t old;
-        pthread_mutex_lock(&g_gc_mu);
+        px_gc_mu_lock();
         gc_block_stop(&old);
         obj.as.obj->as.list.items[i] = val;
         pthread_mutex_unlock(&g_gc_mu);
@@ -7674,7 +7698,7 @@ void px_field_set(LXValue obj, const char* name, LXValue val) {
             if (strcmp(o->as.struct_inst.fnames[i], name) == 0) {
                 // M11：与 GC 互斥（见 px_list_push 注释）
                 sigset_t old;
-                pthread_mutex_lock(&g_gc_mu);
+                px_gc_mu_lock();
                 gc_block_stop(&old);
                 o->as.struct_inst.fvals[i] = val;
                 pthread_mutex_unlock(&g_gc_mu);
@@ -7698,7 +7722,7 @@ void px_field_set(LXValue obj, const char* name, LXValue val) {
 static void px_list_push_locked(LXValue list, LXValue val) {
     LXObject* o = list.as.obj;
     sigset_t old;
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     gc_block_stop(&old);
     if (o->as.list.len >= o->as.list.cap) {
         o->as.list.cap *= 2;
@@ -7840,7 +7864,7 @@ void px_list_push(LXValue list, LXValue val) {
             spare_cap = ncap;
         }
         // —— 阶段 B（临界区内，不可失败）——
-        pthread_mutex_lock(&g_gc_mu);
+        px_gc_mu_lock();
         gc_block_stop(&old);
         int len = o->as.list.len;
         if (len < o->as.list.cap) {          // 仍有空槽：直接追加
@@ -8008,7 +8032,7 @@ static void px_dict_idx_after_remove(LXObject* o) {
 static void px_dict_set_locked(LXValue dict, const char* key, LXValue val) {
     LXObject* o = dict.as.obj;
     sigset_t old;
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     gc_block_stop(&old);
     for (int i = 0; i < o->as.dict.len; i++) {
         if (strcmp(o->as.dict.keys[i], key) == 0) {
@@ -8055,7 +8079,7 @@ void px_dict_set(LXValue dict, const char* key, LXValue val) {
     // 修：先做一次「只更新」的锁内查找；命中即改值返回（一次分配不做）。
     //   未命中时把判定记进 absent/absent_len ⇒ 后续插入路径走 O(1) 免重扫分支，不再多扫一遍。
     //   正确性：只把既有的一遍锁内扫描提前，判定仍全在锁内；未命中时对象状态零改动。
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     gc_block_stop(&old);
     // ── M409-S3（缺陷 267）：容器存储完整性检查 —— 补 M257 类型守卫的盲区 ──
     //   实测（core 472149）：锁外读到 type==PX_DICT，等锁期间被别的线程 GC 回收（对象头被
@@ -8111,7 +8135,7 @@ void px_dict_set(LXValue dict, const char* key, LXValue val) {
             spare_cap = ncap;
         }
         // —— 阶段 B（临界区内，不可失败）——
-        pthread_mutex_lock(&g_gc_mu);
+        px_gc_mu_lock();
         gc_block_stop(&old);
         int len = o->as.dict.len;
         int idx = -1;
@@ -16695,7 +16719,7 @@ static LXValue bi_gc_diagnose(LXValue* args, int nargs, void* ctx) {
     PX_KEEP(d);
     long long live_bytes = 0, alloc = 0;
     int live_objs = 0, runs = 0;
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     live_bytes = g_gc_live_bytes;
     alloc = g_alloc_bytes;
     live_objs = g_obj_count;
@@ -19603,7 +19627,7 @@ static void* spawn_thread(void* p) {
     // 必须在调用 fn（分配/持有对象）之前把真实 tid 写入槽位；否则 GC 会因
     // "tid==0 创建中"跳过本线程，而它已在运行普贤代码 → 其栈上对象被 sweep 误回收
     // （use-after-free，即此前偶发 SIGSEGV 的根因）。
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     for (int i = 0; i < g_thread_cap; i++) {
         if (g_threads[i].in_use && (uintptr_t)g_threads[i].tid == 0) {
             g_threads[i].tid = pthread_self();
@@ -19641,7 +19665,7 @@ static void* spawn_thread(void* p) {
     // 扫描，但只做 xfree（不创建/使用普贤对象），安全。原实现先 xfree 再等锁注销，
     // 存在"线程已退出但槽位未清"窗口：GC 对半退出线程 pthread_kill 返回 ESRCH 被忽略
     // → 漏暂停，或 pthread_getattr_np 读到已回收的栈 → SIGSEGV。
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     g_active_threads--;
     gc_unregister_thread(pthread_self());
     pthread_mutex_unlock(&g_gc_mu);
@@ -19741,7 +19765,7 @@ void px_gc_unblock_stop_sig(const sigset_t* old) {
 // spawn/连接池/H3 共享同一表；槽满时本线程不被 GC 暂停
 //     （与连接池 worker 槽满行为一致），H3 生产并发上限评估留待 S4。
 void px_gc_thread_enter(void) {
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     if (!g_gc_env_inited) gc_init_env();
     g_active_threads++;
     int slot = -1;
@@ -19774,14 +19798,14 @@ void px_gc_thread_leave(void) {
                           g_px_root_marks_peak, g_px_roots_peak);
         (void)write(2, dbg, (size_t)dn);
     }
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     if (g_active_threads > 0) g_active_threads--;
     gc_unregister_thread(pthread_self());
     pthread_mutex_unlock(&g_gc_mu);
 }
 
 void px_spawn_ctx(LXFuncPtr fn, void* ctx, LXValue* args, int nargs) {
-    pthread_mutex_lock(&g_gc_mu);   // M8：创建前先标记活跃（防止主线程 GC 误判）
+    px_gc_mu_lock();   // M8：创建前先标记活跃（防止主线程 GC 误判）
     if (!g_gc_env_inited) gc_init_env();
     g_active_threads++;
     // M11：同一临界区预留线程槽位（tid=0 表示创建中，GC 视为无需暂停）
@@ -19811,14 +19835,14 @@ void px_spawn_ctx(LXFuncPtr fn, void* ctx, LXValue* args, int nargs) {
     if (nargs > 0) memcpy(job->args, args, sizeof(LXValue) * nargs);
     pthread_t t;
     if (pthread_create(&t, NULL, spawn_thread, job) != 0) {
-        pthread_mutex_lock(&g_gc_mu);
+        px_gc_mu_lock();
         g_active_threads--;
         if (slot >= 0) g_threads[slot].in_use = 0;
         pthread_mutex_unlock(&g_gc_mu);
         px_error("spawn: 创建线程失败");
     }
     if (slot >= 0) {
-        pthread_mutex_lock(&g_gc_mu);
+        px_gc_mu_lock();
         g_threads[slot].tid = t;
         pthread_mutex_unlock(&g_gc_mu);
     }
@@ -19915,7 +19939,7 @@ static void timer_release_slot(int64_t id) {
 static void* timer_thread(void* p) {
     TimerJob* job = (TimerJob*)p;
     // M11：自注册真实 tid 到 GC 槽位（槽位已由 timer_create 预留 in_use=1, tid=0）
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     for (int i = 0; i < g_thread_cap; i++) {
         if (g_threads[i].in_use && (uintptr_t)g_threads[i].tid == 0) {
             g_threads[i].tid = pthread_self();
@@ -19942,7 +19966,7 @@ static void* timer_thread(void* p) {
     timer_release_slot(id);
 
     // 注销：先持锁再释放 job（与 spawn_thread 相同的退出窗口处理）
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     g_active_threads--;
     gc_unregister_thread(pthread_self());
     pthread_mutex_unlock(&g_gc_mu);
@@ -19966,7 +19990,7 @@ static int64_t px_timer_create(int periodic, LXValue fn, LXValue* args, int narg
     pthread_mutex_unlock(&g_timer_mu);
 
     // GC 槽位预留（同 px_spawn：同一临界区内 g_active_threads++ + 预留槽位）
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     if (!g_gc_env_inited) gc_init_env();
     g_active_threads++;
     int gslot = -1;
@@ -19995,7 +20019,7 @@ static int64_t px_timer_create(int periodic, LXValue fn, LXValue* args, int narg
 
     pthread_t t;
     if (pthread_create(&t, NULL, timer_thread, job) != 0) {
-        pthread_mutex_lock(&g_gc_mu);
+        px_gc_mu_lock();
         g_active_threads--;
         if (gslot >= 0) g_threads[gslot].in_use = 0;
         pthread_mutex_unlock(&g_gc_mu);
@@ -20005,7 +20029,7 @@ static int64_t px_timer_create(int periodic, LXValue fn, LXValue* args, int narg
         px_error("定时器: 创建线程失败");
     }
     if (gslot >= 0) {
-        pthread_mutex_lock(&g_gc_mu);
+        px_gc_mu_lock();
         g_threads[gslot].tid = t;
         pthread_mutex_unlock(&g_gc_mu);
     }
@@ -24974,7 +24998,11 @@ static void http_handler_done(void* ud, LXValue ret);
 // 非阻塞 fd 安全读：recv 遇 EAGAIN → poll 等待 tmo_ms → 再 recv（可读/断开/错误均再 recv 一次）。
 // 语义 = 阻塞 recv + SO_RCVTIMEO（服务端空闲超时 15s 对齐原 http_conn_worker）。返回 recv 结果：
 //   >0 读得字节 / 0 对端关闭 / -1 错误或超时（超时 errno=EAGAIN，与 SO_RCVTIMEO 行为一致）
-static ssize_t px_recv_wait(int fd, char* buf, size_t len, int tmo_ms) {
+// M537 轮2 修（2026-12-24）：外层走 px_gc_io_enter/leave 登记 —— 这里用的是裸 recv/poll，
+//   入参没经过 px_io_* 包装层 ⇒ 协作式 STW（Windows/wine）下等待中的 fserve worker 既不在
+//   VM 安全点、也没登记 io_depth，采集器只能每轮等满 5s 超时跳过（W20 实测：job_ms_max
+//   25094ms = 5s×5）。注册后它被视作「已停」，整轮可正常 sweep。
+static ssize_t px_recv_wait_impl(int fd, char* buf, size_t len, int tmo_ms) {
     for (;;) {
         ssize_t n = recv(fd, buf, len, 0);
         if (n >= 0) return n;
@@ -24987,6 +25015,12 @@ static ssize_t px_recv_wait(int fd, char* buf, size_t len, int tmo_ms) {
         if (r < 0) { if (errno == EINTR) continue; return -1; }
         // 可读/挂起/对端关闭 → 再 recv（返回 0 = EOF）
     }
+}
+static ssize_t px_recv_wait(int fd, char* buf, size_t len, int tmo_ms) {
+    px_gc_io_enter();
+    ssize_t r = px_recv_wait_impl(fd, buf, len, tmo_ms);
+    px_gc_io_leave();
+    return r;
 }
 
 // W24 诊断（PX_KEEPALIVE_DIAG=1）：keep-alive「响应写完 → 交 IDLE → 事件循环 detect →
@@ -26108,7 +26142,7 @@ static LXValue sse_conn_worker(LXValue* args, int nargs, void* ctx);  // M88-S2�
 //   px 对象（job 仅 fd+kind int）→ 不参与 GC 暂停安全；取到 job 处理前注册（处理中
 //   创建 px 对象需 GC 根面）。注册/注销持 g_gc_mu（GC executor 亦持 → 天然互斥）。
 static void fserve_gc_reg(int on) {
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     if (!g_gc_env_inited) gc_init_env();
     pthread_t me = pthread_self();
     if (on) {
@@ -35452,7 +35486,7 @@ static int px_pool_push_accept(int fd) {
 static void* px_pool_worker(void* argp) {
     int idx = (int)(intptr_t)argp;
     // 常驻线程：注册到 GC 槽位（GC 可暂停/扫描本线程栈上对象）
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     if (!g_gc_env_inited) gc_init_env();
     g_active_threads++;
     int slot = -1;
@@ -35507,7 +35541,7 @@ static void* px_pool_worker(void* argp) {
         }
     }
     if (idx >= 0 && idx < PX_POOL_MAX) { g_pool_exit_flag[idx] = 1; g_pool_phase[idx] = 2; }
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     g_active_threads--;
     gc_unregister_thread(pthread_self());
     pthread_mutex_unlock(&g_gc_mu);
@@ -36158,7 +36192,7 @@ static void cron_release(int64_t id) {
 static void* cron_thread(void* p) {
     CronJob* job = (CronJob*)p;
     // 注册 GC 槽位（同 timer_thread）
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     for (int i = 0; i < g_thread_cap; i++) {
         if (g_threads[i].in_use && (uintptr_t)g_threads[i].tid == 0) {
             g_threads[i].tid = pthread_self();
@@ -36182,7 +36216,7 @@ static void* cron_thread(void* p) {
         }
     }
     cron_release(id);
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     g_active_threads--;
     gc_unregister_thread(pthread_self());
     pthread_mutex_unlock(&g_gc_mu);
@@ -36238,7 +36272,7 @@ LXValue bi_cron(LXValue* args, int nargs, void* ctx) {
     }
 
     // GC 槽位预留（同 px_timer_create）
-    pthread_mutex_lock(&g_gc_mu);
+    px_gc_mu_lock();
     if (!g_gc_env_inited) gc_init_env();
     g_active_threads++;
     int gslot = -1;
@@ -36267,7 +36301,7 @@ LXValue bi_cron(LXValue* args, int nargs, void* ctx) {
     if (job->nargs > 0) memcpy(job->args, args + 2, sizeof(LXValue) * (size_t)job->nargs);
     pthread_t t;
     if (pthread_create(&t, NULL, cron_thread, job) != 0) {
-        pthread_mutex_lock(&g_gc_mu);
+        px_gc_mu_lock();
         g_active_threads--;
         if (gslot >= 0) g_threads[gslot].in_use = 0;
         pthread_mutex_unlock(&g_gc_mu);
@@ -36277,7 +36311,7 @@ LXValue bi_cron(LXValue* args, int nargs, void* ctx) {
         px_error("cron: 创建线程失败");
     }
     if (gslot >= 0) {
-        pthread_mutex_lock(&g_gc_mu);
+        px_gc_mu_lock();
         g_threads[gslot].tid = t;
         pthread_mutex_unlock(&g_gc_mu);
     }
