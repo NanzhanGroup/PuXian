@@ -35,11 +35,26 @@ import sys
 J1_IMMEDIATE_OK = {
     "px_root_restore_iso": "隔离点落点：longjmp 跳过的登记必须**立刻**作废（不设延迟，否则成野根）",
 }
+# J2 跨函数成对豁免（M538 · 缺陷 1069 · Windows SEH 协程错误隔离）
+#   J2 的口径是「**同一函数内**标记与归还都必须有」—— 那是 C 局部作用域的代理。
+#   Windows 上 `coro_worker` 的 __try/__except 只能写在 coro.c（SEH 语法 + 必须落在
+#   worker 栈上），而收尾（TLS：g_err_jmp_set / t_isolate_kind / t_isolate_errored /
+#   已隔离计数）只能在 runtime.c ⇒ 收尾被迫拆成单独函数 px_coro_isolate_after_exception。
+#   它归还的深度由 **px_spawn_isolate_begin** 记（coro_worker 在 __try 之前必调，
+#   该函数自身 J2 绿）⇒ 语义上成对，只是跨了函数。
+#   ⚠️ 豁免**只按函数名精确匹配**、且条数有上限（ANCHORS["max_j2_exempt"]）——
+#     新加条目必须先证明「标记与归还的对称性由别的判据兜住」。
+J2_PAIR_EXEMPT = {
+    "px_coro_isolate_after_exception":
+        "M538 缺陷 1069：Windows SEH 落点（coro.c __except 调）；mark 在 px_spawn_isolate_begin"
+        "（coro_worker 异常前必调，同 Linux longjmp 落点形状）⇒ 跨函数成对，非漏记",
+}
 ANCHORS = {
     "min_files": 8,
     "min_funcs": 900,
     "min_root_api_calls": 20,
     "max_j1_exempt": 2,
+    "max_j2_exempt": 1,
 }
 API_NAMES = {"px_root_depth", "px_root_restore", "px_root_iso_mark", "px_root_restore_iso",
              "px_root_pop", "px_root_push", "px_root_push_keep", "px_root_keep"}
@@ -160,7 +175,10 @@ def check(root):
                     if na and not nb:
                         bad.append(("J2", base, l0, "函数 %s 调用 %s 但无 %s（作用域不归还）" % (fname, a, b)))
                     if nb and not na:
-                        bad.append(("J2", base, l0, "函数 %s 调用 %s 但无 %s（归还了没记的深度）" % (fname, b, a)))
+                        if a == "px_root_iso_mark" and fname in J2_PAIR_EXEMPT:
+                            pass   # M538 缺陷 1069：跨函数成对（见 J2_PAIR_EXEMPT 注释）
+                        else:
+                            bad.append(("J2", base, l0, "函数 %s 调用 %s 但无 %s（归还了没记的深度）" % (fname, b, a)))
                     if na and nb and nb < na:
                         bad.append(("J2", base, l0,
                                     "函数 %s 内 %s×%d > %s×%d（归还点少于登记点 ⇒ 必有出口漏归还）"
@@ -215,6 +233,8 @@ def check(root):
         anchor_bad.append("作用域 API 调用点 %d < %d（扫描面可能变窄）" % (calls, ANCHORS["min_root_api_calls"]))
     if len(J1_IMMEDIATE_OK) > ANCHORS["max_j1_exempt"]:
         anchor_bad.append("J1 豁免表 %d 条 > 上限 %d（豁免不该增长）" % (len(J1_IMMEDIATE_OK), ANCHORS["max_j1_exempt"]))
+    if len(J2_PAIR_EXEMPT) > ANCHORS["max_j2_exempt"]:
+        anchor_bad.append("J2 跨函数豁免表 %d 条 > 上限 %d（豁免不该增长）" % (len(J2_PAIR_EXEMPT), ANCHORS["max_j2_exempt"]))
     return {"files": len(files), "funcs": nfuncs, "calls": calls,
             "bad": bad, "anchor_bad": anchor_bad}
 
@@ -226,6 +246,7 @@ def report(res, verbose=True):
         print("判据：J1 延迟收缩 · J2 成对 · J3 无孤弹 · J4 锚点 · "
               "J5 两类隔离点分开（桥级归还 marks / 协程级不归还）· J6 失衡放弃收缩")
         print("J1 豁免：%s" % ", ".join(sorted(J1_IMMEDIATE_OK)))
+        print("J2 跨函数豁免：%s" % ", ".join(sorted(J2_PAIR_EXEMPT)))
         for j, f, ln, msg in res["bad"]:
             print("❌ [%s] %s:%d  %s" % (j, f, ln, msg))
         for a in res["anchor_bad"]:
@@ -278,6 +299,10 @@ static int iso_one(void) { px_root_iso_mark(); px_root_restore_iso(); return 0; 
         a = run(good.replace("g_px_trunc_pending = rd;", "g_px_roots_n = rd;")) == 1
         b = run(good.replace("px_root_restore(rd, rm);", "(void)0;")) == 1
         c = run(good + "\nstatic void stray(void) { px_root_pop(); }\n") == 1
+        # M538 · 缺陷 1069：J2 跨函数豁免 —— 表内函数（只归还）必绿；表外同形（改个名）必红
+        #   ⚠️ 必须在 min_funcs 临时放宽的窗口内跑（下面 d 段会把 min_funcs 还原成 saved=900）
+        g1 = run(good + "\nvoid px_coro_isolate_after_exception(void) { px_root_restore_iso(); }\n") == 0
+        g2 = run(good + "\nvoid px_coro_isolate_after_exception2(void) { px_root_restore_iso(); }\n") == 1
         ANCHORS["min_funcs"] = 10 ** 6
         d = run(good) == 3
         ANCHORS["min_funcs"] = saved["min_funcs"]
@@ -293,13 +318,14 @@ static int iso_one(void) { px_root_iso_mark(); px_root_restore_iso(); return 0; 
         f = run(good.replace(
             "    if (mark > g_px_roots_n) { g_px_trunc_pending = -1; return; }",
             "    if (mark > g_px_roots_n) { mark = g_px_roots_n > 0 ? g_px_roots_n - 1 : 0; }")) == 1
+        # M538 · 缺陷 1069：J2 跨函数豁免（g1/g2 见上）
     finally:
         ANCHORS.clear()
         ANCHORS.update(saved)
     print("自证：好样本 %s · NC-A(J1) %s · NC-B(J2) %s · NC-C(J3) %s · NC-D(J4) %s · "
-          "NC-E(J5-归还) %s · NC-E2(J5-协程级) %s · NC-F(J6) %s"
-          % ("✅" if ok else "❌", a, b, c, d, e, e2, f))
-    return 0 if (ok and a and b and c and d and e and e2 and f) else 1
+          "NC-E(J5-归还) %s · NC-E2(J5-协程级) %s · NC-F(J6) %s · NC-G(J2跨函数豁免) %s/%s"
+          % ("✅" if ok else "❌", a, b, c, d, e, e2, f, g1, g2))
+    return 0 if (ok and a and b and c and d and e and e2 and f and g1 and g2) else 1
 
 
 def main():

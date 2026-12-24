@@ -35,6 +35,11 @@ ok()  { PASS=$((PASS+1)); printf '  ✅ %s\n' "$*"; }
 bad() { FAIL=$((FAIL+1)); printf '  ❌ %s\n' "$*"; }
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK"
+# M538 · 缺陷 1033：make_tag 3.6 发布链出口闸 / 收据闸默认读 /data/autodrive ——
+#   夹具仓必须隔离（同 packaging/selftest_make_tag.sh 口径）；否则宿主上找不到 M101 的
+#   判绿戳 ⇒ 夹具 dry-run 直接 exit 6、一行字段都不打 ⇒ J2/J4 假红（M538 轮10 实测）。
+export DY_TAG_CHAIN_DIR="$WORK/tagchain-none"
+export DY_RECEIPT_DIR="$WORK/receipts-none"
 [ -f "$MT" ] || { echo "❌ 找不到 $MT"; exit 1; }
 
 LONG='这是一个超过八十字节的中文提交主题用来验证截断不会把多字节字符切一半从而导致非法UTF-8的情况真的会发生'

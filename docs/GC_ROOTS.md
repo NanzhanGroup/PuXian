@@ -637,3 +637,9 @@ VM 轨产物默认 **precise GC**（**不扫 C 栈**）⇒ 窗口内任何一次
 **机器判据**：`selfhost/check_root_contract.py`（J1 就是本节的判据化；
 J2 作用域成对 · J3 无孤弹 · J4 规模锚点）。改 `runtime/` 里任何根栈相关代码，
 **先跑它**。
+
+⚠️ J2（「同一函数内标记与归还成对」）有一张**跨函数豁免表** `J2_PAIR_EXEMPT`（M538 · 缺陷 1069）：
+Windows 上 `coro_worker` 的 `__try/__except` 只能在 coro.c 里写，而 TLS 收尾只能在 runtime.c
+⇒ 收尾拆成 `px_coro_isolate_after_exception`（只调 `px_root_restore_iso`）；它归还的深度由
+`px_spawn_isolate_begin` 记（coro_worker 异常前必调，该函数自身 J2 绿）。豁免**只按函数名精确匹配**、
+条数上限 `max_j2_exempt = 1`，自证 NC-G 两条（表内必绿 / 表外同形必红）钉住边界。
