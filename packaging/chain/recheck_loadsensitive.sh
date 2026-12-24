@@ -41,7 +41,7 @@
 # ══════════════════════════════════════════════════════════════════════
 set -uo pipefail
 
-LOG=""; REPO=""; WT=""; MAX=8; BUDGET=1500
+LOG=""; REPO=""; WT=""; MAX=20; BUDGET=5400   # M537 轮9：8/1500s 只够复跑 3 门（ws j8 13 候选只跑 3）⇒ 20/90min
 PASSES=1      # 判豁免要几次低负载复跑绿（2026-12-23 用户令放松：一遍绿即算绿）
 ROUND_CAP=0   # 已废（0=不封顶；2026-12-23 用户令：连续靠复跑绿不再升级为红）
 RECHECK_RUNNER="${PXC_RECHECK_RUNNER:-}"   # 自测注入 stub；生产留空 ⇒ 用 $WT/selfhost/run_gates.sh

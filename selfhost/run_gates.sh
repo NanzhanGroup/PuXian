@@ -274,6 +274,20 @@ run() {  # $1=名 $2..=命令
         # M430：失败门同样回收自己漏下的监听（不重复记账 —— 这扇门已经红了）
         _gate_portclean "$name" "$mark"
         printf '%s\tFAIL\t%d\t%d\n' "$name" "$el" "$rc" >> "$GATE_TSV"
+        # M537 轮9（跨门污染）：超时被杀的负控门会把打桩态源码留给后来的门 ——
+        #   实测（2026-12-24 ws j8）：m232_truthiness 撞 900s 被 timeout 杀 ⇒ runtime.c 仍带负控补丁、
+        #   selfhost/ival.px 未还原 ⇒ 同分片后面的 m442_pxe 读到的 rt_key 变成 7a7b7dc460013abb
+        #   （≠ 入库 pxvm 的 PXRT-bab2c4bee3a5b5e0）⇒ Q7 假红 + N10b 复原失败。
+        #   口径：进门已验干净（ALLOW_DIRTY=0）⇒ 超时（124/137）时把 tracked 改动复原；--allow-dirty 时不碰。
+        if { [ "$rc" = 124 ] || [ "$rc" = 137 ]; } && [ "$ALLOW_DIRTY" = 0 ]; then
+            local _rst="" _nrst=0
+            _rst="$(git -C "$GATE_ROOT" diff --name-only 2>/dev/null)"
+            if [ -n "$_rst" ]; then
+                _nrst="$(printf '%s\n' "$_rst" | grep -c .)"
+                printf '%s\n' "$_rst" | ( cd "$GATE_ROOT" && xargs -r -d '\n' git checkout -q -- ) 2>/dev/null || true
+                echo "     ⚠️ $name 超时被杀：已复原 $_nrst 个被负控改脏的 tracked 文件（防跨门污染）"
+            fi
+        fi
         if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
             echo "⏱  $name（**超时**：${el}s ≥ 上限 ${tmo}s · 来源 ${tmo_src}，rc=$rc）"
         else
