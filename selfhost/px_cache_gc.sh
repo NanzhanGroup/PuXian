@@ -198,6 +198,22 @@ selftest() {
     rm -rf "$T7"
   fi
 
+  # ── N8 热身：慢构建不判红（冷编译落在热身）；构建真失败才 rc=5 ──
+  local T8; T8=$(mktemp -d /tmp/pxcachegc8.XXXXXX) || { echo "❌ N8 夹具创建失败"; rc=2; }
+  if [ -n "${T8:-}" ]; then
+    mkdir -p "$T8/tools"
+    printf '#!/bin/bash\nsleep 0.5\nexit 0\n' > "$T8/tools/px"; chmod +x "$T8/tools/px"
+    SMOKE_MAX_MS=200 smoke_warm "$T8" >/dev/null 2>&1; local rc8a=$?
+    printf '#!/bin/bash\nexit 7\n' > "$T8/tools/px"
+    smoke_warm "$T8" >/dev/null 2>&1; local rc8b=$?
+    if [ "$rc8a" = 0 ] && [ "$rc8b" = 5 ]; then
+      echo "✅ N8 热身：慢构建不判红（冷编译落在这里）· 构建真失败才 rc=5"
+    else
+      echo "❌ N8 热身判据不对（慢=$rc8a 期望 0 · 失败=$rc8b 期望 5）"; rc=2
+    fi
+    rm -rf "$T8"
+  fi
+
   [ $rc = 0 ] && echo "SELFTEST-OK" || echo "SELFTEST-FAIL"
   return $rc
 }
@@ -270,6 +286,30 @@ smoke_build() {
   return 0
 }
 
+# ── 冒烟热身（M542 后补 · dy-px-cache-gc 冒烟误报）──────────────────────
+# 病根（2026-12-25 20:12 实测 rc=5）：冒烟的耗时判据只在「探针自己的缓存条目本来就在」时才有意义。
+#   重烘 / 改 runtime 源 ⇒ rtkey 换代 ⇒ 探针（pxgc_smoke.px 会被自动裁剪）的 cuts 键是**全新**的
+#   .rtcache 键（≠ P6 保护的 bare rtkey）⇒ 第一次构建必须整编 runtime（实测 42304ms）
+#   ⇒ 超过 SMOKE_MAX_MS 假红。这不是「GC 把 sem 键清了」。
+# 口径：清缓存**之前**先构建一次探针（热身 —— 冷就冷在这里，顺带把它写进缓存），
+#   清完之后再测耗时：这时慢才真的是 GC 造成的。热身构建本身失败才报红（rc=5）。
+smoke_warm() {
+  local R="$1" T t0 t1 ms rc hit=no
+  [ -f "$R/tools/px" ] || return 0
+  T="$(mktemp -d /tmp/pxgc-warm.XXXXXX)" || { echo "SMOKE-FAIL: warm mktemp 失败"; return 5; }
+  printf 'print("px-gc-smoke")\n' > "$T/pxgc_smoke.px"
+  t0=$(date +%s%N)
+  ( cd "$T" && PX_BUILD_VERBOSE=1 timeout 180 bash "$R/tools/px" build pxgc_smoke.px ) > "$T/out.log" 2>&1
+  rc=$?
+  t1=$(date +%s%N)
+  ms=$(( (t1 - t0) / 1000000 ))
+  if grep -q '缓存命中' "$T/out.log" 2>/dev/null; then hit=yes; fi
+  rm -rf "$T"
+  log "smoke-warm: build_ms=$ms hit=$hit rc=$rc（清前热身；慢=冷编译，不计判据）"
+  if [ "$rc" != 0 ]; then echo "SMOKE-FAIL: 热身 px build rc=$rc"; return 5; fi
+  return 0
+}
+
 
 # ── 真回收（$1=repo $2=quiet）────────────────────────────────
 _run_gc() {
@@ -339,6 +379,10 @@ case "$MODE" in
   selftest) selftest; exit $? ;;
   check)    _run_gc "$REPO"; exit $? ;;
   apply)
+    # 清前热身：把探针的缓存条目先备好（新 rtkey 换代后的第一次冷编译落在这里，不算 GC 的账）
+    if [ "$SMOKE" = 1 ]; then
+      smoke_warm "$REPO" || exit 5
+    fi
     _run_gc "$REPO"; rc=$?
     # M538 · P8：清完冒烟（--smoke）—— 真跑一次 px build，热命中 ≤ SMOKE_MAX_MS 才算过
     if [ "$SMOKE" = 1 ] && [ "$rc" = 0 ]; then
