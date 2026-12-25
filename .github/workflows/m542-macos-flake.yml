@@ -1,0 +1,123 @@
+# ============================================================
+# M542（缺陷 1256）复现装置 —— macOS x86_64：pxc 现编 tools/pxlint.px 偶发 SIGSEGV
+# ------------------------------------------------------------
+# 病灶（CI 日志实证 · run 51684334839 job 159767105314 · 2026-12-24）：
+#   build_native_tools.sh 循环里 pxlint 这一步：
+#     ❌ pxlint：现编失败（tools/pxlint.px）
+#     tools/px: line 1108:  9000 Segmentation fault: 11  "$cmp_bin" $cmp_sub "$file" ...
+#   同一 pxc 的循环里其余 10 件先后成功 ⇒ 偶发、非确定性。
+#   v0.2.537/538/539 三轮 release 的 macos-x86_64 job 也都红在这一步（当时 tail -3 把工具名吞了）。
+#   疑点（未证）：M537（缺陷 1017）GC 回收粒度三项 ⇒ 编译活跃期也跑 GC（gc-tick 线程发起 STW）。
+#
+# 本 workflow 是**诊断装置**，不参与发布：
+#   · 只在 workflow_dispatch 触发（push 不跑）
+#   · 循环 N 次 bootstrap/pxc build tools/pxlint.px，统计失败数
+#   · gc_env 可注入 GC env（如 PX_GC_MAX_INTERVAL_MS=0 关掉 gc-tick 线程）做 A/B
+#   · 失败时打印 macOS 崩溃报告（*.ips）：faulting thread + 栈顶帧 + 镜像名
+# 用法：gh workflow run m542-macos-flake.yml -f iters=30 -f gc_env=''
+# ============================================================
+name: M542 macOS flake repro（缺陷 1256）
+
+on:
+  workflow_dispatch:
+    inputs:
+      iters:
+        description: 'pxlint 现编循环次数'
+        required: false
+        default: '30'
+        type: string
+      gc_env:
+        description: '附加 GC env（空格分隔，如 PX_GC_MAX_INTERVAL_MS=0）'
+        required: false
+        default: ''
+        type: string
+      ref:
+        description: '检出 ref（默认 main）'
+        required: false
+        default: 'main'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    name: pxlint 现编 ×${{ github.event.inputs.iters }}（macos-15-intel）
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref }}
+          fetch-depth: 1
+
+      - name: 环境自述
+        run: |
+          uname -a; sw_vers; clang --version | head -1
+
+      - name: 现编 darwin 三方静态库
+        run: |
+          set -o pipefail
+          bash tools/build_darwin_libs.sh 2>&1 | tee "$RUNNER_TEMP/darwin-libs.log" | tail -2
+          grep -q "DARWIN-LIBS-OK" "$RUNNER_TEMP/darwin-libs.log" || { echo "::error::缺 DARWIN-LIBS-OK"; exit 1; }
+
+      - name: 原生自举 pxc
+        run: |
+          set -o pipefail
+          bash selfhost/native_bootstrap.sh --outdir "$RUNNER_TEMP/nb" --no-prove 2>&1 | tee "$RUNNER_TEMP/nb.log" | tail -2
+          grep -q "NATIVE-BOOTSTRAP-OK" "$RUNNER_TEMP/nb.log" || { echo "::error::缺 NATIVE-BOOTSTRAP-OK"; exit 1; }
+          cp -f "$RUNNER_TEMP/nb/pxc" bootstrap/pxc
+
+      - name: pxlint 现编循环（统计失败数）
+        env:
+          GC_ENV: ${{ github.event.inputs.gc_env }}
+          ITERS: ${{ github.event.inputs.iters }}
+        run: |
+          set -uo pipefail
+          fail=0
+          for i in $(seq 1 "$ITERS"); do
+            if env $GC_ENV bootstrap/pxc build tools/pxlint.px > "$RUNNER_TEMP/out-$i.c" 2> "$RUNNER_TEMP/err-$i.log"; then
+              rm -f "$RUNNER_TEMP/out-$i.c"
+              echo "iter $i OK"
+            else
+              rc=$?
+              fail=$((fail + 1))
+              echo "iter $i FAIL rc=$rc"
+              head -15 "$RUNNER_TEMP/err-$i.log" | sed 's/^/    /'
+            fi
+          done
+          echo "M542-REPRO-RESULT iters=$ITERS fail=$fail gc_env=[$GC_ENV] sha=$(git rev-parse --short HEAD)"
+
+      - name: 崩溃报告（*.ips）
+        if: always()
+        run: |
+          shopt -s nullglob 2>/dev/null || true
+          found=0
+          for f in "$HOME"/Library/Logs/DiagnosticReports/*.ips; do
+            [ -f "$f" ] || continue
+            found=1
+            echo "=== $(basename "$f")"
+            python3 - "$f" <<'PY'
+          import json, sys
+          p = sys.argv[1]
+          txt = open(p, errors='replace').read()
+          i = txt.find('\n')
+          try:
+              d = json.loads(txt[i + 1:])
+          except Exception:
+              print(txt[:2000]); raise SystemExit
+          print('exception:', d.get('exception'), 'termination:', d.get('termination'))
+          ft = d.get('faultingThread')
+          print('faultingThread:', ft)
+          imgs = d.get('usedImages') or []
+          for k, t in enumerate(d.get('threads') or []):
+              if k == ft or t.get('triggered'):
+                  print('thread', k, 'name:', t.get('name') or t.get('queue'))
+                  for fr in (t.get('frames') or [])[:14]:
+                      ii = fr.get('imageIndex')
+                      nm = imgs[ii].get('name') if isinstance(ii, int) and 0 <= ii < len(imgs) else '?'
+                      print('    %s +%s %s' % (nm, hex(fr.get('imageOffset', 0)), fr.get('symbol') or ''))
+          PY
+          done
+          [ "$found" = 1 ] || echo "no .ips crash report"
