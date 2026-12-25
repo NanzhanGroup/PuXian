@@ -17,7 +17,7 @@
 #
 # 用法：publish_windows_asset.sh --ms N [--repo DIR] [--dist DIR] [--dry-run] [--verify-only] [--wait-sec N]
 #   --wait-sec N（或环境变量 PX_WIN_ASSET_WAIT_SEC，默认 0）：轮询等 Release 就绪（含 sha256sums.txt），最多 N 秒（缺陷 1248）
-#   --selftest：离线自证清单校验器（正控 1 + 负控 4）
+#   --selftest：离线自证（清单校验器 正控1+负控4 · 就绪判据按 tag 自适应 4 条）
 #   缺陷 1256（M535）：下载 sha256sums.txt 得到 "Not Found" 文本时旧版会直接追加 zip 行再覆盖上传
 #     ⇒ 清单只剩 1 行（tarball 行全丢）。现：验 http + 清单形状 + 重试，取不回就 die（rc=3）。
 #   token：环境变量 GH_TOKEN；没有则读 $DY_PAT_FILE（默认 /data/pat.md）
@@ -73,7 +73,43 @@ if rel and os.path.isfile(rel):
 raise SystemExit(0)
 PY
 }
-selftest() {  # 离线自证：正控 1 条 + 负控 4 条
+# ── 就绪判据（M540 后补 · 2026-12-25）：按 tag 树自适应 ─────────────────────
+#   病史：M540（7b0b52c6）把 ready 判据硬编码成必须要有 macos-arm64 包 ⇒ 给 M539 及更早
+#   Release 补挂 Windows 时永等不到（12-25 11:53 实录 assets-incomplete，只能改用 tag 树脚本）。
+#   现在：读 tag 树的 packaging/check_release_assets.sh 判该 tag 是否要求 macOS 包
+#   （判据里有 macos-x86_64 / macos-arm64 字样 ⇒ 要求）。读不到 tag 树 ⇒ 保守全要求。
+#   输出两行 shell 赋值：REQ_MACOS_X64=0|1 / REQ_MACOS_ARM64=0|1
+req_for_tag() {  # req_for_tag <repo> <tag>
+    local chk rx=1 ra=1
+    if chk="$(git -C "$1" show "$2:packaging/check_release_assets.sh" 2>/dev/null)"; then
+        printf '%s' "$chk" | grep -q 'macos-x86_64' || rx=0
+        printf '%s' "$chk" | grep -q 'macos-arm64'   || ra=0
+    fi
+    printf 'REQ_MACOS_X64=%s\nREQ_MACOS_ARM64=%s\n' "$rx" "$ra"
+}
+
+# ready_state <rel.json>：stdout = ready | assets-incomplete(<n>,缺<清单>)
+#   环境 REQ_MACOS_X64 / REQ_MACOS_ARM64（默认 1）控制是否要求 macOS 包。
+ready_state() {
+    REQ_MACOS_X64="${REQ_MACOS_X64:-1}" REQ_MACOS_ARM64="${REQ_MACOS_ARM64:-1}" python3 - "$1" <<'PY'
+import json, os, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    print("unparsable"); raise SystemExit
+if "upload_url" not in d:
+    print("release-missing"); raise SystemExit
+names = {a.get("name") for a in d.get("assets", [])}
+req_x = os.environ.get("REQ_MACOS_X64", "1") == "1"
+req_a = os.environ.get("REQ_MACOS_ARM64", "1") == "1"
+need = ["sha256sums.txt", "-linux-aarch64-bootstrap.tar.gz"]
+if req_x: need.append("-macos-x86_64.tar.gz")
+if req_a: need.append("-macos-arm64.tar.gz")
+miss = [s for s in need if not (s in names if s == "sha256sums.txt" else any(n.endswith(s) for n in names))]
+print("ready" if not miss else "assets-incomplete(%d,缺%s)" % (len(names), "/".join(m.lstrip("-") for m in miss)))
+PY
+}
+selftest() {  # 离线自证：正控 1 条 + 负控 4 条 + 就绪判据自适应 4 条
     local W p=0 f=0; W="$(mktemp -d "${TMPDIR:-/tmp}/pwas.XXXXXX")" || exit 3
     _a="$(printf '%064d' 1)"; _b="$(printf '%064d' 2)"
     printf '%s  a-linux-x86_64.tar.gz\n%s  a-linux-aarch64-bootstrap.tar.gz\n' "$_a" "$_b" > "$W/good.txt"
@@ -87,6 +123,18 @@ selftest() {  # 离线自证：正控 1 条 + 负控 4 条
     if validate_sums "$W/missarm.txt" "$W/rel.json" >/dev/null; then f=$((f+1)); echo "  ❌ S4 缺 aarch64 行应判非法"; else p=$((p+1)); echo "  ✅ S4 清单缺 tarball 行判非法"; fi
     : > "$W/empty.txt"
     if validate_sums "$W/empty.txt" "$W/rel.json" >/dev/null; then f=$((f+1)); echo "  ❌ S5 空清单应判非法"; else p=$((p+1)); echo "  ✅ S5 空清单判非法"; fi
+    # S6/S7 就绪判据自适应（2026-12-25 M540 事故后补）：M539 型 Release（无 arm64 包）
+    printf '{"upload_url":"u","assets":[{"name":"sha256sums.txt"},{"name":"a-linux-aarch64-bootstrap.tar.gz"},{"name":"a-macos-x86_64.tar.gz"}]}' > "$W/rel539.json"
+    if [ "$(REQ_MACOS_ARM64=0 ready_state "$W/rel539.json")" = "ready" ]; then p=$((p+1)); echo "  ✅ S6 REQ_MACOS_ARM64=0（M539 型 tag）⇒ 判就绪"; else f=$((f+1)); echo "  ❌ S6 自适应不应要求 arm64 时应判就绪"; fi
+    if [ "$(REQ_MACOS_ARM64=1 ready_state "$W/rel539.json")" != "ready" ]; then p=$((p+1)); echo "  ✅ S7 REQ_MACOS_ARM64=1（M540 起）⇒ 判未就绪"; else f=$((f+1)); echo "  ❌ S7 要求 arm64 时不该判就绪"; fi
+    # S8/S9 req_for_tag：临时 git 仓库造两个 tag（判据有/无 macos-arm64 字样）
+    mkdir -p "$W/rg/packaging"
+    ( cd "$W/rg" && git init -q . && git config user.email t@t && git config user.name t \
+        && printf 'A7 macos-x86_64\nA8 macos-arm64\n' > packaging/check_release_assets.sh && git add . && git commit -qm a && git tag v-arm \
+        && printf 'A7 macos-x86_64\n' > packaging/check_release_assets.sh && git commit -qam b && git tag v-noarm ) >/dev/null 2>&1
+    _ra="$(req_for_tag "$W/rg" v-arm)"; _rb="$(req_for_tag "$W/rg" v-noarm)"; _rc="$(req_for_tag "$W/rg" v-missing)"
+    if [ "$_ra" = "$(printf 'REQ_MACOS_X64=1\nREQ_MACOS_ARM64=1')" ]; then p=$((p+1)); echo "  ✅ S8 req_for_tag(M540 型 tag) ⇒ 1/1"; else f=$((f+1)); echo "  ❌ S8 req_for_tag(M540 型) 不对：$_ra"; fi
+    if [ "$_rb" = "$(printf 'REQ_MACOS_X64=1\nREQ_MACOS_ARM64=0')" ] && [ "$_rc" = "$(printf 'REQ_MACOS_X64=1\nREQ_MACOS_ARM64=1')" ]; then p=$((p+1)); echo "  ✅ S9 req_for_tag(M539 型 ⇒ 只要 x64；无此 tag ⇒ 保守 1/1）"; else f=$((f+1)); echo "  ❌ S9 req_for_tag(M539 型/缺 tag) 不对：$_rb / $_rc"; fi
     echo "══ 自证：$p 通过 / $f 失败 ══"; rm -rf "$W"; [ "$f" = 0 ] || exit 1; exit 0
 }
 [ "$SELFTEST" = "1" ] && selftest
@@ -155,26 +203,12 @@ fi
 case "$WAIT_SEC" in ''|*[!0-9]*) echo "--wait-sec 必须非负整数：$WAIT_SEC" >&2; exit 2 ;; esac
 if [ "$WAIT_SEC" -gt 0 ]; then
     _t0=$(date +%s)
+    # 就绪要求按 tag 树自适应（2026-12-25）：M540 型 tag 要求 macos-arm64（A8），M539 及更早不要求
+    eval "$(req_for_tag "$REPO" "$TAG")"
+    say "就绪要求（按 $TAG 树自适应）：REQ_MACOS_X64=$REQ_MACOS_X64 REQ_MACOS_ARM64=$REQ_MACOS_ARM64"
     while :; do
         api "/releases/tags/$TAG" > "$W/rel.json"
-        _st="$(python3 - "$W/rel.json" <<'PY'
-import json, sys
-try:
-    d = json.load(open(sys.argv[1]))
-except Exception:
-    print("unparsable"); raise SystemExit
-if "upload_url" not in d:
-    print("release-missing"); raise SystemExit
-names = {a.get("name") for a in d.get("assets", [])}
-# 就绪判据（缺陷 1248 二段 · 2026-12-20 M525 实测）：光有 sha256sums.txt 不够 ——
-#   release.yml 逐个上传，M525 23:53 时清单已在而 aarch64 引导包还没传完 ⇒ 回验 A4/A5 判红 rc=3。
-#   必须「清单 + aarch64 引导包」都在（清单是工作流后段产物，aarch64 落后于它）。
-#   M536：再加 macOS 名包（macos-x86_64 job 也要改 sha256sums.txt）—— 不等它就会
-#     本脚本取到旧清单→追加 zip→覆盖上传，与 macos job 的「下载-追加-上传」互踩（lost update）。
-#   M540：macos-arm64 同理（两架构两个 job 串行改同一份 sha256sums.txt）—— 两个都等到。
-print("ready" if ("sha256sums.txt" in names and any(n.endswith("-linux-aarch64-bootstrap.tar.gz") for n in names) and any(n.endswith("-macos-x86_64.tar.gz") for n in names) and any(n.endswith("-macos-arm64.tar.gz") for n in names)) else "assets-incomplete(%d,无sha256sums/aarch64/macos)" % len(names))
-PY
-)"
+        _st="$(ready_state "$W/rel.json")"
         [ "$_st" = "ready" ] && { say "Release $TAG 就绪（等了 $(( $(date +%s) - _t0 ))s）"; break; }
         if [ $(( $(date +%s) - _t0 )) -ge "$WAIT_SEC" ]; then
             die "等 Release $TAG 就绪超时 ${WAIT_SEC}s（state=$_st）"

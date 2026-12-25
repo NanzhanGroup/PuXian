@@ -19,6 +19,12 @@
 #   src_ref = 从该 tag 切出、只 cherry-pick 打包脚本修补的临时分支（不传 = 直接用 tag 树）
 # 收尾：本机 bash packaging/chain/publish_windows_asset.sh --ms 536
 #       （补 Windows zip + 全资产回验 check_release_assets / sha256sum -c）
+#
+# M540 后补（2026-12-25）：加 arch 输入（x86_64 默认 | arm64）——
+#   v0.2.540 的 macos-arm64 job 被 GitHub 判 cancelled（runner 没抢到：
+#   "The job was not acquired by Runner of type hosted"）⇒ Release 缺 arm64 包且
+#   sha256sums.txt 无 arm64 行。当时只有 x86_64 补发通道 ⇒ 补 arch 到本 workflow。
+#   用法：-f tag=v0.2.540 -f arch=arm64（runner: macos-15 · arm64）
 # ============================================================
 name: Backfill macOS asset
 
@@ -34,19 +40,31 @@ on:
         required: false
         type: string
         default: ''
+      arch:
+        description: '要补的 macOS 架构：x86_64（默认，runner macos-15-intel）| arm64（runner macos-15）'
+        required: false
+        type: string
+        default: 'x86_64'
 
 permissions:
   contents: write
 
 env:
   PX_RELEASE_TAG: ${{ github.event.inputs.tag }}
+  PX_ARCH: ${{ github.event.inputs.arch || 'x86_64' }}
 
 jobs:
-  macos-x86_64-backfill:
-    name: macOS x86_64 发行包补发
-    runs-on: macos-15-intel
+  macos-backfill:
+    name: macOS 发行包补发（${{ github.event.inputs.arch || 'x86_64' }}）
+    runs-on: ${{ (github.event.inputs.arch == 'arm64') && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 60
     steps:
+      - name: 参数自证（arch 只许 x86_64 | arm64）
+        run: |
+          set -euo pipefail
+          case "$PX_ARCH" in x86_64|arm64) ;; *) echo "::error::arch 只许 x86_64|arm64，收到 $PX_ARCH"; exit 1 ;; esac
+          echo "PX_ARCH=${PX_ARCH}  uname -m=$(uname -m)"
+
       - name: 检出代码（src_ref 或 tag）
         uses: actions/checkout@v4
         with:
@@ -103,7 +121,7 @@ jobs:
         run: |
           set -eo pipefail
           VER="${PX_RELEASE_TAG#v}"
-          bash tools/make_release_macos.sh --ver "$VER" --out "$RUNNER_TEMP/puxian-${VER}-macos-x86_64.tar.gz" 2>&1 \
+          bash tools/make_release_macos.sh --ver "$VER" --out "$RUNNER_TEMP/puxian-${VER}-macos-${PX_ARCH}.tar.gz" 2>&1 \
             | tee "$RUNNER_TEMP/mkpkg.log" | tail -4
           grep -q "MACOS-PKG-OK" "$RUNNER_TEMP/mkpkg.log" || { echo "::error::缺 MACOS-PKG-OK"; exit 1; }
 
@@ -114,7 +132,7 @@ jobs:
           set -euo pipefail
           TAG="$PX_RELEASE_TAG"
           VER="${TAG#v}"
-          TAR="$RUNNER_TEMP/puxian-${VER}-macos-x86_64.tar.gz"
+          TAR="$RUNNER_TEMP/puxian-${VER}-macos-${PX_ARCH}.tar.gz"
           [ -f "$TAR" ] || { echo "::error::缺 $TAR"; ls -l "$RUNNER_TEMP" | sed 's/^/::error::ls /'; exit 1; }
           gh release upload "$TAG" "$TAR" --clobber --repo "$GITHUB_REPOSITORY"
           SD="$(mktemp -d)"
