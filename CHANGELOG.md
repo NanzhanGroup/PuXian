@@ -74,6 +74,21 @@
   手工一趟 reflog expire + gc：**6.8G → 148M（3s）· in-pack 1982 → 41 · shallow 63 → 1 · reflog 0**；
   /data 29G→22G 用（可用 19G → **25G**）。STATE `pages-tip` = `eeaafb8db24d2055f721bc45c7ed664cbbc5b838`
 
+### ⑦ 缺陷 1017 续 · `m537_gc_serve_poll` 空闲追赶的「零分配」闸门（轮1 qg 红 · 轮2 修）
+
+- 轮1（HEAD cb0687c0 · 六机 431 门）VERDICT=**RED** · OK=428 · EXEMPT=2 · NONOK=1：
+  `m537_gc_serve_poll` FAIL @qg（C5 静置 5s 后 RSS 增量 5828KB > 4096KB；低负载复跑仍红 5540KB）
+- 根因（`runtime/runtime.c` · `px_gc_poll` 空闲追赶第一条）：`if (idle && ab == 0) idle_run = 1;`
+  —— 末轮 GC 之后只要又发生几 KB 杂项分配（print/sleep 临时对象，实测 396B 级），三条条件全不成立
+  ⇒ `idle_run=0` ⇒ interval 落回 30s 上限 ⇒ 静置 RSS 悬在峰值上。同 M455-fix（缺陷 1004）同一形状
+  （那里已改 `< GC_IDLE_COLLECT_BYTES`），这一处漏改。
+- 修（1 行 + 注释）：`if (idle && (ab == 0 || ab < g_gc_time_floor)) idle_run = 1;`（`g_gc_time_floor` 缺省 1MiB）
+- 证据：qg 空闲重复 10/10 PASS（d5 1816–1984KB）· dy 5/5 PASS · 门 m537 全跑 10P/0F ·
+  m455_gc_heartbeat 22P/0F · m317 46 项 OK
+- 收口：重烘 14 件 · golden 双轨 · win32 9 件 + PROVENANCE（版本仍 0.2.543 · 轮1 未发布）
+- 轮2 机制：cx/qg 磁盘撤出（用户令 05:08）⇒ **四机 dy ll ws gy** · 431 门重排 · quiet 车道机 = ll
+  （原 qg 的 14 门 quiet 原样搬 · 3 车道 · QUIET_LANE_CORES=4）
+
 ## M542（2026-12-25）：缺陷 1256 收口 —— 保守栈扫漏 128B 红区（macOS x86_64 的 pxc 偶发 SIGSEGV）
 
 > **一句话**：用户 18:24 令「开工 M542」。根因抓到：x86_64 SysV **叶子函数把活指针放在红区**

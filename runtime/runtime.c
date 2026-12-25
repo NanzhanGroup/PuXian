@@ -2799,7 +2799,14 @@ void px_gc_poll(void) {
             long long now = gc_now_ms();
             long long gcap = __atomic_load_n(&g_gc_live_bytes, __ATOMIC_RELAXED) / 2;
             if (gcap < g_gc_time_floor) gcap = g_gc_time_floor;
-            if (idle && ab == 0) idle_run = 1;
+            // M543 轮1 修（缺陷 1017 续 · 空闲追赶的「零分配」闸门太严）：
+            //   `ab == 0` 要求严格零 ⇒ 末轮 GC 之后只要还剩几 KB 杂项分配（print/sleep 临时对象，
+            //   M455-fix 实测 396B）就不进追赶档 ⇒ interval 落回 30s ⇒ 静置 RSS 悬在峰值上。
+            //   qg 实测 13 次里 2 次：5s 后仍 10.5–10.8MB（增量 5.1–6.1MB，门 m537 C5 红），
+            //   其余同一装置 5s 后 6.6MB（增量 ~1.9MB）⇒ 时序相关、非确定性。
+            //   口径同 M455-fix（GC_IDLE_COLLECT_BYTES）：池状态未实质变化不算「活跃」。
+            //   这里取 g_gc_time_floor（缺省 1MiB）作闸 —— 「ab 未到 floor」正是条件②没触发的那个缺口。
+            if (idle && (ab == 0 || ab < g_gc_time_floor)) idle_run = 1;
             else if (ab >= g_gc_time_floor && la > 0 && now - la >= GC_IDLE_QUIESCE_MS) idle_run = 1;
             else if (ab >= gcap) idle_run = 1;
             if (idle_run && __atomic_load_n(&g_gc_idle_budget, __ATOMIC_RELAXED) > 0)
