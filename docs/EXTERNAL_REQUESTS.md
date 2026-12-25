@@ -219,6 +219,8 @@
   `bytes_set` COW 返回新对象、逐字节改写 O(n²)）· `stdlib/smtp.px` 头注释（STARTTLS 能力已由 M151-S1
   的 `tls_connect`/`tls_upgrade` 就位，本库未接入，指 954）· `stdlib/png.px:8`（zlib FFI 早已通，
   解释/编译两轨均可 `import "c/zlib"`）· `registry/zlib/0.2.0/zlib.px:9`（PX-DEF-035 已修，两轨可用）。
+  ⚠️ 更正（M543 · 缺陷 1015）：`registry/zlib/0.2.0` 是上游引入件已冻结，上面「已改 0.2.0:9」实际未落盘
+  ⇒ 新增 `registry/zlib/0.2.1`（只改 3 行注释 · 0.1/0.2 字节未动）。
 - 复现（E1，本机）：`./tools/px run examples/m61_zlib/m61_zlib.px` ⇒ A–G 全 PASS（解释轨含内）；
   `grep -n tls_connect runtime/runtime.c` ⇒ 14316 注册、18822 有句柄表。
 - `--fast` 点号形本地 import 的硬失败**未修**（属编译轨模块解析，非文档）：留作 M448 候选缺陷。
