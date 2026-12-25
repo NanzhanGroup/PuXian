@@ -87,7 +87,7 @@ jobs:
               echo "    --- err head"
               head -8 "$RUNNER_TEMP/err-$i.log" | sed 's/^/    /'
               echo "    --- err tail"
-              tail -25 "$RUNNER_TEMP/err-$i.log" | sed 's/^/    /'
+              tail -80 "$RUNNER_TEMP/err-$i.log" | sed 's/^/    /'
             fi
           done
           echo "M542-REPRO-RESULT iters=$ITERS fail=$fail gc_env=[$GC_ENV] sha=$(git rev-parse --short HEAD)"

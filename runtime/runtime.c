@@ -3792,6 +3792,15 @@ static void gc_scan_thread_stack(GCHash* set, pthread_t tid, ucontext_t* uc) {
     uintptr_t rsp = arch_uc_sp(uc);   // M67-S4：arch.h 按架构取暂停线程 SP
     uintptr_t start = rsp & ~(uintptr_t)7;
     uintptr_t end = (uintptr_t)stackaddr + stacksize;
+    // M542 诊断（缺陷 1256）：把「暂停线程被扫的栈区间」打出来（PX_GC_DEBUG=1 才打印）
+    //   —— 验 arch_uc_sp 在 Darwin 上取到的 rsp 是否合理（与主线程自扫的 [scan-self] 对照）
+    if (g_gc_debug) {
+        char db[160]; int dn = snprintf(db, sizeof(db),
+            "[scan-thr] tid=%lx rsp=%lx start=%lx end=%lx range=%lu\n",
+            (unsigned long)tid, (unsigned long)rsp, (unsigned long)start,
+            (unsigned long)end, (unsigned long)(end - start));
+        if (dn > 0) (void)write(2, db, (size_t)dn);
+    }
     for (uintptr_t p = start; p + sizeof(uintptr_t) <= end; p += sizeof(uintptr_t)) {
         uintptr_t w = *(uintptr_t*)p;
         if ((w & 7) == 0 && gc_hash_has(set, w)) gc_mark_obj(set, (LXObject*)w);
@@ -4629,6 +4638,15 @@ _m409_no_hold:;
                 }
             }
         }
+        int dbg_small = 0;   // M542 诊断：本轮待回收「小」才逐对象打（否则 78 万行刷屏）
+        if (g_gc_debug) {
+            int u = 0;
+            for (int i = 0; i < sweep_n; i++) {
+                LXObject* od = g_objs[i];
+                if (gc_hash_has(&set, (uintptr_t)od) && !od->gc_mark) u++;
+            }
+            dbg_small = (u <= 500);
+        }
         for (int i = 0; i < sweep_n; i++) {
             LXObject* o = g_objs[i];
             if (!gc_hash_has(&set, (uintptr_t)o)) continue;   // 防御：损坏条目，丢弃
@@ -4637,6 +4655,28 @@ _m409_no_hold:;
                 g_objs[w++] = o;
                 live_b += gc_obj_size(o);
             } else {
+                if (g_gc_debug && dbg_small) {
+                    char fb[128]; int fn = snprintf(fb, sizeof(fb), "[free-dbg] obj=%p type=%d size=%lld\n",
+                                                    (void*)o, (int)o->type, gc_obj_size(o));
+                    if (fn > 0) (void)write(2, fb, (size_t)fn);
+                    /* M542 诊断（缺陷 1256）：被回收对象是否仍被某个「本轮已暂停」线程的
+                     *   红区 [sp-128, sp) 指着（x86_64 SysV 叶子函数可用 128 字节红区，而
+                     *   gc_scan_thread_stack 只扫 [sp, 栈顶)）——命中即「漏根在这里」。 */
+                    for (int t = 0; t < g_thread_cap; t++) {
+                        GCThreadInfo* tt = &g_threads[t];
+                        if (!tt->in_use || tt->coop || !tt->paused || tt->epoch != g_gc_epoch) continue;
+                        uintptr_t sp = arch_uc_sp(&tt->uc);
+                        if (!sp) continue;
+                        for (uintptr_t q = sp - 128; q < sp; q += 8) {
+                            if (*(uintptr_t*)q == (uintptr_t)o) {
+                                char db[192]; int dn = snprintf(db, sizeof(db),
+                                    "[M542-REDZONE] obj=%p type=%d 被暂停线程槽%d 的红区(距sp %ld 字节)指着 sp=%lx\n",
+                                    (void*)o, (int)o->type, t, (long)(sp - q), (unsigned long)sp);
+                                if (dn > 0) (void)write(2, db, (size_t)dn);
+                            }
+                        }
+                    }
+                }
                 gc_trace_check_freed(o);   // M183 诊断：回收「仍登记在根栈里」的对象 → 响亮
                 px_obj_free(o);
                 freed++;
