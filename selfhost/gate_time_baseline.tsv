@@ -491,3 +491,4 @@ m537_gc_serve_poll	120	OK	manual-20261224
 m538_tag_requires_chain	3	OK	manual-20261225
 m538_win_coro_seh	14	OK	manual-20261225
 m539_stream_meta	5	OK	manual-20261225
+m540_macos_arm64	3	OK	manual-20261225

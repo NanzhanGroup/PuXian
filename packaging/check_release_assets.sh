@@ -19,6 +19,8 @@
 #      （M524 · 缺陷 1235：v0.2.476 起 43 版都没挂 zip，发布链从来不产/不挂）。
 #   A7 macOS 发行包 puxian-<ver>-macos-x86_64.tar.gz 必须在位 + 在 sha256sums.txt + 哈希一致
 #      （M536 判据 5 · 2026-12-23 用户追问后补：M535 只做到 CI 能跑，没有可下载的 Mac 包）。
+#   A8 macOS arm64 发行包 puxian-<ver>-macos-arm64.tar.gz 必须在位 + 在 sha256sums.txt + 哈希一致
+#      （M540 · 2026-12-25：Apple Silicon 可下载包；与 A7 同口径）。
 #
 # 用法：
 #   packaging/check_release_assets.sh <含发布资产的目录> <tag>
@@ -40,7 +42,8 @@ selftest() {
     printf 'arm content\n'  > "$W/good/puxian-1.0.0-linux-aarch64-bootstrap.tar.gz"
     printf 'win content\n'  > "$W/good/puxian-1.0.0-windows-x86_64.zip"
     printf 'mac content\n'  > "$W/good/puxian-1.0.0-macos-x86_64.tar.gz"
-    ( cd "$W/good" && sha256sum puxian-1.0.0-linux-x86_64.tar.gz puxian-1.0.0-linux-aarch64-bootstrap.tar.gz puxian-1.0.0-windows-x86_64.zip puxian-1.0.0-macos-x86_64.tar.gz > sha256sums.txt )
+    printf 'macarm content\n' > "$W/good/puxian-1.0.0-macos-arm64.tar.gz"
+    ( cd "$W/good" && sha256sum puxian-1.0.0-linux-x86_64.tar.gz puxian-1.0.0-linux-aarch64-bootstrap.tar.gz puxian-1.0.0-windows-x86_64.zip puxian-1.0.0-macos-x86_64.tar.gz puxian-1.0.0-macos-arm64.tar.gz > sha256sums.txt )
     sha256sum "$W/good/puxian-1.0.0-linux-aarch64-bootstrap.tar.gz" | awk '{print $1"  puxian-1.0.0-linux-aarch64-bootstrap.tar.gz"}' > "$W/good/puxian-1.0.0-linux-aarch64-bootstrap.tar.gz.sha256"
 
     if bash "$0" "$W/good" v1.0.0 > "$W/s1.log" 2>&1; then sok "S1 完整资产 ⇒ 绿"
@@ -90,6 +93,13 @@ selftest() {
     ( cd "$W/nomac" && sha256sum puxian-1.0.0-linux-x86_64.tar.gz puxian-1.0.0-linux-aarch64-bootstrap.tar.gz puxian-1.0.0-windows-x86_64.zip > sha256sums.txt )
     if bash "$0" "$W/nomac" v1.0.0 > "$W/s8.log" 2>&1; then sno "S8 缺 macOS 包应判红"
     else grep -q 'macOS' "$W/s8.log" && sok "S8 缺 macOS 发行包判红且指名（A7）" || sno "S8 红但没指名 macOS"; fi
+
+    # S9 缺 macOS arm64 发行包（M540：arm64 可下载包漏挂 ⇒ 自己红）
+    cp -r "$W/good" "$W/noarm"
+    rm -f "$W/noarm"/puxian-1.0.0-macos-arm64.tar.gz
+    ( cd "$W/noarm" && sha256sum puxian-1.0.0-linux-x86_64.tar.gz puxian-1.0.0-linux-aarch64-bootstrap.tar.gz puxian-1.0.0-windows-x86_64.zip puxian-1.0.0-macos-x86_64.tar.gz > sha256sums.txt )
+    if bash "$0" "$W/noarm" v1.0.0 > "$W/s9.log" 2>&1; then sno "S9 缺 macOS arm64 包应判红"
+    else grep -q 'macos-arm64' "$W/s9.log" && sok "S9 缺 macOS arm64 发行包判红且指名（A8）" || sno "S9 红但没指名 macos-arm64"; fi
 
     echo "══ 自证：$p 通过 / $f 失败 ══"
     rm -rf "$W"
@@ -187,6 +197,22 @@ if [ -f "$DIR/$MZIP" ]; then
     fi
 else
     bad "缺 macOS 发行包 $MZIP（M536 判据 5：M535 只做到 CI 能跑，没有可下载的 Mac 包）"
+fi
+
+# ── A8（M540）：macOS arm64 发行包必须在位 + 在清单里 + 哈希一致 ────────
+MARM="puxian-${VER}-macos-arm64.tar.gz"
+if [ -f "$DIR/$MARM" ]; then
+    ok "macOS arm64 发行包在位（$MARM）"
+    maexp="$(awk -v n="$MARM" '$2 == n || $2 == "*"n {print $1}' "$SUMS" | head -1)"
+    if [ -z "$maexp" ]; then
+        bad "$MARM 不在 sha256sums.txt 里（下载者用清单核不到它）"
+    elif [ "$(sha256sum "$DIR/$MARM" | awk '{print $1}')" = "$maexp" ]; then
+        ok "$MARM 哈希与清单一致"
+    else
+        bad "$MARM sha256 与清单不一致（清单 ${maexp:0:12}… ⇄ 实际）"
+    fi
+else
+    bad "缺 macOS arm64 发行包 $MARM（M540：arm64 可下载包漏挂）"
 fi
 
 echo ""

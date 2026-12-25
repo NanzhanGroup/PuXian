@@ -3560,3 +3560,16 @@ run m538_win_coro_seh bash examples/m538_win_coro_seh/verify.sh
 gate_timeout m539_stream_meta 300
 run m539_stream_meta bash examples/m539_stream_meta/verify.sh
 
+# ══════════════════════════════════════════════════════════════════════
+# M540（2026-12-25）：macOS arm64 发行包接入（M540-PLAN B 件 · arm64 取证）
+#   · 病：M536 只发 x86_64 Mac 包（tools/make_release_macos.sh 有 uname -m = x86_64 硬闸）
+#   · 修：脚本按 uname -m 出 arch（x86_64|arm64）· release.yml 新 job macos-arm64（macos-15 ·
+#     needs macos-x86_64 ⇒ 两 job 串行改 sha256sums.txt）· assets-verify needs 加它 ·
+#     check_release_assets A8（arm64 资产位 + selftest S9 负控）· publish_windows_asset 等两包 ·
+#     PORTING_MACOS 写明（§11 那条「预留签名分支」实为不存在，已改口）
+#   · 判据（纯静态 · Linux 可跑）：P1-P5 正控 + N1-N3 负控（去 job / 恢复硬闸 / 去 A8 必红）
+#   · ⚠️ arm64 包真做出来的判据在 v0.2.540 发布轮 CI（macos-arm64 job）—— 本门只证接入完整
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m540_macos_arm64 120
+run m540_macos_arm64 bash selfhost/check_m540_macos_arm64.sh
+

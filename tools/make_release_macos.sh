@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # ============================================================
-# tools/make_release_macos.sh —— M536：macOS x86_64 发行包
+# tools/make_release_macos.sh —— M536：macOS 发行包（M540 起 x86_64 + arm64 两架构）
 # ------------------------------------------------------------
 # 为什么有它：M535 只做到「CI 上能编能跑」；给 Mac 用户的**可下载产物**是 M536 验收判据 5。
 #   本脚本在 macOS runner 上把已现编好的东西打成一个 tar.gz：
-#     puxian-<ver>-macos-x86_64.tar.gz
+#     puxian-<ver>-macos-<arch>.tar.gz   （arch = uname -m：x86_64 | arm64）
 #   内容：tools/（入口 px 等）· bootstrap/（Darwin 原生 12 件 + pxvm）·
 #         runtime/（含 lib-darwin 三方静态库）· stdlib/ · registry/ · LICENSE
 #         + VERSION + README-macOS.md（未签名包：首次运行要 xattr -d com.apple.quarantine）
@@ -34,7 +34,12 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(uname -s 2>/dev/null)" = "Darwin" ] || { echo "错误: 本脚本只在 macOS 上跑（要 Apple SDK 的 clang）" >&2; exit 2; }
-[ "$(uname -m 2>/dev/null)" = "x86_64" ] || { echo "错误: 只打 x86_64 包（当前 $(uname -m)）" >&2; exit 2; }
+HOST_ARCH="$(uname -m 2>/dev/null || echo unknown)"
+# M540：两架构都打包（x86_64 = macos-15-intel · arm64 = macos-15）；其它架构响亮拒绝
+case "$HOST_ARCH" in
+    x86_64|arm64) : ;;
+    *) echo "错误: 不支持的 macOS 架构（当前 ${HOST_ARCH}；只认 x86_64 / arm64）" >&2; exit 2 ;;
+esac
 
 if [ -z "$VER" ]; then
     if [ -f VERSION ]; then
@@ -46,7 +51,7 @@ if [ -z "$VER" ]; then
 fi
 [ -n "$VER" ] || { echo "错误: 取不到版本（--ver / VERSION / git tag 都没有）" >&2; exit 2; }
 
-NAME="puxian-${VER}-macos-x86_64"
+NAME="puxian-${VER}-macos-${HOST_ARCH}"
 STAGE="${TMPDIR:-/tmp}/${NAME}.stage"
 PKG="${OUT:-${TMPDIR:-/tmp}/${NAME}.tar.gz}"
 
@@ -103,13 +108,13 @@ cp -p runtime/third_party/sqlite3/sqlite3-darwin.o "$STAGE/$NAME/runtime/third_p
 echo "${VER}" > "$STAGE/$NAME/VERSION"
 
 cat > "$STAGE/$NAME/README-macOS.md" <<EOF
-# PuXian ${VER} · macOS x86_64 发行包（未签名）
+# PuXian ${VER} · macOS ${HOST_ARCH} 发行包（未签名）
 
 > **未签名 / 未公证**：首次运行 macOS Gatekeeper 会拦（「无法验证开发者」）。
 > 在解压目录里执行一次即可放行（或右键 → 打开）：
 >
 > \`\`\`bash
-> xattr -dr com.apple.quarantine puxian-${VER}-macos-x86_64
+> xattr -dr com.apple.quarantine ${NAME}
 > \`\`\`
 
 ## 内容
@@ -123,7 +128,7 @@ cat > "$STAGE/$NAME/README-macOS.md" <<EOF
 
 ## 快速开始
 \`\`\`bash
-tar xzf puxian-${VER}-macos-x86_64.tar.gz && cd puxian-${VER}-macos-x86_64
+tar xzf ${NAME}.tar.gz && cd ${NAME}
 xattr -dr com.apple.quarantine .
 ./tools/px --version
 printf 'print("hello from puxian")\\n' > hello.px
@@ -132,7 +137,7 @@ printf 'print("hello from puxian")\\n' > hello.px
 \`\`\`
 
 ## 边界（M536 实况）
-- 只在 **x86_64 macOS**（GitHub macos-15-intel runner）上验过；arm64 未验（runner 排队被取消）。
+- 本包架构 = **${HOST_ARCH}**（GitHub runner 现编：x86_64 = macos-15-intel · arm64 = macos-15；M540 起两架构各出一包）。
 - **无 QUIC/H3**（macOS 无 ngtcp2/openssl-quictls 静态库；px 自动 --no-quic）。
 - 事件循环走 epoll→kqueue 垫片（runtime/darwin/shim）。
 - 是否覆盖 Linux 上的全部能力：以 Linux 包与全量门为准。

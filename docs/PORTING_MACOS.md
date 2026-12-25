@@ -1,6 +1,8 @@
 # macOS（Darwin）移植 —— 载体 · kqueue 后端 · 构建口径
 
-> 状态（2026-12-24 · **M536 已完成 = Mac 化 ②**；v0.2.536）：
+> 状态（2026-12-25 · **M540 = macOS 收尾**；v0.2.540）：M536（Mac 化 ②）已发 x86_64 包；
+> M540 补 **arm64 发行包**（`puxian-<ver>-macos-arm64.tar.gz` · 实跑待 v0.2.540 发布轮 CI）；
+> **签名/公证仍待证书**（见 §11），本轮未动。
 > 本文件是 macOS 移植的**唯一入口**。按「已验 / 未验」分栏，未验的不写成已验。
 > M535 已验：CI `macos` job（`macos-15-intel` · x86_64）实跑 **success**（run 51342644720 @5493697c）：
 > `tools/build_darwin_libs.sh` → `native_bootstrap.sh` → `examples/m535_kqueue/run.sh`
@@ -173,6 +175,11 @@ macOS SDK 会把 `LOCK_EX / MAP_ANON / st_mtimespec / cfmakeraw` 等 Darwin 符�
 - `packaging/check_release_assets.sh` 期望清单加 **A7**（macOS 资产行；selftest 8/0 含 S8 负控）。
 - `publish_windows_asset` 就绪条件加 macOS 包（否则与 macos job 改 `sha256sums.txt` 互踩）。
 - 未签名：包内 `README-macOS.md` 写明首跑要 `xattr -d com.apple.quarantine <文件>`。
+- **M540 补 arm64**：`tools/make_release_macos.sh` 按 `uname -m` 出 `puxian-<ver>-macos-<arch>.tar.gz`
+  （x86_64 | arm64 都收，其它架构响亮 exit 2）；release.yml 新 job **`macos-arm64`**
+  （`macos-15` · `needs: macos-x86_64` ⇒ 两 job 串行改 `sha256sums.txt`）；`assets-verify` needs 加它；
+  `check_release_assets.sh` 加 **A8**（arm64 资产行 · selftest 9/0 · S9 负控）；
+  `publish_windows_asset` 就绪条件两个 macOS 包都等。
 
 ## 10 边界（已验 vs 未验）
 
@@ -184,10 +191,14 @@ arm64 run 51377294988 success（同一套 + S2 探针 15 行）；`macos-15` / `
 ⇒ 「同一 run 里另一个架构 cancelled」≠ 代码红；判据看已拿到 runner 的那个 job 的步骤结论。
 
 **未验**：① 没有 Apple 真机（唯一载体 = GitHub runner）② codesign / notarization（未签名包，见 §11）
-③ arm64 发行包（本期只打 x86_64；`make_release_macos.sh` 有 `uname -m = x86_64` 闸）④ Mac App Store。
+③ arm64 发行包：代码路径已接入（M540 · release.yml `macos-arm64` job + `make_release_macos.sh` 两架构），
+  **实跑待 v0.2.540 发布那轮 CI** —— 没跑过就不算已验 ④ Mac App Store。
 
 ## 11 签名 / 公证接入点（证书到手后填 Secrets，不改代码）
 
+- ⚠️ 2026-12-25（M540）复核：本节原写「release.yml macos job 预留「有 Secrets 才走」分支」—— **实际不存在**
+  （release.yml 至今无 codesign / notarytool / UNSIGNED-PACKAGE 任何字样；M536 只写了本节计划）。
+  签名分支留待证书到手后的里程碑实现，勿再引用「不改代码」那句。
 - 现状：M536 发**未签名包**（包内 README 写 `xattr -d com.apple.quarantine`）。
 - 证书到手后的 Secrets：`MACOS_P12` · `MACOS_P12_PASS` · `MACOS_SIGN_IDENTITY` ·
   `ASC_KEY_P8` · `ASC_KEY_ID` · `ASC_ISSUER_ID`（release.yml macos job 预留「有 Secrets 才走」分支）。

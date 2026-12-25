@@ -1,3 +1,41 @@
+## M540（2026-12-25）：macOS 收尾 —— arm64 发行包（签名 / 公证仍待证书）
+
+> **一句话**：M536 只发了 x86_64 的 Mac 包（`make_release_macos.sh` 里还有 `uname -m = x86_64` 硬闸）；
+> 本轮把 arm64 接进 release.yml（`macos-arm64` job · macos-15 · `needs: macos-x86_64`），资产核对加 A8，
+> 发布就绪条件两个 macOS 包都等。**签名 / 公证（Apple Developer 证书）要用户先办证书，本轮未动。**
+> ⚠️ arm64 包「真做出来」的判据在 v0.2.540 发布那轮 CI —— 这里只报已完成的**接入**，不冒充已验。
+
+### ① B 件 · arm64 发行包（本轮）
+- `tools/make_release_macos.sh`：按 `uname -m` 定架构（x86_64 | arm64 都收，其它架构响亮 exit 2）；
+  包名 `puxian-<ver>-macos-<arch>.tar.gz`；README 的架构名与解包命令改用 `${NAME}`。
+- `.github/workflows/release.yml`：新 job **`macos-arm64`**（`runs-on: macos-15` · `needs: [macos-x86_64]`
+  ⇒ 两个 job 串行改 `sha256sums.txt` 不互踩）· 上传资产 + 并入清单；`assets-verify` 的 needs 加它。
+- `packaging/check_release_assets.sh`：新 **A8**（arm64 资产必须在位 + 在 sha256sums.txt + 哈希一致）；
+  selftest 加 S9 负控 → **9 通过 / 0 失败**。
+- `packaging/chain/publish_windows_asset.sh`：等 Release 就绪的条件加 `-macos-arm64.tar.gz`（lost update 防护）。
+- `docs/PORTING_MACOS.md`：§9 补 arm64 口径 · §10 未验栏改口（arm64 发行包 = 接入完 · 实跑待发布轮）·
+  §11 更正：原写「release.yml 预留『有 Secrets 才走』分支」**实际不存在**（全文件无 codesign/notarytool 字样）。
+
+### ② A 件 · 签名 / 公证 —— 阻塞待证书（本轮未动）
+- 需用户：Apple Developer Program 99 USD/年 → Developer ID Application 证书（`.p12` + 密码）+
+  App Store Connect API Key（`.p8` / Key ID / Issuer ID）。
+- 证书到手后才做：release.yml 真的加签名 / 公证分支（**目前没有**，见 §11 更正）；验收 `spctl` 输出 accepted。
+
+### ③ 门
+- 新门 `m540_macos_arm64`（纯静态 P1-P5 正控 + N1-N3 负控：去 job / 恢复 x86_64 硬闸 / 去 A8 必红）·
+  进 `gates.registry` · `gate_time_baseline.tsv` · `ci.yml`。
+
+### ④ 已知未尽（本轮未修 · 如实记账）
+- **macOS x86_64 上 pxc 编 `tools/pxlint.px` 偶发段错误**：CI 日志实读 `❌ pxlint：现编失败（tools/pxlint.px）`
+  + `tools/px: line 1108: 9000 Segmentation fault: 11`（CI run 51684334839 @9013e1fb · macOS x86_64）。
+  同一 commit 的另一轮 CI（run 51700770557 @1d60d1a5）同一 job = success ⇒ **非确定性（偶发）**。
+- 后果（GitHub API 实查）：v0.2.537 / 538 / 539 三轮 `release.yml` 的 `macos-x86_64` job **都红在这步**
+  ⇒ Release 缺 macOS 包；v0.2.539 还连带 Windows zip 挂不上（`publish_windows_asset` 就绪条件含 macOS 包）· assets-verify skipped。
+- 疑点（未证）：M537 的 GC 回收粒度三项（去 `g_active_threads` 闸门 / 垃圾量上限 / accept 轮询）让 GC 在编译活跃期也跑
+  ⇒ 优先怀疑这条线的 Darwin 路径。
+- 本轮只做诊断补强：`release.yml` 两个 macOS job 与 `backfill_macos_asset.yml` 的 build_native_tools 步骤，
+  失败时把 `bnt.log` 的 ❌ 行 + 末尾 30 行打到 `::error`（原先 `tail -3` 吞掉了工具名）。定位留待后续轮。
+
 ## M539（2026-12-25）：能力缺口批 4 条（缺陷 1024 · 1026 · 1028 · 1025；同族 1030 · 1029 · 1023）
 
 > **一句话**：能力缺口清单里**真正还缺的只有 1024**（`http_get_stream` 发不了 `Range`、看不见响应头/状态码）

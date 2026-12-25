@@ -171,7 +171,8 @@ names = {a.get("name") for a in d.get("assets", [])}
 #   必须「清单 + aarch64 引导包」都在（清单是工作流后段产物，aarch64 落后于它）。
 #   M536：再加 macOS 名包（macos-x86_64 job 也要改 sha256sums.txt）—— 不等它就会
 #     本脚本取到旧清单→追加 zip→覆盖上传，与 macos job 的「下载-追加-上传」互踩（lost update）。
-print("ready" if ("sha256sums.txt" in names and any(n.endswith("-linux-aarch64-bootstrap.tar.gz") for n in names) and any(n.endswith("-macos-x86_64.tar.gz") for n in names)) else "assets-incomplete(%d,无sha256sums/aarch64/macos)" % len(names))
+#   M540：macos-arm64 同理（两架构两个 job 串行改同一份 sha256sums.txt）—— 两个都等到。
+print("ready" if ("sha256sums.txt" in names and any(n.endswith("-linux-aarch64-bootstrap.tar.gz") for n in names) and any(n.endswith("-macos-x86_64.tar.gz") for n in names) and any(n.endswith("-macos-arm64.tar.gz") for n in names)) else "assets-incomplete(%d,无sha256sums/aarch64/macos)" % len(names))
 PY
 )"
         [ "$_st" = "ready" ] && { say "Release $TAG 就绪（等了 $(( $(date +%s) - _t0 ))s）"; break; }

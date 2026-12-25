@@ -3572,6 +3572,17 @@ jobs:
           bash examples/m539_stream_meta/verify.sh > /tmp/v_m539.log 2>&1 || { echo "❌ m539_stream_meta 门失败（http_get_stream headers/Range）"; grep -E '^(  ❌|     )' /tmp/v_m539.log | tail -25; export GHA_ANNOTATION_FAIL=1; exit 1; }
           grep -E '^  ✅' /tmp/v_m539.log | tail -8
           echo "✅ m539_stream_meta（opts.headers/range/on_headers 绿 · 负控 200 · 两参回归）PASS"
+      - name: m540_macos_arm64（macOS arm64 发行包接入 · M540）
+        # 纯静态：make_release_macos.sh 按 uname -m 出 arch（x86_64|arm64）· release.yml macos-arm64 job
+        #        （macos-15 · needs macos-x86_64）· check_release_assets A8（self-test 9/0）·
+        #        publish_windows_asset 就绪等两包 · PORTING_MACOS 写明。
+        # 负控：去 job / 恢复 x86_64 硬闸 / 去 A8 必红。
+        # ⚠️ arm64 包「真做出来」的判据在 v0.2.540 发布那轮 CI（macos-arm64 job）—— 本门只证接入。
+        if: ${{ !cancelled() }}
+        run: |
+          bash selfhost/check_m540_macos_arm64.sh > /tmp/v_m540.log 2>&1 || { echo "❌ m540_macos_arm64 门失败（arm64 包接入）"; grep -E '^(  ❌|     )' /tmp/v_m540.log | tail -25; export GHA_ANNOTATION_FAIL=1; exit 1; }
+          grep -E '^  ✅' /tmp/v_m540.log | tail -8
+          echo "✅ m540_macos_arm64（arm64 接入完整 · 负控 3 条必红）PASS"
       - name: m319_ws_eof_spin（WS 接管读循环在 EOF 自旋 · M319 · 缺陷 552）
         # 判据：静态（4 处 errno 契约 + ws_read_exact 无 errno 判据/无重试）
         #      + 动态双判据（utime ≥120 ticks 或 重试计数 ≥1000 ⇒ 自旋）

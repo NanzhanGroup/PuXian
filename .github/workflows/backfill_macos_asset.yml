@@ -92,7 +92,12 @@ jobs:
       - name: 原生自举 12 件 + pxvm
         run: |
           set -eo pipefail
-          bash selfhost/build_native_tools.sh --dir bootstrap --no-check 2>&1 | tee "$RUNNER_TEMP/bnt.log" | tail -3
+          # M540：失败时把 bnt.log 的 ❌ 行 + 末尾 30 行打到 ::error（原先 tail -3 看不到哪个工具失败）
+          if ! bash selfhost/build_native_tools.sh --dir bootstrap --no-check 2>&1 | tee "$RUNNER_TEMP/bnt.log" | tail -3; then
+            grep -E '❌' "$RUNNER_TEMP/bnt.log" | sed 's/^/::error::bnt /' || true
+            tail -30 "$RUNNER_TEMP/bnt.log" | sed 's/^/::error::bnt /'
+            exit 1
+          fi
 
       - name: 打 macOS 发行包（含解包自检）
         run: |
