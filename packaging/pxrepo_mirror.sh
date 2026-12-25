@@ -43,6 +43,11 @@
 #   ③ 每 PXREPO_GC_EVERY 轮成功跑一次 git gc --prune=now（旧版从未 gc：3199 个松散对象 9.8G）
 #   ④ **连续 3 轮失败 ⇒ 发节点总线告警**（旧版失败只写 journal，连挂 4h 是东月发现的）
 #   状态与日志：$CACHE/state/ · $CACHE/alert.log · $CACHE/gc.log · $CACHE/fetch.stderr
+#
+# 2026-12-26 用户令：克隆**只留最新 tip 的 rpm**（历代旧 rpm 一律清掉 · 见 prune_pages_history）
+#   现场：cx 的 cache/repo 6.8G（1982 对象 · 63 个旧 tip），最新 tip 可达的只有 41 对象 / 148MB；
+#   真因是 `fetch --depth 1` 每换一版把旧 tip 记进 reflog（forced-update，默认 30 天过期）
+#   ⇒ 旧 rpm blob 一直可达、gc 删不掉。现：fetch 成功后 reflog 全清 + tip 变了才 gc --prune=now。
 # ============================================================
 set -euo pipefail
 
@@ -328,25 +333,55 @@ reclone() {
   log "   ✅ 重建后 fetch 成功（$(du -sh "$CLONE" 2>/dev/null | awk '{print $1}')）"
 }
 
+# ── 2026-12-26 用户令：克隆**只留最新 tip 的 rpm**（历代旧 rpm 一律清掉） ──
+# 现场（晨曦 cache/repo）：6.8G · 1982 对象 · 63 个旧 tip；最新 tip 可达的只有 41 对象 / 148MB。
+# 为什么旧 rpm 删不掉：每 5min `fetch --depth 1` 换一版时旧 tip 被记成 reflog 的
+#   forced-update；reflog 算可达性来源（默认 30 天过期）⇒ `git gc --prune=now` 永远丢不掉
+#   历代 rpm blob，且每次 gc 都要把 6.8G 重新打包（新旧 pack 并存 ⇒ /data 峰值 +7G；
+#   12-26 03:33 盘只剩 4.5G 时 gc 白跑 68s 失败）。
+# 处置：fetch 成功后 ① reflog 全清（旧 tip 立刻不可达）② tip 变了才 gc --prune=now。
+# 口径：本镜像只读 FETCH_HEAD 的树（ls-tree / archive / show），从不看历史 ⇒ 删历史安全。
+PAGES_TIP_FILE="$STATE_DIR/pages-tip"
+prune_pages_history() {   # 幂等；失败只记日志，不影响本轮同步
+  local tip prev
+  tip="$(git -C "$CLONE" rev-parse -q --verify 'FETCH_HEAD^{commit}' 2>/dev/null || true)"
+  [ -n "$tip" ] || return 0
+  # ① reflog 全清（每轮都做，代价≈0）：旧 tip 立刻不可达 ⇒ 下次 gc 就能丢
+  git -C "$CLONE" reflog expire --expire=now --expire-unreachable=now --all 2>/dev/null || true
+  prev="$(cat "$PAGES_TIP_FILE" 2>/dev/null || true)"
+  # 首轮（新克隆 / 无记账）：本来就无历史可清，只记账不 gc
+  [ -n "$prev" ] || { printf '%s\n' "$tip" > "$PAGES_TIP_FILE"; return 0; }
+  [ "$tip" != "$prev" ] || return 0
+  if timeout 600 git -C "$CLONE" gc --prune=now --quiet >>"$CACHE/gc.log" 2>&1; then
+    printf '%s\n' "$tip" > "$PAGES_TIP_FILE"
+    log "   🧹 克隆只留最新 tip ${tip:0:8}：$(du -sh "$CLONE" 2>/dev/null | awk '{print $1}')"
+  else
+    log "   ⚠ 清旧对象失败或超时（不影响本轮同步，日志 $CACHE/gc.log）"
+  fi
+  return 0
+}
+
 fetch_pages() {
   local err
-  if fetch_pages_once; then return 0; fi
+  if fetch_pages_once; then prune_pages_history; return 0; fi
   err="$(fetch_err_text)"
   log "   ⚠ fetch 失败：$err"
   if err_is_stale_lock "$err"; then
     log "   ↻ 上一轮被强杀留下的 *.lock ⇒ 清理后重试（本进程已持 flock，无并发）"
     clean_stale_locks
-    fetch_pages_once && return 0
+    fetch_pages_once && { prune_pages_history; return 0; }
     err="$(fetch_err_text)"
     log "   ⚠ 清理后仍失败：$err"
   fi
   if err_is_missing "$err" || clone_objects_missing; then
     reclone
+    prune_pages_history
     return 0
   fi
   log "   ↻ 非对象损坏类错误（网络/限流），5s 后重试一次"
   sleep 5
   fetch_pages_once || die "fetch 重试仍失败：$(fetch_err_text)"
+  prune_pages_history
 }
 # <<< fetch-selfheal <<<
 

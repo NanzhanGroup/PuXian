@@ -132,6 +132,31 @@ printf '2' > "$FAIL_FILE"
 ( true; on_exit )
 [ "$(cat "$FAIL_FILE")" = "0" ] && ok "成功后计数归零" || bad "成功后计数未归零"
 
+echo "── [9] 克隆只留最新 tip（reflog 全清 + tip 变了才 gc；历代 rpm 不累积）"
+head -c 524288 /dev/urandom > "$TMP/seed/rpm-big.bin"
+git -C "$TMP/seed" add -A
+git -C "$TMP/seed" -c user.email=t@example.com -c user.name=t commit -qm big1
+git -C "$TMP/seed" push -q origin gh-pages
+fetch_pages
+B1="$(git -C "$TMP/remote" rev-parse gh-pages:rpm-big.bin)"
+git -C "$CLONE" cat-file -e "$B1" 2>/dev/null && ok "当前 tip 的大对象在克隆里" || bad "当前 tip 的大对象缺失"
+[ "$(cat "$PAGES_TIP_FILE" 2>/dev/null)" = "$(git -C "$CLONE" rev-parse FETCH_HEAD)" ] \
+  && ok "pages-tip 记账 = FETCH_HEAD" || bad "pages-tip 未记账"
+head -c 524288 /dev/urandom > "$TMP/seed/rpm-big.bin"
+git -C "$TMP/seed" add -A
+git -C "$TMP/seed" -c user.email=t@example.com -c user.name=t commit -qm big2
+git -C "$TMP/seed" push -q origin gh-pages
+fetch_pages
+B2="$(git -C "$TMP/remote" rev-parse gh-pages:rpm-big.bin)"
+git -C "$CLONE" cat-file -e "$B2" 2>/dev/null && ok "新 tip 的大对象在克隆里" || bad "新 tip 的大对象缺失"
+if git -C "$CLONE" cat-file -e "$B1" 2>/dev/null; then
+  bad "旧 tip 的大对象仍在克隆里（历代 rpm 会累积）"
+else
+  ok "旧 tip 的大对象已被清掉（克隆只留最新 tip）"
+fi
+[ "$(wc -l < "$CLONE/.git/logs/refs/remotes/origin/gh-pages" 2>/dev/null || echo 0)" -eq 0 ] \
+  && ok "reflog 已清零（旧 tip 不再被保活）" || bad "reflog 仍有条目"
+
 echo
 echo "══ 结果：通过 $PASS / 失败 $FAIL ══"
 [ "$FAIL" -eq 0 ] || exit 1

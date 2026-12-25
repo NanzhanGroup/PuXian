@@ -55,6 +55,25 @@
 - 边界：只改 `px_slice` 的 str 分支；单字符池的 id 语义沿用 M153/M154 已登记边界；
   aarch64 / Darwin 未单独复测（同一份 runtime.c，无平台分支）。
 
+### ⑥ pxrepo-sync 克隆瘦身：只留最新 tip 的 rpm（用户 05:33 令「删除多余的 rpm，只取最新的」）
+
+- 现场（晨曦 `/data/app/pxrepo-sync/cache/repo`）：**6.8G** · in-pack 1982 对象 · 63 个旧 tip ·
+  reflog 63 条 · `.git/shallow` 63 条；最新 tip 可达的只有 **41 对象 / 148MB**
+  （DEST 上 4 个 rpm 共 289MB，三份 el9 内容相同 ⇒ git 去重成一个 blob，每版只有 2 个唯一大 blob）
+- 根因：每 5min `fetch --depth 1` 换一版时旧 tip 被记成 reflog 的 forced-update；reflog 是可达性来源
+  （默认 30 天才过期）⇒ `git gc --prune=now` 永远丢不掉历代 rpm blob，且每次 gc 重打 6.8G
+  （新旧 pack 并存 ⇒ /data 峰值 +7G；12-26 03:33 盘剩 4.5G 时 gc 白跑 68s 失败）
+- 修（`packaging/pxrepo_mirror.sh` · 新增 `prune_pages_history` · fetch 成功即调）：
+  ① `git reflog expire --expire=now --expire-unreachable=now --all`（每轮，代价≈0）
+  ② tip 变了才 `git gc --prune=now`（无变化轮不白跑；首轮只记账不 gc）
+  记账 `$CACHE/state/pages-tip` · 失败只记日志、不影响本轮同步
+- 口径：镜像只读 `FETCH_HEAD` 的树（ls-tree / archive / show），从不看历史 ⇒ 删历史安全
+- 自测：`selftest_fetch_selfheal.sh` 新增 **[9] 克隆只留最新 tip**（新 tip 大对象在 / 旧 tip 大对象已清 /
+  reflog 0 条 / pages-tip = FETCH_HEAD）→ **26/0**；`selftest_pxrepo_mirror.sh` 68/0 · 门 `pkg_pxrepo_mirror` OK
+- 晨曦部署件同改（备份 `pxrepo_mirror.sh.bak-20261226-pre-prune` + `selftest_*.sh.bak-20261226-pre-prune`）；
+  手工一趟 reflog expire + gc：**6.8G → 148M（3s）· in-pack 1982 → 41 · shallow 63 → 1 · reflog 0**；
+  /data 29G→22G 用（可用 19G → **25G**）。STATE `pages-tip` = `eeaafb8db24d2055f721bc45c7ed664cbbc5b838`
+
 ## M542（2026-12-25）：缺陷 1256 收口 —— 保守栈扫漏 128B 红区（macOS x86_64 的 pxc 偶发 SIGSEGV）
 
 > **一句话**：用户 18:24 令「开工 M542」。根因抓到：x86_64 SysV **叶子函数把活指针放在红区**
