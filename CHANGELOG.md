@@ -74,7 +74,7 @@
   手工一趟 reflog expire + gc：**6.8G → 148M（3s）· in-pack 1982 → 41 · shallow 63 → 1 · reflog 0**；
   /data 29G→22G 用（可用 19G → **25G**）。STATE `pages-tip` = `eeaafb8db24d2055f721bc45c7ed664cbbc5b838`
 
-### ⑦ 缺陷 1017 续 · `m537_gc_serve_poll` 空闲追赶的「零分配」闸门（轮1 qg 红 · 轮2 修）
+### M543 ⑦（缺陷 1017 续）· `m537_gc_serve_poll` 空闲追赶的「零分配」闸门（轮1 qg 红 · 轮2 修）
 
 - 轮1（HEAD cb0687c0 · 六机 431 门）VERDICT=**RED** · OK=428 · EXEMPT=2 · NONOK=1：
   `m537_gc_serve_poll` FAIL @qg（C5 静置 5s 后 RSS 增量 5828KB > 4096KB；低负载复跑仍红 5540KB）
