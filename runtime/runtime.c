@@ -3209,6 +3209,20 @@ static int px_thread_stack_bounds(pthread_t t, void** base, size_t* size) {
 #endif
 }
 
+// M542（缺陷 1256）：x86_64 SysV ABI 的 **128 字节红区** —— 叶子函数可把局部值存在
+//   [rsp-128, rsp) 而**不先调整 rsp**。保守栈扫若从 rsp 起扫，只落在红区里的活指针
+//   会漏标 ⇒ GC 误回收仍在用的对象 ⇒ 恢复后 use-after-free（SIGSEGV）。
+//   实测（macOS x86_64 · CI run 51684334839 崩在 px_add 的 memcpy）：
+//     · 复现装置 30 轮 / 60 次里 5 次崩（8%）；关掉 gc-tick 线程（PX_GC_MAX_INTERVAL_MS=0）0/60
+//     · PX_GC_DEBUG=1 的 [scan-thr] 显示暂停主线程扫的区间是 [rsp, 栈顶)；
+//       [M542-REDZONE] 探针命中：待 sweep 的 PX_STR 0x116a59008 被 sp-104 与 sp-8 两处指着
+//   ⇒ 所有「从 sp 起扫」的入口统一下探 PX_GC_RED_ZONE 字节（其它架构无红区，多扫 128B 无害：
+//     只会多标记「本轮集合里」的旧指针 ⇒ 最坏多保活一轮）。
+#define PX_GC_RED_ZONE ((uintptr_t)128)
+static inline uintptr_t gc_scan_floor(uintptr_t sp) {
+    return (sp > PX_GC_RED_ZONE) ? ((sp - PX_GC_RED_ZONE) & ~(uintptr_t)7) : 0;
+}
+
 static void gc_scan_stack(GCHash* set) {
     void* stackaddr = NULL;
     size_t stacksize = 0;
@@ -3216,8 +3230,9 @@ static void gc_scan_stack(GCHash* set) {
     if (!stackaddr || stacksize == 0) return;
     // M67-S4：架构抽象（arch.h）—— 内联汇编直接读 SP，跨 glibc/musl/arch
     uintptr_t rsp = arch_read_sp();
-    uintptr_t start = rsp & ~(uintptr_t)7;
+    uintptr_t start = gc_scan_floor(rsp);   // M542：含红区（见 PX_GC_RED_ZONE）
     uintptr_t end = (uintptr_t)stackaddr + stacksize;
+    if (start >= end) return;
     if (g_gc_debug) { char dbg[160]; int dn = snprintf(dbg, sizeof(dbg), "[scan-self] rsp=%lx start=%lx end=%lx range=%lu\n", rsp, start, end, (unsigned long)(end - start)); (void)write(2, dbg, (size_t)dn); }
     for (uintptr_t p = start; p + sizeof(uintptr_t) <= end; p += sizeof(uintptr_t)) {
         uintptr_t w = *(uintptr_t*)p;
@@ -3762,7 +3777,7 @@ static void gc_dump_kernel_wait(pthread_t tid) {
 
 static void gc_scan_stack_range(GCHash* set, void* sp, void* end) {
     if (!sp || !end) return;
-    uintptr_t start = ((uintptr_t)sp) & ~(uintptr_t)7;
+    uintptr_t start = gc_scan_floor((uintptr_t)sp);   // M542：含红区（见 PX_GC_RED_ZONE）
     uintptr_t stop = (uintptr_t)end;
     if (start >= stop) return;
     if (stop - start > (uintptr_t)8 * 1024 * 1024) return;   // 防御：异常范围不扫（避免误解引用大段内存）
@@ -3790,8 +3805,9 @@ static void gc_scan_thread_stack(GCHash* set, pthread_t tid, ucontext_t* uc) {
     (void)px_thread_stack_bounds(tid, &stackaddr, &stacksize);
     if (!stackaddr || stacksize == 0) return;
     uintptr_t rsp = arch_uc_sp(uc);   // M67-S4：arch.h 按架构取暂停线程 SP
-    uintptr_t start = rsp & ~(uintptr_t)7;
+    uintptr_t start = gc_scan_floor(rsp);   // M542（缺陷 1256）：含红区 —— 实测漏根就在这里
     uintptr_t end = (uintptr_t)stackaddr + stacksize;
+    if (start >= end) return;
     // M542 诊断（缺陷 1256）：把「暂停线程被扫的栈区间」打出来（PX_GC_DEBUG=1 才打印）
     //   —— 验 arch_uc_sp 在 Darwin 上取到的 rsp 是否合理（与主线程自扫的 [scan-self] 对照）
     if (g_gc_debug) {
