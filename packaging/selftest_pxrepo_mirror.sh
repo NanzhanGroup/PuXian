@@ -67,7 +67,7 @@ check() { # $1=用例名 $2=期望rc $3=期望输出关键词 $4=clone $5=TAG
   #   判为「在途等待 ⇒ exit 0」⇒ C / N2 两条「必须拦住」断言被顶成假红（基线实测 36/2，与 macOS 改动无关）。
   #   本段回归对象是**交叉校验规则本身** ⇒ 固定 PXREPO_LAG_WAIT=0（在途宽限另有专门判据）。
   out="$(CLONE="$4" TAG="$5" PXREPO_LAG_WAIT=0 bash "$BLOCK" 2>&1)"; rc=$?
-  if [ "$rc" = "$2" ] && printf '%s' "$out" | grep -q "$3"; then
+  if [ "$rc" = "$2" ] && grep -q "$3" <<< "$out"; then
     echo "✅ $1（rc=$rc，含「$3」）"; PASS=$((PASS+1))
   else
     echo "❌ $1（rc=$rc 期望 $2；输出: $(printf '%s' "$out" | tr '\n' ' ')）"; FAIL=$((FAIL+1))
@@ -176,8 +176,8 @@ chk_tag() { # $1=用例名 $2=ALLTAGS $3=期望rc $4=必须含(可空) $5=必须
   local out rc ok=1
   out="$(ALLTAGS="$2" PXREPO_STRICT_TAGS="${6:-0}" bash "$BLOCK3" 2>&1)"; rc=$?
   [ "$rc" = "$3" ] || ok=0
-  if [ -n "$4" ]; then printf '%s' "$out" | grep -q "$4" || ok=0; fi
-  if [ -n "$5" ]; then printf '%s' "$out" | grep -q "$5" && ok=0; fi
+  if [ -n "$4" ]; then grep -q "$4" <<< "$out" || ok=0; fi
+  if [ -n "$5" ]; then grep -q "$5" <<< "$out" && ok=0; fi
   if [ "$ok" = 1 ]; then echo "✅ $1（rc=$rc）"; PASS=$((PASS+1))
   else echo "❌ $1（rc=$rc 期望 $3；输出: $(printf '%s' "$out" | tr '\n' ' ')）"; FAIL=$((FAIL+1)); fi
 }
@@ -225,7 +225,7 @@ rt_run() { STAGING="$RT" PATH="$RMBIN:$PATH" bash "$BLOCK4" 2>&1; }
 o="$(rt_run)"; rtc=$?
 ok=1
 [ "$rtc" = 0 ] || ok=0
-printf '%s' "$o" | grep -q '目录集合：7 9 openeuler/22.03 openeuler/24.03' || ok=0
+grep -q '目录集合：7 9 openeuler/22.03 openeuler/24.03' <<< "$o" || ok=0
 [ "$(printf '%s' "$o" | grep -c '✅')" = 4 ] || ok=0
 if [ "$ok" = 1 ]; then
   echo "✅ ④ 真实布局（4 dist × arch 层）→ 全过"; PASS=$((PASS+1))
@@ -236,7 +236,7 @@ fi
 # ④b 反向判据：摘掉一个 dist 的 repomd.xml.asc ⇒ **必须**响亮（否则「一律通过」也能让 ④ 变绿）
 mv "$RT/rpm/openeuler/24.03/x86_64/repodata/repomd.xml.asc" "$W/kept.asc"
 o="$(rt_run)"; rtc=$?
-if [ "$rtc" != 0 ] && printf '%s' "$o" | grep -q 'openeuler/24.03/x86_64 缺少 repomd.xml.asc'; then
+if [ "$rtc" != 0 ] && grep -q 'openeuler/24.03/x86_64 缺少 repomd.xml.asc' <<< "$o"; then
   echo "✅ ④b 缺 repomd.xml.asc → 响亮，且路径**含 arch 层**"; PASS=$((PASS+1))
 else
   echo "❌ ④b rc=$rtc；输出: $(printf '%s' "$o" | tr '\n' ' ')"; FAIL=$((FAIL+1))
@@ -461,17 +461,17 @@ else
 fi
 
 if iv_nopipeq "$SCRIPT"; then
-  iv_ok "⑥-3 禁形：无「大产出 | grep -q」（SIGPIPE ⇒ 判据恒假）"
+  iv_ok "⑥-3 禁形：无「大产出 → grep -q」（SIGPIPE ⇒ 判据恒假）"
 else
-  iv_bad "⑥-3 仍存在「大产出 | grep -q」：$(grep -nE '(tar|find|cat|dnf)[^|]*\|[[:space:]]*grep[[:space:]]+-[a-zA-Z]*q' "$SCRIPT" 2>/dev/null | grep -vE '^[0-9]+:[[:space:]]*#' | head -2 | tr '\n' ' ')"
+  iv_bad "⑥-3 仍存在「大产出 → grep -q」：$(grep -nE '(tar|find|cat|dnf)[^|]*\|[[:space:]]*grep[[:space:]]+-[a-zA-Z]*q' "$SCRIPT" 2>/dev/null | grep -vE '^[0-9]+:[[:space:]]*#' | head -2 | tr '\n' ' ')"
 fi
 # ⑥-4 反向判据：注入旧形态 ⇒ **必须**被发现
 { printf 'if tar -tzf /dev/null 2>/dev/null | grep -q x; then\n  :\nfi\n'; } > "$W/pre487.sh"
 cat "$SCRIPT" >> "$W/pre487.sh"
 if iv_nopipeq "$W/pre487.sh"; then
-  iv_bad "⑥-4 反向判据失效：注入 tar|grep -q 竟未被发现（判据无牙）"
+  iv_bad "⑥-4 反向判据失效：注入 tar→grep -q 竟未被发现（判据无牙）"
 else
-  iv_ok "⑥-4 反向判据：注入 tar|grep -q ⇒ 判红（有牙）"
+  iv_ok "⑥-4 反向判据：注入 tar→grep -q ⇒ 判红（有牙）"
 fi
 
 # ⑥-5 同源（缺陷 488）：写侧与 ⑦ 复核侧必须引用**同一个**表达式，且定义含 releases/ 前缀

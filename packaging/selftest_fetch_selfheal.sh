@@ -24,7 +24,8 @@ SRC="$(cd "$(dirname "$0")" && pwd)/pxrepo_mirror.sh"
 
 extract() { sed -n "/^# >>> $1 >>>/,/^# <<< $1 <<</p" "$SRC"; }
 for m in sync-selfheal fetch-selfheal; do
-  extract "$m" | grep -q . || { echo "❌ 被测脚本缺少标记段: $m"; exit 1; }
+  _seg="$(extract "$m")"
+  [ -n "$_seg" ] || { echo "❌ 被测脚本缺少标记段: $m"; exit 1; }
 done
 
 TMP="$(mktemp -d /tmp/pxrepo-selfheal.XXXXXX)"

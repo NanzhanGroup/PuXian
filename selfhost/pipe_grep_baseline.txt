@@ -3,6 +3,5 @@
 1 examples/m278_release_reconcile/verify.sh
 1 examples/m285_gate_assertions/verify.sh
 1 packaging/selftest_latest_guard.sh
-4 packaging/selftest_pxrepo_mirror.sh
 1 selfhost/check_gate_premise.sh
-# 残留合计 8 条
+# 残留合计 4 条
