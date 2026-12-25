@@ -86,6 +86,28 @@ M537 三处（同样**只改「何时」**，回收语义一字未动）：
 `PX_GC_MAX_INTERVAL_MS=0` 仍关闭全部（① 的早退在判据之前）⇒ 关闭档照旧线性增长。
 门：`examples/m537_gc_serve_poll/`（正向 + 负控：三处改回修前 ⇒ 必红）。
 
+### 2.2 M542（缺陷 1256）：保守栈扫必须含 128 字节红区
+
+x86_64 SysV ABI 允许**叶子函数**把局部值放在 **红区** `[rsp-128, rsp)` 而不先调整 `rsp`
+（clang / gcc 都会用）。保守 GC 的栈扫原先一律从 `rsp` 起扫 ⇒ **只落在红区里的活指针漏标**
+⇒ 被 sweep 掉的活对象 ⇒ 恢复后 use-after-free。
+
+macOS x86_64 实测（CI run 51684334839 · v0.2.537~539 release 连续 3 轮红在
+`build_native_tools.sh` 的 pxlint 一步；崩栈 `_platform_memmove ← px_add ← fn_cg_generate`）：
+
+| 装置（`m542-macos-flake.yml` · macos-15-intel） | 结果 |
+|---|---|
+| 默认档（M537 后编译活跃期每 200ms 一次并发 STW） | **5 / 60 崩**（8.3%） |
+| 关 gc-tick（`PX_GC_MAX_INTERVAL_MS=0`） | 0 / 60 |
+| `PX_GC_DEBUG=1`（含红区探针） | 4 / 30；探针命中：`[M542-REDZONE] obj=0x116a59008 type=4(PX_STR) 被暂停线程槽0 的红区(sp-104 / sp-8)指着` |
+| 崩时另一线程 | `gc-tick` 正在 `px_gc_collect`（…`px_gc_poll` ← `gc_tick_thread`）⇒ 并发 STW 亲眼所见 |
+| Linux 对照（同一 pxc 现编 pxlint ×30） | 0 崩（红区漏扫是 ABI 层的事，Linux 只是没撞上） |
+
+修法：`PX_GC_RED_ZONE = 128` + `gc_scan_floor(sp) = (sp-128) & ~7`，三处扫描入口
+（`gc_scan_stack` · `gc_scan_stack_range` · `gc_scan_thread_stack`）统一下探。
+多扫的 128 字节最多只是「本轮集合里的旧指针再保活一轮」（保守扫描语义，安全）。
+门：`selfhost/check_m542_gc_redzone.sh`（纯静态 P1–P5 + N1–N3 必红）。
+
 ---
 
 ## 3 效果（本机实测，反代装置）

@@ -1,3 +1,63 @@
+## M542（2026-12-25）：缺陷 1256 收口 —— 保守栈扫漏 128B 红区（macOS x86_64 的 pxc 偶发 SIGSEGV）
+
+> **一句话**：用户 18:24 令「开工 M542」。根因抓到：x86_64 SysV **叶子函数把活指针放在红区**
+> `[rsp-128, rsp)`，而保守 GC 的栈扫从 `rsp` 起扫 ⇒ 只落红区的对象漏标 ⇒ 并发 STW 误回收 ⇒
+> 恢复后 `px_add` 的 memcpy 上 SIGSEGV。修：三处扫描入口统一下探 128B（`gc_scan_floor`）。
+
+### ① 复现装置（新 · `.github/workflows/m542-macos-flake.yml` · 只 workflow_dispatch）
+
+`macos-15-intel`：现编 darwin 库 → `native_bootstrap.sh` → 循环 N 次 `bootstrap/pxc build tools/pxlint.px`，
+统计失败数；`gc_env` 输入可注入 GC env 做 A/B；失败时打 err 头尾 + macOS 崩溃报告（全线程栈）。
+
+| 跑法（同一装置 · 同 commit 0f605e00 · 30 轮/次） | 结果 |
+|---|---|
+| 默认档 | **5 / 60 崩**（8.3% · 两个 job 各 4/30 与 1/30） |
+| `PX_GC_MAX_INTERVAL_MS=0`（关 gc-tick 心跳线程） | **0 / 60** |
+| `PX_GC_DEBUG=1`（含红区探针） | 9 / 60（4/30 + 5/30）· 每个红轮都打出 `[M542-REDZONE]` |
+| `PX_GC_LIVECHK=1` | 1 / 30（账本只记 slab 槽 ⇒ mmap 大串查不到，无输出） |
+| Linux 对照（本地同一 pxc 现编 pxlint ×30） | 0 崩 |
+
+### ② 根因（三条实据）
+
+1. **崩栈**（`.ips` · 每轮同一形）：主线程 `_platform_memmove ← px_add(+0x13f57b) ← fn_cg_generate ← fn_main`，
+   故障地址是**页边界**（`KERN_INVALID_ADDRESS at 0x…7000`）⇒ 读的是已 munmap 的大串（`out` 累加器
+   `_v2` 在 cg_generate 里 `out += …`）⇒ 该对象被 sweep 掉了。
+2. **崩的那一刻另一线程**：`gc-tick` 正在 `px_gc_collect`（`… ← px_gc_poll ← gc_tick_thread`）⇒
+   并发 STW 的 sweep 刚结束、主线程一恢复就撞上（日志末行 `[mk] resume-wait`）⇒ 漏根实锤。
+3. **探针命中**（`PX_GC_DEBUG=1`，`[M542-REDZONE]`）：
+   待回收的 `obj=0x116a59008 type=4(PX_STR)` 正被「本轮已暂停线程槽 0（主线程）」的**红区**
+   `sp-104` 与 `sp-8` 两处指着（每次都是这两个偏移）⇒ 这个活指针就在 `[rsp-128, rsp)` 里，
+   不在 `[rsp, 栈顶)` 的扫描区间内。
+4. 疑点坐实：M537（缺陷 1017）的 GC 粒度三改让**编译活跃期**也每 200ms 跑一轮并发 STW（此前 30s 一次），
+   频率 ×60 把这个一直存在的红区漏扫暴露出来（v0.2.537/538/539 三轮 release 的 `macos-x86_64` 红在这步）。
+
+### ③ 修（`runtime/runtime.c`）
+
+- 新增 `#define PX_GC_RED_ZONE ((uintptr_t)128)` + `gc_scan_floor(sp)`：`sp > 128` 时 `(sp-128) & ~7`，否则 0（防下溢）。
+- 三处「从 sp 起扫」的入口统一下探：`gc_scan_stack`（执行者自扫）· `gc_scan_stack_range`（协作式暂停
+  `park_sp`）· `gc_scan_thread_stack`（信号暂停 ucontext 的 `rsp`）。
+- 红线：只动**扫的起点**，不动回收语义；其它架构无红区，多扫 128B 最多把本轮集合里的旧指针再保活
+  一轮（保守扫描语义，安全）。
+- 诊断件保留（`PX_GC_DEBUG=1` 才打印）：`[scan-thr]`（暂停线程被扫区间）· `[free-dbg]`（待回收
+  ≤500 个时才逐对象打 type/size）· `[M542-REDZONE]` 红区探针；`px_add` STR+STR 分支两个入参对象过
+  `PX_UAFCHK`（`PX_GC_LIVECHK` 未开 = no-op）。
+
+### ④ 门 `m542_gc_redzone`（新 · 纯静态 · Linux 可跑）
+
+- `selfhost/check_m542_gc_redzone.sh`：P1 `PX_GC_RED_ZONE==128` · P2 `gc_scan_floor` 实现（含下溢守卫）·
+  P3 三处入口都用 `gc_scan_floor` · P4 旧的 `rsp & ~(uintptr_t)7` 起扫写法残留 0 处 ·
+  P5 `docs/GC_TRIGGER.md` §2.2 写明。
+- 负控 N1/N3：`gc_scan_thread_stack` / `gc_scan_stack` 打回 `rsp & ~7` ⇒ 必红且指名；
+  N2：`PX_GC_RED_ZONE` 128→0 ⇒ 必红。实测 **4 通过 / 0 失败**（1.3s）。
+- 注册：`gates.registry.sh` · `gate_time_baseline.tsv`（2s）· `.github/workflows/ci.yml`。
+- ⚠️ 「macOS 真机上不再崩」的判据在复现装置与 release 的 `macos-x86_64` job —— 本门只证修法在位。
+
+### ⑤ 表 / 文档 / 收口
+
+- `docs/DEFECT_OPEN.md`：1256 状态 OPEN → **FIXED**（注明已修 M542）· OPEN 计数 8 → **7**。
+- `docs/GC_TRIGGER.md`：新 §2.2「保守栈扫必须含 128 字节红区」（实测表 + 修法）。
+- 收口：bump `0.2.542` · 重烘 14 件 · golden 双轨重定基 · win32 9 件重编（清单见收口 commit）。
+
 ## M541（2026-12-25）：未修缺陷总表 + 清账立项（新登记 缺陷 1256 · 1257）
 
 > **一句话**：用户 17:51 令「做一个未修缺陷表，然后开始立项修复老账」。本轮把「已登记未修」的清单

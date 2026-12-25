@@ -30,7 +30,7 @@
 | 565 | OPEN | `m319_ws_eof_spin` 状态**不确定**（run1 OK 94s / run2 FAIL 108s） | CHANGELOG M325 | 门可信度 | 先定性失败形态 |
 | 1034 | OPEN | `s[i:i+n]` 逐字符切片是**分配炸弹**（语言层 · M462 只修了 stdlib 六个热点） | CHANGELOG M462 | 性能/内存（语言层税） | 切片下沉 C 层、按需一次分配 |
 | 1015 | OPEN | `registry/zlib/0.2.0/zlib.px:9` 注释过时（写「解释轨 FFI 未注册 zlib」· 实测 `pxi` crc32 正常） | NEXT-QUEUE | 文档 / 模块注释 | 0.2.0 已冻结 ⇒ 出 0.2.1 改注释 + 核 PX-DEF-035 是否销号 |
-| 1256 | OPEN | macOS x86_64：`pxc` 现编 `tools/pxlint.px` **偶发** `Segmentation fault: 11`（v0.2.537/538/539 release 连续 3 轮 `macos-x86_64` 红在这步） | CHANGELOG M540 | 发行包（macOS 包缺 · 连带 Windows zip 挂不上） | 借 GitHub Actions 迭代；疑 M537 GC 三改的 Darwin 路径 |
+| 1256 | FIXED | macOS x86_64：`pxc` 现编 `tools/pxlint.px` **偶发** `Segmentation fault: 11`（v0.2.537/538/539 release 连续 3 轮 `macos-x86_64` 红在这步） | CHANGELOG M540 | 发行包（macOS 包缺 · 连带 Windows zip 挂不上） | 已修 **M542**：根因 = 保守栈扫漏 128B 红区（`gc_scan_floor` 下探）· 复现 5/60→修后 0/60 |
 | 1257 | OPEN | Windows：W21 / W22-route 700 并发 `ok=694/700`（`bad=6~8` closed） | CHANGELOG M518 | Windows 并发面 | wine 下复现 → 定性 bad 是「连接被拒」还是超时 |
 | 1135 | OUT-OF-REPO | ws-backup `conn_worker` 无读超时 | CHANGELOG M507 | 文殊系统 · 本仓无 Go 源 | 跨项目工单：源仓改 + 文殊侧部署 |
 | 1028 | WONTFIX | SSH / SFTP 不内建（走 `exec("ssh")` / `exec("scp")`） | docs/NON_GOALS.md NG-1 | — | 复查条件见 NG-1 |
@@ -38,7 +38,7 @@
 | 1023 | WONTFIX | `index_of` 不设 runtime 内建名 | docs/NON_GOALS.md NG-3 | — | 复查条件见 NG-3 |
 <!-- DEFECT_OPEN:END -->
 
-**OPEN 计数：8**（749 · 563 · 564 · 565 · 1034 · 1015 · 1256 · 1257）
+**OPEN 计数：7**（749 · 563 · 564 · 565 · 1034 · 1015 · 1257）
 
 ## 三 阻塞项（不是缺陷 · 不进机器读节）
 

@@ -3580,3 +3580,14 @@ run m539_stream_meta bash examples/m539_stream_meta/verify.sh
 gate_timeout m540_macos_arm64 120
 run m540_macos_arm64 bash selfhost/check_m540_macos_arm64.sh
 
+# ══════════════════════════════════════════════════════════════════════
+#   m542_gc_redzone（M542 · 缺陷 1256 根因 · 用户 2026-12-25 18:24 令「开工 M542」）
+#   · 病：macOS x86_64 的 pxc 现编 pxlint.px 偶发 SIGSEGV（_platform_memmove ← px_add ← fn_cg_generate）
+#     —— x86_64 红区 [rsp-128, rsp) 里的活指针没被保守栈扫到 ⇒ 并发 STW 误回收 ⇒ UAF
+#   · 修：PX_GC_RED_ZONE=128 + gc_scan_floor，三处扫描入口统一下探
+#   · 判据（纯静态）：P1-P5 正控 + N1-N3 负控（打回 rsp&~7 · 红区=0 必红）
+#   · ⚠️ 真机不再崩的判据在复现装置 m542-macos-flake.yml / release 的 macos-x86_64 job
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m542_gc_redzone 120
+run m542_gc_redzone bash selfhost/check_m542_gc_redzone.sh
+
