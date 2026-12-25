@@ -7,7 +7,10 @@
 #   rpm/openeuler/<ver>/x86_64/   openEuler 别名仓库（M168 · 同包同签名，元数据 gz）
 #   install-rpm.sh      安装脚本（与 gh-pages 同源）
 #   index.html          落地页
-#   releases/*.tar.gz   发布 tarball + sha256sums.txt
+#   releases/puxian-*.tar.gz · puxian-*-windows-*.zip · puxian-*-macos-*.tar.gz  发布包 + sha256sums.txt
+#     （2026-12-26 补 macOS 两包：M540 起 Release 多 puxian-<ver>-macos-x86_64.tar.gz / -macos-arm64.tar.gz）
+#     （M532 统一命名 puxian-<ver>-<os>-<arch>[-<变体>].<ext>；≤ v0.2.531 旧名 PuXianWin-*.zip / puxian-<ver>-<sha>.tar.gz 仍认；
+#      M532 起校验只有 sha256sums.txt，不再挂单件 .sha256；旧版回退 .sha256 资产）
 #   version.json        ★ 镜像自证（version/tag/synced_at/sha256），供监控与对账
 #
 # 权威版本序（不一致即中止，绝不猜、绝不降级）：
@@ -31,6 +34,15 @@
 #   pxrepo_mirror.sh --dest ... --dry-run          # 只解析与校验，不写 DEST
 # 退出码：0 = 成功（含「已是最新，无变化」）；1 = 失败（DEST 未改）；2 = 用法/环境错
 # 环境变量：PXREPO_REPO（默认 NanzhanGroup/PuXian）· PXREPO_KEEP_STAGING=1 保留暂存
+#           PXREPO_CACHE（本地克隆目录，默认 <脚本目录>/cache）· PXREPO_GC_EVERY（默认 24 轮 gc 一次）
+#
+# 2026-12-01 自愈改造（晨曦，按本源方案实施；现象：11-30 18:59 后连挂 4h 无人知）
+#   ① 克隆目录与暂存目录**分开**：WORK 可放 /var/tmp（每轮清空），CACHE 必须持久
+#      （旧版克隆在 /var/tmp/pxrepo-staging/repo，9.8G —— 撞上 tmpfiles 的 30d 清理就要全量重建）
+#   ② fetch 失败且判为「对象不全」⇒ **自动删克隆重建**再试（浅克隆缺 blob 的已知死结）
+#   ③ 每 PXREPO_GC_EVERY 轮成功跑一次 git gc --prune=now（旧版从未 gc：3199 个松散对象 9.8G）
+#   ④ **连续 3 轮失败 ⇒ 发节点总线告警**（旧版失败只写 journal，连挂 4h 是东月发现的）
+#   状态与日志：$CACHE/state/ · $CACHE/alert.log · $CACHE/gc.log · $CACHE/fetch.stderr
 # ============================================================
 set -euo pipefail
 
@@ -38,13 +50,14 @@ REPO_SLUG="${PXREPO_REPO:-NanzhanGroup/PuXian}"
 REMOTE_URL="https://github.com/${REPO_SLUG}.git"
 DL_BASE="https://github.com/${REPO_SLUG}/releases/download"
 
-DEST=""; WORK=""; DRY=0
+DEST=""; WORK=""; CACHE=""; DRY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dest) DEST="${2:-}"; shift 2 ;;
     --work) WORK="${2:-}"; shift 2 ;;
+    --cache) CACHE="${2:-}"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -euo pipefail/p' "$0" | head -n -1; exit 0 ;;
     *) echo "❌ 未知参数: $1" >&2; exit 2 ;;
   esac
 done
@@ -52,6 +65,9 @@ done
 WORK="${WORK:-/var/tmp/pxrepo-mirror}"
 # --dest 必须与 --work 分离（否则暂存目录会被软镜像一起带走 / 互相递归）
 case "$DEST/" in "$WORK"/*) echo "❌ --dest 不能位于 --work（$WORK）内" >&2; exit 2 ;; esac
+# 克隆目录（持久）与暂存目录（临时）分离 —— 见文件头 2026-12-01 自愈改造 ①
+CACHE="${CACHE:-${PXREPO_CACHE:-$(cd "$(dirname "$0")" && pwd)/cache}}"
+case "$DEST/" in "$CACHE"/*) echo "❌ --dest 不能位于 --cache（$CACHE）内" >&2; exit 2 ;; esac
 
 log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
 die() { log "❌ $*"; exit 1; }
@@ -61,14 +77,68 @@ for c in git curl sha256sum rsync rpm tar; do
 done
 
 STAGING="$WORK/staging"
-CLONE="$WORK/repo"
-LOCK="$WORK/lock"
-mkdir -p "$WORK"
+CLONE="$CACHE/repo"
+# 锁跟着**克隆**走（而不是 WORK）：两个实例即使 --work 不同、克隆仍是同一份，
+# 必须互斥（2026-12-01 实测：手动干跑 --work 与 timer 不同 ⇒ 两边同时 fetch 撞 shallow.lock）
+LOCK="$CACHE/lock"
+mkdir -p "$WORK" "$CACHE"
 exec 9>"$LOCK"
 flock -n 9 || die "另一个 pxrepo_mirror 正在运行（$LOCK）"
 
-cleanup() { [ "${PXREPO_KEEP_STAGING:-0}" = 1 ] || rm -rf "$STAGING"; }
-trap cleanup EXIT
+# >>> sync-selfheal >>>  （自愈 / 告警 / 克隆维护；selftest_fetch_selfheal.sh 按此标记抽取本段做离线回归）
+STATE_DIR="$CACHE/state"
+FAIL_FILE="$STATE_DIR/consecutive-failures"
+ROUND_FILE="$STATE_DIR/rounds-since-gc"
+GC_EVERY="${PXREPO_GC_EVERY:-24}"
+mkdir -p "$STATE_DIR"
+
+bus_alert() {   # $1 = 告警正文（发本机节点总线：落收件箱 ⇒ 唤醒智能体，不再静默）
+  local core="/data/app/ws/core/ws-core"
+  if [ ! -x "$core" ]; then log "📣 告警（总线不可用，仅落日志）：$1"; return 0; fi
+  if ( cd /data/app/ws && WS_PATH=/data/app/ws "$core" -bus-send wsa-chenxi -bus-text "$1" ) \
+        >>"$CACHE/alert.log" 2>&1; then
+    log "📣 已发节点总线告警（收件 wsa-chenxi，详见 $CACHE/alert.log）"
+  else
+    log "⚠ 节点总线告警发送失败（详见 $CACHE/alert.log）；正文：$1"
+  fi
+  return 0
+}
+
+maybe_gc() {
+  local n loose
+  n="$(cat "$ROUND_FILE" 2>/dev/null || echo 0)"; n=$(( n + 1 ))
+  if [ "$n" -lt "$GC_EVERY" ]; then echo "$n" > "$ROUND_FILE"; return 0; fi
+  loose="$(git -C "$CLONE" count-objects 2>/dev/null | awk '{print $1}' || true)"
+  log "⑧ 克隆维护：每 ${GC_EVERY} 轮一次 git gc（松散对象 ${loose:-?} 个，$CLONE）"
+  if timeout 900 git -C "$CLONE" gc --prune=now --quiet >>"$CACHE/gc.log" 2>&1; then
+    log "   ✅ gc 完成：克隆 $(du -sh "$CLONE" 2>/dev/null | awk '{print $1}')（日志 $CACHE/gc.log）"
+  else
+    log "   ⚠ gc 失败或超时（不影响本轮同步，日志 $CACHE/gc.log）"
+  fi
+  echo 0 > "$ROUND_FILE"
+  return 0
+}
+
+on_exit() {
+  local rc=$? n
+  [ "${PXREPO_KEEP_STAGING:-0}" = 1 ] || rm -rf "$STAGING"
+  if [ "$rc" -eq 0 ]; then
+    echo 0 > "$FAIL_FILE"
+    maybe_gc || true
+  else
+    n="$(cat "$FAIL_FILE" 2>/dev/null || echo 0)"; n=$(( n + 1 )); echo "$n" > "$FAIL_FILE"
+    log "❌ 本轮失败（连续第 $n 轮，DEST 保持上一版）"
+    if [ "$n" -ge 3 ]; then
+      bus_alert "【晨曦·pxrepo-sync】PuXian 镜像同步已连续 ${n} 轮失败（5min 一轮，DEST 保持上一版）。排查：journalctl -u pxrepo-sync -n 50；克隆 $CLONE。"
+      echo 0 > "$FAIL_FILE"
+    fi
+  fi
+  return 0
+}
+trap on_exit EXIT
+# 被 systemd 超时/人工 kill 时也要走 on_exit 计一次失败（否则「卡死」永远不告警）
+trap 'log "⚠ 收到终止信号，按失败收口"; exit 1' TERM INT
+# <<< sync-selfheal <<<
 
 # ---------- 1. 权威版本：远端 tag 中最高者 ----------
 log "① 解析远端 tag（$REPO_SLUG）"
@@ -199,16 +269,86 @@ else
 fi
 
 # ---------- 1b. 公用：浅取 gh-pages / 站点根文件指纹 ----------
-# fetch_pages 幂等：无变化时是秒级空转；跑完 FETCH_HEAD = gh-pages tip。
-fetch_pages() {
+# >>> fetch-selfheal >>>  （selftest_fetch_selfheal.sh 按此标记抽取本段做离线回归，勿删改标记行）
+# 2026-12-01 事故：gh-pages 新增空文件（.nojekyll）后，`fetch --depth 1` 的浅克隆协商
+#   让远端认为「客户端已有该对象」而不发 ⇒
+#     fatal: missing blob object 'e69de29…' / error: remote did not send all necessary objects
+#   脚本 status=1 退出且**永不自愈**（连挂 4h，05:26 才被下一轮侥幸补齐）。
+# 处置：判为对象不全 ⇒ 删克隆重建（约 1 分钟）再试；网络类错误只重试一次，不白扔克隆。
+FETCH_ERR="$CACHE/fetch.stderr"
+fetch_err_text() { { tr '\n' ' ' <"$FETCH_ERR" 2>/dev/null || true; } | cut -c1-400; }
+
+fetch_pages_once() {   # 幂等：无变化时秒级空转；成功后 FETCH_HEAD = gh-pages tip
   if [ -d "$CLONE/.git" ]; then
-    git -C "$CLONE" fetch -q --depth 1 origin gh-pages
+    git -C "$CLONE" fetch -q --depth 1 origin gh-pages 2>"$FETCH_ERR"
   else
     mkdir -p "$CLONE"; git -C "$CLONE" init -q
     git -C "$CLONE" remote add origin "$REMOTE_URL" 2>/dev/null || true
-    git -C "$CLONE" fetch -q --depth 1 origin gh-pages
+    git -C "$CLONE" fetch -q --depth 1 origin gh-pages 2>"$FETCH_ERR"
   fi
 }
+
+err_is_missing() {   # $1 = fetch stderr ⇒ 是否「本地克隆坏了」类致命错误
+  case "$1" in
+    *"missing blob"*|*"necessary objects"*|*"could not be found"*|*"unable to read"*|*"not a git repository"*) return 0 ;;
+  esac
+  return 1
+}
+
+err_is_stale_lock() {   # 上一轮被强杀（超时/OOM/手杀）留下的 *.lock
+  case "$1" in *"lock': File exists"*|*"lock\": File exists"*|*"Unable to create"*"lock"*) return 0 ;; esac
+  return 1
+}
+
+clean_stale_locks() {   # 只在本进程持 flock 时调（= 没有另一个同步器在跑），清掉残留 *.lock
+  local n
+  n="$(find "$CLONE/.git" -name '*.lock' -type f 2>/dev/null | wc -l)"
+  [ "$n" -gt 0 ] || return 0
+  find "$CLONE/.git" -name '*.lock' -type f -print -delete 2>/dev/null | sed 's/^/      🧹 清理残留锁: /' >&2
+}
+
+clone_objects_missing() {   # 不依赖错误文案：直接查本地对象完整性（文案随 git 版本变）
+  local out
+  [ -d "$CLONE/.git" ] || return 0
+  out="$(git -C "$CLONE" fsck --connectivity-only --no-progress 2>&1 || true)"
+  case "$out" in
+    *"missing blob"*|*"missing tree"*|*"missing commit"*|*"broken link"*|*"could not be found"*)
+      printf '%s\n' "$out" | grep -E 'missing|broken|not be found' | head -3 | sed 's/^/      /' >&2
+      return 0 ;;
+  esac
+  return 1
+}
+
+reclone() {
+  log "   ↻ 判定本地克隆对象不全 ⇒ 删除并重建：$CLONE（约 1 分钟）"
+  # 不用 rm -rf：ws-secd 对 /data 下任何 rm -r 一律 block（会话内手工重跑会被拦）
+  # ⇒ 用 find -delete 清空后 rmdir（与清 gatevm 运行树同一口径）
+  [ -d "$CLONE" ] && { find "$CLONE" -mindepth 1 -delete 2>/dev/null || true; rmdir "$CLONE" 2>/dev/null || true; }
+  fetch_pages_once || die "重建克隆后 fetch 仍失败：$(fetch_err_text)"
+  log "   ✅ 重建后 fetch 成功（$(du -sh "$CLONE" 2>/dev/null | awk '{print $1}')）"
+}
+
+fetch_pages() {
+  local err
+  if fetch_pages_once; then return 0; fi
+  err="$(fetch_err_text)"
+  log "   ⚠ fetch 失败：$err"
+  if err_is_stale_lock "$err"; then
+    log "   ↻ 上一轮被强杀留下的 *.lock ⇒ 清理后重试（本进程已持 flock，无并发）"
+    clean_stale_locks
+    fetch_pages_once && return 0
+    err="$(fetch_err_text)"
+    log "   ⚠ 清理后仍失败：$err"
+  fi
+  if err_is_missing "$err" || clone_objects_missing; then
+    reclone
+    return 0
+  fi
+  log "   ↻ 非对象损坏类错误（网络/限流），5s 后重试一次"
+  sleep 5
+  fetch_pages_once || die "fetch 重试仍失败：$(fetch_err_text)"
+}
+# <<< fetch-selfheal <<<
 
 # >>> rootfiles-fresh >>>  （selftest_pxrepo_mirror.sh 按此标记抽取本段做离线回归，勿删改标记行）
 # 站点根文件（index.html / install-rpm.sh）与版本号无关：只比 version.json 会把
@@ -246,11 +386,37 @@ if [ -f "$DEST/version.json" ]; then
     #   直接 exit 0 ⇒ 修复永远到不了站点。故按内容指纹判定。
     fetch_pages
     STALE_ROOT="$(rootfiles_stale "$CLONE" FETCH_HEAD "$DEST" index.html install-rpm.sh)"
-    if [ -z "$STALE_ROOT" ]; then
+    # ⚠ 2026-12-17 实测踩到：同一 tag 的 Release 资产会被**事后补挂**（东月给 v0.2.519
+    #   补了 PuXianWin-0.2.519-x86_64.zip；tag 没变、根文件没变 ⇒ 短路永远看不到它）。
+    #   短路前再看一眼 Release 的 Windows 工包是否已在 DEST 登记；API 取不到就按原样短路。
+    REL_WIN=""
+    REL_A64=""
+    REL_MACX=""
+    REL_MACA=""
+    if _rel="$(curl -fsSL "https://api.github.com/repos/$REPO_SLUG/releases/tags/$TAG" 2>/dev/null)"; then
+      REL_WIN="$(printf '%s\n' "$_rel" | grep -oE '"name"[[:space:]]*:[[:space:]]*"(PuXianWin-[^"]*|puxian-[^"]*-windows-[^"]*)\.zip"' | head -1 | sed -E 's/^.*:[[:space:]]*"(.*)"$/\1/' || true)"
+      REL_A64="$(printf '%s\n' "$_rel" | grep -oE '"name"[[:space:]]*:[[:space:]]*"(puxian-[^"]*-linux-aarch64-bootstrap|puxian-bootstrap-aarch64-[^"]*)\.tar\.gz"' | head -1 | sed -E 's/^.*:[[:space:]]*"(.*)"$/\1/' || true)"
+    REL_MACX="$(printf '%s\n' "$_rel" | grep -oE '"name"[[:space:]]*:[[:space:]]*"puxian-[^"]*-macos-x86_64\.tar\.gz"' | head -1 | sed -E 's/^.*:[[:space:]]*"(.*)"$/\1/' || true)"
+    REL_MACA="$(printf '%s\n' "$_rel" | grep -oE '"name"[[:space:]]*:[[:space:]]*"puxian-[^"]*-macos-arm64\.tar\.gz"' | head -1 | sed -E 's/^.*:[[:space:]]*"(.*)"$/\1/' || true)"
+    fi
+    DEST_WIN="$(grep -oE '"windows_zip"[[:space:]]*:[[:space:]]*"[^"]*"' "$DEST/version.json" 2>/dev/null | head -1 | sed -E 's/^.*:[[:space:]]*"(.*)"$/\1/' || true)"
+    DEST_A64="$(grep -oE '"bootstrap_aarch64_tarball"[[:space:]]*:[[:space:]]*"[^"]*"' "$DEST/version.json" 2>/dev/null | head -1 | sed -E 's/^.*:[[:space:]]*"(.*)"$/\1/' || true)"
+    DEST_MACX="$(grep -oE '"macos_x86_64_tarball"[[:space:]]*:[[:space:]]*"[^"]*"' "$DEST/version.json" 2>/dev/null | head -1 | sed -E 's/^.*:[[:space:]]*"(.*)"$/\1/' || true)"
+    DEST_MACA="$(grep -oE '"macos_arm64_tarball"[[:space:]]*:[[:space:]]*"[^"]*"' "$DEST/version.json" 2>/dev/null | head -1 | sed -E 's/^.*:[[:space:]]*"(.*)"$/\1/' || true)"
+    if [ -n "$REL_WIN" ] && [ "$DEST_WIN" != "releases/$REL_WIN" ]; then
+      log "⚠ 版本未变（$TAG）但 Release 补挂了 Windows 工包 $REL_WIN（DEST 现登记：${DEST_WIN:-空}）⇒ 继续同步（本次会重走完整校验）"
+    elif [ -n "$REL_A64" ] && [ "$DEST_A64" != "releases/$REL_A64" ]; then
+      log "⚠ 版本未变（$TAG）但 Release 补挂了 aarch64 引导包 $REL_A64（DEST 现登记：${DEST_A64:-空}）⇒ 继续同步（本次会重走完整校验）"
+    elif [ -n "$REL_MACX" ] && [ "$DEST_MACX" != "releases/$REL_MACX" ]; then
+      log "⚠ 版本未变（$TAG）但 Release 有 macOS x86_64 包 $REL_MACX（DEST 现登记：${DEST_MACX:-空}）⇒ 继续同步（本次会重走完整校验）"
+    elif [ -n "$REL_MACA" ] && [ "$DEST_MACA" != "releases/$REL_MACA" ]; then
+      log "⚠ 版本未变（$TAG）但 Release 有 macOS arm64 包 $REL_MACA（DEST 现登记：${DEST_MACA:-空}）⇒ 继续同步（本次会重走完整校验）"
+    elif [ -n "$STALE_ROOT" ]; then
+      log "⚠ 版本未变（$TAG）但站点根文件有更新：$STALE_ROOT ⇒ 继续同步（本次会重走完整校验）"
+    else
       log "✅ DEST 已是 $TAG 且站点根文件一致 —— 无变化，退出"
       exit 0
     fi
-    log "⚠ 版本未变（$TAG）但站点根文件有更新：$STALE_ROOT ⇒ 继续同步（本次会重走完整校验）"
   fi
 fi
 
@@ -344,27 +510,44 @@ SHORT="$(printf '%s' "$SHA" | cut -c1-8)"
 REL_JSON="$WORK/rel-$TAG.json"
 TARBALL=""
 A64_TARBALL=""
+MACX_TARBALL=""
+MACA_TARBALL=""
 # >>> asset-select >>>
-# 从一个 GitHub Release JSON 里挑出**两类**资产名（M277 · 用户报障）：
-#   · main = 主发布包（`puxian-<ver>-linux-x86_64.tar.gz`；旧名 puxian-<ver>-<sha>.tar.gz 兼容）
-#   · a64  = aarch64 官方引导包（`puxian-<ver>-linux-aarch64-bootstrap.tar.gz`；旧名 puxian-bootstrap-aarch64-<tag>.tar.gz 兼容）
+# 从一个 GitHub Release JSON 里挑出**五类**资产名（M277 · 用户报障；2026-12-26 加 macx/maca 两类）：
+#   · main = 主发布包（M532 起 `puxian-<ver>-linux-x86_64.tar.gz`；旧名 `puxian-<ver>-<sha>.tar.gz`）
+#   · a64  = aarch64 官方引导包（M532 起 `puxian-<ver>-linux-aarch64-bootstrap.tar.gz`；旧名 `puxian-bootstrap-aarch64-<tag>.tar.gz`）
+#   · win  = Windows 开发工具包（M532 起 `puxian-<ver>-windows-x86_64.zip`；旧名 `PuXianWin-<ver>-x86_64.zip`）
+#   · macx = macOS x86_64 包（M540 起 `puxian-<ver>-macos-x86_64.tar.gz`）
+#   · maca = macOS arm64 包（M540 起 `puxian-<ver>-macos-arm64.tar.gz`）
+#   ⚠ 2026-12-26 用户报障：M540 起 Release 多了两个 macOS 包，本脚本原先只认三类 ⇒ 镜像一直少两个包
+#     （sha256sums.txt 列 5 行、镜像只落地 3 个 ⇒ sha256sum -c 报 2 条 FAILED）。本次补 macx/maca 两类。
 # ⚠️ 修前只取「**第一个** .tar.gz」⇒ aarch64 包**从未进过镜像**
 #    （用户 2026-10-06 报障：openEuler aarch64 上提示「aarch64 包不在镜像上」）。
 # 本段被 `packaging/selftest_pxrepo_mirror.sh` **抽取**做离线回归（勿删标记行）。
-pick_release_assets() {   # $1=release JSON 路径 → 两行 "main\t<名>" / "a64\t<名>"
-  grep -oE '"name"[[:space:]]*:[[:space:]]*"[^"]*\.tar\.gz"' "$1" 2>/dev/null \
+pick_release_assets() {   # $1=release JSON 路径 → 五行 "main\t<名>" / "a64\t<名>" / "win\t<名>" / "macx\t<名>" / "maca\t<名>"
+  grep -oE '"name"[[:space:]]*:[[:space:]]*"[^"]*\.(tar\.gz|zip)"' "$1" 2>/dev/null \
     | sed -E 's/^"name"[[:space:]]*:[[:space:]]*"//; s/"$//' \
     | awk '
-        /-linux-aarch64-bootstrap\.tar\.gz$/ { if (a64 == "") a64 = $0; next }
-        /^puxian-bootstrap-aarch64-/ { if (a64 == "") a64 = $0; next }
-        /\.tar\.gz$/                { if (main == "") main = $0 }
-        END { printf "main\t%s\na64\t%s\n", main, a64 }'
+        # M532 统一命名 puxian-<ver>-<os>-<arch>[-<变体>].<ext>：新名优先，≤ v0.2.531 旧名回退
+        /^puxian-.*-linux-aarch64-bootstrap\.tar\.gz$/ { if (a64 == "") a64 = $0; next }
+        /^puxian-bootstrap-aarch64-/                  { if (a64 == "") a64 = $0; next }
+        /^puxian-.*-linux-x86_64\.tar\.gz$/            { if (main == "") main = $0; next }
+        /^puxian-.*-windows-x86_64\.zip$/              { if (win == "") win = $0; next }
+        /^puxian-.*-windows-x86_64-.*\.zip$/           { if (winv == "") winv = $0; next }
+        /^PuXianWin-.*\.zip$/                          { if (win == "") win = $0; next }
+        /^puxian-.*-macos-x86_64\.tar\.gz$/            { if (macx == "") macx = $0; next }
+        /^puxian-.*-macos-arm64\.tar\.gz$/             { if (maca == "") maca = $0; next }
+        /\.tar\.gz$/                                   { if (main == "") main = $0 }
+        END { if (win == "") win = winv; printf "main\t%s\na64\t%s\nwin\t%s\nmacx\t%s\nmaca\t%s\n", main, a64, win, macx, maca }'
 }
 # <<< asset-select <<<
 if curl -fsSL -o "$REL_JSON" "https://api.github.com/repos/$REPO_SLUG/releases/tags/$TAG" 2>/dev/null; then
   _assets="$(pick_release_assets "$REL_JSON")"
   TARBALL="$(printf '%s\n' "$_assets" | awk -F'\t' '$1=="main"{print $2}')"
   A64_TARBALL="$(printf '%s\n' "$_assets" | awk -F'\t' '$1=="a64"{print $2}')"
+  WIN_ZIP="$(printf '%s\n' "$_assets" | awk -F'\t' '$1=="win"{print $2}')"
+  MACX_TARBALL="$(printf '%s\n' "$_assets" | awk -F'\t' '$1=="macx"{print $2}')"
+  MACA_TARBALL="$(printf '%s\n' "$_assets" | awk -F'\t' '$1=="maca"{print $2}')"
   [ -n "$TARBALL" ] || die "GitHub API 响应里没有主 .tar.gz 资产（tag=$TAG，原始响应留在 $REL_JSON）"
   log "   资产名（API 真值）= $TARBALL"
   if [ -n "$A64_TARBALL" ]; then
@@ -372,28 +555,64 @@ if curl -fsSL -o "$REL_JSON" "https://api.github.com/repos/$REPO_SLUG/releases/t
   else
     log "   ℹ️ 该 Release 无 aarch64 引导包资产（老 tag 可能确实没有）"
   fi
+  if [ -n "$WIN_ZIP" ]; then
+    log "   Windows 工包（API 真值）= $WIN_ZIP"
+  else
+    log "   ℹ️ 该 Release 无 Windows 工包资产（0.2.475 之前没有）"
+  fi
+  if [ -n "$MACX_TARBALL" ]; then
+    log "   macOS x86_64 包（API 真值）= $MACX_TARBALL"
+  else
+    log "   ℹ️ 该 Release 无 macOS x86_64 包资产（M540 之前没有）"
+  fi
+  if [ -n "$MACA_TARBALL" ]; then
+    log "   macOS arm64 包（API 真值）= $MACA_TARBALL"
+  else
+    log "   ℹ️ 该 Release 无 macOS arm64 包资产（M540 之前没有）"
+  fi
 else
-  log "   ⚠ GitHub API 不可用（限流/离线）⇒ 退回按短 SHA 猜资产名（8 位 / 7 位各试一次）"
+  log "   ⚠ GitHub API 不可用（限流/离线）⇒ 退回按名猜资产（M532 新命名优先，旧名回退）"
   _v="${TAG#v}"
-  # M532 新命名优先：puxian-<ver>-linux-x86_64.tar.gz；404 再回退旧名（短 SHA 8/7 位）
+  # 主包：M532 起 puxian-<ver>-linux-x86_64.tar.gz（不带 sha）；旧名 puxian-<ver>-<短 SHA>.tar.gz（8 位 / 7 位各试一次）
   _c="puxian-${_v}-linux-x86_64.tar.gz"
-  if curl -fsS -L -r 0-0 -o /dev/null "$DL_BASE/$TAG/$_c" 2>/dev/null; then TARBALL="$_c"
+  if curl -fsS -L -r 0-0 -o /dev/null "$DL_BASE/$TAG/$_c" 2>/dev/null; then
+    TARBALL="$_c"
   else
-  for _n in 8 7; do
-    _c="puxian-${_v}-$(printf '%s' "$SHA" | cut -c1-$_n).tar.gz"
-    if curl -fsS -L -r 0-0 -o /dev/null "$DL_BASE/$TAG/$_c" 2>/dev/null; then TARBALL="$_c"; break; fi
-  done
+    for _n in 8 7; do
+      _c="puxian-${_v}-$(printf '%s' "$SHA" | cut -c1-$_n).tar.gz"
+      if curl -fsS -L -r 0-0 -o /dev/null "$DL_BASE/$TAG/$_c" 2>/dev/null; then TARBALL="$_c"; break; fi
+    done
   fi
-  [ -n "$TARBALL" ] || die "取不到 $TAG 的 tarball 资产名（API 不可用，短 SHA 8/7 位猜测均 404）"
+  [ -n "$TARBALL" ] || die "取不到 $TAG 的 tarball 资产名（API 不可用，新名与短 SHA 8/7 位猜测均 404）"
   log "   猜中资产名 = $TARBALL"
-  # aarch64 引导包**按 tag 命名**（不含短 SHA）⇒ 猜法固定；取不到只记 ℹ️（老 tag 可能没有）
+  # aarch64 引导包：新名 puxian-<ver>-linux-aarch64-bootstrap.tar.gz；旧名 puxian-bootstrap-aarch64-<tag>.tar.gz
   _a64="puxian-${_v}-linux-aarch64-bootstrap.tar.gz"
-  curl -fsS -L -r 0-0 -o /dev/null "$DL_BASE/$TAG/$_a64" 2>/dev/null || _a64="puxian-bootstrap-aarch64-${TAG}.tar.gz"
   if curl -fsS -L -r 0-0 -o /dev/null "$DL_BASE/$TAG/$_a64" 2>/dev/null; then
-    A64_TARBALL="$_a64"; log "   aarch64 引导包（按 tag 猜中）= $_a64"
+    A64_TARBALL="$_a64"; log "   aarch64 引导包（新名猜中）= $_a64"
   else
-    log "   ℹ️ aarch64 引导包探测 404（老 tag 可能没有）"
+    _a64="puxian-bootstrap-aarch64-${TAG}.tar.gz"
+    if curl -fsS -L -r 0-0 -o /dev/null "$DL_BASE/$TAG/$_a64" 2>/dev/null; then
+      A64_TARBALL="$_a64"; log "   aarch64 引导包（旧名猜中）= $_a64"
+    else
+      log "   ℹ️ aarch64 引导包探测 404（老 tag 可能没有）"
+    fi
   fi
+  # Windows 工包：新名 puxian-<ver>-windows-x86_64.zip 可从 tag 推导；旧名 PuXianWin-<版本> 含工具包版本、不猜
+  _wz="puxian-${_v}-windows-x86_64.zip"
+  if curl -fsS -L -r 0-0 -o /dev/null "$DL_BASE/$TAG/$_wz" 2>/dev/null; then
+    WIN_ZIP="$_wz"; log "   Windows 工包（新名猜中）= $_wz"
+  else
+    WIN_ZIP=""
+    log "   ℹ️ Windows 工包探测 404（旧名不可推导）⇒ 本轮保留 DEST 现役"
+  fi
+  # macOS 两包（M540 起命名可推导）：puxian-<ver>-macos-x86_64|arm64.tar.gz
+  for _mv in macos-x86_64 macos-arm64; do
+    _mz="puxian-${_v}-${_mv}.tar.gz"
+    if curl -fsS -L -r 0-0 -o /dev/null "$DL_BASE/$TAG/$_mz" 2>/dev/null; then
+      case "$_mv" in macos-x86_64) MACX_TARBALL="$_mz" ;; macos-arm64) MACA_TARBALL="$_mz" ;; esac
+      log "   macOS 包（新名猜中）= $_mz"
+    fi
+  done
 fi
 TAR_URL="$DL_BASE/$TAG/$TARBALL"
 mkdir -p "$STAGING/releases"
@@ -416,16 +635,68 @@ if [ -n "$A64_TARBALL" ]; then
     || die "下载 aarch64 引导包 $A64_TARBALL 失败（资产存在但取不下来）"
   A64_SUM="$(sha256sum "$STAGING/releases/$A64_TARBALL" | awk '{print $1}')"
   A64_SIZE="$(stat -c%s "$STAGING/releases/$A64_TARBALL" 2>/dev/null || echo 0)"
-  # 校验值来源**两选一**：优先同名 .sha256 资产；否则查 sha256sums.txt
-  A64_GOT=""
-  if curl -fsSL --retry 2 -o "$WORK/$A64_TARBALL.sha256" "$DL_BASE/$TAG/$A64_TARBALL.sha256" 2>/dev/null; then
+  # 校验值来源：M532 起只有 sha256sums.txt（覆盖全部资产，不再挂单件 .sha256）；≤ v0.2.531 回退 .sha256 资产
+  A64_GOT="$(grep -F "$A64_TARBALL" "$STAGING/releases/sha256sums.txt" | awk '{print $1}' | head -1 || true)"
+  if [ -z "$A64_GOT" ] && curl -fsSL --retry 2 -o "$WORK/$A64_TARBALL.sha256" "$DL_BASE/$TAG/$A64_TARBALL.sha256" 2>/dev/null; then
     A64_GOT="$(awk 'NF>=1{print $1; exit}' "$WORK/$A64_TARBALL.sha256" 2>/dev/null || true)"
   fi
-  [ -n "$A64_GOT" ] || A64_GOT="$(grep -F "$A64_TARBALL" "$STAGING/releases/sha256sums.txt" | awk '{print $1}' | head -1)"
-  [ -n "$A64_GOT" ] || die "aarch64 引导包**在发布里**却**找不到校验值**（既无 .sha256 资产、也不在 sha256sums.txt）⇒ 拒绝放行"
+  [ -n "$A64_GOT" ] || die "aarch64 引导包**在发布里**却**找不到校验值**（sha256sums.txt 无、也无 .sha256 资产）⇒ 拒绝放行"
   [ "$A64_SUM" = "$A64_GOT" ] || die "aarch64 引导包校验失败：实测 $A64_SUM ≠ 登记 $A64_GOT"
   log "   ✅ aarch64 引导包 sha256 = $A64_SUM（$(( A64_SIZE / 1048576 )) MB）"
 fi
+
+# ── 4c. Windows 开发工具包（0.2.475 起随 Release 发布）──────────────
+#   存在 ⇒ 必须下载并校验（判定不了不许放行）；不存在 ⇒ ℹ️ 记一行继续。
+#   命名：≤ v0.2.531 形如 PuXianWin-0.3.17-x86_64.zip；M532 起 puxian-<ver>-windows-x86_64.zip。
+#   校验值来源：M532 起 sha256sums.txt 覆盖全部资产；≤ v0.2.531 回退同名 .sha256 资产。
+WIN_SUM=""; WIN_SIZE=""
+if [ -n "$WIN_ZIP" ]; then
+  curl -fsSL --retry 3 --retry-delay 5 -o "$STAGING/releases/$WIN_ZIP" "$DL_BASE/$TAG/$WIN_ZIP" \
+    || die "下载 Windows 工包 $WIN_ZIP 失败（资产存在但取不下来）"
+  WIN_SUM="$(sha256sum "$STAGING/releases/$WIN_ZIP" | awk '{print $1}')"
+  WIN_SIZE="$(stat -c%s "$STAGING/releases/$WIN_ZIP" 2>/dev/null || echo 0)"
+  WIN_GOT="$(grep -F "$WIN_ZIP" "$STAGING/releases/sha256sums.txt" | awk '{print $1}' | head -1 || true)"
+  if [ -z "$WIN_GOT" ]; then
+    if curl -fsSL --retry 2 -o "$STAGING/releases/$WIN_ZIP.sha256" "$DL_BASE/$TAG/$WIN_ZIP.sha256" 2>/dev/null; then
+      WIN_GOT="$(awk 'NF>=1{print $1; exit}' "$STAGING/releases/$WIN_ZIP.sha256" 2>/dev/null || true)"
+    fi
+  fi
+  [ -n "$WIN_GOT" ] || die "Windows 工包在发布里却找不到校验值（sha256sums.txt 无、也无 .sha256 资产）⇒ 拒绝放行"
+  [ "$WIN_SUM" = "$WIN_GOT" ] || die "Windows 工包校验失败：实测 $WIN_SUM ≠ 登记 $WIN_GOT"
+  log "   ✅ Windows 工包 sha256 = $WIN_SUM（$(( WIN_SIZE / 1048576 )) MB）"
+fi
+
+# ── 4d. macOS 包（M540 起随 Release 发布：macos-x86_64 + macos-arm64）──────
+#   2026-12-26 用户报障「镜像上 v0.2.542 缺两个 macOS 包」：本脚本原先只认三类资产
+#   （main/a64/win）⇒ M540 起的 macOS 资产从未进镜像，sha256sums.txt 有 5 行却只落地 3 个
+#   ⇒ 镜像上 sha256sum -c 恒报 2 条 FAILED。补：存在 ⇒ 必须下载并校验；不存在 ⇒ ℹ️ 记一行继续。
+#   校验值来源：sha256sums.txt（M540 起覆盖全部资产；无 macOS 单件 .sha256 资产）。
+MACX_SUM=""; MACX_SIZE=""; MACA_SUM=""; MACA_SIZE=""
+for _mk in macx maca; do
+  if [ "$_mk" = macx ]; then _mt="$MACX_TARBALL"; else _mt="$MACA_TARBALL"; fi
+  [ -n "$_mt" ] || { log "   ℹ️ 该 Release 无 macOS $( [ "$_mk" = macx ] && echo x86_64 || echo arm64 ) 包"; continue; }
+  curl -fsSL --retry 3 --retry-delay 5 -o "$STAGING/releases/$_mt" "$DL_BASE/$TAG/$_mt" \
+    || die "下载 macOS 包 $_mt 失败（资产存在但取不下来）"
+  _ms="$(sha256sum "$STAGING/releases/$_mt" | awk '{print $1}')"
+  _msz="$(stat -c%s "$STAGING/releases/$_mt" 2>/dev/null || echo 0)"
+  _mg="$(grep -F "$_mt" "$STAGING/releases/sha256sums.txt" | awk '{print $1}' | head -1 || true)"
+  [ -n "$_mg" ] || die "macOS 包 $_mt 在发布里却找不到校验值（sha256sums.txt 无）⇒ 拒绝放行"
+  [ "$_ms" = "$_mg" ] || die "macOS 包 $_mt 校验失败：实测 $_ms ≠ 登记 $_mg"
+  log "   ✅ macOS 包 $_mt sha256 = $_ms（$(( _msz / 1048576 )) MB）"
+  if [ "$_mk" = macx ]; then MACX_SUM="$_ms"; MACX_SIZE="$_msz"; else MACA_SUM="$_ms"; MACA_SIZE="$_msz"; fi
+done
+
+# ── 4e. sha256sums.txt 全覆盖复核（2026-12-26 加）────────────────────────
+#   口径：sha256sums.txt 列出的**每一个**资产都必须在 STAGING/releases 落地且校验通过。
+#   防的正是本次事故：Release 多了新资产而脚本没跟上 ⇒ 镜像残缺却照报成功。
+_sums_out="$( cd "$STAGING/releases" && sha256sum -c sha256sums.txt 2>&1 || true )"
+_sums_bad="$( printf '%s\n' "$_sums_out" | grep -v ': OK$' || true )"
+if [ -n "$_sums_bad" ]; then
+  printf '%s\n' "$_sums_bad" | sed 's/^/      /' >&2
+  die "sha256sums.txt 未全覆盖（$(printf '%s\n' "$_sums_bad" | wc -l) 条不 OK）⇒ 镜像会残缺，拒绝放行"
+fi
+_sums_n="$(grep -c . "$STAGING/releases/sha256sums.txt" || true)"
+log "   ✅ sha256sums.txt 全覆盖：$_sums_n 条全部 OK"
 
 # ---------- 5. 校验 RPM 仓库（签名 + 元数据） ----------
 # M168：目录集合由「写死 7/9」改为「7/9 + 实际存在的 openeuler/<ver>」——
@@ -542,7 +813,16 @@ cat > "$STAGING/version.json" <<JSON
   "registry": { "included": $REG_FOUND, "files": $REG_N, "base": "registry/" },
   "bootstrap_aarch64_tarball": "$A64_REL",
   "bootstrap_aarch64_sha256": "$A64_SUM",
-  "bootstrap_aarch64_size": ${A64_SIZE:-0}
+  "bootstrap_aarch64_size": ${A64_SIZE:-0},
+  "windows_zip": "${WIN_ZIP:+releases/$WIN_ZIP}",
+  "windows_zip_sha256": "$WIN_SUM",
+  "windows_zip_size": ${WIN_SIZE:-0},
+  "macos_x86_64_tarball": "${MACX_TARBALL:+releases/$MACX_TARBALL}",
+  "macos_x86_64_sha256": "$MACX_SUM",
+  "macos_x86_64_size": ${MACX_SIZE:-0},
+  "macos_arm64_tarball": "${MACA_TARBALL:+releases/$MACA_TARBALL}",
+  "macos_arm64_sha256": "$MACA_SUM",
+  "macos_arm64_size": ${MACA_SIZE:-0}
 }
 JSON
 log "⑤ version.json 就绪（rpm_repo: $RPM_REPO_JSON）"
@@ -577,7 +857,24 @@ else
   REG_EXCL+=(--exclude=/registry/)
   log "   registry/ 不在 STAGING ⇒ --exclude=/registry/ 保护 DEST 现役内容"
 fi
-rsync -a --delete "${REG_EXCL[@]}" --exclude=/rpm/ "$STAGING/" "$DEST/"
+# Windows 工包：本轮没取到（老 tag / API 降级）时**护住** DEST 现役，别被 --delete 删掉
+WIN_EXCL=()
+if [ -n "${WIN_ZIP:-}" ]; then
+  log "   Windows 工包随 STAGING 同步：$WIN_ZIP"
+else
+  WIN_EXCL+=(--exclude=/releases/PuXianWin-*.zip --exclude=/releases/PuXianWin-*.zip.sha256 \
+             '--exclude=/releases/puxian-*-windows-*.zip' '--exclude=/releases/puxian-*-windows-*.zip.sha256')
+  log "   本轮无 Windows 工包 ⇒ --exclude 保护 DEST 现役"
+fi
+# macOS 两包同理：本轮没取到（老 tag）⇒ --exclude 护住 DEST 现役
+MAC_EXCL=()
+if [ -n "${MACX_TARBALL:-}${MACA_TARBALL:-}" ]; then
+  log "   macOS 包随 STAGING 同步：${MACX_TARBALL:-无} ${MACA_TARBALL:-无}"
+else
+  MAC_EXCL+=(--exclude='/releases/puxian-*-macos-*.tar.gz')
+  log "   本轮无 macOS 包（老 tag）⇒ --exclude 保护 DEST 现役"
+fi
+rsync -a --delete "${REG_EXCL[@]}" "${WIN_EXCL[@]}" "${MAC_EXCL[@]}" --exclude=/rpm/ "$STAGING/" "$DEST/"
 
 # ---------- 8. 落地复核 ----------
 log "⑦ 落地复核"
@@ -591,5 +888,28 @@ if [ -n "$A64_REL" ]; then
     || die "落地后 aarch64 引导包 sha256 不一致"
   grep -q "\"bootstrap_aarch64_tarball\": \"$A64_REL\"" "$DEST/version.json" \
     || die "落地后 version.json 未登记 aarch64 引导包"
+fi
+# Windows 工包同理：本轮同步了就必须真在 DEST 且 sha256 一致
+if [ -n "${WIN_ZIP:-}" ]; then
+  [ -f "$DEST/releases/$WIN_ZIP" ] || die "Windows 工包未落到 DEST：$WIN_ZIP"
+  [ "$(sha256sum "$DEST/releases/$WIN_ZIP" | awk '{print $1}')" = "$WIN_SUM" ] \
+    || die "落地后 Windows 工包 sha256 不一致"
+  grep -q "\"windows_zip\": \"releases/$WIN_ZIP\"" "$DEST/version.json" \
+    || die "落地后 version.json 未登记 Windows 工包"
+fi
+# macOS 两包同理（2026-12-26 加）：本轮同步了就必须真在 DEST 且 sha256 一致
+if [ -n "$MACX_TARBALL" ]; then
+  [ -f "$DEST/releases/$MACX_TARBALL" ] || die "macOS x86_64 包未落到 DEST：$MACX_TARBALL"
+  [ "$(sha256sum "$DEST/releases/$MACX_TARBALL" | awk '{print $1}')" = "$MACX_SUM" ] \
+    || die "落地后 macOS x86_64 包 sha256 不一致"
+  grep -q "\"macos_x86_64_tarball\": \"releases/$MACX_TARBALL\"" "$DEST/version.json" \
+    || die "落地后 version.json 未登记 macOS x86_64 包"
+fi
+if [ -n "$MACA_TARBALL" ]; then
+  [ -f "$DEST/releases/$MACA_TARBALL" ] || die "macOS arm64 包未落到 DEST：$MACA_TARBALL"
+  [ "$(sha256sum "$DEST/releases/$MACA_TARBALL" | awk '{print $1}')" = "$MACA_SUM" ] \
+    || die "落地后 macOS arm64 包 sha256 不一致"
+  grep -q "\"macos_arm64_tarball\": \"releases/$MACA_TARBALL\"" "$DEST/version.json" \
+    || die "落地后 version.json 未登记 macOS arm64 包"
 fi
 log "✅ 完成：$DEST ← $TAG（rpm 7/9 + tarball + version.json）"

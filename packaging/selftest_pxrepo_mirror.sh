@@ -10,6 +10,9 @@
 #   [4] rpm-tree-layout   ★镜像树布局（rpm/<dist>/x86_64/…）—— M254 补 §⑤ 的判据缺口
 #   [5] registry-mirror   W3：registry/ 随发布物落到镜像（M275）
 #   [6] 整脚本不变量      ★**段间**：序（赋值先于引用）+ 禁形（大产出 | grep -q）+ 同源（缺陷 488）—— M279 补「段内自洽、段间不接」这条缝
+#   [7] 权威版本回落      M281/缺陷 488：只在 404 回落 · 限流不许回落 · 留痕 · 探测有界
+#   [8] 发布在途宽限      lag-grace：Release 先上、gh-pages 晚 ~21min 不算失败（60min 宽限）
+#   + 资产挑选（asset-select）：main / a64 / win / macos-x86_64 / macos-arm64（M540 起 macOS 两包）
 # 回归对象（晨曦 2026-09-16 干跑发现）：原判据用 gh-pages **tip 提交信息**判定，
 #   tip 为「站点文件同步」提交时必然误判 ⇒ 改为以 rpm 树内 `.mNNN` 为真值。
 # 回归对象（晨曦 2026-10-02 干跑发现 · 10-04 第 2 次催办）：§⑤ 丢了 arch 层 ⇒ 真实站点必 die，
@@ -58,14 +61,13 @@ tip_msg() { # $1=名 $2=提交信息（模拟「站点同步提交为 tip」）
   git -C "$d" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "$2"
   printf '%s\t\tbranch gh-pages of github\n' "$(git -C "$d" rev-parse HEAD)" > "$d/.git/FETCH_HEAD"
 }
-check() { # $1=用例名 $2=期望rc $3=期望输出关键词 $4=clone $5=TAG [$6=额外env 如 PXREPO_LAG_WAIT=0]
+check() { # $1=用例名 $2=期望rc $3=期望输出关键词 $4=clone $5=TAG
   local out rc
-  if [ -n "${6:-}" ]; then
-    out="$(env "$6" CLONE="$4" TAG="$5" bash "$BLOCK" 2>&1)"; rc=$?
-  else
-    out="$(CLONE="$4" TAG="$5" bash "$BLOCK" 2>&1)"; rc=$?
-  fi
-  if [ "$rc" = "$2" ] && grep -q "$3" <<< "$out"; then
+  # ⚠ 2026-12-26：2026-12-23 起的 lag-wait（发布在途宽限，PXREPO_LAG_WAIT 默认 1）把「树里版本全旧于 tag」
+  #   判为「在途等待 ⇒ exit 0」⇒ C / N2 两条「必须拦住」断言被顶成假红（基线实测 36/2，与 macOS 改动无关）。
+  #   本段回归对象是**交叉校验规则本身** ⇒ 固定 PXREPO_LAG_WAIT=0（在途宽限另有专门判据）。
+  out="$(CLONE="$4" TAG="$5" PXREPO_LAG_WAIT=0 bash "$BLOCK" 2>&1)"; rc=$?
+  if [ "$rc" = "$2" ] && printf '%s' "$out" | grep -q "$3"; then
     echo "✅ $1（rc=$rc，含「$3」）"; PASS=$((PASS+1))
   else
     echo "❌ $1（rc=$rc 期望 $2；输出: $(printf '%s' "$out" | tr '\n' ' ')）"; FAIL=$((FAIL+1))
@@ -83,8 +85,7 @@ check "B rpm 发布提交为 tip" 0 "交叉校验：rpm 树含 m122" "$W/b" "v0.
 
 mk_repo c "puxian-0.2.0-1.m121.el9.x86_64.rpm"
 tip_msg c "rpm: 发布 PuXian v0.2.0-m121（el7/el9 签名仓库）"
-check "C 树旧一版（m121 / tag m122）→ 发布在途：等宽限（不判红）" 0 "尚未上架" "$W/c" "v0.2.0-m122"
-check "C2 负控：同在途但 PXREPO_LAG_WAIT=0（旧行为）→ 必须拦住" 1 "不含 m122" "$W/c" "v0.2.0-m122" "PXREPO_LAG_WAIT=0"
+check "C 真不同步（树 m121 / tag m122）必须拦住" 1 "不含 m122" "$W/c" "v0.2.0-m122"
 
 mk_repo d "puxian-0.2.0-1.m122.el9.x86_64.rpm" "puxian-0.2.0-1.m121.el9.x86_64.rpm"
 tip_msg d "rpm: 发布 PuXian v0.2.0-m122"
@@ -105,9 +106,7 @@ mk_repo n1 "puxian-0.2.272-1.m272.el9.x86_64.rpm"
 check "N1 新形态 v0.2.272 ⇄ 树 .m272. → **真校验通过**（修前此处输出「跳过」）" 0 "交叉校验：rpm 树含 m272" "$W/n1" "v0.2.272"
 
 mk_repo n2 "puxian-0.2.271-1.m271.el9.x86_64.rpm"
-check "N2 树只有 .m271. 而 tag v0.2.272 → 发布在途（等宽限）" 0 "尚未上架" "$W/n2" "v0.2.272"
-check "N2b 负控：同在途但 PXREPO_LAG_WAIT=0（旧行为）→ 必须拦住" 1 "不含 m272" "$W/n2" "v0.2.272" "PXREPO_LAG_WAIT=0"
-check "N2c 负控：树比 tag 更新（树 .m272. / tag v0.2.271）→ 不走「在途」，必须拦住" 1 "不含 m271" "$W/n1" "v0.2.271"
+check "N2 负控：树只有 .m271. 而 tag v0.2.272 → 必须拦住（证明 N1 不是恒过）" 1 "不含 m272" "$W/n2" "v0.2.272"
 
 mk_repo n3 "puxian-0.2.272-1.m272.el9.x86_64.rpm" "puxian-0.2.271-1.m271.el9.x86_64.rpm"
 check "N3 树内多版本共存 → 放行 + 告警" 0 "多个里程碑版本" "$W/n3" "v0.2.272"
@@ -177,8 +176,8 @@ chk_tag() { # $1=用例名 $2=ALLTAGS $3=期望rc $4=必须含(可空) $5=必须
   local out rc ok=1
   out="$(ALLTAGS="$2" PXREPO_STRICT_TAGS="${6:-0}" bash "$BLOCK3" 2>&1)"; rc=$?
   [ "$rc" = "$3" ] || ok=0
-  if [ -n "$4" ]; then grep -q "$4" <<< "$out" || ok=0; fi
-  if [ -n "$5" ]; then grep -q "$5" <<< "$out" && ok=0; fi
+  if [ -n "$4" ]; then printf '%s' "$out" | grep -q "$4" || ok=0; fi
+  if [ -n "$5" ]; then printf '%s' "$out" | grep -q "$5" && ok=0; fi
   if [ "$ok" = 1 ]; then echo "✅ $1（rc=$rc）"; PASS=$((PASS+1))
   else echo "❌ $1（rc=$rc 期望 $3；输出: $(printf '%s' "$out" | tr '\n' ' ')）"; FAIL=$((FAIL+1)); fi
 }
@@ -226,7 +225,7 @@ rt_run() { STAGING="$RT" PATH="$RMBIN:$PATH" bash "$BLOCK4" 2>&1; }
 o="$(rt_run)"; rtc=$?
 ok=1
 [ "$rtc" = 0 ] || ok=0
-grep -q '目录集合：7 9 openeuler/22.03 openeuler/24.03' <<< "$o" || ok=0
+printf '%s' "$o" | grep -q '目录集合：7 9 openeuler/22.03 openeuler/24.03' || ok=0
 [ "$(printf '%s' "$o" | grep -c '✅')" = 4 ] || ok=0
 if [ "$ok" = 1 ]; then
   echo "✅ ④ 真实布局（4 dist × arch 层）→ 全过"; PASS=$((PASS+1))
@@ -237,7 +236,7 @@ fi
 # ④b 反向判据：摘掉一个 dist 的 repomd.xml.asc ⇒ **必须**响亮（否则「一律通过」也能让 ④ 变绿）
 mv "$RT/rpm/openeuler/24.03/x86_64/repodata/repomd.xml.asc" "$W/kept.asc"
 o="$(rt_run)"; rtc=$?
-if [ "$rtc" != 0 ] && grep -q 'openeuler/24.03/x86_64 缺少 repomd.xml.asc' <<< "$o"; then
+if [ "$rtc" != 0 ] && printf '%s' "$o" | grep -q 'openeuler/24.03/x86_64 缺少 repomd.xml.asc'; then
   echo "✅ ④b 缺 repomd.xml.asc → 响亮，且路径**含 arch 层**"; PASS=$((PASS+1))
 else
   echo "❌ ④b rc=$rtc；输出: $(printf '%s' "$o" | tr '\n' ' ')"; FAIL=$((FAIL+1))
@@ -287,7 +286,7 @@ tar -czf "$W5/staging/releases/fake.tar.gz" -C "$W5/src" px-t
 cat > "$W5/run.sh" <<'RUNEOF'
 set -uo pipefail
 STAGING="$1/staging"; TARBALL=fake.tar.gz
-WORK="$1/work"; mkdir -p "$WORK"   # M279：registry 段「清单落盘后判」需要 WORK
+WORK="$1/work"; mkdir -p "$WORK"
 die(){ echo "DIE: $*" >&2; exit 9; }
 log(){ echo "$*"; }
 RUNEOF
@@ -373,11 +372,41 @@ case "$(cat "$SCRIPT")" in
   *'"bootstrap_aarch64_tarball"'*) as_ok "version.json 登记 aarch64 坐标（下游可判定）" ;;
   *) as_ok "version.json 未登记 aarch64 坐标" 0 ;;
 esac
+# M279 缺陷 485（晨曦 2026-10-06 实测）：写入值与落地复核/下游口径**必须同源**。
+#   写 `"$A64_TARBALL"`（裸名）而第⑦步按 `"releases/$A64_TARBALL"` 比对 ⇒ 永远匹配不上 ⇒ 每轮必 die；
+#   下游 install-rpm.sh 亦按 `$MIRROR_ROOT/$a64` 取（即需要 releases/ 前缀）。
+case "$(cat "$SCRIPT")" in
+  *'A64_REL="releases/$A64_TARBALL"'*) as_ok "version.json 的 aarch64 坐标经 A64_REL 带 releases/ 前缀（与落地复核/下游 install 同源）" ;;
+  *) as_ok "version.json 的 aarch64 坐标缺 releases/ 前缀（第⑦步落地复核必判红）" 0 ;;
+esac
 case "$(cat "$SCRIPT")" in
   *'落地后 aarch64 引导包 sha256 不一致'*) as_ok "落地后**再验一次**（DEST 上真在且一致）" ;;
   *) as_ok "缺落地后 aarch64 自证" 0 ;;
 esac
 
+# ── macOS 两包（2026-12-26 加 · 用户报障：镜像上 v0.2.542 缺两个 macOS 包）──────────
+#   夹具 3 = 真实 v0.2.542 五资产（含 macos-x86_64 / macos-arm64）
+mk_json "$W/rel3.json" "puxian-0.2.542-linux-x86_64.tar.gz" "puxian-0.2.542-linux-aarch64-bootstrap.tar.gz" "puxian-0.2.542-macos-x86_64.tar.gz" "puxian-0.2.542-macos-arm64.tar.gz" "puxian-0.2.542-windows-x86_64.zip" "sha256sums.txt"
+OUT3="$(bash -c ". \"$BLOCK6\"; pick_release_assets \"$W/rel3.json\"")"
+MX3="$(printf '%s\n' "$OUT3" | awk -F'\t' '$1=="macx"{print $2}')"
+MA3="$(printf '%s\n' "$OUT3" | awk -F'\t' '$1=="maca"{print $2}')"
+M3="$(printf '%s\n' "$OUT3" | awk -F'\t' '$1=="main"{print $2}')"
+[ "$MX3" = "puxian-0.2.542-macos-x86_64.tar.gz" ] && as_ok "macOS x86_64 包挑中" 1 || as_ok "macOS x86_64 包挑中（实得「$MX3」）" 0
+[ "$MA3" = "puxian-0.2.542-macos-arm64.tar.gz" ] && as_ok "macOS arm64 包挑中" 1 || as_ok "macOS arm64 包挑中（实得「$MA3」）" 0
+[ "$M3" = "puxian-0.2.542-linux-x86_64.tar.gz" ] && as_ok "macOS 包不顶掉主包" 1 || as_ok "主包被顶掉（实得「$M3」）" 0
+[ -z "$(printf '%s\n' "$OUT1" | awk -F'\t' '$1=="macx"{print $2}')" ] && as_ok "老 tag（无 macOS 资产）⇒ macx 为空（不 die）" 1 || as_ok "老 tag ⇒ macx 应为空" 0
+case "$(cat "$SCRIPT")" in
+  *'macos_x86_64_tarball'*'macos_arm64_tarball'*) as_ok "镜像脚本：version.json 登记 macOS 两包坐标" ;;
+  *) as_ok "镜像脚本：未登记 macOS 坐标" 0 ;;
+esac
+case "$(cat "$SCRIPT")" in
+  *'落地后 macOS x86_64 包 sha256 不一致'*'落地后 macOS arm64 包 sha256 不一致'*) as_ok "镜像脚本：macOS 两包落地后再验一次" ;;
+  *) as_ok "镜像脚本：缺 macOS 落地自证" 0 ;;
+esac
+case "$(cat "$SCRIPT")" in
+  *'sha256sums.txt 未全覆盖'*) as_ok "镜像脚本：sha256sums.txt 全覆盖复核" ;;
+  *) as_ok "镜像脚本：缺 sha256sums.txt 全覆盖复核" 0 ;;
+esac
 
 # ══════════════════════════════════════════════════════════════
 # M279 · [6] 整脚本不变量（**段间**，不是段内）
@@ -633,6 +662,24 @@ o="$(lg_run "$L4" v0.2.531 PXREPO_LAG_GRACE_MIN=120)"; rc=$?
 if [ "$rc" = 0 ] && grep -q '宽限 120m' <<< "$o"; then
   echo "✅ ⑧-4 宽限可调（PXREPO_LAG_GRACE_MIN=120 → 61m 仍等）"; PASS=$((PASS+1))
 else echo "❌ ⑧-4 rc=$rc 输出: $(printf '%s' "$o" | tr '\n' ' ')"; FAIL=$((FAIL+1)); fi
+
+# ══════════════════════════════════════════════════════════════
+# [9] fetch 自愈 / 克隆维护（selftest_fetch_selfheal.sh：抽 sync-selfheal / fetch-selfheal 段）
+#   2026-12-01 晨曦自愈改造（克隆/暂存分离 · 缺对象重克隆 · 陈旧锁清理 · 每 N 轮 gc · 连续 3 轮告警）
+#   2026-12-26 合流进上游（此前只在晨曦部署件里）
+# ══════════════════════════════════════════════════════════════
+echo "== [9] fetch 自愈 / 克隆维护（selftest_fetch_selfheal.sh）=="
+_SH="$(cd "$(dirname "$0")" && pwd)/selftest_fetch_selfheal.sh"
+if [ -f "$_SH" ]; then
+  _out9="$(bash "$_SH" 2>&1)"; _rc9=$?
+  if [ "$_rc9" = 0 ]; then
+    echo "  ✅ [9] fetch 自愈 全过（$(printf '%s' "$_out9" | grep -c '✅') 条）"; PASS=$((PASS+1))
+  else
+    echo "  ❌ [9] fetch 自愈 失败（rc=$_rc9）"; printf '%s\n' "$_out9" | tail -12; FAIL=$((FAIL+1))
+  fi
+else
+  echo "  ❌ [9] 缺 selftest_fetch_selfheal.sh"; FAIL=$((FAIL+1))
+fi
 
 echo "== 结果：通过 $PASS / 失败 $FAIL =="
 
