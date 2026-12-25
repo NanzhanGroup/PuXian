@@ -3591,3 +3591,15 @@ run m540_macos_arm64 bash selfhost/check_m540_macos_arm64.sh
 gate_timeout m542_gc_redzone 120
 run m542_gc_redzone bash selfhost/check_m542_gc_redzone.sh
 
+# ══════════════════════════════════════════════════════════════════════
+#   m543_str_slice_alloc（M543 · 缺陷 1034 · 语言层分配炸弹）
+#   · 病：`s[i:i+1]` 逐字符扫描每位置一条新对象（1MB 串 10 万次 = 10 万条 / 19MB）；
+#     M462 只把 stdlib 六个热点改 native，应用方手写的切片仍是炸弹
+#   · 修（runtime.c px_slice str 分支）：① 单 rune 结果走 px_char1 / px_rune_pool 池（零分配）
+#     ② 结果直接写进 LXObject 内联 data（一次分配，修前 2 次）· 逃生口 PX_NO_STR_SLICE_POOL=1
+#   · 判据：静态形状 + 三轨等价（equiv.px 2641 例） + 分配锚点（alloc1 ≤2000）
+#     + 负控（同二进制关池化 ≥100000）+ 前提自证（≥10×）· 实测 17/0
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m543_str_slice_alloc 600
+run m543_str_slice_alloc bash examples/m543_str_slice_alloc/verify.sh
+

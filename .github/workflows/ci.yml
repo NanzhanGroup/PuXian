@@ -3601,6 +3601,15 @@ jobs:
           bash selfhost/check_m542_gc_redzone.sh > /tmp/v_m542.log 2>&1 || { echo "❌ m542_gc_redzone 门失败（红区修法）"; grep -E '^(  ❌|     )' /tmp/v_m542.log | tail -25; export GHA_ANNOTATION_FAIL=1; exit 1; }
           grep -E '^  ✅' /tmp/v_m542.log | tail -8
           echo "✅ m542_gc_redzone（红区修法在位 · 负控 3 条必红）PASS"
+      - name: m543_str_slice_alloc（px_slice 单 rune 池化 + 一次分配 · M543 · 缺陷 1034）
+        # 判据：静态形状（px_char1 / px_rune_pool / 一次分配 / 逃生口）× 三轨等价 2641 例
+        #   × 分配锚点（1MB 串 10 万次单字符切片总对象 ≤2000）× 负控（同二进制关池化 ≥100000）
+        #   × 前提自证（≥10×）· 实测 17/0 · 13s。
+        if: ${{ !cancelled() }}
+        run: |
+          bash examples/m543_str_slice_alloc/verify.sh > /tmp/v_m543.log 2>&1 || { echo "❌ m543_str_slice_alloc 门失败（px_slice 分配）"; grep -E '^(  ❌|     |      )' /tmp/v_m543.log | tail -25; export GHA_ANNOTATION_FAIL=1; exit 1; }
+          grep -E '^  ✅' /tmp/v_m543.log | tail -10
+          echo "✅ m543_str_slice_alloc（单 rune 池化 + 一次分配 · 负控必红）PASS"
       - name: m319_ws_eof_spin（WS 接管读循环在 EOF 自旋 · M319 · 缺陷 552）
         # 判据：静态（4 处 errno 契约 + ws_read_exact 无 errno 判据/无重试）
         #      + 动态双判据（utime ≥120 ticks 或 重试计数 ≥1000 ⇒ 自旋）

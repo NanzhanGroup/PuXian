@@ -1,3 +1,60 @@
+## M543（2026-12-26）：缺陷 1034 收口 —— px_slice 单 rune 池化 + 一次分配（语言层分配炸弹）· 缺陷 1015 · pxrepo_mirror 上游合流
+
+> **一句话**：用户 01:46 令「继续 M543」。主件是 1034：先量（1MB 串 10 万次 `s[i:i+1]` = 100024 条
+> PX_STR / 19MB）→ 修在 `px_slice`（单 rune 结果走既有 px_char1 / px_rune_pool 池 ⇒ 零分配；
+> 其余结果直写 LXObject 内联 data ⇒ 一次分配）→ 同一测量 100024 → **26** 条（总 100371 → 397）。
+> 同轮带上 1015（registry/zlib 0.2.1）与 pxrepo_mirror 上游合流（5cf0c39b · 01:28 用户令）。
+
+### ① 缺陷 1034 · `s[i:i+n]` 逐字符切片的分配炸弹（`runtime/runtime.c` · `px_slice` str 分支）
+
+先量（2026-12-26 01:4x · `PX_GC_ALLOC_STATS=1`）：262144 字符串逐位置 `s[i:i+1]` 10 万次
+
+| 轨 | 修前 | 修后 |
+|---|---|---|
+| VM（默认 `px build`） | total=100371 · PX_STR 100024 · 19MB | total=373 · PX_STR 26 · 0MB |
+| C 轨（`PX_BUILD_ENGINE=c`） | total=100365 · PX_STR 100024 | total=367 · PX_STR 26 |
+| 解释轨（bootstrap/pxi） | 4.68e7 对象 / 9160MB（主体是解释器自身开销） | 解释轨委托 `__str_slice` → px_slice（同一条池，重烘后生效） |
+
+修法两条（只动 str 分支 · list/tuple/bytes 分支未碰）：
+- **① 单 rune 结果池化**：选中恰为 1 个 rune 时返回既有池对象（`px_char1` 单字节 / `px_rune_pool`
+  2..4 字节 —— 与 `px_index` 同一批 `px_pin_obj` 钉住对象）⇒ 零分配。
+  可见性边界与 M153/M154 同一条已登记边界（同内容单字符对象可同 id）。
+- **② 一次分配**：其余切片结果直接写进 `LXObject` 内联 data（修前 `xmalloc` 临时缓冲 +
+  `px_str_len` 再分配再拷一遍 = 2 次）。同 `px_str_concat2`（M270）口径；「PX_STR data 恒不可变、恒内联」不变量未动。
+- 逃生口 `PX_NO_STR_SLICE_POOL=1`（只关 ①）供负控。
+
+### ② 新门 `m543_str_slice_alloc`（examples/m543_str_slice_alloc/verify.sh · 17/0 · 13s）
+
+- [1] 静态形状：`px_slice_pool_off` · `px_char1((unsigned char)data[b0])` · `px_rune_pool(data + b0, cl)` ·
+  一次分配（旧写法 `px_str_len(out, oi)` 0 处）· 逃生口在位
+- [2] 语义等价：`equiv.px` 2641 例（7 串 × (start,end,step) 全矩阵 + 逐位置）三轨逐字节一致；
+  独立判据 `s[i:i+1] == s[i]` · `len==1` · 逐位置拼回 == s；`PX_NO_STR_SLICE_POOL=1` 同结果
+- [3] 分配锚点：alloc1（1MB 串 10 万次单字符切片 + CJK 5 万次）总对象 ≤ 2000（实测 397 / 391 · 修前 100371）
+  · alloc2（切 8 字符 × 1 万）总对象 ∈ [9000,12000]（每片 1 条）
+- [4] 负控：同一 VM 二进制 `PX_NO_STR_SLICE_POOL=1` ⇒ 总对象 150393 ≥ 100000
+- [5] 前提自证：负控 / 正面 = 378×（下限 10×）
+- 注册：`gates.registry.sh`（timeout 600）· `gate_time_baseline.tsv`（13s）· `.github/workflows/ci.yml`
+
+### ③ 缺陷 1015 · registry/zlib 出 0.2.1（只改 3 行注释）· 提交 6bddd443
+
+- 新增 `registry/zlib/0.2.1/zlib.px`（0.2.0 冻结不动 · 0.1/0.2 字节未改）：
+  L9 头注（两轨均可用 · PX-DEF-035 已由 M201 收口）· `zl_compress` / `zl_uncompress` 注释
+- 两轨实测同结果（`pxi` 与 `px build` 产物逐字一致 · crc32=891568578）；`m381_stdlib_registry_parity` 绿
+- `docs/DEFECT_OPEN.md` 1015 → FIXED；`docs/EXTERNAL_REQUESTS.md` 补更正注
+
+### ④ pxrepo_mirror.sh 上游合流 · 提交 5cf0c39b（用户 01:28 令）
+
+- 晨曦部署版（sync-selfheal / fetch-selfheal / Windows 工包 / macOS 两包 / sha256sums 全覆盖复核 / lag-grace）
+  ⇄ 仓库版（M281 ver-fallback / M279 A64_REL 同源 / 发布前断言 / tag_max·fallback_from）合二为一（915 行）
+- `selftest_pxrepo_mirror.sh` 68/0 · `selftest_fetch_selfheal.sh` 21/0 · 门 `pkg_pxrepo_mirror` OK
+
+### ⑤ 收口
+
+- bump 0.2.543（9 处）· 重烘 14 件 · golden 双轨 · win32 9 件 + PROVENANCE
+- `docs/DEFECT_OPEN.md`：1034 → FIXED（OPEN 计数 6 → **5**：749 · 563 · 564 · 565 · 1257）
+- 边界：只改 `px_slice` 的 str 分支；单字符池的 id 语义沿用 M153/M154 已登记边界；
+  aarch64 / Darwin 未单独复测（同一份 runtime.c，无平台分支）。
+
 ## M542（2026-12-25）：缺陷 1256 收口 —— 保守栈扫漏 128B 红区（macOS x86_64 的 pxc 偶发 SIGSEGV）
 
 > **一句话**：用户 18:24 令「开工 M542」。根因抓到：x86_64 SysV **叶子函数把活指针放在红区**

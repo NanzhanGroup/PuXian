@@ -1,0 +1,26 @@
+def mkstr(n):
+    var s = "ab"
+    while len(s) < n:
+        s = s + s
+    return s
+def mkcjk(n):
+    var s = "中文中"
+    while len(s) < n:
+        s = s + s
+    return s
+var s = mkstr(262144)
+var t = 0
+var i = 0
+while i < 100000:
+    var c = s[i:i + 1]
+    t = t + len(c)
+    i += 1
+print("ascii=" + str(t))
+var cj = mkcjk(131072)
+var t2 = 0
+i = 0
+while i < 50000:
+    var c2 = cj[i:i + 1]
+    t2 = t2 + len(c2)
+    i += 1
+print("cjk=" + str(t2) + " cjklen=" + str(len(cj)))

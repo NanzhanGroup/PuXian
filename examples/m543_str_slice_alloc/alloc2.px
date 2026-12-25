@@ -1,0 +1,13 @@
+def mkstr(n):
+    var s = "ab"
+    while len(s) < n:
+        s = s + s
+    return s
+var s = mkstr(262144)
+var t = 0
+var i = 0
+while i < 10000:
+    var d = s[i:i + 8]
+    t = t + len(d)
+    i += 1
+print("multi=" + str(t) + " s=" + str(len(s)))

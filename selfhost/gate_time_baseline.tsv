@@ -494,3 +494,4 @@ m538_win_coro_seh	14	OK	manual-20261225
 m539_stream_meta	5	OK	manual-20261225
 m540_macos_arm64	3	OK	manual-20261225
 m542_gc_redzone	2	OK	manual-20261225
+m543_str_slice_alloc	13	OK	manual-20261226

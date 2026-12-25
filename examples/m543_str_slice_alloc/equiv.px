@@ -1,0 +1,42 @@
+# m543_str_slice_alloc · px_slice 单 rune 池化 + 一次分配 —— 等价性 / 语义自证语料（缺陷 1034 · M543）
+#   用法：./equiv   正控（打印 cases=N fail=0）
+#   判据（独立于 px_slice 自身）：
+#     ① 逐位置：s[i:i+1] 必须 == s[i] 且 len==1，且逐位置拼回 == s
+#     ② (start,end,step) 全矩阵：输出与 PX_NO_STR_SLICE_POOL=1（旧路径）逐字节一致（门里比对）
+var strs = ["a", "abc", "a中b", "😀x中y", "中文中文", "0123456789", "ab cd"]
+var fail = 0
+var cases = 0
+var si = 0
+while si < len(strs):
+    var s = strs[si]
+    var n = len(s)
+    var i = 0
+    var rebuilt = ""
+    while i < n:
+        var c = s[i:i + 1]
+        cases += 1
+        if c != s[i]:
+            fail += 1
+        if len(c) != 1:
+            fail += 1
+        rebuilt = rebuilt + c
+        i += 1
+    cases += 1
+    if rebuilt != s:
+        fail += 1
+    var steps = [1, 2, -1, -2]
+    var a = -2
+    while a <= n + 2:
+        var b = -2
+        while b <= n + 2:
+            var k = 0
+            while k < 4:
+                var st = steps[k]
+                var r = s[a:b:st]
+                cases += 1
+                print("[" + str(si) + "]" + str(a) + "," + str(b) + "," + str(st) + " len=" + str(len(r)) + " <" + r + ">")
+                k += 1
+            b += 1
+        a += 1
+    si += 1
+print("cases=" + str(cases) + " fail=" + str(fail))

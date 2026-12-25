@@ -6377,6 +6377,18 @@ static int px_slice_no_offs(void) {
     return cached;
 }
 
+// M543（缺陷 1034）：单 rune 切片结果池的**逃生口** —— PX_NO_STR_SLICE_POOL=1 ⇒ px_slice
+//   不做单字符池化（回到 M543 前「每次切片一条新对象」的行为）。门 m543_str_slice_alloc
+//   用它做负控：同一二进制只切一条路径，「池化有没有牙」才可验证。
+static int px_slice_pool_off(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char* v = getenv("PX_NO_STR_SLICE_POOL");
+        cached = (v && *v && strcmp(v, "0") != 0) ? 1 : 0;
+    }
+    return cached;
+}
+
 // 简单数字转字符串（int/float）
 static char num_buf[64];
 static const char* fmt_num(LXValue v) {
@@ -7686,10 +7698,33 @@ LXValue px_slice(LXValue obj, LXValue start, LXValue end, LXValue step) {
     }
     // 第 i 个 rune 的字节区间 = [offs[i], (i+1 < ocnt ? offs[i+1] : blen))
     //   （末项兜底同 px_index：建表只写到 offs[cnt-1]，末尾字符的结束边界用 blen）
+    // M543（缺陷 1034 · 语言层分配炸弹）：两条收紧 ——
+    //   ① **单 rune 结果池化**：`s[i:i+1]` 是逐字符扫描的通用写法（每位置一次切片）。
+    //      选中的恰为 1 个 rune 时直接返回既有池对象（px_char1 / px_rune_pool，与 px_index
+    //      同一批 px_pin_obj 钉住对象）⇒ **零分配**。可见性边界与 M153/M154 同一条已登记
+    //      边界（同内容的单字符对象可同 id；契约只对容器/结构断言「不同对象不同 id」）。
+    //      逃生口 PX_NO_STR_SLICE_POOL=1（供门 m543_str_slice_alloc 的负控）。
+    //   ② **一次分配**：其余切片的结果直接写进 LXObject 的内联 data —— 修前是
+    //      「xmalloc 临时缓冲 → px_str_len 再分配 + 再拷一遍」（每次切片 2 次分配）。
+    //      同 px_str_concat2（M270）的口径；「PX_STR 的 data 恒不可变、恒内联」不变量未动。
+    if (n == 0) {
+        if (offs_owned) xfree(offs);
+        return px_empty_str_get();     // 与 px_str_len(out, 0) 同一条空串单例
+    }
+    if (n == 1 && !px_slice_pool_off()) {
+        int b0 = offs[(int)s];
+        int b1 = ((int)s + 1 < ocnt) ? offs[(int)s + 1] : blen;
+        int cl = b1 - b0;
+        if (cl == 1) { if (offs_owned) xfree(offs); return px_char1((unsigned char)data[b0]); }
+        if (cl >= 2 && cl <= 4) { LXValue rp = px_rune_pool(data + b0, cl); if (offs_owned) xfree(offs); return rp; }
+        // 长度在池口径之外（畸形 UTF-8 步长）⇒ 回落下面的普通路径
+    }
     int total = 0;
     if (k_in > 0) { for (int64_t i = s; i < e; i += k_in) total += ((int)i + 1 < ocnt ? offs[(int)i + 1] : blen) - offs[(int)i]; }
     else { for (int64_t i = s; i > e; i += k_in) total += ((int)i + 1 < ocnt ? offs[(int)i + 1] : blen) - offs[(int)i]; }
-    char* out = xmalloc((size_t)(total + 1));
+    LXObject* so = xmalloc(sizeof(LXObject) + (size_t)total + 1);
+    so->type = PX_STR;
+    char* out = (char*)so + sizeof(LXObject);
     int oi = 0;
     if (k_in > 0) {
         for (int64_t i = s; i < e; i += k_in) {
@@ -7707,8 +7742,10 @@ LXValue px_slice(LXValue obj, LXValue start, LXValue end, LXValue step) {
         }
     }
     out[oi] = 0;
-    LXValue r = px_str_len(out, oi);
-    xfree(out);
+    so->as.str.data = out; so->as.str.len = oi;
+    so->as.str.rune_len = -1; so->as.str.offs_cnt = 0; so->as.str.rune_offs = NULL;
+    LXValue r; r.type = PX_STR; r.as.obj = so;
+    gc_register(so, (long long)(sizeof(LXObject) + (size_t)oi + 1));
     if (offs_owned) xfree(offs);
     return r;
 }
