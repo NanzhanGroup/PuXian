@@ -102,7 +102,11 @@ cp -f "$HERE/drv.px" "$W/drv.px"
 #   16 例「非确定」（同一批超时被计成两遍不同）。上限取 8 是因为 [2k] 证明的档位就是 1 ⇄ 8，
 #   8 以上没有判据背书。分片档已导出 GATE_JOBS=2 ⇒ 这里 `:-` 不会覆盖它。
 export GATE_JOBS="${GATE_JOBS:-8}"
-timeout 1800 python3 "$HERE/three.py" --root "$ROOT" --work "$W" --cases "$HERE/CASES.tsv" \
+# 内层超时（2026-12-25 · M539 轮11）：原 1800s 在 GATE_JOBS=1 的分片机上被击穿
+#   （ll 轮11 三轨对拍 1969s 被杀 ⇒ [2a] got=124，同一 HEAD dy 独跑 304s 绿）
+#   ⇒ 内层上限提到 2400s，与 registry gate_timeout（1500→2700）同源：内层必须 < 外层，
+#   否则杀在最内层，报出来的是 rc=124 死因而不是对拍报告。
+timeout 2400 python3 "$HERE/three.py" --root "$ROOT" --work "$W" --cases "$HERE/CASES.tsv" \
         --model "$HERE/MODEL.tsv" --fork-allow "$HERE/ARITY_KNOWN.tsv" \
         --json "$W/three.json" > "$W/three.txt" 2>&1
 trc=$?

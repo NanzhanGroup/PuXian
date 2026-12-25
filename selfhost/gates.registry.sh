@@ -1798,7 +1798,10 @@ run m299_wake_channel bash examples/m299_wake_channel/verify.sh
 # ⏱ 上限 1500s（M372 r3 实测顶穿）：r2 实测 830s / 默认上限 900s ⇒ 裕度只有 70s；
 #   r3 分片档（GATE_JOBS=2）直接吃到 900s 被砍（rc=124），红因是**量具**不是语义。
 #   1500s = 1.8× r2 最坏实测，且 ≥ P3 要求的 1.5× 基线。基线随本轮回填。
-gate_timeout m300_stdlib_surface2 1500
+# 2026-12-25（M539 轮11 红）：ll 分片档（16 分片 × GATE_JOBS=1）实测三轨对拍 1969s 被内层 1800s 杀
+#   （= rc=124 假红；同一 HEAD dy 独跑 304s 绿）⇒ 声明 1500→2700（= 1.5× 轮11 实测最坏 1969s 的近似取整），
+#   内层 timeout 同步 1800→2400（内层必须 < 外层）。基线仍 687（P2/P3 不受影响）。
+gate_timeout m300_stdlib_surface2 2700
 run m300_stdlib_surface2 bash examples/m300_stdlib_surface2/verify.sh
 gate_timeout m301_argcount 1140   # 2026-12-23：实测 760s ⇒ 1.5×=1140
 run m301_argcount bash examples/m301_argcount/verify.sh
