@@ -82,8 +82,8 @@ PY
 req_for_tag() {  # req_for_tag <repo> <tag>
     local chk rx=1 ra=1
     if chk="$(git -C "$1" show "$2:packaging/check_release_assets.sh" 2>/dev/null)"; then
-        printf '%s' "$chk" | grep -q 'macos-x86_64' || rx=0
-        printf '%s' "$chk" | grep -q 'macos-arm64'   || ra=0
+        grep -q 'macos-x86_64' <<< "$chk" || rx=0
+        grep -q 'macos-arm64'   <<< "$chk" || ra=0
     fi
     printf 'REQ_MACOS_X64=%s\nREQ_MACOS_ARM64=%s\n' "$rx" "$ra"
 }
