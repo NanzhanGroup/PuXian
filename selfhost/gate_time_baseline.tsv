@@ -73,6 +73,7 @@ check_gate_paths	35	OK	chain-20261222-233338
 check_vm	41	OK	chain-20261220-170627
 ci_push_scope	1	OK	ci_push_scope-bootstrap
 cross_ports	121	OK	chain-20261220-081533
+defect_open_ledger	1	OK	manual-20261225
 diff_codegen	3	OK	chain-20261220-170627
 diff_errors	1	OK	chain-20261220-005019
 diff_interp	7	OK	chain-20261220-005019

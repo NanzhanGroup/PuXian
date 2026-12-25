@@ -1,3 +1,44 @@
+## M541（2026-12-25）：未修缺陷总表 + 清账立项（新登记 缺陷 1256 · 1257）
+
+> **一句话**：用户 17:51 令「做一个未修缺陷表，然后开始立项修复老账」。本轮把「已登记未修」的清单
+> 固化成 `docs/DEFECT_OPEN.md`（单一来源）· 加门 `defect_open_ledger`（P1–P7 + 10 例自测）·
+> 顺带把 17:4x 那次人肉盘点里的 3 条误列（533 · 1135 尾巴 · 267 —— 都已结案）写进「防复列」。
+> **OPEN = 8 条**（749 · 563 · 564 · 565 · 1034 · 1015 · 1256 · 1257），M541 起逐批清账。
+
+### ① 未修缺陷总表 `docs/DEFECT_OPEN.md`
+
+| 状态 | 条数 | 是哪些 |
+|---|---|---|
+| OPEN | 8 | 749 · 563 · 564 · 565 · 1034 · 1015 · **1256** · **1257** |
+| OUT-OF-REPO | 1 | 1135（ws-backup `conn_worker` 无读超时 · 本仓无 Go 源） |
+| WONTFIX | 3 | 1028 · 1025 · 1023（理由书 `docs/NON_GOALS.md` NG-1..NG-3） |
+| BLOCKED | 0（表外单列） | macOS 签名 / 公证 —— 等 Apple Developer 证书 |
+
+- 表 = 机器读节（`<!-- DEFECT_OPEN:BEGIN -->` … `END`）+ 状态定义 + 阻塞项 + 「已结案防复列」+ 维护纪律。
+- 「已结案防复列」写明 533（M315 结案：偏差 100% 在 onnxruntime 侧）· 267（M409 收口）· 452（M255）·
+  513 · 566（M325）· 1135 尾巴（5b324d77 · 2026-12-10）· 148/153/163/186/192/193/195/197/265 均已修。
+
+### ② 新登记（本轮编号 · 到 1255 为止已用）
+
+- **缺陷 1256** · macOS x86_64：`pxc` 现编 `tools/pxlint.px` **偶发** `Segmentation fault: 11`
+  （v0.2.537/538/539 三轮 release 的 `macos-x86_64` job 都红在这步 · 同 commit 另一轮 CI 绿 ⇒ 非确定性；
+  M540 §④ 记的同一件，本轮给号）
+- **缺陷 1257** · Windows：W21 / W22-route 700 并发 `ok=694/700`（`bad=6~8` closed）
+  （M518 §三 记「已记账，单独立项」—— 本轮给号）
+
+### ③ 门 `defect_open_ledger`（新）
+
+- `selfhost/check_defect_open.py`：P1 标记/表头 · P2 列数/编号/状态枚举 · P3 编号唯一 ·
+  P4 编号在 CHANGELOG 查得到 · P5 出处可解析（`CHANGELOG M<n>` 标题 / `NG-k` / `NEXT-QUEUE`）·
+  P6 OPEN 计数自洽 · P7 WONTFIX 必须在 NON_GOALS 有理由书。
+- `--self-test` 10 例（正控基线 + 8 条负控 + 前提自证）→ **10/0**。
+- 注册：`selfhost/gates.registry.sh` · `selfhost/gate_time_baseline.tsv` · `.github/workflows/ci.yml`。
+
+### ④ 清账立项（`/data/autodrive/M541-PLAN.md`）
+
+- 批 1（本轮）：总表 + 门 + 立项。批 2 起按「先修卡发布的（1256）→ 便宜的先清（1015）→
+  语言层税（1034）→ 门可信度 563/564/565 → 749 → 1257」排。
+
 ## M540（2026-12-25）：macOS 收尾 —— arm64 发行包（签名 / 公证仍待证书）
 
 > **一句话**：M536 只发了 x86_64 的 Mac 包（`make_release_macos.sh` 里还有 `uname -m = x86_64` 硬闸）；

@@ -347,6 +347,14 @@ jobs:
         run: |
           python3 selfhost/check_defect_refs.py --self-test
           python3 selfhost/check_defect_refs.py
+      - name: 未修缺陷总表守卫（docs/DEFECT_OPEN.md · M541）
+        #   「已登记未修」的唯一来源（用户 12-25 17:51 令建）；门 = defect_open_ledger。
+        #   P1 标记+表头 · P2 列数/编号/状态枚举 · P3 编号唯一 · P4 编号在 CHANGELOG 查得到 ·
+        #   P5 出处可解析 · P6 OPEN 计数自洽 · P7 WONTFIX 须在 docs/NON_GOALS.md 有理由书。
+        #   --self-test 10 例（正控基线 + 8 条负控 + 前提自证）→ 10/0。
+        run: |
+          python3 selfhost/check_defect_open.py --self-test
+          python3 selfhost/check_defect_open.py
       - name: 提交前 .px 预警钩子 · 功能自证（M325 · 缺陷 566）
         #   以前 .git/hooks 里只有 git 自带 *.sample、core.hooksPath 未设 ⇒ 这台机器上
         #   根本没有任何钩子在跑，「忘了 --freeze」只能等 emitc_freeze 门 2h 后抓（r12 事故）。
