@@ -84,7 +84,10 @@ jobs:
               rc=$?
               fail=$((fail + 1))
               echo "iter $i FAIL rc=$rc"
-              head -15 "$RUNNER_TEMP/err-$i.log" | sed 's/^/    /'
+              echo "    --- err head"
+              head -8 "$RUNNER_TEMP/err-$i.log" | sed 's/^/    /'
+              echo "    --- err tail"
+              tail -25 "$RUNNER_TEMP/err-$i.log" | sed 's/^/    /'
             fi
           done
           echo "M542-REPRO-RESULT iters=$ITERS fail=$fail gc_env=[$GC_ENV] sha=$(git rev-parse --short HEAD)"
@@ -112,12 +115,12 @@ jobs:
           print('faultingThread:', ft)
           imgs = d.get('usedImages') or []
           for k, t in enumerate(d.get('threads') or []):
-              if k == ft or t.get('triggered'):
-                  print('thread', k, 'name:', t.get('name') or t.get('queue'))
-                  for fr in (t.get('frames') or [])[:14]:
-                      ii = fr.get('imageIndex')
-                      nm = imgs[ii].get('name') if isinstance(ii, int) and 0 <= ii < len(imgs) else '?'
-                      print('    %s +%s %s' % (nm, hex(fr.get('imageOffset', 0)), fr.get('symbol') or ''))
+              tag = ' <<< FAULT' if (k == ft or t.get('triggered')) else ''
+              print('thread', k, 'name:', t.get('name') or t.get('queue'), tag)
+              for fr in (t.get('frames') or [])[:6]:
+                  ii = fr.get('imageIndex')
+                  nm = imgs[ii].get('name') if isinstance(ii, int) and 0 <= ii < len(imgs) else '?'
+                  print('    %s +%s %s' % (nm, hex(fr.get('imageOffset', 0)), fr.get('symbol') or ''))
           PY
           done
           [ "$found" = 1 ] || echo "no .ips crash report"

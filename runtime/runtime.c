@@ -6849,6 +6849,12 @@ LXValue px_add(LXValue a, LXValue b) {
         // M270：单次分配（原路径见 px_str_concat2 注释 —— 2 分配 + 2 整串拷贝 ⇒ 1 分配 + 1 拷贝）。
         //   ISSUE28-B2 的中间缓冲在**本路径上不再存在**（那条泄漏修复本身仍然有效：
         //   其它仍走 px_str_len 的站点照旧）。字符串 `+=` 的 O(n²) 复杂度**未变**（见 §七）。
+        // M542 诊断（缺陷 1256）：CI 里 macOS x86_64 的 pxc 在**这一分支的 memcpy** 上偶发
+        //   SIGSEGV（崩栈：_platform_memmove ← px_add ← fn_cg_generate）⇒ 入参对象先过
+        //   LIVECHK 闸：若 a/b 已被 GC 回收，响亮报「读到已回收对象」并打出引用溯源。
+        //   PX_GC_LIVECHK 未开时两行都是 no-op（一个 volatile 读）。
+        PX_UAFCHK(a.as.obj, "px_add(STR+STR a)");
+        PX_UAFCHK(b.as.obj, "px_add(STR+STR b)");
         return px_str_concat2(a.as.obj->as.str.data, a.as.obj->as.str.len,
                               b.as.obj->as.str.data, b.as.obj->as.str.len);
     }
