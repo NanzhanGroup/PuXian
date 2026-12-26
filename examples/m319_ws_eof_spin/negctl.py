@@ -28,7 +28,7 @@ ORIG_BLOCK = """        if (r == 0) return -1;
         }"""
 
 INJECT_BLOCK = """        if (r == 0) return -1;
-        if (r < 0) continue;"""
+        if (r < 0) { static __thread int m319_inj = 0; if (m319_inj++ == 0) fprintf(stderr, "[M319-INJ] hit\\n"); continue; }"""
 
 # ── 层 1（errno 契约）的四处在位形态 → 修前形态 ─────────────────────────
 # ⚠️ 为什么负控必须**同时**撤回层 1：实测发现单撤层 2 时自旋不复现 ——
