@@ -3603,3 +3603,17 @@ run m542_gc_redzone bash selfhost/check_m542_gc_redzone.sh
 gate_timeout m543_str_slice_alloc 600
 run m543_str_slice_alloc bash examples/m543_str_slice_alloc/verify.sh
 
+# ══════════════════════════════════════════════════════════════════════
+#   m544_json_parse_linear（M544 · 缺陷 1258 · json_parse 大单行 JSON O(n²)）
+#   · 病：runtime.c json_str_raw() 头一行 xmalloc(strlen(j->p) + 1) —— 每个字符串 token
+#     都按「到文档尾」预分配。单行 JSON（ws-backup state 14.8MB / 757,139 token）
+#     ⇒ Σ strlen ≈ 5.56 TB + 每 token 一次 mmap/munmap ⇒ 加载 36 分钟只走到 14.5%
+#   · 修：先扫到本串结尾未转义的 " （\ 跳 2 字节）⇒ 按「原始跨度 + 1」分配（解码后恒 ≤ 跨度）
+#     · 未闭合退回旧写法（单次分配）⇒ 错误文案与修前一字不差 · 逃生口 PX_JSON_STR_WIDE_ALLOC=1
+#   · 判据：静态形状 + 三轨 × golden（修前解释器产出 24 例）+ 修法生效（宽分配 ≥10× 默认）
+#     + 线性形状（4MB档/1MB档 ≤10）+ 前提自证（对照档 2MB档/1MB档 ≥2.5×）· 实测 11/0
+#   · ⚠️ 不覆盖缺陷 1259（dict 追加写尾部线性扫，另立账）
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m544_json_parse_linear 600
+run m544_json_parse_linear bash examples/m544_json_parse_linear/verify.sh
+

@@ -420,6 +420,8 @@ examples/m539_stream_meta/stream_meta.px src=24faddd6dadcd446 dep=754c79e958de9a
 examples/m543_str_slice_alloc/alloc1.px src=e2be4ef236c20724 dep=ee3c5c53d291335f rc=0 out=5caac7f7a81498f194ea4b984e810b91 err=e3b0c44298fc1c14
 examples/m543_str_slice_alloc/alloc2.px src=be412cdff3156ea0 dep=bec3744f5fe8f2db rc=0 out=8936151472da0ee6a3368a2006ab9ac5 err=e3b0c44298fc1c14
 examples/m543_str_slice_alloc/equiv.px src=cd68a1b01b3784c7 dep=c0ad447552092e05 rc=0 out=6288a650ad61837a37800ac841b40b36 err=e3b0c44298fc1c14
+examples/m544_json_parse_linear/bench.px src=d5e3533ab5bce499 dep=b4d6634fae25827b rc=0 out=4b3faf9c16de1451145afef2dcadec4e err=e3b0c44298fc1c14
+examples/m544_json_parse_linear/json_sem.px src=344fe4b2bf83e215 dep=133dc51abd087637 rc=0 out=466b77470ba04233fd05e4dbc1b76434 err=e3b0c44298fc1c14
 examples/m58_hwmond/collect.px src=eaeca76c00659539 dep=5f87dd16bf786d58 rc=0 out=de0728c1fc763b012179b9e731d4356c err=e3b0c44298fc1c14
 examples/m58_hwmond/main.px src=60474f36b57eca28 dep=938ba3d1b0a04d0e rc=0 out=adeafba146de6551f789d495a6ba3f25 err=e3b0c44298fc1c14
 examples/m58_hwmond/notify.px src=55c6fe1813951024 dep=3ba790f5ad60447e rc=0 out=ecffed1071d629117dcf26d2a06fa51f err=e3b0c44298fc1c14

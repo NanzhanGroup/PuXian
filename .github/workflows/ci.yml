@@ -3610,6 +3610,16 @@ jobs:
           bash examples/m543_str_slice_alloc/verify.sh > /tmp/v_m543.log 2>&1 || { echo "❌ m543_str_slice_alloc 门失败（px_slice 分配）"; grep -E '^(  ❌|     |      )' /tmp/v_m543.log | tail -25; export GHA_ANNOTATION_FAIL=1; exit 1; }
           grep -E '^  ✅' /tmp/v_m543.log | tail -10
           echo "✅ m543_str_slice_alloc（单 rune 池化 + 一次分配 · 负控必红）PASS"
+      - name: m544_json_parse_linear（json_parse 大单行 JSON 线性化 · M544 · 缺陷 1258）
+        # 病：json_str_raw() 按「到文档尾」strlen 预分配（单行 JSON ⇒ Σ strlen ≈ 5.56 TB）。
+        # 判据：静态形状（按跨度分配 / 逃生口 PX_JSON_STR_WIDE_ALLOC）
+        #   × 三轨 × golden（修前解释器产出 24 例）× 修法生效（宽分配 ≥10× 默认）
+        #   × 线性形状（4MB档/1MB档 ≤10）× 前提自证（对照档 2MB档/1MB档 ≥2.5×）· 实测 11/0 · ~25s。
+        if: ${{ !cancelled() }}
+        run: |
+          bash examples/m544_json_parse_linear/verify.sh > /tmp/v_m544.log 2>&1 || { echo "❌ m544_json_parse_linear 门失败（json_parse 线性）"; grep -E '^(  ❌|     |      )' /tmp/v_m544.log | tail -25; export GHA_ANNOTATION_FAIL=1; exit 1; }
+          grep -E '^  ✅' /tmp/v_m544.log | tail -10
+          echo "✅ m544_json_parse_linear（json_parse 线性化 · 负控必红）PASS"
       - name: m319_ws_eof_spin（WS 接管读循环在 EOF 自旋 · M319 · 缺陷 552）
         # 判据：静态（4 处 errno 契约 + ws_read_exact 无 errno 判据/无重试）
         #      + 动态双判据（utime ≥120 ticks 或 重试计数 ≥1000 ⇒ 自旋）

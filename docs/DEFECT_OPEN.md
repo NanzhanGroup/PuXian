@@ -32,6 +32,7 @@
 | 1015 | FIXED | `registry/zlib/0.2.0/zlib.px:9` 注释过时（写「解释轨 FFI 未注册 zlib」· 实测 `pxi` crc32 正常） | NEXT-QUEUE | 文档 / 模块注释 | 已修 **M543**：新增 `registry/zlib/0.2.1`（只改 3 行注释 · 0.1/0.2 字节未动）· PX-DEF-035 已由 M201 收口（`native_symbols()` 能力面全量）· 两轨实测 crc32=891568578 |
 | 1256 | FIXED | macOS x86_64：`pxc` 现编 `tools/pxlint.px` **偶发** `Segmentation fault: 11`（v0.2.537/538/539 release 连续 3 轮 `macos-x86_64` 红在这步） | CHANGELOG M540 | 发行包（macOS 包缺 · 连带 Windows zip 挂不上） | 已修 **M542**：根因 = 保守栈扫漏 128B 红区（`gc_scan_floor` 下探）· 复现 5/60→修后 0/60 |
 | 1257 | OPEN | Windows：W21 / W22-route 700 并发 `ok=694/700`（`bad=6~8` closed） | CHANGELOG M518 | Windows 并发面 | wine 下复现 → 定性 bad 是「连接被拒」还是超时 |
+| 1258 | FIXED | `json_parse` 大单行 JSON O(n²)（`json_str_raw()` 按「到文档尾」strlen 预分配 · ws-backup state 14.8MB 加载 36min 只走到 14.5%） | CHANGELOG M544 | 性能（runtime std.json） | 已修 **M544**：先扫到本串结尾未转义的 `"` 再按原始跨度 +1 分配 · 逃生口 `PX_JSON_STR_WIDE_ALLOC=1`（负控用）· 新门 `m544_json_parse_linear`（11/0 · ~25s） |
 | 1135 | OUT-OF-REPO | ws-backup `conn_worker` 无读超时 | CHANGELOG M507 | 文殊系统 · 本仓无 Go 源 | 跨项目工单：源仓改 + 文殊侧部署 |
 | 1028 | WONTFIX | SSH / SFTP 不内建（走 `exec("ssh")` / `exec("scp")`） | docs/NON_GOALS.md NG-1 | — | 复查条件见 NG-1 |
 | 1025 | WONTFIX | aarch64 的 QUIC / H3 合法缺席 | docs/NON_GOALS.md NG-2 | — | 复查条件见 NG-2 |

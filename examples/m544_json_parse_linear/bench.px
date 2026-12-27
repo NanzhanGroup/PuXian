@@ -1,0 +1,24 @@
+# m544_json_parse_linear 计时装置：同进程生成单行 JSON → 计时 json_parse 一次
+#   用法：bench <目标字节数>
+#   ⚠️ 生成的是「字符串 token 密集」的数组（json_str_raw 的战场）：每串约 200 字节 ⇒
+#     1MB 只有 ~6.5k 个对象（不会把 GC 压出来 —— 1M 对象时 GC 自身就成了主项，测不到本缺陷）。
+#     dict 追加写那条二次项是缺陷 1259，不在本门覆盖范围（见 verify.sh 抬头）。
+def longstr(n):
+    var s = "a"
+    while len(s) < n:
+        s = s + s
+    return s[:n]
+
+def mkstr(n):
+    var s = "\"" + longstr(200) + "\""
+    while len(s) < n:
+        s = s + "," + s
+    return s
+
+def main():
+    var target = int(args()[1])
+    var s = "{\"items\":[" + mkstr(target) + "]}"
+    var t0 = now_ms()
+    var j = json_parse(s)
+    var t1 = now_ms()
+    print("bytes=" + str(len(s)) + " ms=" + str(t1 - t0) + " items=" + str(len(j["items"])))

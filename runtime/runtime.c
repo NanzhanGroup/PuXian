@@ -14946,9 +14946,38 @@ static int json_pos(JsonCtx* j) { return (int)(j->p - j->base); }
 //   在首个 NUL 处**静默截断**（`{"s":"a\u0000b"}` 变成 `"a"`，而 Go 原样保留）。
 //   对拍实证（第 16 轮媒体代理 rep-nul 用例）：上游收到 `"s":"a"` vs Go `"a\u0000b\u001fc"`。
 //   out_len 为 NULL 时退化为旧行为（仅键路径仍如此 —— dict 键是 C 串，NUL 键无法表示，见 README §五）。
+// M544（缺陷 1258）：**大单行 JSON 的 O(n²) 解析** —— 修前这里按「当前位置到文档尾」的
+//   strlen 预分配（`xmalloc(strlen(j->p) + 1)`）：单行 JSON（ws-backup state 14.8MB /
+//   757,139 个字符串 token）下每个 token 都扫到文档尾 ⇒ Σ strlen ≈ 5.56 TB，且每次
+//   >1MB 走 mmap/munmap ⇒ 加载 36 分钟只走到 14.5%。
+//   修：先扫一遍找到**本串结尾那个未转义的 `"`**（`\` 跳 2 字节），按「原始跨度 + 1」分配
+//   —— 解码后字节数恒 ≤ 原始跨度（\uXXXX 6→≤3、代理对 12→4、\n 2→1）⇒ 上界精确，且
+//   两遍合计仍 O(串长)。扫不到结尾（未闭合）时退回旧写法（同样只分配一次），让下面的
+//   解码循环给出与修前**一字不差**的错误。
+//   逃生口 PX_JSON_STR_WIDE_ALLOC=1 还原旧写法（只供负控/对照）。
+static int px_json_str_wide_alloc(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char* v = getenv("PX_JSON_STR_WIDE_ALLOC");
+        cached = (v && *v && strcmp(v, "0") != 0) ? 1 : 0;
+    }
+    return cached;
+}
+
 static char* json_str_raw(JsonCtx* j, int* out_len) {
     // 前置：已消费 '"'；返回 malloc 字符串（已解码）
-    char* out = xmalloc(strlen(j->p) + 1);
+    size_t cap;
+    if (px_json_str_wide_alloc()) {
+        cap = strlen(j->p) + 1;               // 旧写法（负控）
+    } else {
+        const char* q = j->p;
+        while (*q && *q != '"') {
+            if (*q == '\\') { q++; if (!*q) break; }
+            q++;
+        }
+        cap = (*q == '"') ? (size_t)(q - j->p) + 1 : strlen(j->p) + 1;
+    }
+    char* out = xmalloc(cap);
     int k = 0;
     while (*j->p && *j->p != '"') {
         // M508（缺陷 1132）：**未转义的控制字符必须拒绝**（Go encoding/json 同样报错）。

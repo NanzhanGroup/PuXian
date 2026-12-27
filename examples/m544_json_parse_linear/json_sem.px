@@ -1,0 +1,35 @@
+# m544_json_parse_linear 语义对拍：json 解析的转义 / 代理对 / 控制字符 / NUL / 错误文案
+#   输出逐行 label|OK|<值> 或 label|ERR|<文案>；与 golden.txt 逐字节比对（golden 由**修前**
+#   的解释器产出 ⇒ 「修法只改分配、不改语义」的直接证据）。
+def sh(label, f):
+    try:
+        let v = f()
+        print(label + "|OK|" + str(v))
+    catch e:
+        print(label + "|ERR|" + str(e))
+
+def main():
+    sh("S1", fn(): json_stringify(json_parse("{\"a\":1,\"b\":\"x\"}")))
+    sh("S2", fn(): json_parse("\"a\\nb\\tc\\\"d\\\\e\\/f\\b\\f\""))
+    sh("S3", fn(): json_parse("\"\\u0041\\u4e2d\""))
+    sh("S4", fn(): json_parse("\"\\ud83d\\ude80\""))
+    sh("S5", fn(): json_parse("\"\\ud83d\""))
+    sh("S6", fn(): json_parse("\"\\ude80\""))
+    sh("S7", fn(): len(json_parse("{\"s\":\"a\\u0000b\"}")["s"]))
+    sh("S8", fn(): json_parse("\"ab" + chr(1) + "cd\""))
+    sh("S9", fn(): json_parse("\"a\\qb\""))
+    sh("S10", fn(): json_parse("\"a\\u12G4b\""))
+    sh("S11", fn(): json_parse("\"abc"))
+    sh("S12", fn(): json_parse("\"a" + chr(1) + "bc"))
+    sh("S13", fn(): json_parse("\"\""))
+    sh("S14", fn(): json_stringify(json_parse("{\"a\":[1,[2,[3]]]}")))
+    sh("S15", fn(): json_stringify(json_parse("  { \"a\" : 1 , \"b\" : [ true , null ] }  ")))
+    sh("S16", fn(): json_stringify(json_parse("[1,-2,3.5,1e2]")))
+    sh("S17", fn(): json_stringify(json_parse("{\"\\u00e9\":\"v\"}")))
+    sh("S18", fn(): json_parse("\"abc\\\\\""))
+    sh("S19", fn(): json_parse("\"ab\\\"cd\""))
+    sh("S20", fn(): json_parse("\"abc\\"))
+    sh("S21", fn(): json_parse("\"\\u0\""))
+    sh("S22", fn(): json_stringify(json_parse("{\"k\":\"v\",\"k2\":\"v2\"}")))
+    sh("S23", fn(): len(json_parse("\"\\ud83d\\ude80\"")))
+    sh("S24", fn(): json_parse("\"x\\u0000y\\u0000z\""))
