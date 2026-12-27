@@ -76,7 +76,7 @@ if grep -q 'PAIR-SUMMARY' "$TMP/main.log"; then
       # 概率性现象不硬断言（CRITERIA ⑤）：先只重跑**失败的那几对**一次，
       #   二次仍红才判红。实测 2026-11-25 首跑 11/12、单跑 12/12 ⇒ 属时序抖动，
       #   但「重试」必须留痕（不能把 flaky 洗成绿）。
-      local retry_names
+      retry_names=""      # 顶层作用域：不能写 local（bash: local: can only be used in a function）
       retry_names=$(grep '^❌ ' "$TMP/main.log" | awk '{print $2}' | paste -sd, -)
       echo "     ℹ️  首跑有失败对：${retry_names:-?} ⇒ 只重跑这些一次"
       if [ -n "$retry_names" ] && python3 "$RUNNER" --repo "$ROOT" --pair "$retry_names" \

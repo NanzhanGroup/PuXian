@@ -89,6 +89,39 @@
   18 门全量 vs 六机档 dy 的 quiet 子集）⇒ 用 `quiet_archive.py --write` 按实测表重归档，六机档派发里加了「按 dy
   子集重归档」；③ `m400_baseline_feedback` 实测 15m21s（重建机后进程派生慢）> 默认 900s ⇒ 声明 `gate_timeout 2400`。
 
+### ⑥ M544 轮1 六机联合全量门非绿处置（12-27 21:36 → 28 00:0x · 轮2 前修）
+
+- **回收侧事故（不是门缺）**：`M544-J1-EXIT rc=1 verdict=RED nonok=7 missing=321` 的 missing=321 是
+  `m544_j1_collect.sh` 调 `/data/autodrive/m531_node.sh` 报 Permission denied（12-26 回灌不保权限）⇒
+  5 台 sharddir 空、只收 dy 的 107 门。22:05 重跑 collect ⇒ 六台全收到：
+  `TOTAL=432 OK=410 EXEMPT=10 NONOK=11 MISSING=1 EXTRA=0` ⇒ **以下以这份为准**（m531_node.sh 已 755）。
+- **11 nonok + 1 missing 逐条定性**（证据 `m544-j1-collect.log` · `m544-results1/` · `m544-round2/seq1*.log`）：
+  - **cx 18:00 盘满**（shard2.log / shard2.times.tsv 恰好 8192B 截断、shard2.rc 空）⇒ m401_default_args /
+    m437_worker 的 0s FAIL 只是碎片、m469_io_bytes 没跑到；盘回落后 cx 复跑 **OK 4s / 3s / 3s**
+  - **m446_cache_bounded**（dy）：部署副本漂移（重建机期本地补丁）⇒ 21:41 回滚同步，复跑 **OK 14s**
+  - **m538_win_coro_seh**（dy）：wine8 podman crun sd-bus flake ⇒ 复跑 **OK 34s**
+  - **m178_iterable_args**（dy）：900s 超时 rc=124 ⇒ 重建机后单跑 **1159s**（82 通过/0 · 23:28）⇒
+    声明 `gate_timeout m178_iterable_args 1800`（1.55×）
+  - **m181_uninit_read**（dy）：900s 超时 rc=124 ⇒ 单跑 **636s**（96 通过/0 · 23:39）⇒
+    声明 `gate_timeout m181_uninit_read 1500`（也盖住轮1 负载下 >900s 的未定量最坏）
+  - **m267_perf**（dy）：新机 CPU 签名 `intel-xeon-platinum-8269cy` 无档 ⇒ 合成档（各档 max）⇒ 8/37 fail；
+    `verify.sh --update`（433s）建 `examples/m267_perf/baselines/intel-xeon-platinum-8269cy.tsv`（本机档）⇒
+    复跑 **OK 493s**（45 通过/0 · `spec_consistency` / `onnx_load_coverage` 同轮 OK）⇒ 声明
+    `gate_timeout m267_perf 1200`（轮1 dy 578s · 1.5×867）
+  - **m280_resource_baseline**（dy）：[3a] CPU tick 中位数（21 / 19 / 21 / 28）> 上限 15（换机重定基）⇒
+    `BASELINE.tsv` v7：`cpu_tick_per_round` **15 → 45**（4 次实测最坏 28 的 1.6×；忙自旋负控 359 仍是 8×）⇒ 复跑 **15/0 OK**（72s）
+  - **m446_pairs_run**（dy）：m50_h3_mux 配对 flake（client 侧 `pump recvfrom err=Connection refused` ⇒ 响应缺失）⇒
+    `examples/m50_h3_mux_client.px` 三条读各加有界重试 8 次（判据不变 · 同 M296 族）+ 修
+    `selfhost/check_pairs_run.sh` 顶层误用 `local`（bash 语法错）⇒ 复跑 **OK 269s**
+  - **m302_stdlib_surface3**（cx quiet lane）· **upstream_tests**（cx）：见下「未复现 / 观察项」
+- **未复现 / 观察项（轮2 复看）**：
+  - m302：轮1 复检「非确定 S3_2/interp [0,0]」、quiet lane 18:35 见 S8_12/interp [0,124]（20s 解释器超时 · 负载）⇒
+    cx 专项 `--only ^S3_2$ --runs 30`（90 跑）**0 非确定**、未再复现
+  - upstream_tests：首跑 945s FAIL（`ld: final link failed: No space left on device` · 即 cx 盘满）；
+    复检 1101s FAIL 于 `dns2_test[build] 期望 PASS 实际 TIMEOUT（rc=124）`（build 步 180s 上限）· 同样未复现
+  - m181 NC-C 构建非确定：轮1 复检 614s 时 `argmap_has_named R1002` · wt1 同补丁单跑 `px build selfhost/interp.px` **2m34s 成功**
+- 回滚：`git revert` 本提交即可（只动门 / 基线 / 一个示例；不动 runtime ⇒ 不需重烘）
+
 ## M543（2026-12-26）：缺陷 1034 收口 —— px_slice 单 rune 池化 + 一次分配（语言层分配炸弹）· 缺陷 1015 · pxrepo_mirror 上游合流
 
 > **一句话**：用户 01:46 令「继续 M543」。主件是 1034：先量（1MB 串 10 万次 `s[i:i+1]` = 100024 条

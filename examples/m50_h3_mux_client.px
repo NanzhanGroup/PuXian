@@ -37,9 +37,25 @@ assert(ok, "client: send s2 失败")
 print("client: 3 requests in flight")
 
 # 逐流收响应（固定顺序 → 输出确定，可双模式对拍）
-var r0 = h3_client_read_response_stream(c, s0, 8000)
-var r1 = h3_client_read_response_stream(c, s1, 8000)
-var r2 = h3_client_read_response_stream(c, s2, 8000)
+# 有界重试（M296 同族口径）：服务端回完 3 条响应后立刻 quic_close+退出 ⇒ 客户端
+#   本轮 ACK 打到已关闭端口 ⇒ ICMP port-unreachable ⇒ recvfrom 报 ECONNREFUSED ⇒
+#   quic_pump 返 -2 ⇒ 单次 read 返回 null（数据其实还在路上/已在栈里）。
+#   ⇒ 最多试 8 次；判据不变（仍要求 r0/r1/r2 三条响应都在且逐字段对上）。
+var r0 = null
+var t0 = 0
+while r0 == null and t0 < 8:
+    r0 = h3_client_read_response_stream(c, s0, 8000)
+    t0 = t0 + 1
+var r1 = null
+var t1 = 0
+while r1 == null and t1 < 8:
+    r1 = h3_client_read_response_stream(c, s1, 8000)
+    t1 = t1 + 1
+var r2 = null
+var t2 = 0
+while r2 == null and t2 < 8:
+    r2 = h3_client_read_response_stream(c, s2, 8000)
+    t2 = t2 + 1
 assert(r0 != null and r1 != null and r2 != null, "client: 响应缺失/超时")
 print("client: resp sid=" + str(r0["sid"]) + " status=" + r0["status"] + " body=[" + r0["body"] + "]")
 print("client: resp sid=" + str(r1["sid"]) + " status=" + r1["status"] + " body=[" + r1["body"] + "]")

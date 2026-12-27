@@ -487,6 +487,9 @@ run m177_builtin_parity bash examples/m177_builtin_parity/verify.sh
 # 判据：① 31 行矩阵（4 形态 × 4 入口）三轨 stdout 逐字节一致；② 12 行 str 面（含 emoji/NUL）一致；
 #   ③ 4 个真不支持类型 ⇒ 三轨 rc≠0 + stdout 恰为 before + R1002 + 同文案；
 #   ④ 登记项（不计失败）缺陷 195；⑤ 负控 3 道（runtime 字节反转 / 解释轨收回 list / join 拒生成器）。
+# 12-27（M544 轮1 后）：重建机后实测 1159s（dy 单跑 12-27 23:28 rc=0 · 82 通过/0 失败）> 默认 900s
+#   ⇒ 轮1 主跑被砍 rc=124。声明 1800s（1.55× 实测 1159；P3 要求 ≥1.5× 基线 302）。
+gate_timeout m178_iterable_args 1800
 run m178_iterable_args bash examples/m178_iterable_args/verify.sh
 # M179（第 57 轮 · 缺陷 195/196）：**运算族收口** —— 码 + 措辞三轨统一 + 静默坏值。
 #   病灶：runtime 数值分支直接用 `num_val()`（对非数值读 union 的 `as.f` = 指针位模式，**UB**）
@@ -520,6 +523,9 @@ run m180_h2_h3_stance bash examples/m180_h2_h3_stance/verify.sh
 #   的任何读都合法（闭包先创建、后声明、再调用 = 合法程序，必须继续给 1）。
 # 判据：① 合法侧 7 例三轨逐字节一致；② 严格性 8 例 × 三轨同码同消息体（诊断走 stderr）；
 #   ③ 负控 3 道**各自独立判红**（VM 去 UNINIT / C 轨 hoist 退 px_null / 解释轨不登记）。
+# 12-27（M544 轮1 后）：重建机后实测 636s（dy 单跑 12-27 23:39 rc=0 · PASS=96 FAIL=0）；轮1 主跑 900s 被砍 rc=124（负载下）
+#   ⇒ 声明 1500s（≥1.5× 实测 636=954；覆盖轮1 负载下 >900s 的未定量最坏）。
+gate_timeout m181_uninit_read 1500
 run m181_uninit_read bash examples/m181_uninit_read/verify.sh
 step "M182 门（第 60 轮 · native 桥「登记窗口」· 缺陷 192 + 同族）"
 # 主题：M170 立了「容器创建后必须登记」，**没管住「登记之前的那段窗口」** —— 尤以
@@ -1099,6 +1105,8 @@ step "M267 · 性能回归门（清歌提案 P0-1 —— 首个**性能判据**�
 #   全靠人工量化 ⇒ 后续重构可悄悄退回。M266 实证：连生成基线的脚本
 #   （examples/m89_perf/bench_vm_vs_c.sh）都静默烂了 8 个月（两条命令都走 VM 轨）而无人知晓。
 #   判据 = 相对基线的 x倍（不报绝对秒）· 两轮确认 · 产物身份自检（C 轨含 fn_* / VM 轨不含）。
+# 12-27（M544 轮1 后）：重建机后新本机档 493s（dy 单跑 45/0 OK）· 轮1 quiet 578s ⇒ 声明 1200（≥1.5×578=867）
+gate_timeout m267_perf 1200
 run m267_perf bash examples/m267_perf/verify.sh
 # M310（丙2 W5）：ONNX 负载清单 ⇄ 算子注册表 **双向核对**（W1 建 · W5 注册）。
 #   缺口（W0-① 实测）：测量面 = 选定档的行 ⇒ 注册表新增算子而负载表忘了跟，
