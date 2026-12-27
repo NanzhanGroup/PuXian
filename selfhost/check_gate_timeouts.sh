@@ -37,6 +37,8 @@
 #   --measured-dir <dir>  已完成的链实测目录（默认 /data/gatevm；不存在则 P7 只 ℹ️，便于异机跑）
 #   --no-coverage / --no-fresh   同上，仅自证/负控用
 #   --self-test         跑内置自证（含**动态**：假注册源声明 2s ⇒ 真被运行器执行）
+#   --no-selftest       跳过内置自证 —— **只给「已另行单独跑过 --self-test」的调用方**用
+#                       （默认档不变＝自证+真判；与 --self-test 同时给 ⇒ rc=2）
 # 退出码：0 绿 / 1 有违例 / 2 用法错 / 3 前提不成立（输入缺失/解析不出）
 # ============================================================
 set -uo pipefail
@@ -51,7 +53,7 @@ HEAD_ON=1
 COV_ON=1
 FRESH_ON=1
 MDIR="${PX_MEASURED_DIR:-/data/gatevm}"
-SELFTEST=0
+SELFTEST=0; NOSELFTEST=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -65,10 +67,14 @@ while [ $# -gt 0 ]; do
         --no-fresh)   FRESH_ON=0; shift ;;
         --measured-dir) MDIR="${2:-}"; shift 2 ;;
         --self-test)  SELFTEST=1; shift ;;
-        -h|--help)    sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --no-selftest) NOSELFTEST=1; shift ;;
+        -h|--help)    sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "未知参数: $1（--help 看用法）" >&2; exit 2 ;;
     esac
 done
+if [ "$SELFTEST" = 1 ] && [ "$NOSELFTEST" = 1 ]; then
+    echo "❌ --self-test 与 --no-selftest 互斥（一个「只跑自证」、一个「跳过自证」）" >&2; exit 2
+fi
 case "$DEFTMO" in ''|*[!0-9]*) echo "❌ --default 必须是整数（给的是「$DEFTMO」）" >&2; exit 2 ;; esac
 
 PASS=0; FAILN=0
@@ -515,11 +521,16 @@ EOS
 #   为什么：本判据的输入全部来自「提取器」（注册源 / 基线 / 门清单）。提取器一旦坏了，
 #   判据会**恒绿**（空集 ⊇ 空集）—— 那比判红危险得多（M212 缺陷 288 / M213 的教训）。
 #   `--self-test` 只跑自证；默认档 = 自证 + 真判。
-selftest; selftest_rc=$?
-if [ "$SELFTEST" = 1 ]; then exit "$selftest_rc"; fi
-if [ "$selftest_rc" != 0 ]; then
-    echo "❌ 自证未全通过 ⇒ 本门的判据可信度不成立（下面照跑真判，但结论一律按红处理）"
-    FAILN=$((FAILN+1))
+if [ "$NOSELFTEST" = 1 ]; then
+    #  调用方已另行跑过 --self-test（M545：负控夹具每次调用都顺带跑一遍自证 = 同一份断言判 9 遍）
+    echo "⚠️  --no-selftest：本调用跳过内置自证（调用方须已单独跑过 --self-test）"
+else
+    selftest; selftest_rc=$?
+    if [ "$SELFTEST" = 1 ]; then exit "$selftest_rc"; fi
+    if [ "$selftest_rc" != 0 ]; then
+        echo "❌ 自证未全通过 ⇒ 本门的判据可信度不成立（下面照跑真判，但结论一律按红处理）"
+        FAILN=$((FAILN+1))
+    fi
 fi
 
 echo ""

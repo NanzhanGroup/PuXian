@@ -1,3 +1,17 @@
+## M545（2026-12-27 · 准备）：m400_baseline_feedback 自证瘦身（--no-selftest）
+
+> **一句话**：用户 18:13 令「改」。`examples/m400_baseline_feedback/verify.sh` 里 `selfhost/check_gate_timeouts.sh`
+> 被调 9 次（T2 一次自证 + 8 个夹具）⇒ 同一套 21 条自证被重复跑 9 遍。加 `--no-selftest`，
+> 8 个夹具调用不再重复自证；T2 成为自证唯一见证 ⇒ 补 T2b 负控（改哑必须红）。
+> 实测（重建机）：`real 6m14.6s`（改前 15m21s）· pass=18 fail=0。
+
+- `selfhost/check_gate_timeouts.sh`：加 `--no-selftest`（跳过内置自证；默认档**不变**＝自证+真判；
+  与 `--self-test` 互斥 ⇒ rc=2）；头注释/--help 行号 2,36p → 2,43p
+- `examples/m400_baseline_feedback/verify.sh`：8 个夹具调用加 `--no-selftest`（expect 8 处）＋
+  新增 **T2b 负控**（沙箱根 + `NEAR_ON=1→0` 注入 ⇒ 自证 S3 必须报红且指名）
+- 实测：`bash examples/m400_baseline_feedback/verify.sh` → `pass=18 fail=0`，real 6m14.6s
+  （user 1m5.9s / sys 2m54.6s；改前 15m21s user 2m38s / sys 7m21s）
+
 ## M544（2026-12-26）：缺陷 563 / 565 / 1258 收口 · 564 定性（门可信度三件 · 清账批 3）
 
 > **一句话**：用户 12:31 令「继续 M544」。三条老账逐条过：① **563**（m183 负控 A 负载下失牙）

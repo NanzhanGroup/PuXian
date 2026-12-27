@@ -53,6 +53,26 @@ else
     bad "T2 超时守卫自证失败"; grep '❌' "$TMP/t2.log" | head -5 | sed 's/^/      /'
 fi
 
+# ── T2b 负控（M545 补）：把判据改哑一处 ⇒ --self-test 必须 rc=1 ────────────
+#   为什么要有：改为 --no-selftest 之后，T2 成了「自证此刻是绿的」**唯一**见证
+#   （8 个夹具此前每次调用都顺带跑一遍自证 —— 9 遍里的 8 遍就是这么来的）。
+#   若 T2 这一行恒绿（自证被改哑 / st_fail 计数坏了），就再没人发现 ⇒ 当场做个
+#   「改哑 ⇒ 必须红」的负控：把 NEAR_ON=1 改成 0（P2 贴上限永不再红）⇒ 自证的 S3 必须报红。
+#   ⚠️ CHK 开头 cd $(dirname $0)/.. 且自证要 ./selfhost/run_gates.sh ⇒ 沙箱根 R 里放 selfhost 符号链接，
+#      副本放在 R/sub/ 下（这样 cd .. 正好落在 R）。
+NEGR="$TMP/negroot"; mkdir -p "$NEGR/sub"
+ln -sfn "$ROOT/selfhost" "$NEGR/selfhost"
+sed 's/^NEAR_ON=1$/NEAR_ON=0/' "$CHK" > "$NEGR/sub/check_gate_timeouts.sh"
+if cmp -s "$CHK" "$NEGR/sub/check_gate_timeouts.sh"; then
+    bad "T2b 前提缺失：NEAR_ON=1 的注入没命中（副本与原文件逐字节相同）"
+elif bash "$NEGR/sub/check_gate_timeouts.sh" --self-test > "$TMP/t2b.log" 2>&1; then
+    bad "T2b 负控失败：把 P2 关掉后自证仍 rc=0 ⇒ 自证恒绿，T2 的 ok 没牙"
+elif grep -q 'S3 贴上限应判红' "$TMP/t2b.log"; then
+    ok "T2b 负控：把 P2 关掉 ⇒ 自证 rc=1 且指名 S3（T2 的 ok 有牙，不是恒绿）"
+else
+    bad "T2b 自证 rc≠0 但不是 S3 报的红：$(grep '❌' "$TMP/t2b.log" | head -2 | tr '\n' ' ')"
+fi
+
 # ── T3 真基线：形态 + 覆盖锚点 ────────────────────────────────
 if "$GEN" --check > "$TMP/t3.log" 2>&1; then
     ok "T3a 基线形态合法（$(grep -o '[0-9]* 行' "$TMP/t3.log" | head -1)）"
@@ -114,7 +134,7 @@ fi
 
 # ── N1 P6 负控：删一门 ⇒ 必红且指名；正控：原样 ⇒ 绿 ─────────
 awk -F'\t' '!/^#/ && $1!="check_defect_refs"{print}' "$TMP/full.tsv" > "$TMP/gap.tsv"
-"$CHK" --baseline "$TMP/gap.tsv" --list-file "$TMP/gates.txt" --no-fresh > "$TMP/n1.log" 2>&1
+"$CHK" --no-selftest --baseline "$TMP/gap.tsv" --list-file "$TMP/gates.txt" --no-fresh > "$TMP/n1.log" 2>&1
 rc=$?
 if [ "$rc" = 1 ] && grep -qE '基线缺 [0-9]+ /' "$TMP/n1.log" && grep -q '· check_defect_refs' "$TMP/n1.log"; then
     ok "N1 负控：删掉 check_defect_refs ⇒ P6 判红且指名"
@@ -124,7 +144,7 @@ fi
 # 前提自证：扰动真发生了（少了一行）
 [ "$(grep -vc '^#' "$TMP/gap.tsv")" = "$(( $(grep -vc '^#' "$TMP/full.tsv") - 1 ))" ] && ok "N1 前提自证：夹具确实少了一行" \
                                                     || bad "N1 前提自证失败（夹具没少行，判据无效）"
-"$CHK" --baseline "$TMP/full.tsv" --list-file "$TMP/gates.txt" --no-fresh > "$TMP/n1b.log" 2>&1
+"$CHK" --no-selftest --baseline "$TMP/full.tsv" --list-file "$TMP/gates.txt" --no-fresh > "$TMP/n1b.log" 2>&1
 [ "$?" = 0 ] && ok "N1b 正控：完整基线 ⇒ P6 绿（红确实来自缺失）" || bad "N1b 正控失败：$(grep '❌' "$TMP/n1b.log" | head -1)"
 
 # ── N2 P7 负控：造一个更新的「已完成且判绿」链 ⇒ 必红；正控：拿掉 ⇒ 绿 ─
@@ -132,7 +152,7 @@ mkdir -p "$TMP/md/shard-20991231-000000"
 printf 'chain_ts=20991231-000000\nok=1\n' > "$TMP/md/shard-20991231-000000/CHAIN-COMPLETE.txt"
 printf 'GATE-VERDICT=GREEN\n' > "$TMP/md/shard-20991231-000000/GATE-VERDICT"
 printf 'gX\tOK\t5\t-\n' > "$TMP/md/shard-20991231-000000/shard1.times.tsv"
-"$CHK" --baseline "$TMP/full.tsv" --list-file "$TMP/gates.txt" --measured-dir "$TMP/md" > "$TMP/n2.log" 2>&1
+"$CHK" --no-selftest --baseline "$TMP/full.tsv" --list-file "$TMP/gates.txt" --measured-dir "$TMP/md" > "$TMP/n2.log" 2>&1
 rc=$?
 if [ "$rc" = 1 ] && grep -q '未回灌' "$TMP/n2.log" && grep -q '20991231-000000' "$TMP/n2.log"; then
     ok "N2 负控：有更新的已完成且判绿链未回灌 ⇒ P7 判红且指名链号"
@@ -141,7 +161,7 @@ else
 fi
 # 负控的负控：只有目录、**没有** CHAIN-COMPLETE.txt（= 正在跑的链）⇒ 不许判红
 rm -f "$TMP/md/shard-20991231-000000/CHAIN-COMPLETE.txt"
-"$CHK" --baseline "$TMP/full.tsv" --list-file "$TMP/gates.txt" --measured-dir "$TMP/md" > "$TMP/n2b.log" 2>&1
+"$CHK" --no-selftest --baseline "$TMP/full.tsv" --list-file "$TMP/gates.txt" --measured-dir "$TMP/md" > "$TMP/n2b.log" 2>&1
 # 缺陷 862（M423 补4 · 2026-11-20）：本行原写作 `[ "$?" = 0 ] && ok || bad` 且失败时不打印任何证据。
 #   病史：11-20 02:16 preflight 这一行判红（「未完成链被计入 ⇒ P7 会自激」），当天复跑 17/17 全绿 ⇒
 #   **无法定性**：rc=1（P7 真有牙地误判）与 rc=3（前提不成立：注册源/基线/清单读不到）被并成一句话，
@@ -159,7 +179,7 @@ fi
 # ── N2d 红链不算「该回灌的实测」（M400 首跑 r2 的锁死形态：红链永不发布 ⇒ 永不回灌）──
 printf 'chain_ts=20991231-000000\nok=1\n' > "$TMP/md/shard-20991231-000000/CHAIN-COMPLETE.txt"
 printf 'GATE-VERDICT=RED reason=no-go\n' > "$TMP/md/shard-20991231-000000/GATE-VERDICT"
-"$CHK" --baseline "$TMP/full.tsv" --list-file "$TMP/gates.txt" --measured-dir "$TMP/md" > "$TMP/n2d.log" 2>&1
+"$CHK" --no-selftest --baseline "$TMP/full.tsv" --list-file "$TMP/gates.txt" --measured-dir "$TMP/md" > "$TMP/n2d.log" 2>&1
 rc=$?
 if [ "$rc" = 0 ] && grep -q '跳过 1 条已完成但未判绿' "$TMP/n2d.log"; then
     ok "N2d 负控：已完成但未判绿的链不要求回灌（链不会自锁死）"
@@ -168,15 +188,15 @@ else
 fi
 # N2e 前提自证：同夹具改回 GREEN ⇒ 必须重新判红（证明 N2d 的绿确有来源）
 printf 'GATE-VERDICT=GREEN\n' > "$TMP/md/shard-20991231-000000/GATE-VERDICT"
-"$CHK" --baseline "$TMP/full.tsv" --list-file "$TMP/gates.txt" --measured-dir "$TMP/md" > "$TMP/n2e.log" 2>&1
+"$CHK" --no-selftest --baseline "$TMP/full.tsv" --list-file "$TMP/gates.txt" --measured-dir "$TMP/md" > "$TMP/n2e.log" 2>&1
 [ "$?" = 1 ] && ok "N2e 前提自证：改回 GREEN ⇒ 重新判红（N2d 的绿来自 RED 标记）" \
              || bad "N2e 前提自证失败：改回 GREEN 仍绿 ⇒ N2d 不是由标记驱动"
 rm -rf "$TMP/md"
-"$CHK" --baseline "$TMP/full.tsv" --list-file "$TMP/gates.txt" --measured-dir "$TMP/md" > "$TMP/n2c.log" 2>&1
+"$CHK" --no-selftest --baseline "$TMP/full.tsv" --list-file "$TMP/gates.txt" --measured-dir "$TMP/md" > "$TMP/n2c.log" 2>&1
 [ "$?" = 0 ] && ok "N2c 正控：目录不存在 ⇒ P7 只 ℹ️ 不判红（异机/CI 可用）" || bad "N2c 目录缺失时判红"
 
 # ── N3 P7 与 P6 互不顶替：只关 P7，P6 仍要能红 ────────────────
-"$CHK" --baseline "$TMP/gap.tsv" --list-file "$TMP/gates.txt" --no-fresh > "$TMP/n3.log" 2>&1
+"$CHK" --no-selftest --baseline "$TMP/gap.tsv" --list-file "$TMP/gates.txt" --no-fresh > "$TMP/n3.log" 2>&1
 [ "$?" = 1 ] && grep -qE '基线缺 [0-9]+ /' "$TMP/n3.log" && ok "N3 判据隔离：--no-fresh 不影响 P6" \
                                                     || bad "N3 关掉 P7 后 P6 也没红（判据互相顶替）"
 
