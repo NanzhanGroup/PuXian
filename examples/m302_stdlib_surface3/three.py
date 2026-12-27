@@ -28,7 +28,7 @@ ap.add_argument('--pxi', default=None)
 ap.add_argument('--model', default=None)      # 既有契约表（比对）
 ap.add_argument('--model-out', default=None)  # 实测生成的契约表
 ap.add_argument('--json', default=None)
-ap.add_argument('--timeout', type=int, default=20)
+ap.add_argument('--timeout', type=int, default=60)  # 12-27 M544 轮1：20→60（cx 8核 分片+quiet 负载下 interp 单例曾 20s→rc=124 ⇒ 非确定假红；死循环 60s 仍必抓）
 ap.add_argument('--runs', type=int, default=2)   # 确定性重复次数
 ap.add_argument('--only', default=None)          # 只跑 label 匹配该正则的用例（负控用：把运行压到秒级）
 ap.add_argument('--need', type=int, default=0)   # 至少跑多少条（防 --only 写错 ⇒ 静默跑 0 条）

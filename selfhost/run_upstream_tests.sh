@@ -44,7 +44,7 @@ WORK=""
 KEEP=0
 FIXTURES=1
 RUN_SKIPPED=0
-TIMEOUT=180
+TIMEOUT=300   # 12-27 M544 轮1：180→300（cx 8核 分片+quiet 负载下 dns2_test[build] 180s 被砍 rc=124 ⇒ 假 TIMEOUT；真挂死 300s 仍必抓）
 JSON=""
 VERBOSE=0
 LIST=0

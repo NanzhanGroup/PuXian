@@ -119,6 +119,9 @@
     cx 专项 `--only ^S3_2$ --runs 30`（90 跑）**0 非确定**、未再复现
   - upstream_tests：首跑 945s FAIL（`ld: final link failed: No space left on device` · 即 cx 盘满）；
     复检 1101s FAIL 于 `dns2_test[build] 期望 PASS 实际 TIMEOUT（rc=124）`（build 步 180s 上限）· 同样未复现
+  - **两处超时上限按负载上调**（判据不变，只放宽「被负载砍掉」的窗）：`examples/m302_stdlib_surface3/three.py`
+    `--timeout` 默认 **20 → 60**（cx 8 核分片+quiet 负载下 interp 单例曾 20s→rc=124）；`selfhost/run_upstream_tests.sh`
+    `TIMEOUT` **180 → 300**（dns2_test[build] 180s 被砍 rc=124）。死循环/真挂死仍必抓（60s / 300s）
   - m181 NC-C 构建非确定：轮1 复检 614s 时 `argmap_has_named R1002` · wt1 同补丁单跑 `px build selfhost/interp.px` **2m34s 成功**
 - 回滚：`git revert` 本提交即可（只动门 / 基线 / 一个示例；不动 runtime ⇒ 不需重烘）
 
