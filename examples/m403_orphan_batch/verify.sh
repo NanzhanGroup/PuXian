@@ -56,7 +56,10 @@ run_manifest() {
             continue
         fi
         t0=$(date +%s)
-        timeout -k 10 300 bash "$f" > "$TMP/$name.log" 2>&1
+        # M544 轮2：子门上限 300 → 600s。实测 ll（宿主 steal 5~29%、16 核满载）m85_s1
+        #   （5 次 --full pxc 构建）撞 300s 被 rc=124 杀；门头注也记着「m85_s1 首测 120s 超时、
+        #   放宽到 420s 后 10s 通过」。子门上限只是兜底（正常子门 <60s），不放松任何判据。
+        timeout -k 10 600 bash "$f" > "$TMP/$name.log" 2>&1
         rc=$?
         el=$(( $(date +%s) - t0 ))
         if [ "$rc" != 0 ]; then

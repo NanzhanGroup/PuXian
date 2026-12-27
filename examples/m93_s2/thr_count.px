@@ -2,16 +2,18 @@
 # 供 shell 查 /proc/<pid>/status Threads。期望：进程线程数 ≈ worker 数 + 1（主），
 # 远小于 spawn 数（pthread 时代 = spawn 数 + 1）。N 固定（VM 轨无 sys.argv）。
 def heavy(i):
+    sleep(1500)  # M544 轮2：共存窗口放**最前**（先睡再算）。原版 sleep(400) 在算完之后：
+                 #   C 轨 128 次 pthread_create 在慢机/宿主争抢下要 ~0.8s 以上 ⇒ 早建的线程
+                 #   已经算完退出、晚建的还没起 ⇒ 峰值只采到 107/129（ll 轮2 实测 108）。
+                 #   先睡后算 ⇒ 「都建出来了才一起算」，峰值与生线程速度无关。
     var s = 0
     for j in range(500000):
         s = s + j * 31 + i
-    sleep(400)   # M455（缺陷 1005）：C 轨每条线程只活 ~1ms ⇒ 加 400ms 共存窗口，
-                 #   否则 shell 采样（20ms 粒度）只能靠运气撞上 129 条线程。
     return s
 
 let N = 128
 for i in range(N):
     spawn heavy(i)
 
-sleep(2500)   # 保持进程 2.5s（shell 查线程数窗口；heavy 协程 <0.3s 全部跑完）
+sleep(4000)   # 保持进程窗口（先睡 1500 + 算 ~0.3s；M544 轮2 由 2500 放宽到 4000 留争抢余量）
 print("S2-THR-DONE spawn=" + str(N))

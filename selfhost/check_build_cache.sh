@@ -14,6 +14,9 @@
 #   S3 源码形状：有编译期诊断（.c.stderr 非空）不写缓存
 #   P1 冷构建 rc=0；二次构建**命中**且产物 sha256 与冷构建**完全相同**
 #   P2 命中耗时判据：≤400ms 且 ≤0.25×冷构建（负载饱和时降级为 ≤0.5×冷构建）
+#      负载饱和 = loadavg > 0.7×核数 **或** 宿主 steal ≥5%（M544 轮2）：重建机 dy 的宿主
+#      steal 实测 14~18%（loadavg 看不出来 ⇒ 只按 load 判会假红），同一门同一天
+#      命中 223ms（quiet 车道）⇄ 587ms（load 3.1 + steal 15%，冷 4496ms = 0.13×）
 #   P3 命中 stdout 与冷构建**逐字节相同**（"编译成功: …（N 字节）"）
 #   P4 **串味负控**：同内容不同 basename ⇒ 不得互相命中
 #        （前提自证：两个 basename 的冷构建产物 sha 必须不同，否则这条判据无意义）
@@ -60,10 +63,14 @@ now_ms() { date +%s%N 2>/dev/null | cut -c1-13 | sed 's/^0*//' ; }
 # 绝对数不得单独作判据（M294 教训）：链上 8 分片并行时 fork/链接会被拖慢近一倍，
 # 只留 400ms 绝对阈会周期性假红 ⇒ 同时要求**相对**（命中 ≤ 0.25×冷构建）；
 # 负载饱和时相对口径放宽到 0.5×（仍必须是「快一截」，不许相等）。
-hit_verdict() { # $1=冷构建ms $2=命中ms $3=load $4=cores ⇒ OK|OK-REL|FAIL
-  local cold="$1" hit="$2" l="$3" n="$4"
+hit_verdict() { # $1=冷构建ms $2=命中ms $3=load $4=cores [$5=steal%] ⇒ OK|OK-REL|FAIL
+  local cold="$1" hit="$2" l="$3" n="$4" st="${5:-0}"
   awk -v c="$cold" -v h="$hit" 'BEGIN{exit !(h <= 400 && c > 0 && h <= 0.25*c)}' && { echo OK; return; }
-  if awk -v l="$l" -v n="$n" 'BEGIN{exit !(l > 0.7*n)}'; then
+  # 饱和判据（M544 轮2 扩充）：loadavg > 0.7×核数 **或** 宿主 steal ≥ 5%。
+  #   steal 是虚拟机被宿主抢走的 CPU 时间比例（/proc/stat 第 8 列）—— loadavg 里看不见它，
+  #   而它一样把「命中」路径的 fork/sha 拖慢（实测 dy 宿主 steal 15~18%：hit 587ms / 冷 4496ms）。
+  #   口径与 W29/W30（docs/W29_GATE_RELATIVE.md）一致：宿主争抢时用相对判据，绝不判绿放宽。
+  if awk -v l="$l" -v n="$n" 'BEGIN{exit !(l > 0.7*n)}' || [ "${st:-0}" -ge 5 ]; then
     awk -v c="$cold" -v h="$hit" 'BEGIN{exit !(c > 0 && h <= 0.5*c)}' && { echo OK-REL; return; }
   fi
   echo FAIL
@@ -79,6 +86,9 @@ if [ "${1:-}" = "--self-test" ]; then
   [ "$(hit_verdict 1670 900 12 16)" = FAIL ] && ok "F5 负控：饱和但 900ms > 0.5× ⇒ FAIL" || bad "F5 饱和时把「几乎没加速」判绿"
   [ "$(hit_verdict 1670 500 0.5 16)" = FAIL ] && ok "F6 负控：500ms > 400ms 绝对阈 ⇒ FAIL" || bad "F6 绝对阈失效"
   [ "$(hit_verdict 0 0 0.5 16)" = FAIL ] && ok "F7 负控：冷构建=0（测量没拿到）⇒ FAIL" || bad "F7 零值被判绿"
+  [ "$(hit_verdict 4496 587 3.14 16 15)" = OK-REL ] && ok "F8 steal 饱和降级：587ms/冷4496/steal15 ⇒ OK-REL" || bad "F8 steal 饱和降级不生效"
+  [ "$(hit_verdict 4496 3000 3.14 16 15)" = FAIL ] && ok "F9 负控：steal15 但 3000ms > 0.5×冷4496 ⇒ FAIL" || bad "F9 steal 饱和时把「几乎没加速」判绿"
+  [ "$(hit_verdict 4496 587 3.14 16 0)" = FAIL ] && ok "F10 负控：steal=0 时 587ms > 400ms 绝对阈 ⇒ FAIL（绝对阈仍有牙）" || bad "F10 绝对阈失效（steal=0）"
 echo "======================================"
   echo "BUILD-CACHE-SELFTEST pass=$PASS fail=$FAIL"
   [ "$FAIL" -eq 0 ] && { echo "SELFTEST=OK"; exit 0; }
@@ -150,11 +160,15 @@ sha_hit=$(sha256sum "$BIN1" | cut -d' ' -f1)
   || bad "P1b 命中产物与冷构建不同（缓存改变了产物）"
 LOAD=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || echo 0)
 CORES=$(nproc 2>/dev/null || echo 1)
-hv=$(hit_verdict "$t_cold" "$t_hit" "$LOAD" "$CORES")
+# M544 轮2：宿主 steal（/proc/stat 第 8 列）进饱和判据 —— loadavg 看见的是「自己家的排队」，
+#   看不见虚拟机的 CPU 被宿主抢走。量具复用 tests/win32/env_steal.sh（2 秒采样，读不到 ⇒ 0）。
+STEAL=$(bash "$ROOT/tests/win32/env_steal.sh" 2 2>/dev/null | tr -d '[:space:]' || true)
+case "${STEAL:-}" in ''|*[!0-9]*) STEAL=0 ;; esac
+hv=$(hit_verdict "$t_cold" "$t_hit" "$LOAD" "$CORES" "$STEAL")
 case "$hv" in
-  OK)     ok "P2 命中 ${t_hit}ms ≤0.25×冷构建 ${t_cold}ms（load=${LOAD}/${CORES}）" ;;
-  OK-REL) ok "P2 命中 ${t_hit}ms（负载饱和 ⇒ 相对口径 ≤0.5×${t_cold}ms）" ;;
-  *)      bad "P2 命中 ${t_hit}ms 未达标（冷 ${t_cold}ms · load ${LOAD}/${CORES}）" ;;
+  OK)     ok "P2 命中 ${t_hit}ms ≤0.25×冷构建 ${t_cold}ms（load=${LOAD}/${CORES} · steal=${STEAL}%）" ;;
+  OK-REL) ok "P2 命中 ${t_hit}ms（负载饱和 ⇒ 相对口径 ≤0.5×${t_cold}ms · load=${LOAD}/${CORES} · steal=${STEAL}%）" ;;
+  *)      bad "P2 命中 ${t_hit}ms 未达标（冷 ${t_cold}ms · load ${LOAD}/${CORES} · steal ${STEAL}%）" ;;
 esac
 [ "$(cat "$W/v1/o")" = "$out_cold" ] \
   && ok "P3 命中 stdout 与冷构建逐字节相同（编译成功行不变）" \

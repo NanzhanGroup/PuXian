@@ -125,6 +125,39 @@
   - m181 NC-C 构建非确定：轮1 复检 614s 时 `argmap_has_named R1002` · wt1 同补丁单跑 `px build selfhost/interp.px` **2m34s 成功**
 - 回滚：`git revert` 本提交即可（只动门 / 基线 / 一个示例；不动 runtime ⇒ 不需重烘）
 
+### ⑦ M544 轮2 六机联合全量门非绿处置（12-28 03:54 挂起 → 04:2x 修 · 轮3 前修）
+
+轮2（head=4cc52fb · 00:38–03:54 · 六机 432 门）：`VERDICT=RED OK=415 EXEMPT=13 NONOK=4 MISSING=0`
+（豁免 13 = LOAD-SENSITIVE 复跑绿 9 + 既有 4）。四条 nonok 逐条定性（证据 `m544-j2-collect.log` ·
+`m544-results2/` · 本轮本机复现）：
+
+- **m425_build_cache**（dy · shard 主跑 301s 撞 300s 上限；recheck 172s FAIL 1/33；本机低负载复现
+  `FAIL P2 命中 587ms 未达标（冷 4496ms · load 3.14/16）`，连测 10 次 447~845ms）：
+  根因＝**重建机 dy 的宿主 steal**（`top` 实测 14~24%、10 分钟量级；`loadavg` 看不出来）。
+  同一门同一天 quiet 车道 223ms 绿 / 10 分钟后 587ms 红 ⇒ 绝对 400ms 线是旧机指纹。
+  修：`hit_verdict` 的「负载饱和」分支加入 **steal ≥ 5%**（复用 `tests/win32/env_steal.sh` 2s 采样），
+  饱和时用相对口径 `≤ 0.5×冷构建`（与既有 `load>0.7×核数` 同口径 · 同 W29/W30 先例：宿主争抢时
+  用相对判据，绝不判绿放宽）。新增夹具 F8（steal 15% 587/4496 ⇒ OK-REL）· F9（3000ms ⇒ FAIL）·
+  F10（steal=0 时 587ms 仍 FAIL —— 绝对阈仍有牙）。复跑 **BUILD-CACHE pass=33 fail=0 = OK**。
+- **m518_win32_gates**（dy · 1980s · `ENV-UNJUDGED`）：w23_vhost `n.test` 相对判据不成立
+  （正控 12181ms / 负控 3249ms < 150%）+ w23_mw 限流分支（正控 9949 / 负控 6023）；recheck 又加
+  w20_pool。**这是 W29/W30 记载的形态**：宿主争抢下正控被拖到与负控同量级 ⇒ 门返回 rc=2
+  「本机不可判（不判绿也不判红）」。**未改判据**（判据订正须用户拍板 · 属三类例外③）；
+  轮1 同一门 recheck 曾 1556s 全绿 ⇒ 轮3 复跑再看。
+- **m287_devbuild_slots**（ws · 3180s 超时 rc=124，停在 [7/8] NC-C）：轮2 派发 env
+  `GATE_TIMEOUT_m287_devbuild_slots=3180`（= 基线 701 × SCALE 3.33 × 1.35）；ws 上 gate 的
+  [2/8]「冷启动 1 次 devbuild pxc」实测 **870s**（dy 同件 311s = 3m04s user + 争抢）
+  ⇒ 全门 ~6 次真建。轮1 ws 曾 2658s OK。⇒ 不改判据；轮3 派发把 ws 的这条上抬到 **4320s**
+  （emit 的 `S['ws']` 0.30 → 0.22 即可）。
+- **m403_orphan_batch**（ll · 1952s；recheck 921s 仍红）：两条子门红
+  ① `m85_s1` rc=124 300s —— 子门上限 `timeout -k 10 300` 写死在 M403 门里（门头注也记着
+     「m85_s1 首测 120s 超时、放宽到 420s 后 10s 通过」）⇒ **上限 300 → 600s**（判据不变）
+  ② `m93_s2`「C轨逃生舱 峰值线程数=108 其中非 gc-tick=107 ≠ 129」—— fixture `thr_count.px` 的
+     `sleep(400)` 在**算完之后**：C 轨 128 次 pthread_create 在慢机上要 ~0.8s ⇒ 早建的已算完退出、
+     晚建的还没起 ⇒ 峰值 <129。修＝`sleep` 移到 `heavy()` **最前**且 400→1500ms、主进程
+     sleep 2500→4000。复跑 `M93-S2 verify: PASS=8 FAIL=0`（峰值 130 / 非 gc-tick=129）。
+- 回滚：`git revert` 本提交（只动门脚本 / fixture；不动 runtime ⇒ 不需重烘）
+
 ## M543（2026-12-26）：缺陷 1034 收口 —— px_slice 单 rune 池化 + 一次分配（语言层分配炸弹）· 缺陷 1015 · pxrepo_mirror 上游合流
 
 > **一句话**：用户 01:46 令「继续 M543」。主件是 1034：先量（1MB 串 10 万次 `s[i:i+1]` = 100024 条
