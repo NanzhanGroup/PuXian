@@ -2292,6 +2292,9 @@ run m398_freeze_deps bash examples/m398_freeze_deps/verify.sh
 #        · T5 幂等（跨秒数据行逐字节相同，且先证文件真生成，防 cmp 两缺失文件假绿）
 #        · N1 删门 ⇒ P6 红且指名 / N1b 正控 · N2 造假「已完成」stamp ⇒ P7 红且指名
 #        · N2b 未完成的链不计入（否则判据读自己）· N2c 目录缺失只 ℹ️ · N3 两条判据互不顶替
+# 12-27（M544 增补）：重建机后门脚本的进程派生变慢（user 2m38s / sys 7m21s），本门实测 15m21s
+#   > 默认 900s ⇒ preflight 被 timeout 砍成 FAIL（判据本身 17/0 全过）。声明 2400s（≥1.5× 基线 544s）。
+gate_timeout m400_baseline_feedback 2400
 run m400_baseline_feedback bash examples/m400_baseline_feedback/verify.sh
 
 # ── m401_default_args（M401 · 缺陷 764 收口 / 缺陷 765 登记）──────────────

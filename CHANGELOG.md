@@ -69,6 +69,11 @@
   静态形状 + 三轨 × golden（修前解释器产出 25 例）+ 修法生效（宽分配 578ms ≥ 10 × 默认 16ms · 36.1×）
   + 线性形状（4MB 66ms / 1MB 16ms = 4.12× ≤ 10）+ 前提自证（对照档 2MB/1MB = 5.62× ≥ 2.5×）。
 - **登记**：`docs/DEFECT_OPEN.md` +1258（FIXED）· OPEN 计数仍 3（749 · 564 · 1257）。
+- **重建机回灌后的环境副作用（12-27 同轮修）**：① `/data/autodrive/*.sh` 的 mtime 被写成恢复时刻 ⇒ 老脚本落进
+  `m410_criteria_scan` 的「11-16 之后新写」扫描面（121 条假红）⇒ 从文殊备份的 WSBK1 容器 mtime 还原 1561 个文件的
+  原 mtime（内容未动），今日真新写的 4 个宿主脚本进 allow.tsv → m410 OK；② `quiet_archive` 归档漂移（`quiet_needed`
+  18 门全量 vs 六机档 dy 的 quiet 子集）⇒ 用 `quiet_archive.py --write` 按实测表重归档，六机档派发里加了「按 dy
+  子集重归档」；③ `m400_baseline_feedback` 实测 15m21s（重建机后进程派生慢）> 默认 900s ⇒ 声明 `gate_timeout 2400`。
 
 ## M543（2026-12-26）：缺陷 1034 收口 —— px_slice 单 rune 池化 + 一次分配（语言层分配炸弹）· 缺陷 1015 · pxrepo_mirror 上游合流
 
