@@ -338,6 +338,16 @@ for t in "${SEL[@]}"; do
             if [ "$RC" = 0 ] && printf '%s' "$OUT" | grep -qE 'PASS|done'; then
                 got=FLAKE
             fi
+        elif [ "$got" = TIMEOUT ] && [ "$ex" = PASS ] && [ "$CONFIRM" = 1 ]; then
+            # 2026-12-28（M544 轮4 · cx）：dns2_test 的 dns_query("8.8.8.8") 走上游库的阻塞
+            #   udp_recv（无超时，库注释明写「无超时 native」）；路径丢包时整条用例卡到 300s 撞
+            #   TIMEOUT（同 head 空闲复跑 14s 绿）。与 FAIL 同口径：确认步重跑一次，过了记 FLAKE
+            #   （响亮计数、≥3 仍判非零）—— 判据（期望 PASS）不变，真挂死两次仍红。
+            echo "  … $t[$trk] 首跑超时 ⇒ 确认步（重跑一次）"
+            run_one "$trk" "$t"
+            if [ "$RC" = 0 ] && printf '%s' "$OUT" | grep -qE 'PASS|done'; then
+                got=FLAKE
+            fi
         fi
         if [ "$ex" = SKIP ]; then   # --run-skipped 下跑了期望跳过的：只作信息
             [ "$VERBOSE" = 1 ] && echo "  ℹ $t[$trk] 期望 SKIP，实跑 $got"

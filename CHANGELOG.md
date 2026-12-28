@@ -175,6 +175,42 @@
 
 ⇒ 结论：轮3 **无有效裁决**；本提交（冻结基准）后派 **轮4**（head 含本提交）。
 
+### ⑨ M544 轮4 六机联合全量门非绿处置（12-28 14:32 挂起 → 15:0x 修 · 轮5 前修）
+
+轮4（head=f75d4421 · 11:01–14:32 · 六机 432 门）：`VERDICT=RED OK=420 EXEMPT=8 NONOK=4 MISSING=0`
+（`/data/autodrive/m544-j4-collect.log` · `m544-results3/`）。四条 nonok 逐条定性：
+
+- **m421_examples_coverage**（dy · FAIL 300s rc=124，recheck 亦 300s rc=124）：
+  根因＝**重建机 fork 成本**（实测 `/bin/true` 8ms、grep 15ms）撞上 `examples_coverage.sh` 的
+  ~2000 次 fork（每目录 find|grep + 每单元 2~3 次 grep + 每目录 awk|wc）⇒ 单次调用 47~59s
+  （旧机全门 63s ⇒ 9 次调用）⇒ 全门 >300s 声明上限。修＝脚本内循环全改 bash 关联数组
+  （一次 find 出单元/high 集合 + 内存索引）；单次调用 **3.6~4.3s**、门 **40s**、**20/20 绿**；
+  `--list` / 默认 / `--emit-exempt` 三种输出与改前**逐字节一致**（diff 空）。
+- **m518_win32_gates**（dy · FAIL 2466s；recheck 3214s rc=2 ENV-UNJUDGED）：
+  quiet 独占跑里 `run_w40_accept` 红（两轮 ok=68700/20486，判据 ≥40000；轮内无连接失败、
+  700 条 second-round bad）；recheck 低负载复跑 W40 绿但 `w20_pool`（2000 齐发 ok=1554/2000
+  「无零失败样本」）与 `w23_vhost`（正控 7747ms / 负控 3835ms 反了）rc=2「本机不可判」。
+  背景：重建机宿主 **CPU steal 5~15%**（W20 自带 steal≥10% ⇒ rc=2 的闸）。**未改判据**
+  （判据订正须用户拍板 · 三类例外③）⇒ 轮5 复跑再看。
+- **m538_win_coro_seh**（dy · FAIL 10s）：W1 wine 的 `crun: sd-bus call: Process with ID … does not
+  exist`（podman OCI 瞬时错，非判据）。按用户 12-25 口径（`/data/autodrive/20261225-m538-w1-policy.md`）：
+  W1 包一层重试 **最多 3 次 / 间隔 3s**，每次留 rc+尾行，3 次全失败才判红。自证：本机单跑
+  **11/0 绿**（49s）；负控（PATH 前置假 pxwin 恒报 OCI 错）⇒ 三次尝试全败 ⇒ **pass=10 fail=1 rc=1**。
+  另把这门挪进 quiet 独占档（同 m530 家族 · 判据前提=本机 podman 独占；宿主文件
+  `/data/gatevm/quiet_exclusive.txt` + j5 plan 的 quiet 列表）。
+- **upstream_tests**（cx · FAIL 1824s）：`dns2_test[build]/[interp]` 期望 PASS 实际 **TIMEOUT
+  rc=124** —— 该上游用例尾部真查 `dns_query("8.8.8.8")`，而上游 dns 库的 `udp_recv` **无超时**
+  （库注释明写），路径丢包时整条用例阻塞到 300s 上限（cx 空闲 `--only dns2_test` 复核 **PASS 2 ·
+  11s**）。修＝`run_upstream_tests.sh` 的**确认步**从「只对 FAIL」扩到「FAIL 或 TIMEOUT」，其余不变
+  （期望 PASS 才重跑；重跑过 ⇒ FLAKE 响亮计数、≥3 仍判非零；真挂死两次仍 FAIL）。
+  `selftest_upstream_confirm.sh` 加 ⑤（首跑超时→确认步过⇒FLAKE）与 ⑤2（两次都超时⇒FAIL）⇒ **16/16**。
+- 同提交还带上轮4 后另两处（在同轮 LOAD-SENSITIVE 复跑实测上做，判据不变）：
+  `gate_timeout m154_alloc2 1800 / m172_diag_channel 1800 / m184_num_fs_strict 1500 /
+  m185_bytes_face 1500 / m188_std_face 1500 / m200_ffi_globals 1200`（j4 recheck 实测
+  426/764/684/661/645/573s 绿 ⇒ ≥1.5× 声明）· `m132_sse_chunked` verify ⑤ 把 `px build` 移到
+  mock 桩起跑**之前**（桩 settimeout 8s 已退 ⇒ 502 upstream-fail 假红；本轮 21s 复核绿）。
+- 回滚：`git revert` 本提交（只动门脚本/判据实现/registry 声明；不动 runtime ⇒ 不需重烘）
+
 ## M543（2026-12-26）：缺陷 1034 收口 —— px_slice 单 rune 池化 + 一次分配（语言层分配炸弹）· 缺陷 1015 · pxrepo_mirror 上游合流
 
 > **一句话**：用户 01:46 令「继续 M543」。主件是 1034：先量（1MB 串 10 万次 `s[i:i+1]` = 100024 条

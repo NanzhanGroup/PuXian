@@ -133,14 +133,32 @@ PXWIN=""
 if command -v pxwin >/dev/null 2>&1; then PXWIN="pxwin"
 elif [ -x "$ROOT/tools/win32/pxwin" ]; then PXWIN="$ROOT/tools/win32/pxwin"; fi
 if [ -f "$ROOT/$D/build/repro-coro-spawn.exe" ] && [ -n "$PXWIN" ]; then
-    out=$(PXWIN_NET=none timeout 240 "$PXWIN" "$ROOT/$D/build/repro-coro-spawn.exe" 2>&1); rc=$?
-    if grep -q '已隔离' <<< "$out" \
-       && grep -q 'HOST-ALIVE-1' <<< "$out" \
-       && grep -q 'HOST-ALIVE-2' <<< "$out" \
-       && grep -q 'MAIN-END' <<< "$out"; then
+    # 2026-12-25 用户令（/data/autodrive/20261225-m538-w1-policy.md）：
+    #   W1 wine 只防回归（真机已验：修前 -1073741784 / 修后隔离+存活+MAIN-END）；
+    #   podman/crun 瞬时错（`crun: sd-bus call: Process with ID ... does not exist`）不是判据。
+    #   ⇒ 最多 3 次尝试（间隔 3s），每次都留 rc/尾行；3 次全失败才判红。
+    w1_ok=0; last_rc=0; last_out=""; prev_note=""
+    for att in 1 2 3; do
+        out=$(PXWIN_NET=none timeout 240 "$PXWIN" "$ROOT/$D/build/repro-coro-spawn.exe" 2>&1); rc=$?
+        if grep -q '已隔离' <<< "$out" \
+           && grep -q 'HOST-ALIVE-1' <<< "$out" \
+           && grep -q 'HOST-ALIVE-2' <<< "$out" \
+           && grep -q 'MAIN-END' <<< "$out"; then
+            w1_ok=1
+            [ "$att" = 1 ] || echo "  ℹ W1 第 $att 次尝试通过（前 $((att-1)) 次失败：$prev_note）"
+            break
+        fi
+        last_rc=$rc; last_out="$out"
+        prev_note="$prev_note [第${att}次 rc=$rc $(printf '%s' "$out" | tail -1 | tr -d '\n')]"
+        if [ "$att" != 3 ]; then
+            echo "  ℹ W1 第 $att 次失败（rc=$rc）：$(printf '%s' "$out" | tail -1 | tr -d '\n') ⇒ 3s 后重试"
+            sleep 3
+        fi
+    done
+    if [ "$w1_ok" = 1 ]; then
         ok "W1 wine：输出同 Linux（隔离 + HOST-ALIVE-1/2 + MAIN-END）—— 只证不回归"
     else
-        bad "W1 wine 输出不符（rc=$rc）：$(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
+        bad "W1 wine 输出不符（3 次尝试均失败 · rc=$last_rc）：$(printf '%s' "$last_out" | tail -2 | tr '\n' ' ')"
     fi
 else
     echo "  ⏭  W1 SKIP：无 pxwin/wine（wine 只防回归；修复判据在真 Windows 真机）"

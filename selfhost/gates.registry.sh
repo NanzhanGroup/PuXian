@@ -218,6 +218,8 @@ run m153_alloc bash examples/m153_alloc/verify.sh
 #   （缺陷 149）+ 常量池按指针哈希 + 比较器同一性快路径 + 钉住表去重集合。
 #   含：三轨语义（57 断言，含内嵌 NUL 的 join/`+` 逐字节一致）· 分配预算硬阈值 · 输出冻结
 #   · 3 道负控（关 rune 池 / 关整数文本池 ⇒ 预算红；join 退回 strlen ⇒ 语义红）。
+# 12-28（M544 轮4 后）：分片 900s 被砍；quiet 复跑 426s 绿（轮1 · LOAD-SENSITIVE）⇒ 声明 1800（≥1.5×426=639；分片 873s 实测贴近 900 上限）。
+gate_timeout m154_alloc2 1800
 run m154_alloc2 bash examples/m154_alloc2/verify.sh
 # M155（第 37 轮）：含内嵌 NUL 的字符串 —— 字面量 → 常量池 → 渲染 → 输出（缺陷 148/150/151/152）。
 #   含：三轨语义（41 断言 × 3 轨，VM/C/解释轨逐字节一致）· stdout/落盘**原始字节**逐字节
@@ -406,6 +408,8 @@ run m171_lint_scope bash examples/m171_lint_scope/verify.sh
 #   ④ 真·合并流顺序（首行必须 `out-1`）；⑤ 负控 2 道（通道 / 措辞，各自独立判红 + 还原复绿）。
 # 诚实边界：**位置前缀**保留各轨最优信息（解释轨行列 / 编译轨函数+行），判据只断言
 #   「同通道 + 同错误码 + 同消息体 + rc」，不按整行对拍。
+# 12-28（M544 轮4 后）：分片 900s 被砍；quiet 复跑 765s 绿（连续 3 轮 LOAD-SENSITIVE）⇒ 声明 1800（≥1.5×765=1148）。
+gate_timeout m172_diag_channel 1800
 run m172_diag_channel bash examples/m172_diag_channel/verify.sh
 # M173（第 57 轮 · 晨曦 QA 清单 P1-2 + P1-1）：**HTTP 反代/静态两件**。
 # P1-2：`vhost(host, handler)` 分支**没有 gzip 判定** —— 压缩只在 ① px_serve 原生静态分支、
@@ -557,6 +561,9 @@ run m183_gc_root_handover bash examples/m183_gc_root_handover/verify.sh
 # 判据：① 合法侧 21 断言三轨逐字节一致；② **27 个拒绝用例 × 三轨**（rc≠0 + R1002 + 词条逐字相同）；
 #   ③ mkdir 六条语义断言（含 `IF_MKDIR_TRUE` 直盯"不再永假"）；④ list_dir_opt 五条 + `before` 必打印；
 #   ⑤ 负控 A/B/C（退回 atoll 直通 / 退回 px_null / 删注册行）各自独立判红。
+# 12-28（M544 轮4 后）：重建机 + 缓存冷，本轮分片 900s 被砍（rc=124）；quiet 复跑 684s 绿 ⇒ LOAD-SENSITIVE 连续 3 轮。
+#   按 quiet 实测×1.5 并留分片并发余量声明 1500（≥1.5×684=1026；P3 基线 210 亦满足）。
+gate_timeout m184_num_fs_strict 1500
 run m184_num_fs_strict bash examples/m184_num_fs_strict/verify.sh
 # M185（第 63 轮）：**`bytes` 三面统一 + 严格解析判定器 + Result 对偶 + `px_to_string` 收口**。
 #   203 = `bytes` 的索引/切片/迭代三面**三轨四种行为**（切片：解释轨缺；索引：三轨都缺；
@@ -571,6 +578,8 @@ run m184_num_fs_strict bash examples/m184_num_fs_strict/verify.sh
 #   ③ 渲染收口（容器渲染 + **fd 增量=0** + stdout 行数恰为 12）；④ 拒绝侧 4 例 × 三轨同码同文；
 #   ⑤ 负控 A/B/C/D（runtime 去 bytes 索引 / 退回 "<object>" / 判定器恒真 / 解释轨去 bytes 迭代）
 #      各自独立判红 + 源逐字节还原。
+# 12-28（M544 轮4 后）：分片 900s 被砍；quiet 复跑 662s 绿（连续 3 轮 LOAD-SENSITIVE）⇒ 声明 1500（≥1.5×662=993）。
+gate_timeout m185_bytes_face 1500
 run m185_bytes_face bash examples/m185_bytes_face/verify.sh
 # ---- M186 门（第 64 轮）· 解释轨 native「透传完整性」（第三方 PX-DEF-018/019/020）----
 #   病根：解释器转发 C 层 native 时**只透传前 1~3 个实参**，而 C 层签名更长 ⇒
@@ -613,6 +622,8 @@ step "M188（第 66 轮）：SHA1 族 + 三件安全替代 + 字符串方法面�
 #   ③ 拒绝侧 5 例 ×三轨：rc≠0 且**词条逐字相同**；
 #   负控 A（删 find 路由）/B（sha1_bytes 返 16 字节）/C（rune 轴退化为字节轴）改 runtime.c、
 #   D（删 icall.px 的 strip 分支，用当前源码重编解释器）各自独立判红 + 源逐字节还原。
+# 12-28（M544 轮4 后）：分片 900s 被砍；quiet 复跑 646s 绿（连续 3 轮 LOAD-SENSITIVE）⇒ 声明 1500（≥1.5×646=969）。
+gate_timeout m188_std_face 1500
 run m188_std_face bash examples/m188_std_face/verify.sh
 step "M189（第 67 轮）：bytes 边界族（bytes_get / bytes_set / b[i]）三轨同一真相（第三方 PX-DEF-029）"
 #   判据：① 正判据三轨逐字节一致，含 A8/A9 = **函数面 ⇔ 索引面全范围等价**（正/负索引逐项对拍）；
@@ -705,6 +716,8 @@ step "M200 · extern def（C-FFI 桥）名字的**全局发布**（缺陷 240 �
 #     `--full` 档**皆然** ⇒ 与"按引用集自动裁剪"无关，是**发布缺失**。
 #   • 判据 [S11]：静态（FFI 注册名 ≥80 · 发布点唯一 · 遍历整表 · 在建表窗口内）
 #     + 动态（3 条**确定性**探针 × 三轨输出逐字节一致）+ 负控 3 道（删调用 / 跳过 zlib 名 / 循环不遍历）。
+# 12-28（M544 轮4 后）：分片 900s 被砍；quiet 复跑 574s 绿（连续 1 轮 LOAD-SENSITIVE）⇒ 声明 1200（≥1.5×574=861）。
+gate_timeout m200_ffi_globals 1200
 run m200_ffi_globals bash examples/m200_ffi_globals/verify.sh
 run m201_bytes_dec bash examples/m201_bytes_dec/verify.sh
 run m201_interp_ffi bash examples/m201_interp_ffi/verify.sh

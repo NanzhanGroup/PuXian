@@ -58,13 +58,10 @@ TODAY="$(date +%Y-%m-%d)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
 : > "$TMP/units.txt"
-for f in "$EX"/*.px; do [ -f "$f" ] && basename "$f" >> "$TMP/units.txt"; done
-while IFS= read -r d; do
-  [ -d "$d" ] || continue
-  if find "$d" -name '*.px' -print -quit 2>/dev/null | grep -q .; then
-    basename "$d" >> "$TMP/units.txt"
-  fi
-done < <(find "$EX" -maxdepth 1 -mindepth 1 -type d | sort)
+# 2026-12-28（M544 轮4 · 重建机 fork ~8ms ⇒ 旧写法每目录 find|grep 一次，单次调用 47~59s 撞 m421 300s 门上限）：
+#   一次 find 出全部 .px，路径首段即单元名（顶层 .px 文件本身也是单元）⇒ 去掉逐目录 fork 循环
+find "$EX" -maxdepth 1 -name '*.px' -type f -print 2>/dev/null | sed "s|^$EX/||" >> "$TMP/units.txt"
+find "$EX" -mindepth 2 -name '*.px' -print 2>/dev/null | sed "s|^$EX/||; s|/.*||" >> "$TMP/units.txt"
 sort -u "$TMP/units.txt" -o "$TMP/units.txt"
 N_UNITS=$(wc -l < "$TMP/units.txt")
 if [ "$N_UNITS" -eq 0 ]; then
@@ -97,16 +94,34 @@ done < <(grep -oE 'examples/[A-Za-z0-9_.-]+/verify\.sh' "$REG" | sed -E 's#^exam
 grep -oE 'examples/[A-Za-z0-9_./-]+' "$TMP/pool.txt" 2>/dev/null \
   | sed -E 's#^examples/##' | sort -u > "$TMP/tokens.txt"
 
+# ── 内存索引（2026-12-28 去 fork 风暴）：旧 is_covered 每单元 2~3 次 grep + 每目录 awk|wc ──
+#   重建机 fork ~8ms ⇒ ~2000 次 fork 单次调用 47~59s（旧机 63s 全门 ⇒ 9 次调用）⇒ 全改成 bash 关联数组
+declare -A TOK TOKDIR HASV PXCNT HIGH
+while IFS= read -r t; do
+  TOK["$t"]=1
+  case "$t" in */*) TOKDIR["${t%%/*}"]=1 ;; esac
+done < "$TMP/tokens.txt"
+while IFS= read -r u; do HASV["$u"]=1; done < "$TMP/has_verify.txt"
+while IFS= read -r p; do
+  r="${p#"$EX"/}"
+  case "$r" in */*) u="${r%%/*}"; PXCNT["$u"]=$(( ${PXCNT["$u"]:-0} + 1 )) ;; esac
+done < "$TMP/px_files.txt"
+while IFS= read -r p; do
+  r="${p#"$EX"/}"
+  case "$r" in */*) u="${r%%/*}" ;; *) u="$r" ;; esac
+  HIGH["$u"]=1
+done < "$TMP/high_files.txt"
+
 is_covered() {  # $1=unit
   local u="$1"
   case "$u" in
-    *.px) grep -qxF "$u" "$TMP/tokens.txt" && return 0
+    *.px) [ -n "${TOK["$u"]:-}" ] && return 0
           # 兼容「不带扩展名引用」（如 examples/hello）与「带扩展名」
-          grep -qxF "${u%.px}" "$TMP/tokens.txt" && return 0
+          [ -n "${TOK["${u%.px}"]:-}" ] && return 0
           return 1 ;;
     *)    # 目录：任一 token 以 "<unit>/" 开头即算被引用
-          grep -qE "^${u}/" "$TMP/tokens.txt" && return 0
-          grep -qxF "$u/verify.sh" "$TMP/tokens.txt" && return 0
+          [ -n "${TOKDIR["$u"]:-}" ] && return 0
+          [ -n "${TOK["$u/verify.sh"]:-}" ] && return 0
           return 1 ;;
   esac
 }
@@ -115,9 +130,9 @@ is_covered() {  # $1=unit
 while IFS= read -r u; do
   case "$u" in
     *.px) px=1 ;;
-    *)    px=$(awk -v p="$EX/$u/" 'index($0,p)==1' "$TMP/px_files.txt" | wc -l) ;;
+    *)    px=${PXCNT["$u"]:-0} ;;
   esac
-  if grep -qxF "$u" "$TMP/has_verify.txt"; then
+  if [ -n "${HASV["$u"]:-}" ]; then
     if is_covered "$u"; then cls=COVERED; else cls=ORPHAN; fi
   else
     cls=BLACKBOX
@@ -128,11 +143,7 @@ done < "$TMP/units.txt"
 # high 风险：单元内含服务端/路由/定时能力（缺陷 845 的形态）
 : > "$TMP/high.txt"
 while IFS=$'\t' read -r u cls px; do
-  case "$u" in
-    *.px) grep -qxF "$EX/$u" "$TMP/high_files.txt" && echo "$u" >> "$TMP/high.txt" ;;
-    *)    awk -v p="$EX/$u/" 'index($0,p)==1{found=1; exit} END{exit !found}' "$TMP/high_files.txt" \
-            && echo "$u" >> "$TMP/high.txt" ;;
-  esac
+  [ -n "${HIGH["$u"]:-}" ] && echo "$u" >> "$TMP/high.txt"
 done < "$TMP/class.tsv"
 
 # ── L3 豁免账 ─────────────────────────────────────────────────
@@ -153,7 +164,7 @@ emit_rows() {
       ORPHAN)  k=orphan ;;
       *)       k=blackbox ;;
     esac
-    h="-"; grep -qxF "$u" "$TMP/high.txt" && h=high
+    h="-"; [ -n "${HIGH["$u"]:-}" ] && h=high
     printf '%s\t%s\t[%s]\t%s\tpx=%s\n' "$u" "$cls" "$h" "$k" "$px"
   done < "$TMP/class.tsv"
 }

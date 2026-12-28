@@ -108,11 +108,14 @@ fi
 
 # ⑤ 同进程「下游服务端连接 + 上游客户端连接」并存（缺陷 70：id 命名空间重合）
 echo "== 代理自检（缺陷 70）=="
+# ⚠️ 必须先 build、再起桩：桩 settimeout(8) 只等 8s 就退出并 unlink socket，
+#    而冷缓存/高负载下 px build proxy.px 实测可耗 11s+ ⇒ 桩已退 ⇒ 代理上游连接失败
+#    502 upstream-fail（12-27 轮1/轮2 假红；判据本身无误）
+"$PX" build proxy.px > "$LOG" 2>&1 || { echo "FAIL 代理编译失败"; tail -20 "$LOG"; FAIL=$((FAIL+1)); }
 rm -f "$SOCK"
 python3 /tmp/m132_stub.py "$SOCK" 1 4 > /tmp/m132_stub2.log 2>&1 &
 sp=$!
 i=0; while [ ! -S "$SOCK" ] && [ $i -lt 40 ]; do sleep 0.05; i=$((i+1)); done
-"$PX" build proxy.px > "$LOG" 2>&1 || { echo "FAIL 代理编译失败"; tail -20 "$LOG"; FAIL=$((FAIL+1)); }
 ./build/proxy "$SOCK" 19861 > /tmp/m132_proxy.log 2>&1 &
 pp=$!
 i=0; while ! grep -q M132_PROXY_READY /tmp/m132_proxy.log 2>/dev/null && [ $i -lt 60 ]; do sleep 0.1; i=$((i+1)); done

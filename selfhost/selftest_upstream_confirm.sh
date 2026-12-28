@@ -21,6 +21,11 @@ setup() {   # $1 = first-fail | always-fail | normal
         # ⚠️ 判据必须锚在**第一次 `build`**（harness 启动时会先跑一次 `px --version` 取版本号，
         #   首版锚「第一次调用」⇒ 被 --version 吃掉 ⇒ ①③ 假绿（本轮实测）。
         first-fail)  GUARD="if [ \"\$1\" = build ] && [ ! -f $T/seen ]; then touch $T/seen; echo FAKE-FIRST-BUILD-FAIL; exit 1; fi" ;;
+        # 2026-12-28（M544 轮4）：首跑「超时」形态 —— 第一次 interp `run` 睡死（被 --timeout 2 砍成
+        #   rc=124），确认步再调用时秒回 PASS ⇒ 必须走 FLAKE 分支（dns2_test 的 dns_query 阻塞形态）
+        first-timeout) GUARD="if [ \"\$1\" = run ] && [ ! -f $T/seen ]; then touch $T/seen; sleep 30; exit 0; fi
+if [ \"\$1\" = run ]; then echo 'dns 0.2.0: PASS'; exit 0; fi" ;;
+        always-timeout) GUARD="if [ \"\$1\" = run ]; then sleep 30; exit 0; fi" ;;
         always-fail) GUARD='echo FAKE-ALWAYS-FAIL; exit 1' ;;
         *)           GUARD=':' ;;
     esac
@@ -71,6 +76,26 @@ echo "== ④ 正常路径无回归 ⇒ flake=0 =="
 rc=$(run normal)
 jud "$([ "$rc" = 0 ] && echo 1 || echo 0)" "rc=0 · 实得 $rc"
 jud "$(grep -q '"flake": 0' "$T/out.json" && echo 1 || echo 0)" "flake=0（正常路径不误报）"
+
+echo "== ⑤ 首跑超时（TIMEOUT）/ 确认步通过 ⇒ FLAKE（M544 轮4 · dns2_test 阻塞形态）=="
+setup first-timeout
+timeout -k 20 600 bash "$T/selfhost/run_upstream_tests.sh" \
+    --only base58_test --track interp --no-fixtures --timeout 2 \
+    --json "$T/out.json" > "$T/run.log" 2>&1
+rc=$?
+tail -3 "$T/run.log" | sed 's/^/     /'
+jud "$([ "$rc" = 0 ] && echo 1 || echo 0)" "rc=0（超时后确认步通过 ⇒ 抖动不判非零）· 实得 $rc"
+jud "$(grep -q '首跑超时 ⇒ 确认步' "$T/run.log" && echo 1 || echo 0)" "留痕：首跑超时 ⇒ 确认步真跑了"
+jud "$(grep -q '\"flake\": 1' "$T/out.json" && echo 1 || echo 0)" "--json flake=1（实得：$(grep -o '\"flake\": [0-9]*' "$T/out.json")）"
+
+echo "== ⑤2 两次都超时（真挂死）⇒ 仍是 FAIL（不被掩盖）=="
+setup always-timeout
+timeout -k 20 600 bash "$T/selfhost/run_upstream_tests.sh" \
+    --only base58_test --track interp --no-fixtures --timeout 2 \
+    --json "$T/out.json" > "$T/run.log" 2>&1
+rc=$?
+jud "$([ "$rc" != 0 ] && echo 1 || echo 0)" "rc≠0（超时两次仍判非零）· 实得 $rc"
+jud "$(grep -q '\"fail\": 1' "$T/out.json" && echo 1 || echo 0)" "--json fail=1（未记为 flake）"
 
 echo
 echo "── 自证：$n/$tot ──"
