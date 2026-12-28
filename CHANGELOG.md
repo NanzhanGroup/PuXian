@@ -1,3 +1,43 @@
+## M545 补（2026-12-28）：CI 对账取数载荷 616KB → 5KB（ci-parity-envfail 加固）
+
+> **一句话**：`dy-ops-ci-parity`（每 30min）取 `actions/runs?per_page=40&branch=main` = **616495B**；
+> 宿主出网抖到 ~20KB/s 时 20s 窗口传不完（实测 04:41 停在 `196886/621901`、06:11 停在 `117726/621098`）
+> ⇒ 5 次重试走完仍 `code=000` ⇒ rc=4 ⇒ p1 **假 ENV-FAIL**（测量失败，不是有红）。
+> 判据只看 `ci[0]`（main 上最新一条 PuXian CI）⇒ 不需要 40 条 ⇒ 换 workflow 端点 per_page=5 + curl `--compressed`。
+
+### 修法（判据不动：取不到数仍 rc=4 响亮）
+
+1. `packaging/gh_get.sh` `_gh_call`：两条路径（带令牌 / 匿名）加 `--compressed`。
+   服务端无 `Content-Encoding` 时不生效（本地 python 夹具照常）⇒ m389 门不受影响。
+2. `packaging/chain/ci_parity_check.sh` `fetch()`：runs 取数改
+   `/actions/workflows/ci.yml/runs?per_page=5&branch=main`；
+   若 body 里没有 `workflow_runs`（ci.yml 改名/删除 ⇒ workflow 端点 404）⇒ 回落 `actions/runs?per_page=10&branch=main`（stderr 留痕）。
+   ⚠ 不用 `runs?per_page=5`：main 上还有 **PuXian Tag Guard**（2026-12-28 实测 top5 里 3 条是它）⇒ 会把 PuXian CI 挤出前 5。
+3. `ci_parity_check.sh --selftest`：新增 **F9**（静态守卫：执行行必须走 ci.yml workflow 端点 per_page=5、无 per_page=40）
+   + **F9-P1** 负控前提（sed 改回 per_page=40 ⇒ F9 必命中）。
+
+### 证据（2026-12-28 20:0x–20:1x · 东月 · 重建机 dy）
+
+```
+载荷：runs?per_page=40        616495 B（wire --compressed 38664 B）
+      workflows/ci.yml per_page=5  73933 B（wire --compressed  5022 B = 1/122）
+实盘：bash /usr/local/sbin/dy-ops-ci-parity.sh --dry
+      CI-PARITY-OK sha=a6361e7 ci=success（远端与本地无分歧）   real 0.833s（改前 1.8–30s）
+回落：把 workflow 名换成 no-such-workflow.yml 后实跑 → 「回落 runs?per_page=10」+ CI-PARITY-OK（3.57s）
+自测：bash packaging/chain/ci_parity_check.sh --selftest → CI-PARITY-SELFTEST-OK pass=18（改前 16）
+      （F9 负控前提 F9-P1 成立）
+抖动实测（20:06:59–20:12:5x · 40 次 / 8s 间隔 · 同一 workflow 端点）：
+      39/40 次 total 0.7–1.6s；1 次 tls=7.2s total=7.88s；code=000 0 次
+      ⇒ 抖动是「整段卡住几秒到 1–2 分钟」，不是载荷导致的慢
+```
+
+### 副作用 / 回滚
+
+- 只改 `packaging/gh_get.sh`、`packaging/chain/ci_parity_check.sh`（含自测）、`CHANGELOG.md`。
+- `gh_get` 的契约（rc 0/3/4 · GH_LAST_CODE/ATTEMPTS/ERR）未动；`latest_guard.sh` / `release_reconcile.sh` /
+  `release_watch.sh` 共用同一实现，行为不变（只少吃带宽）。
+- 回滚：`git revert <本次提交>`。
+
 ## M545（2026-12-27 · 准备）：m400_baseline_feedback 自证瘦身（--no-selftest）
 
 > **一句话**：用户 18:13 令「改」。`examples/m400_baseline_feedback/verify.sh` 里 `selfhost/check_gate_timeouts.sh`

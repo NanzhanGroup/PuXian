@@ -63,8 +63,20 @@ fetch(){
         [ -f "$FIXTURE/jobs.json" ] && cp "$FIXTURE/jobs.json" "$TMP/jobs.json"
         return 0
     fi
+    # 2026-12-28 ci-parity-envfail 加固：取数载荷 616495B → wire 5022B
+    #   原 = runs?per_page=40&branch=main（616KB）；链路抖到 ~20KB/s 时 20s 窗口传不完
+    #   （实测 04:41 停在 196886/621901、06:11 停在 117726/621098）⇒ rc=4 假 ENV-FAIL。
+    #   判据只看 ci[0]（main 上最新一条 PuXian CI）⇒ 改 workflow 端点 per_page=5
+    #   （解压前 73933B；gh_get 的 --compressed 后 wire 实测 5022B）。
+    #   ⚠ 不用「runs?per_page=5」：main 上还有 PuXian Tag Guard（实测 top5 里 3 条是它）⇒ 会把 CI 挤出前 5。
     ( . "$ROOT/packaging/gh_get.sh"
-      gh_get "/repos/NanzhanGroup/PuXian/actions/runs?per_page=40&branch=main" "$TMP/runs.json" ) || return $?
+      gh_get "/repos/NanzhanGroup/PuXian/actions/workflows/ci.yml/runs?per_page=5&branch=main" "$TMP/runs.json" ) || return $?
+    # 兜底：ci.yml 若改名/删除 ⇒ workflow 端点 404（gh_get 把 404 当合法答案 rc=0，body 里没有 workflow_runs）
+    if ! grep -q '"workflow_runs"' "$TMP/runs.json" 2>/dev/null; then
+        echo "ci_parity: workflow 端点无 workflow_runs（ci.yml 改名？）⇒ 回落 runs?per_page=10" >&2
+        ( . "$ROOT/packaging/gh_get.sh"
+          gh_get "/repos/NanzhanGroup/PuXian/actions/runs?per_page=10&branch=main" "$TMP/runs.json" ) || return $?
+    fi
     return 0
 }
 fetch_ci_jobs(){   # $1 = run id
@@ -283,6 +295,23 @@ J
 J
     ck "F5 在跑的 run ⇒ PENDING(0)（不判红、不冒充绿）"      "$(run_case "$T/pending" "$T/empty.tsv" "")" 0
     ck "F6 跑 7h 仍未完成 ⇒ ENV-FAIL(2)（卡死必须响亮）"     "$(run_case "$T/pending_stuck" "$T/empty.tsv" "")" 2
+
+    # ── 2026-12-28 ci-parity-envfail：取数载荷回归守卫 ──
+    #   实测 per_page=40 = 616KB，链路退化到 ~20KB/s 时 20s 窗口传不完 ⇒ rc=4 假 ENV-FAIL。
+    #   静态判据（只认执行行，注释不算）：gh_get 的 runs 取数走 ci.yml workflow 端点 per_page=5，
+    #   且执行行里不再出现 per_page=40。负控（P1）：把执行行改回 per_page=40 ⇒ 本判据必须红。
+    F9_RE='^[^#]*gh_get .*actions/workflows/ci\.yml/runs\?per_page=5'
+    F9_BAD='^[^#]*gh_get .*actions/runs\?per_page=40'
+    if grep -qE "$F9_RE" "$SELF_DIR/ci_parity_check.sh" && ! grep -qE "$F9_BAD" "$SELF_DIR/ci_parity_check.sh"; then
+        ck "F9 取数走 ci.yml workflow 端点 per_page=5、无 per_page=40 执行行" ok ok
+    else
+        ck "F9 取数走 ci.yml workflow 端点 per_page=5、无 per_page=40 执行行" bad ok
+    fi
+    if grep -qE "$F9_BAD" <(sed 's#workflows/ci\.yml/runs?per_page=5&branch=main#runs?per_page=40\&branch=main#' "$SELF_DIR/ci_parity_check.sh"); then
+        ck "F9-P1 负控前提：改回 per_page=40 后上面那条静态判据真的会命中" ok ok
+    else
+        ck "F9-P1 负控前提：改回 per_page=40 后上面那条静态判据真的会命中" bad ok
+    fi
     echo
     if [ "$fail" = 0 ]; then echo "CI-PARITY-SELFTEST-OK pass=$pass"; exit 0; fi
     echo "CI-PARITY-SELFTEST-FAIL pass=$pass fail=$fail"; exit 1

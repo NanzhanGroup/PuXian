@@ -71,11 +71,13 @@ _gh_authhdr_cfg() {  # $1=token ⇒ 一行 curl 配置文件（不进 argv）
 }
 _gh_call() {
     local path="$1" out="$2" tok="${3:-}" errf="${4:-/dev/null}" code
+    # `--compressed`（2026-12-28 · ci-parity-envfail）：GitHub JSON 压 12x（616KB→40KB / 74KB→5KB wire），
+    #   链路抖到 ~20KB/s 时 20s 窗口内才传得完。服务端无 Content-Encoding 时不生效（本地夹具 200 照常）。
     if [ -n "$tok" ]; then
-        code="$( _gh_authhdr_cfg "$tok" | curl -sS -o "$out" -w '%{http_code}' --max-time "$GH_MAX_TIME" \
+        code="$( _gh_authhdr_cfg "$tok" | curl -sS --compressed -o "$out" -w '%{http_code}' --max-time "$GH_MAX_TIME" \
                      -K - -H "Accept: application/vnd.github+json" "$GH_API$path" 2>"$errf" )" || code="000"
     else
-        code="$( curl -sS -o "$out" -w '%{http_code}' --max-time "$GH_MAX_TIME" \
+        code="$( curl -sS --compressed -o "$out" -w '%{http_code}' --max-time "$GH_MAX_TIME" \
                      -H "Accept: application/vnd.github+json" "$GH_API$path" 2>"$errf" )" || code="000"
     fi
     printf '%s' "${code:-000}"
