@@ -549,7 +549,7 @@ examples/m93_s2/coro_gc.px src=5fa0876d16a5d22e dep=926c3b5195905e8b rc=0 out=ef
 examples/m93_s2/coro_many.px src=d6cc8ebcb8ece7e1 dep=0864dd0e7910ea01 rc=0 out=ef46ed3a5a5c8e09a24eb181752c3fe5 err=e3b0c44298fc1c14
 examples/m93_s2/coro_print.px src=3a91e4054e6bced1 dep=5ab6c8576087b5ce rc=0 out=daabefb6b77c758c811fe11101d68d2e err=e3b0c44298fc1c14
 examples/m93_s2/hello.px src=cd559ed988ac48dc dep=58738dfaa109b244 rc=0 out=45b4c69ae5f9992bd02ff4e4b253631d err=e3b0c44298fc1c14
-examples/m93_s2/thr_count.px src=0dfea57b3a385be2 dep=901d2571700f2377 rc=0 out=7a534b5f73b60e8298b7cfabfcc99538 err=e3b0c44298fc1c14
+examples/m93_s2/thr_count.px src=fe2f11027dac66c1 dep=e2e9cc48d7995b11 rc=0 out=cb3925a2a3fb4417c3091a1ac4b2be95 err=e3b0c44298fc1c14
 examples/m93_s3/coro_chan.px src=8b3ea44f2753e3f4 dep=29e540cba7027bb3 rc=0 out=ce25ad61a2c6c3d14d376e431abfb36e err=e3b0c44298fc1c14
 examples/m93_s3/coro_gc_block.px src=5687a5561a1d2e4a dep=15b30c696a8a07c4 rc=0 out=c942752e70dc35f312f1e4c39dd85dbd err=e3b0c44298fc1c14
 examples/m93_s3/coro_mutex.px src=d69b337a0e22369a dep=3b6fa83c17cf84a6 rc=0 out=a3264cf00b7a2297150b9f4b825d337b err=e3b0c44298fc1c14

@@ -158,6 +158,23 @@
      sleep 2500→4000。复跑 `M93-S2 verify: PASS=8 FAIL=0`（峰值 130 / 非 gc-tick=129）。
 - 回滚：`git revert` 本提交（只动门脚本 / fixture；不动 runtime ⇒ 不需重烘）
 
+### ⑧ M544 轮3 未收口：东月 04:37–08:46 断网事故 + `thr_count.px` 冻结基线补丁（12-28 10:1x）
+
+轮3（head=280120c1 · 04:17 起）：preflight 六机 44 门 **GREEN**（04:31）→ 六机 432 门派发 →
+**04:37 起本机出网/DNS 瘫**（`ssh: Could not resolve hostname *.dzty.club` + `connect … timed out`，04:37–08:46）
+⇒ dispatch 在 gy 的 `quiet_lanes` scp 处 rc=9 · finalize 4h 等不到六机 EXIT ⇒ `M544-J3-EXIT rc=2 reason=timeout`。
+五台门照跑完（dy 107 / ll 43 / qg 97 / ws 70 均 rc=0；cx 30/31 · gy 83/84 各 1 红）：
+
+- **gy `emitc_freeze` 红（真红，我方错）**：【类别 A】`examples/m93_s2/thr_count.px`
+  轮2 处置（280120c1）改了该 fixture 却没重定发射冻结基准。修＝`emitc_freeze.sh --freeze`
+  （601 文件；diff 仅该行 `src=fe2f1102… dep=e2e9cc48… out=cb3925a2…`）· 本提交。
+- **cx `upstream_tests` 红（环境红，断网）**：`dns2_test[interp] 期望 PASS 实际 TIMEOUT（rc=124）`
+  —— 该用例尾部真查 `dns_query("8.8.8.8","example.com","A")`，网络黑洞时阻塞到门超时。
+  复核（10:10 · cx 本机 `--only dns2_test`）→ `PASS 2 · 14s` ⇒ 非产品红、不改判据。
+- 断网期间 dy 的后续复核动作（collect/finalize）全部失败；本机 `last` 无重启。
+
+⇒ 结论：轮3 **无有效裁决**；本提交（冻结基准）后派 **轮4**（head 含本提交）。
+
 ## M543（2026-12-26）：缺陷 1034 收口 —— px_slice 单 rune 池化 + 一次分配（语言层分配炸弹）· 缺陷 1015 · pxrepo_mirror 上游合流
 
 > **一句话**：用户 01:46 令「继续 M543」。主件是 1034：先量（1MB 串 10 万次 `s[i:i+1]` = 100024 条
