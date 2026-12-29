@@ -49,6 +49,9 @@ jobs:
         with:
           # ⚠️ 必须 0：默认浅克隆**既没有 tag 也没有历史** ⇒ 守卫会判 rc=2
           fetch-depth: 0
+          # M544 尾：同上（仓库 25.5G，gh-pages 历史 ~23G）—— blob:none 只取 commit/tree，
+          # 守卫要读的 CHANGELOG（git show <commit>:CHANGELOG.md）按需现取。push 一次不再拖 25G。
+          filter: blob:none
 
       - name: 跑守卫（push 触发带 180 分钟窗口，定时触发 0 窗口）
         env:
