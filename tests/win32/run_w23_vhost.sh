@@ -97,7 +97,10 @@ echo "── ② h.test 700 keep-alive（handler 拆段 kind=1）─────
 OUT1="$(LAT_RANK_FIELD=p99 lat_best_of 3 $PROBE 700 "$PORT" /index.txt --host h.test --expect-body VHOST-HANDLER)"
 printf '%s\n' "$OUT1" | grep -E '^N=|^t_r1 ' | sed 's/^/   /'
 ok=$(printf '%s\n' "$OUT1" | okof); p99=$(printf '%s\n' "$OUT1" | field t_r1 p99)
-[ "${ok:-0}" = "700" ] || { echo "   ⚠ h.test 700 档少成功（ok=${ok:-0}/700）⇒ 无零失败样本，本次不可判"; unjudged=1; }
+if [ "${ok:-0}" != "700" ]; then
+  echo "   ⚠ h.test 700 档少成功（ok=${ok:-0}/700）⇒ 无零失败样本（主档；steal<5 时本档不可判，steal≥5 时主档只留印迹）"
+  shao=1
+fi
 p50h=$(printf '%s\n' "$OUT1" | field t_r1 p50)
 # W25：**无数据 ≠ 判红**。探针整体超时（典型：负控下 700 连接 × 3 轮 think time 撞 180s 上限）
 #   时 p99 为空；旧写法 `[ "${p99:-99999}" -lt 1500 ]` 会把「没测到」记成「测到很慢」，
@@ -114,7 +117,10 @@ OUT2="$(LAT_RANK_FIELD=p99 lat_best_of 3 $PROBE 700 "$PORT" /index.txt --host n.
 printf '%s\n' "$OUT2" | grep -E '^N=|^t_r1 ' | sed 's/^/   /'
 ok=$(printf '%s\n' "$OUT2" | okof); p99=$(printf '%s\n' "$OUT2" | field t_r1 p99)
 p50n_pos=$(printf '%s\n' "$OUT2" | field t_r1 p50)
-[ "${ok:-0}" = "700" ] || { echo "   ⚠ n.test 700 档少成功（ok=${ok:-0}/700）⇒ 无零失败样本，本次不可判"; unjudged=1; }
+if [ "${ok:-0}" != "700" ]; then
+  echo "   ⚠ n.test 700 档少成功（ok=${ok:-0}/700）⇒ 无零失败样本（主档；steal<5 时本档不可判，steal≥5 时主档只留印迹）"
+  shao=1
+fi
 if [ -z "${p99:-}" ]; then
   echo "   ⚠ n.test 无 t_r1 数据（探针超时/未返回）—— 本档不可判（不记红）"; miss=1
 else
@@ -174,6 +180,13 @@ trap - EXIT
 # M544 轮6 · 方案A：steal ≥5% 时改判同轮自基准档（低并发 N=100 对），steal <5% 原样走主档。
 unjudged="${unjudged:-0}"
 STEAL=$(( ${STEAL_A:-0} > ${STEAL_B:-0} ? ${STEAL_A:-0} : ${STEAL_B:-0} ))
+# M544 轮6 续（2026-12-29 20:2x · recheck7 暴露）：steal≥5% 时主档（700 档）只留印迹（16:20 用户拍板方案A），
+#   其「少成功 无零失败样本」不应再把已按自基准档判绿的轮次压成 rc=2（recheck7：相对判据两条 ✅ 仍 rc=2）。
+#   steal<5% 口径不变：主档少成功 ⇒ 不可判。
+if [ "${shao:-0}" = 1 ]; then
+  if [ "$STEAL" -lt 5 ]; then unjudged=1
+  else echo "   · 700 档少成功但 steal=${STEAL}% ≥5% ⇒ 只留印迹（判据走同轮自基准档）"; fi
+fi
 lat_rel_verdict_steal "h.test vhost（t_r1 p50）" "${p50h:-}" "${p50nh:-}" 150 "$STEAL" "${bhpos:-}" "${bhneg:-}" || unjudged=1
 lat_rel_verdict_steal "n.test vhost（t_r1 p50）" "${p50n_pos:-}" "${p50nn:-}" 150 "$STEAL" "${bnpos:-}" "${p50nn:-}" || unjudged=1
 

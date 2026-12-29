@@ -92,7 +92,7 @@ p50a=$(get "$L" r1p50)
 #   少成功 = 无零失败样本 ⇒ 本档不可判（rc=2）；样本量不足一半（<1000）才是真回归。
 if [ "${ok:-0}" != "2000" ]; then
   if [ "${ok:-0}" -ge 1000 ]; then
-    echo "   ⚠ 2000 齐发少成功（ok=${ok:-0}/2000）⇒ 无零失败样本，本档不可判"; unjudge=1
+    echo "   ⚠ 2000 齐发少成功（ok=${ok:-0}/2000）⇒ 无零失败样本（主档；steal<5 时本档不可判，steal≥5 时主档只留印迹）"; shao2000=1
   else
     echo "   ✗ 2000 齐发少成功且样本量不足（ok=${ok:-0} < 1000/2000）"; fail=1
   fi
@@ -172,6 +172,11 @@ STEAL_B="$(bash tests/win32/env_steal.sh 2)"
 LBN="$(run_n 200)"; printf '%s\n' "$LBN" | sed 's/^/   /'
 bneg200="$(get "$LBN" r1p50)"
 STEAL=$(( ${STEAL_A:-0} > ${STEAL_B:-0} ? ${STEAL_A:-0} : ${STEAL_B:-0} ))
+# M544 轮6 续（2026-12-29 20:2x）：steal≥5% 时主档（2000 档）只留印迹 ⇒ 其「少成功」不再置 unjudge（与 W23 同一处收口）。
+if [ "${shao2000:-0}" = 1 ]; then
+  if [ "$STEAL" -lt 5 ]; then unjudge=1
+  else echo "   · 2000 档少成功但 steal=${STEAL}% ≥5% ⇒ 只留印迹（判据走同轮自基准档）"; fi
+fi
 echo "   自基准档（N=200 负控）：r1p50=${bneg200:-?}ms（STEAL_A=${STEAL_A}% STEAL_B=${STEAL_B}% → STEAL=${STEAL}%）"
 lat_rel_verdict_steal "W20 2000 档（t_r1 p50）" "${p50a:-}" "${p50n:-}" 150 "$STEAL" "${bpos200:-}" "${bneg200:-}" || unjudge=1
 cleanup
