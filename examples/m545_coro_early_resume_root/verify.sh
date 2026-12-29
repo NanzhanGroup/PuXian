@@ -30,6 +30,17 @@
 #   负控 9/9 红（3 次 + 6 次；3.6s–20.6s，形态 M257-CTR / LIVECHK / SIGSEGV 轮换）
 #   正控 ~196s 绿（提前挣脱暂停=111848 次 · 因挣脱放弃 sweep=13720/13746 轮）
 #   对照（M545 定性）：处置开着**无注入** 191 次有效跑 0 红
+#
+# ⚠️ 2026-12-30 06:0x 六机全量门（cx · 8 核）实测：**不带 HOLD 的负控在 cx 上回绿**
+#   （rc=0 · 提前挣脱 83494 次 · 因挣脱放弃 sweep=0 轮 · 11s）⇒ 「处置关掉」在那台机
+#   上不致命 ⇒ 负控不成立（门判红，M545-J1 NONOK=1 就是它）。
+#   修：负控/正控**同一组 env** 加 m409 门同款「窗口拉宽」装置
+#   `PX_GC_M409_HOLD_US=50000 PX_GC_M409_HOLD_N=6`（runtime.c 4498：第一轮挣脱之后
+#   在 mark 前 hold 50ms ⇒ 「挣脱 → 根面快照」窗口成可观测量）。
+#   加后实测（2026-12-30 06:1x）：
+#     cx 负控 3/3 红（R1003 158→398 / LIVECHK(list) / rc=124）· dy 负控 2/2 红（R1003 8→2 / SIGSEGV）
+#     cx 正控 15s 绿（提前挣脱 76477 · 放弃 sweep 13715）· dy 正控 116s 绿（107798 · 13732）
+#   ⇒ **判据一条没动**（只补装置：让「处置关掉」在每台机上都真的致命）
 # 用法：verify.sh [--neg-skip]（--neg-skip 只跳过 [3]；CI 不传 ⇒ 负控也跑）
 # 退出码：0 = 绿 · 1 = 红 · 2 = 环境不成立
 # ═══════════════════════════════════════════════════════════════════════════
@@ -64,7 +75,7 @@ mkdir -p "$W/p" && cp "$ROOT/examples/m208_vm_c_local_roots/probe_coro.px" "$W/p
 if ( cd "$W/p" && timeout 900 "$PX" build probe_coro.px > "$W/build.log" 2>&1 ) && [ -x "$W/p/build/probe_coro" ]; then
   ok "probe_coro 构建（m208 ④ 同一探头）"
   BIN="$W/p/build/probe_coro"
-  POS_ENV=(PX_GC_FORCE_EARLY_RESUME=1 PX_GC_STRESS=1 PX_GC_INLINE=1 PX_GC_LIVECHK=1 PX_GC_M409STAT=1)
+  POS_ENV=(PX_GC_FORCE_EARLY_RESUME=1 PX_GC_M409_HOLD_US=50000 PX_GC_M409_HOLD_N=6 PX_GC_STRESS=1 PX_GC_INLINE=1 PX_GC_LIVECHK=1 PX_GC_M409STAT=1)
   timeout -k 5 600 env "${POS_ENV[@]}" "$BIN" > "$W/pos.out" 2>&1; POSRC=$?
   tr -d '\000' < "$W/pos.out" > "$W/pos.txt"
   if [ "$POSRC" != 0 ]; then
