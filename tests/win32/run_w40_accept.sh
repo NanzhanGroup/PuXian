@@ -8,7 +8,10 @@
 #   现场表现为「风暴之后服务粘住」。改为 accept 侧小预算（默认 20 ms）。
 #
 # 判据（相对，同一二进制只切 PX_ACCEPT_PUSH_TMO_MS；不比绝对时延 —— W29/W33 纪律）：
-#   ① 两轮 `c=700 r=100` 的 ok 都 ≥ 40000（池=32 的容量基线，台架实测 ≈55000）
+#   ① 两轮 `c=700 r=100` 的 ok 都 ≥ THR。THR：steal < 5% ⇒ 40000（池=32 的容量基线，
+#      旧台架实测 ≈55000）；steal ≥ 5% ⇒ 同轮负控档 ok 的 1/2（同机自基准）。
+#      M544 轮5 方案A · 2026-12-29 用户拍板（三类例外③）。判决本体在
+#      tests/win32/w40_verdict.sh（纯数字，可夹具自测）；夹具 selftest_w40_steal.sh
 #   ② 第二轮 ok ≥ 0.8×第一轮，且 elapsed ≤ 1.5×第一轮（「粘住」会让第二轮掉到 0）
 #   ③ 确定性饱和段：另起一台默认档服务，连开 32(worker)+256(队列)+余量 条
 #      「连上不发请求」的连接（px_serve timeout_ms=10000 ⇒ 每条钉住一个 worker 读请求；
@@ -27,6 +30,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 ROOT=$(pwd)
+. tests/win32/w40_verdict.sh   # 判据本体（纯数字，夹具可测）
 OUT=tests/win32/build
 mkdir -p "$OUT" tests/win32/probe/w40_site
 printf 'hello w40\n' > tests/win32/probe/w40_site/index.html
@@ -34,6 +38,11 @@ printf 'hello w40\n' > tests/win32/probe/w40_site/index.html
 command -v python3 >/dev/null 2>&1 || { echo "缺 python3（环境错）" >&2; exit 2; }
 [ -x ./tools/px ] || { echo "缺 ./tools/px（环境错）" >&2; exit 2; }
 command -v gcc >/dev/null 2>&1 || { echo "缺 gcc（环境错）" >&2; exit 2; }
+
+echo "── ⓪ 量具自证：w40 判据夹具（selftest_w40_steal.sh）──────"
+bash tests/win32/selftest_w40_steal.sh >"$OUT/w40_selftest.log" 2>&1 \
+  || { echo "判据夹具自测失败（见 $OUT/w40_selftest.log）" >&2; tail -5 "$OUT/w40_selftest.log" >&2; exit 2; }
+tail -1 "$OUT/w40_selftest.log"
 
 echo "── 编译 w40_ka_server（本机原生）──────────────────────"
 ./tools/px build --no-quic tests/win32/probe/w40_ka_server.px >"$OUT/w40.build.log" 2>&1 \
@@ -61,11 +70,13 @@ run_round() {   # $1=输出文件
   cat "$1"
 }
 field() { sed -n "s/^.* $2=\([0-9.]*\).*$/\1/p" "$1" | head -1; }
+steal_now() { echo "${W40_STEAL_FAKE:-$(bash tests/win32/env_steal.sh 2)}"; }
 
 echo "── ① 默认档（accept 预算 20ms）两轮 ───────────────────"
 start_srv "" "$OUT/w40_20ms.log" || exit 2
 run_round "$OUT/w40_r1.txt"
 run_round "$OUT/w40_r2.txt"
+STEAL_A=$(steal_now)   # ① 两轮各跑完采一次 steal（3 条子门同 W19/W20/W21 先例）
 REJ=$(grep -c 'accept-reject-queue-full' "$OUT/w40_20ms.log" || true)
 stop_srv
 
@@ -80,21 +91,22 @@ stop_srv
 echo "── ④ 负控（PX_ACCEPT_PUSH_TMO_MS=3000 = 旧行为）一轮 ──"
 start_srv "PX_ACCEPT_PUSH_TMO_MS=3000" "$OUT/w40_3000ms.log" || exit 2
 run_round "$OUT/w40_neg.txt"
+STEAL_B=$(steal_now)   # ④ 负控档跑完再采一次，取两次最大（2s 采样可能瞬时低估）
 REJ_NEG=$(grep -c 'accept-reject-queue-full' "$OUT/w40_3000ms.log" || true)
 stop_srv
 
 OK1=$(field "$OUT/w40_r1.txt" ok); OK2=$(field "$OUT/w40_r2.txt" ok)
 EL1=$(field "$OUT/w40_r1.txt" elapsed); EL2=$(field "$OUT/w40_r2.txt" elapsed)
+OK_NEG=$(field "$OUT/w40_neg.txt" ok)
+STEAL=$(( ${STEAL_A:-0} > ${STEAL_B:-0} ? ${STEAL_A:-0} : ${STEAL_B:-0} ))
 
 echo
-echo "PARSED ok1=$OK1 ok2=$OK2 elapsed1=$EL1 elapsed2=$EL2 reject_storm=$REJ reject_sat=$REJ_SAT sat_opened=$SAT_OPENED reject_neg=$REJ_NEG"
+echo "PARSED ok1=$OK1 ok2=$OK2 elapsed1=$EL1 elapsed2=$EL2 reject_storm=$REJ reject_sat=$REJ_SAT sat_opened=$SAT_OPENED reject_neg=$REJ_NEG ok_neg=$OK_NEG"
+echo "STEAL_A=$STEAL_A STEAL_B=$STEAL_B → STEAL=$STEAL"
 
 fail=0
-chk() { if eval "$2"; then echo "  PASS $1"; else echo "  FAIL $1（$3）"; fail=1; fi; }
-chk "① 两轮 ok ≥ 40000"        '[ "${OK1:-0}" -ge 40000 ] && [ "${OK2:-0}" -ge 40000 ]' "ok1=$OK1 ok2=$OK2"
-chk "② 第二轮不粘住"           '[ "${OK2:-0}" -ge $(( ${OK1:-0} * 8 / 10 )) ] && [ "$(awk "BEGIN{print (${EL2:-999}<=${EL1:-0}*1.5)?1:0}")" = 1 ]' "ok2=$OK2 el1=$EL1 el2=$EL2"
-chk "③前提 饱和段连满 289 条"    '[ "${SAT_OPENED:-0}" -ge 289 ]' "sat_opened=$SAT_OPENED（需 ≥ 32 worker + 256 队列 + 1）"
-chk "③ 走到队列满拒绝路径（饱和段）" '[ "${REJ_SAT:-0}" -ge 1 ]' "reject_sat=$REJ_SAT（风暴档 reject_storm=$REJ 仅信息）"
-chk "④ 负控旋钮生效（≤1 次）"  '[ "${REJ_NEG:-9}" -le 1 ]' "reject_neg=$REJ_NEG"
+w40_verdict "${STEAL:-0}" "${OK_NEG:-0}" "${OK1:-0}" "${OK2:-0}" "${EL1:-0}" "${EL2:-999}" \
+            "${SAT_OPENED:-0}" "${REJ_SAT:-0}" "${REJ_NEG:-9}" || fail=1
 
-if [ "$fail" = 0 ]; then echo "W40 ACCEPT-STALL: PASS"; exit 0; else echo "W40 ACCEPT-STALL: FAIL"; exit 1; fi
+if [ "$fail" = 0 ]; then echo "W40 ACCEPT-STALL: PASS mode=$W40_MODE steal=$STEAL ok_neg=$OK_NEG thr=$W40_THR"; exit 0
+else echo "W40 ACCEPT-STALL: FAIL mode=$W40_MODE steal=$STEAL ok_neg=$OK_NEG thr=$W40_THR"; exit 1; fi

@@ -409,6 +409,9 @@ poll 50/50、iocp 50/50、负控 `PX_IOCP_NEG=1`（故意「一次性置位」�
 5. 判据（`tests/win32/run_w40_accept.sh`，Linux 直跑 ≈100s，rc=0）：两轮 ok ≥ 40000、
    第二轮不粘住、默认档确有 `accept-reject-queue-full`、负控 `PX_ACCEPT_PUSH_TMO_MS=3000`
    同档 ≤1 次。实测 69 600 / 69 700 / 负控 70 000，拒绝 7 / 0。
+6. **（M544 轮5 · 2026-12-29 用户拍板 方案A）判据加 steal 闸**：steal ≥ 5% 时 ① 改「同轮负控档 ok 的 1/2」
+   自基准（steal < 5% 仍按绝对 40000）；②③④ 不变。判决本体 `tests/win32/w40_verdict.sh` +
+   夹具 `tests/win32/selftest_w40_steal.sh`（11 例）。理由：同 SHA 同机三次 2 绿 1 红，绝对 40000 是旧台架指纹。
 
 ---
 
