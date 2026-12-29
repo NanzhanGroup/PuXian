@@ -76,6 +76,36 @@ lat_rel_verdict() {
   return 2
 }
 
+# ------------------------------------------------------------
+# lat_rel_verdict_steal —— 相对判据的「高 steal 同轮自基准」闸（W20④ / W23 · 方案A）
+# ------------------------------------------------------------
+# 为什么（M544 轮6 · 2026-12-29 16:20 用户「改」拍板 · 三类例外③）：
+#   与 W40 方案A（commit 6812b0fb）同构 —— steal ≥5% 时高并发档（2000 / 700）已饱和：
+#   正控被 wineserver 排队拖到 6~9s，与负控同量级 ⇒ 「负控 ≥1.5×正控」物理不可判
+#   （recheck5：W20 正控 8803 / 负控 7086；W23 n.test 正控 5377 / 负控 3436）。
+#   同轮自基准档 = **同探针、同路径、低并发**（W20 N=200 / W23 N=100）——
+#   低并发未饱和（W30 表：steal 12% 时 200 档负控/正控 41.1×），同一轮同一宿主量出来的
+#   正控/负控对仍是有效比较；判据**还是同一条 1.5×**（不变松）。
+#   steal <5% ⇒ 原样走主档（1.5× 不动）。steal ≥5% 但自基准档缺数据 ⇒ rc=2（不判绿）。
+# 语义：$1=名 $2=主档正控ms $3=主档负控ms $4=倍数(默认150) $5=steal%
+#       $6=自基准档正控ms $7=自基准档负控ms
+#   返回 0 = 相对达标；2 = 本机不可判（缺数据 / 不成立）—— 与原函数三值一致
+#   副作用：设全局 LAT_VERDICT_MODE = ABS（走主档）| REL（走自基准档）
+lat_rel_verdict_steal() {
+  local name="$1" pos="${2:-}" neg="${3:-}" mult="${4:-150}" steal="${5:-0}"
+  local bpos="${6:-}" bneg="${7:-}"
+  case "$steal" in ''|*[!0-9]*) steal=0;; esac
+  if [ "$steal" -lt 5 ]; then
+    LAT_VERDICT_MODE=ABS
+    lat_rel_verdict "$name" "$pos" "$neg" "$mult"
+    return $?
+  fi
+  LAT_VERDICT_MODE=REL
+  echo "   · ${name}：steal=${steal}% ≥5% ⇒ 主档只留印迹（正控 ${pos:-?}ms / 负控 ${neg:-?}ms），改判同轮自基准档" >&2
+  lat_rel_verdict "${name}·自基准档" "$bpos" "$bneg" "$mult"
+  return $?
+}
+
 lat_best_of() {
   local k="$1"; shift
   local line="${LAT_RANK_LINE:-t_r1}" fld="${LAT_RANK_FIELD:-p99}"

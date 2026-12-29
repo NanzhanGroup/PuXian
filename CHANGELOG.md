@@ -1,3 +1,35 @@
+## M544 轮6 非绿处置 · 方案A（W20④ / W23 vhost 相对判据加 steal 闸 · 用户 12-29 16:20「改」拍板）
+
+> **一句话**：轮6（六机 432 门）唯一 nonok 仍是 `m518_win32_gates`（dy · rc=2 ENV-UNJUDGED ·
+> 子门 run_w20_pool / run_w23_vhost 相对判据在重建机 steal 常态下不可判）。用户 16:20 令「改」⇒
+> 照轮5 W40 方案A（commit 6812b0fb）同一套，给 W20④ / W23 的相对判据加 steal 闸：
+> **steal ≥5% ⇒ 改判同轮自基准档（同探针低并发 N=200 / N=100，未饱和）**，steal <5% 原样走主档；
+> 判据还是同一条 1.5×（不改松）。真机验证（12-29 15:20–15:35）已证 W20④ 语义真机上 24× 成立。
+
+### 改动
+- `tests/win32/lat_lib.sh`：新 `lat_rel_verdict_steal <名> <主正> <主负> <倍率> <steal%> <自基准正> <自基准负>`
+  —— steal <5 调原 `lat_rel_verdict`（原判据不动，ABS）；steal ≥5 主档只留印迹、改判自基准档（REL）；
+  自基准档缺数据 ⇒ rc=2（不判绿）。三值语义不变（0 达标 / 2 本机不可判）。设全局 `LAT_VERDICT_MODE`。
+- `tests/win32/run_w20_pool.sh`：`run_2000` 泛化 `run_n`；① 正控段后测 **N=200 正控**、④ 负控段后测
+  **N=200 负控**（同轮自基准档）；采 `STEAL_A`/`STEAL_B` 取最大；判决改调 `lat_rel_verdict_steal`；
+  尾行打印 `verdict_mode` / `steal`。
+- `tests/win32/run_w23_vhost.sh`：②③ 段后测 N=100 h.test/n.test 正控、④ 段后测 N=100 h.test 负控
+  （n.test 负控本来就是 N=100）⇒ 各 host 都有 N=100 自基准对；判决改 `lat_rel_verdict_steal`。
+- `tests/win32/selftest_lat_lib.sh`：新增用例 14–22（steal 边界 4/5、recheck5 实数 8803/7086 + 自基准 72/2963、
+  自基准 1.2× 仍 rc=2、自基准缺数据 rc=2、真回归 rc=2、非数字 steal 当 0 走 ABS）。
+
+### 验证
+- 夹具：`bash tests/win32/selftest_lat_lib.sh` ALL PASS（用例 13 → 22）；`selftest_w40_steal.sh` 11/11 不动。
+- 实跑（2026-12-29 17:38–17:48 · wt1 @bb647fed · dy · steal 5~15%）：两个子门**双双 PASS**（都走 REL 分支）——
+  - `run_w23_vhost.sh` **rc=0**（steal=15%）：h.test 自基准 N=100 正控 177ms / 负控 3023ms（17.1×）；
+    n.test 472ms / 3740ms（7.9×）。主档（700 档）h.test 931/3146 达标、n.test 7990/3740 不可判只留印迹。
+  - `run_w20_pool.sh` **rc=0**（steal=5%）：自基准 N=200 正控 360ms / 负控 3740ms（10.4×）；
+    主档 2000 档正控 8056 / 负控 6649（高 steal 下不可判，只留印迹）。
+  - 日志：`/data/autodrive/m544-j6-stealgate-verify/{w23_vhost,w20_pool}.log`。
+
+### 回滚
+- `git revert <sha>`（只动 tests/win32 门脚本与判据；不动 runtime ⇒ 不需重烘）
+
 ## M545 补（2026-12-28）：CI 对账取数载荷 616KB → 5KB（ci-parity-envfail 加固）
 
 > **一句话**：`dy-ops-ci-parity`（每 30min）取 `actions/runs?per_page=40&branch=main` = **616495B**；

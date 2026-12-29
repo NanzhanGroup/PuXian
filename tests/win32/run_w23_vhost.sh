@@ -129,6 +129,14 @@ else
   #     绝对时延降为印迹；若将来该路径真回归（比如重复读文件），ok/body 会先坏。
   echo "   · n.test 印迹：t_r1 p99=${p99}ms（wine 文件 IO 台架特性；Linux 同源实测 74ms，不作判据）"
 fi
+# M544 轮6 · 方案A（用户 16:20「改」拍板）：steal 闸的同轮自基准档 —— 低并发 N=100
+#   （未饱和）。无条件测；判决时只在 steal ≥5% 才用它（lat_rel_verdict_steal）。
+STEAL_A="$(bash tests/win32/env_steal.sh 2)"
+BHP="$(LAT_RANK_LINE=t_r1 LAT_RANK_FIELD=p50 lat_best_of 3 $PROBE 100 "$PORT" /index.txt --host h.test --expect-body VHOST-HANDLER 2>/dev/null)"
+bhpos="$(printf '%s\n' "$BHP" | field t_r1 p50)"
+BNP="$($PROBE 100 "$PORT" /index.txt --host n.test --expect-body SITE-N 2>&1)"
+bnpos="$(printf '%s\n' "$BNP" | field t_r1 p50)"
+echo "   自基准档（N=100 正控）：h.test r1p50=${bhpos:-?}ms / n.test r1p50=${bnpos:-?}ms（STEAL_A=${STEAL_A}%）"
 cleanup
 
 echo "── ④ 负控 PX_EV_OFF=1（两条 vhost 路径各 700）───────"
@@ -154,13 +162,20 @@ for spec in "h.test:VHOST-HANDLER:700" "n.test:SITE-N:100"; do
   [ "$h" = "h.test" ] && p50nh="$p50n"
   [ "$h" = "n.test" ] && p50nn="$p50n"
 done
+# M544 轮6 · 方案A：自基准档负控 —— h.test 用 N=100（n.test 负控本来就是 N=100）
+STEAL_B="$(bash tests/win32/env_steal.sh 2)"
+BHN="$($PROBE 100 "$PORT" /index.txt --host h.test --expect-body VHOST-HANDLER 2>&1)"
+bhneg="$(printf '%s\n' "$BHN" | field t_r1 p50)"
+echo "   自基准档（N=100 负控）：h.test r1p50=${bhneg:-?}ms（STEAL_B=${STEAL_B}%）"
 cleanup
 trap - EXIT
 
 # W29/M531：负控判据改为**相对**（各 host 负控必须 ≥1.5× 自己的正控）；绝对数只作印迹。
+# M544 轮6 · 方案A：steal ≥5% 时改判同轮自基准档（低并发 N=100 对），steal <5% 原样走主档。
 unjudged="${unjudged:-0}"
-lat_rel_verdict "h.test vhost（t_r1 p50）" "${p50h:-}" "${p50nh:-}" 150 || unjudged=1
-lat_rel_verdict "n.test vhost（t_r1 p50）" "${p50n_pos:-}" "${p50nn:-}" 150 || unjudged=1
+STEAL=$(( ${STEAL_A:-0} > ${STEAL_B:-0} ? ${STEAL_A:-0} : ${STEAL_B:-0} ))
+lat_rel_verdict_steal "h.test vhost（t_r1 p50）" "${p50h:-}" "${p50nh:-}" 150 "$STEAL" "${bhpos:-}" "${bhneg:-}" || unjudged=1
+lat_rel_verdict_steal "n.test vhost（t_r1 p50）" "${p50n_pos:-}" "${p50nn:-}" 150 "$STEAL" "${bnpos:-}" "${p50nn:-}" || unjudged=1
 
 echo "═══════════════════════════════════════════════════════"
 if [ "$fail" = 0 ] && { [ "${miss:-0}" = 1 ] || [ "${unjudged:-0}" = 1 ]; }; then
@@ -168,7 +183,7 @@ if [ "$fail" = 0 ] && { [ "${miss:-0}" = 1 ] || [ "${unjudged:-0}" = 1 ]; }; the
   echo "W23-VHOST：本机不可判（rc=2）—— 数据缺失或相对判据不成立，本门未判" >&2; exit 2
 fi
 if [ "$fail" = 0 ]; then
-  echo "W23-VHOST PASSED（h.test 相对判据：负控 ${p50nh:-?}ms ≥ 1.5× 正控 ${p50h:-?}ms）"; exit 0
+  echo "W23-VHOST PASSED（h.test 相对判据：负控 ${p50nh:-?}ms ≥ 1.5× 正控 ${p50h:-?}ms）steal=${STEAL:-?} mode=${LAT_VERDICT_MODE:-?}"; exit 0
 fi
 # W24：判红后复采样宿主 steal —— 700 并发正控对宿主争抢极敏感（同轮 CORS p99=598ms 而限流分支
 # p99=7274ms 就是争抢突发），steal ≥ 10% 时记 rc=2（环境错），不冒充代码回归。

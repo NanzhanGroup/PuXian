@@ -96,6 +96,46 @@ check "rc" "$(rcv T 801 1201)" "2"
 echo "── 用例 13：真回归形态（正控=负控）⇒ rc=2，绝不判绿 ──────"
 check "rc" "$(rcv T 3000 3000)" "2"
 
+# ── lat_rel_verdict_steal（M544 轮6 方案A）：steal 闸的同轮自基准 ──────
+# 判据改了就必须证明「该红的还红、该绿的才绿」：
+#   · steal <5% 必须走原主档（不放宽）；steal ≥5% 只换尺子（同一条 1.5×）
+#   · 高 steal + 自基准档不达标 ⇒ 仍 rc=2（不是「高 steal 就绿」）
+#   · 自基准档缺数据 ⇒ rc=2（不得拿空值当绿）
+rcvs() { lat_rel_verdict_steal "$@" >/dev/null 2>&1; echo $?; }
+modev() { LAT_VERDICT_MODE=; lat_rel_verdict_steal "$@" >/dev/null 2>&1; echo "$LAT_VERDICT_MODE"; }
+
+echo "── 用例 14：steal=0 走主档 500/1200 ⇒ rc=0（mode=ABS）────"
+check "rc" "$(rcvs T 500 1200 150 0 5000 6000)" "0"
+check "mode" "$(modev T 500 1200 150 0 5000 6000)" "ABS"
+
+echo "── 用例 15：steal=4 边界仍走主档；主档 1.2× ⇒ rc=2 ────────"
+check "rc" "$(rcvs T 5000 6000 150 4 '' '')" "2"
+check "mode" "$(modev T 500 1200 150 4 '' '')" "ABS"
+
+echo "── 用例 16：steal=5 边界 ⇒ 走自基准档（mode=REL）──────────"
+check "mode" "$(modev T 8803 7086 150 5 72 2963)" "REL"
+check "rc"   "$(rcvs T 8803 7086 150 5 72 2963)" "0"
+
+echo "── 用例 17：steal=10 recheck5 实数（主档不成立）+ 自基准 41× ⇒ rc=0 ──"
+check "rc" "$(rcvs 'W20 2000 档' 8803 7086 150 10 72 2963)" "0"
+
+echo "── 用例 18：steal=10 但自基准档 1.2× ⇒ rc=2（不放绿）──────"
+check "rc" "$(rcvs T 8803 7086 150 10 5000 6000)" "2"
+
+echo "── 用例 19：steal=10 自基准档缺数据 ⇒ rc=2（不得当绿）──────"
+check "rc" "$(rcvs T 8803 7086 150 10 '' '')" "2"
+check "rc" "$(rcvs T 8803 7086 150 10 0 9000)" "2"
+
+echo "── 用例 20：steal=10 自基准档真回归（100/100）⇒ rc=2 ───────"
+check "rc" "$(rcvs T 8803 7086 150 10 100 100)" "2"
+
+echo "── 用例 21：steal=10 自基准档边界（800/1200）⇒ rc=0；801/1201⇒rc=2 ──"
+check "rc" "$(rcvs T 8803 7086 150 10 800 1200)" "0"
+check "rc" "$(rcvs T 8803 7086 150 10 801 1201)" "2"
+
+echo "── 用例 22：steal 非数字/缺失 ⇒ 当 0 走主档（不静默走 REL）──"
+check "mode" "$(modev T 500 1200 150 '' 72 2963)" "ABS"
+
 echo
 if [ "$fail" = 0 ]; then echo "selftest_lat_lib: ALL PASS"; else echo "selftest_lat_lib: FAILED"; fi
 exit "$fail"
