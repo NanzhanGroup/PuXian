@@ -74,6 +74,10 @@ jobs:
         with:
           ref: ${{ github.event.inputs.tag || github.ref_name }}
           fetch-depth: 0
+          # M544 尾：仓库 25.5G（其中 gh-pages 的 rpm 历史 ~23G），全量 fetch 要 5–32 分钟
+          # （不同 runner 网速差 6 倍，v0.2.544 那次 el7 job 光 checkout 就 32.1 分钟）。
+          # blob:none = 只要 commit/tree，工作树用到的 blob 现取 ⇒ 不用把 gh-pages 的 23G 拖下来。
+          filter: blob:none
 
       - name: 发布目标自证（M331：dispatch 路径必须证明「检出的树 = 该 tag 的树」）
         # 负控：若 render 接线写错（拿 main 当 tag 发），本步必须变红而不是照发。
@@ -725,6 +729,8 @@ jobs:
         with:
           ref: ${{ github.event.inputs.tag || github.ref_name }}
           fetch-depth: 0
+          # 同上：blob:none 跳过 gh-pages 的 23G 历史（rockylinux:9 的 git 2.39 认 partial clone）
+          filter: blob:none
 
       - name: 信任工作区（容器内 git safe.directory，规避 dubious ownership）
         if: steps.gpgkey.outputs.ok == 'true'
@@ -918,7 +924,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.tag || github.ref_name }}
-          fetch-depth: 0
+          # 这里不能 filter: blob:none —— centos:7 的 git 1.8.3 不认 partial clone 扩展。
+          # 只要 depth 1（ref=tag ⇒ fetch +<sha>:refs/tags/<tag>，tag 仍在，git describe --tags 出 v0.2.544）
+          fetch-depth: 1
 
       - name: 准备 el7 仓库输出目录（挂载给 centos:7 容器）
         if: steps.gpgkey.outputs.ok == 'true'
@@ -975,7 +983,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.tag || github.ref_name }}
-          fetch-depth: 0
+          # 同上（centos:7 git 1.8.3 不认 partial clone；本 job 脚本不用 git 历史）
+          fetch-depth: 1
 
       - name: 下载 el7+el9 合并签名仓库产物
         if: steps.gpgkey.outputs.ok == 'true'
