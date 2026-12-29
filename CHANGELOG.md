@@ -1,3 +1,12 @@
+## M544 补 · 编号归位（2026-12-29）
+
+> 用户 23:20 令：12-27 / 12-28 那两节（m400 自证瘦身 · CI 对账取数载荷瘦身）已随 **v0.2.544** 发出，
+> 却写成 M545 ⇒ 改标为「M544 补」，**内容一字未动**（只动标题编号）。
+> 同时 **M545 归还缺陷 749**、**M546 归还缺陷 1257**（12-25 17:51 用户清账排期；12-26 07:28 / 07:34 两条消息里点明）。
+> 改标后 tag 守卫「最高里程碑 M545 缺 tag」这句自然消失；M545 正式立项见 /data/autodrive/M545-PLAN.md。
+> 两处代码注释里的旧编号（examples/m400_baseline_feedback/verify.sh:56 · selfhost/check_gate_timeouts.sh:525）
+> 未在本轮动（改 selfhost/ 会顶到全量门档）⇒ 留给 M545 轮动 runtime 时一并改。
+
 ## M544 轮6 非绿处置 · 方案A（W20④ / W23 vhost 相对判据加 steal 闸 · 用户 12-29 16:20「改」拍板）
 
 > **一句话**：轮6（六机 432 门）唯一 nonok 仍是 `m518_win32_gates`（dy · rc=2 ENV-UNJUDGED ·
@@ -30,7 +39,7 @@
 ### 回滚
 - `git revert <sha>`（只动 tests/win32 门脚本与判据；不动 runtime ⇒ 不需重烘）
 
-## M545 补（2026-12-28）：CI 对账取数载荷 616KB → 5KB（ci-parity-envfail 加固）
+## M544 补（2026-12-28）：CI 对账取数载荷 616KB → 5KB（ci-parity-envfail 加固）
 
 > **一句话**：`dy-ops-ci-parity`（每 30min）取 `actions/runs?per_page=40&branch=main` = **616495B**；
 > 宿主出网抖到 ~20KB/s 时 20s 窗口传不完（实测 04:41 停在 `196886/621901`、06:11 停在 `117726/621098`）
@@ -70,7 +79,7 @@
   `release_watch.sh` 共用同一实现，行为不变（只少吃带宽）。
 - 回滚：`git revert <本次提交>`。
 
-## M545（2026-12-27 · 准备）：m400_baseline_feedback 自证瘦身（--no-selftest）
+## M544 补（2026-12-27）：m400_baseline_feedback 自证瘦身（--no-selftest）
 
 > **一句话**：用户 18:13 令「改」。`examples/m400_baseline_feedback/verify.sh` 里 `selfhost/check_gate_timeouts.sh`
 > 被调 9 次（T2 一次自证 + 8 个夹具）⇒ 同一套 21 条自证被重复跑 9 遍。加 `--no-selftest`，
