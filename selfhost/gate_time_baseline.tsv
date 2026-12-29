@@ -496,3 +496,4 @@ m540_macos_arm64	3	OK	manual-20261225
 m542_gc_redzone	2	OK	manual-20261225
 m543_str_slice_alloc	13	OK	manual-20261226
 m544_json_parse_linear	25	OK	manual-20261227
+m545_coro_early_resume_root	228	OK	manual-20261230

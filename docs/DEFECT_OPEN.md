@@ -24,9 +24,9 @@
 <!-- DEFECT_OPEN:BEGIN -->
 | 编号 | 状态 | 一句话 | 出处 | 影响面 | 建议处置 |
 |---|---|---|---|---|---|
-| 749 | OPEN | `m208_vm_c_local_roots` ④ `probe_coro` 压力档 rc=139 SIGSEGV（16 线程 · 崩在 `px_io_poll` 指令中间 · 返回地址/栈被踩） | CHANGELOG M395 | 产品侧 GC/并发栈 · 12 路并发×4 轮复现 2/12 | 按 12 路并发复现 → gdb 看栈 → 定位踩栈点 |
+| 749 | FIXED | `m208_vm_c_local_roots` ④ `probe_coro` 压力档 rc=139 SIGSEGV（16 线程 · 崩在 `px_io_poll` 指令中间 · 返回地址/栈被踩） | CHANGELOG M395 → 已修 M409 @25cfbeb5/d85d9b45（M545 定性销号） | 产品侧 GC/并发栈 · 12 路并发×4 轮复现 2/12 | 已收口（M545）：与 564 同一根因面（提前挣脱 GC 暂停）· 处置关（PX_GC_EARLY_ABORT=0）5/19 红 vs 处置开 191/0 绿 · 新门 m545_coro_early_resume_root（确定性注入：负控 9/9 红 · 正控 ~196s 绿 + 前提自证） |
 | 563 | FIXED | `m183` 负控 A 在并发负载下**失效**（门失去牙） | CHANGELOG M325 | 门可信度 | 已修 **M354**（结构性钩子 `PX_GC_FORCE_AT_POP=1`：`px_root_pop` 出口强制 `px_gc_collect`）· **M544** 复核销号（空闲 + load 13 两跑均 `fires=8 held=0` 判红 ✓） |
-| 564 | OPEN | `m208` ④ 段 `R1003` 是**概率性硬断言**（4 采样 2 红 = 50%） | CHANGELOG M325 | 门可信度 | 确定性注入，不靠概率碰；不许改成「k 次里红 m 次」放宽 |
+| 564 | FIXED | `m208` ④ 段 `R1003` 是**概率性硬断言**（4 采样 2 红 = 50%） | CHANGELOG M325 → 已修 M409 @d85d9b45（M545 定性销号 + 确定性注入） | 门可信度 | 已收口（M545）：根因同 749（提前挣脱 GC 暂停）= M409 已修 · 处置开着 191/191 绿 · 新门 m545_coro_early_resume_root 用 PX_GC_FORCE_EARLY_RESUME=1 + PX_GC_EARLY_ABORT=0 做确定性注入（负控 9/9 红，不再靠概率碰）· 判据一条没放宽 |
 | 565 | FIXED | `m319_ws_eof_spin` 状态**不确定**（run1 OK 94s / run2 FAIL 108s） | CHANGELOG M325 | 门可信度 | 已修 **M544**：`dyn_run` 盲等 → 前置条件等待（8 客户端起/退 + 抽中证据 `[M319-INJ] hit`）· NOHIT=取样无效重取 · 负控 A 3→6 轮 · 子壳孤儿 srv 用 `$W/srv.pid` 收 · `M319-VERIFY-OK` 17/0 |
 | 1034 | FIXED | `s[i:i+n]` 逐字符切片是**分配炸弹**（语言层 · M462 只修了 stdlib 六个热点） | CHANGELOG M462 | 性能/内存（语言层税） | 已修 **M543**：`px_slice` str 分支 —— ① 单 rune 结果走 `px_char1` / `px_rune_pool` 池（零分配）② 结果直写 LXObject 内联 data（一次分配）· 1MB 串 10 万次单字符切片 100024 → 26 条 str 对象（总 100371 → 397）· 新门 `m543_str_slice_alloc` |
 | 1015 | FIXED | `registry/zlib/0.2.0/zlib.px:9` 注释过时（写「解释轨 FFI 未注册 zlib」· 实测 `pxi` crc32 正常） | NEXT-QUEUE | 文档 / 模块注释 | 已修 **M543**：新增 `registry/zlib/0.2.1`（只改 3 行注释 · 0.1/0.2 字节未动）· PX-DEF-035 已由 M201 收口（`native_symbols()` 能力面全量）· 两轨实测 crc32=891568578 |
@@ -39,7 +39,7 @@
 | 1023 | WONTFIX | `index_of` 不设 runtime 内建名 | docs/NON_GOALS.md NG-3 | — | 复查条件见 NG-3 |
 <!-- DEFECT_OPEN:END -->
 
-**OPEN 计数：3**（749 · 564 · 1257）
+**OPEN 计数：1**（1257）
 
 ## 三 阻塞项（不是缺陷 · 不进机器读节）
 

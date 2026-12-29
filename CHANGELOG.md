@@ -1,3 +1,52 @@
+## M545（2026-12-30）：缺陷 749 / 564 收口 —— 提前挣脱 GC 暂停 ⇒ 漏根（M409 已修 · 确定性注入新门）
+
+> **一句话**：749（`m208_vm_c_local_roots` ④ `probe_coro` 压力档 rc=139 SIGSEGV）与 564（同探头
+> `R1003` 概率性硬断言）是**同一根因面** —— 缺陷 267 / **M409（11-16 已修）**：某线程提前挣脱
+> GC 暂停后继续改写自己的容器，而本轮 mark 的根面快照不含它 ⇒ sweep 回收仍在用的容器。
+> 定性靠**因果实验**：把 M409 处置关掉（`PX_GC_EARLY_ABORT=0`）⇒ 立刻复现三种形态（5/19 红 = 26%）；
+> 处置开着 = **191 次有效跑 0 红**。564 的处置要求「确定性注入，不靠概率碰」⇒ 新门
+> `m545_coro_early_resume_root` 用 `PX_GC_FORCE_EARLY_RESUME=1` 把偶发窗口拧成必现
+> （正控绿 + 前提自证 / 负控 9/9 红）。**本轮不动 runtime（修在 M409 已落）· 判据一条没放宽。**
+
+### ① 定性（2026-12-29 23:28 → 12-30 01:15 · 只跑不改源码）
+
+- 复现器：`probe_coro` 压力档（`PX_GC_STRESS=1 PX_GC_INLINE=1 PX_GC_LIVECHK=1`）
+- **处置开着（默认）** → 0 红：
+
+  | 批次 | 跑了 | 有效 | 红 | 备注 |
+  |---|---|---|---|---|
+  | 12 路并发 × 4 轮 | 48 | 48 | 0 | |
+  | 24 路并发 × 6 轮 | 144 | 142 | 0 | 2 个 rc=124 是 timeout 300 掐死（判 TIMEOUT，不算复现） |
+  | PX_GC_TRACE=1 单跑 | 1 | 1 | 0 | 154s · 无 `[PX_GC_TRACE]` · 0 次提前挣脱 |
+  | **合计** | 193 | **191** | **0** | |
+
+- **因果实验**（`PX_GC_EARLY_ABORT=0` 只关处置，其余 env 逐字相同）：20 跑 / 19 有效 → **5 红 = 26%**
+  - 1×139 SIGSEGV（core：`xfree ← px_dict_set ← vm_run_loop ← px_vm_resume ← coro_worker`）
+  - 2×134 `[PX_GC_LIVECHK] 读到已回收对象（px_dict_set(dict)）` + `M409 提前挣脱 18 次 · 放弃 sweep 轮数 0`
+  - 2×1 `[M257-CTR]` + `R1003: 迭代期间被迭代容器长度变化: 8 → 2 / 8 → 3`
+  ⇒ 三种形态**逐条对上 749 登记原文**（CHANGELOG M394 补1 ②）
+- 时间线：749 发现 11-12 11:25 · M409 S3a–S3e 11-16 05:11–11:05（晚 4 天）
+- 证据：`/data/autodrive/m545-749/20261230-EARLY-ABORT-EVIDENCE.md` · 计划 `/data/autodrive/M545-PLAN.md`
+
+### ② 新门 `m545_coro_early_resume_root`（确定性注入 · 做 564 的处置）
+
+- `examples/m545_coro_early_resume_root/verify.sh`（9 通过 / 0 失败 · ~3m48s）
+  - [1] 静态：注入旋钮 `PX_GC_FORCE_EARLY_RESUME` / 处置旋钮 `PX_GC_EARLY_ABORT` / 「因挣脱放弃 sweep」路径在位
+  - [2] 正控（`PX_GC_FORCE_EARLY_RESUME=1` + 处置开）：rc=0 · `M208-PROBE-OK total=926480` · 零 LIVECHK ·
+    **前提自证**：`[M409-STAT]` 提前挣脱>0 且 因挣脱放弃 sweep>0（实测 提前挣脱=113750 · 放弃 sweep=13697）
+  - [3] 负控（同一 env 只把处置关掉 `PX_GC_EARLY_ABORT=0`）：**必须红** —— 实测 **9/9 红**
+    （3.6s–20.6s；M257-CTR / LIVECHK / SIGSEGV 轮换）
+- 入册：`selfhost/gates.registry.sh`（gate_timeout 1200）· `.github/workflows/ci.yml`（+1 step）·
+  `selfhost/gate_time_baseline.tsv`（+1 行 `m545_coro_early_resume_root 228 OK manual-20261230`）
+
+### ③ 表 / 收口
+
+- `docs/DEFECT_OPEN.md`：749 → FIXED（M409 + M545 定性）· 564 → FIXED（同根因 + 确定性注入）·
+  **OPEN 计数 3 → 1**（只剩 1257）
+- 两处旧编号注释归位（`M544 补` 那两件）：`examples/m400_baseline_feedback/verify.sh:56` ·
+  `selfhost/check_gate_timeouts.sh:525`
+- 收口：bump 0.2.545（9 处）· 重烘 14 件 · golden 双轨 · win32 9 件 + PROVENANCE
+
 ## M544 补 · 编号归位（2026-12-29）
 
 > 用户 23:20 令：12-27 / 12-28 那两节（m400 自证瘦身 · CI 对账取数载荷瘦身）已随 **v0.2.544** 发出，

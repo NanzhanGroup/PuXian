@@ -54,3 +54,6 @@ host:20261227-dev-env-install.sh	2026-12-27 开发环境安装（用户令 06:48
 host:20261227-wsb-postboot-watch.sh	2026-12-27 ws-backup state 重启后验证 watcher（一次性机械段）：「周期完成」从日志行号基线之后出现才改 scan_interval 5m→8h 并通知；判据是日志终态行 + 被调 sed 改配置的返回码，脚本里没有自有内容扫描面 ⇒ R1 属启发式误报（同形状先例：m539-asset-probe.sh / tag_notify_watch.sh）。本条目与脚本同存亡：删脚本须同时删本条，否则判 STALE
 host:20261227-wsb-state-watch.sh	2026-12-27 ws-backup state 载入 watcher #1（一次性 · 已被 watch2 取代，留档）：等「state 载入」+「周期完成」行 → scan_interval 改回 8h → 推通知；判据全部来自日志行与被调命令返回码，无自有内容扫描面 ⇒ R1 属启发式误报（同形状先例：20261227-wsb-postboot-watch.sh）。本条目与脚本同存亡：删脚本须同时删本条，否则判 STALE
 host:20261227-wsb-state-watch2.sh	2026-12-27 ws-backup state 载入 watcher #2（一次性）：同 watch 形状 —— 等日志「周期完成」→ scan_interval 改回 8h → 推通知；判据全部来自日志行与被调命令返回码，无自有内容扫描面 ⇒ R1 属启发式误报（同形状先例：20261227-wsb-postboot-watch.sh）。本条目与脚本同存亡：删脚本须同时删本条，否则判 STALE
+host:m544-j6-m518-recheck4.sh	M544 轮6 m518_win32_gates 单门复跑 #4（2026-12-29 13:12，一次性 · 自驱 dy-ops-m544-j6-gate-red）：判绿 = times.tsv 状态 OK 字段 + loadsens-exempt + 被调 collect/publish_on_green 返回码，脚本无自有内容扫描面（同形状先例：m544-j6-m518-recheck5/6/7/8）。本条目与脚本同存亡：删脚本须同时删本条，否则判 STALE
+host:m544-j6-m518-recheck5.sh	M544 轮6 m518_win32_gates 单门复跑 #5（2026-12-29 14:30，一次性）：同 recheck4 —— 判绿 = times.tsv 状态 OK 字段 + 被调 collect/publish_on_green 返回码，无自有内容扫描面。本条目与脚本同存亡：删脚本须同时删本条，否则判 STALE
+

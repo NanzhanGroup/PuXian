@@ -3620,6 +3620,16 @@ jobs:
           bash examples/m544_json_parse_linear/verify.sh > /tmp/v_m544.log 2>&1 || { echo "❌ m544_json_parse_linear 门失败（json_parse 线性）"; grep -E '^(  ❌|     |      )' /tmp/v_m544.log | tail -25; export GHA_ANNOTATION_FAIL=1; exit 1; }
           grep -E '^  ✅' /tmp/v_m544.log | tail -10
           echo "✅ m544_json_parse_linear（json_parse 线性化 · 负控必红）PASS"
+      - name: m545_coro_early_resume_root（提前挣脱 GC 暂停 ⇒ 漏根 · M545 · 缺陷 749 / 564）
+        # 定性：749 / 564 = 同一根因面（缺陷 267 / M409 已修）：提前挣脱 GC 暂停 ⇒ 未放弃 sweep ⇒ 回收仍在用的容器。
+        # 本门 = **确定性注入**（不靠概率碰）：PX_GC_FORCE_EARLY_RESUME=1（偶发窗口拧成必现）
+        #   正控（处置开）必须绿 + 前提自证（提前挣脱>0 且 因挣脱放弃 sweep>0）
+        #   × 负控（PX_GC_EARLY_ABORT=0 只关处置）必须红 · 实测 9/0 · ~3m48s。
+        if: ${{ !cancelled() }}
+        run: |
+          bash examples/m545_coro_early_resume_root/verify.sh > /tmp/v_m545.log 2>&1 || { echo "❌ m545_coro_early_resume_root 门失败（提前挣脱 GC 暂停）"; grep -E '^(  ❌|     |      )' /tmp/v_m545.log | tail -25; export GHA_ANNOTATION_FAIL=1; exit 1; }
+          grep -E '^  ✅' /tmp/v_m545.log | tail -10
+          echo "✅ m545_coro_early_resume_root（确定性注入 · 正控绿 + 负控必红）PASS"
       - name: m319_ws_eof_spin（WS 接管读循环在 EOF 自旋 · M319 · 缺陷 552）
         # 判据：静态（4 处 errno 契约 + ws_read_exact 无 errno 判据/无重试）
         #      + 动态双判据（utime ≥120 ticks 或 重试计数 ≥1000 ⇒ 自旋）

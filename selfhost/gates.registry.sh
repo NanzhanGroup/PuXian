@@ -3641,3 +3641,19 @@ run m543_str_slice_alloc bash examples/m543_str_slice_alloc/verify.sh
 gate_timeout m544_json_parse_linear 600
 run m544_json_parse_linear bash examples/m544_json_parse_linear/verify.sh
 
+# ══════════════════════════════════════════════════════════════════════
+#   m545_coro_early_resume_root（M545 · 缺陷 749 / 564 收口 · 确定性注入）
+#   · 定性（2026-12-30）：749（m208 ④ probe_coro 压力档 rc=139）与 564（同探头 R1003
+#     概率性硬断言）是同一根因面 —— 缺陷 267 / M409（11-16 已修）：某线程提前挣脱 GC 暂停
+#     ⇒ 根面快照不含它 ⇒ sweep 回收仍存活的容器（R1003 / LIVECHK / SIGSEGV）
+#   · 处置（M409-S3b/S3d）：自上次 sweep 以来发生过挣脱 ⇒ 本轮**放弃 sweep**
+#   · 本门 = **确定性注入**（564 的处置要求：不靠概率碰）：
+#     PX_GC_FORCE_EARLY_RESUME=1（把偶发窗口拧成必现）·
+#     正控（处置开）必须绿 + 前提自证（提前挣脱>0 且 因挣脱放弃 sweep>0）·
+#     负控（PX_GC_EARLY_ABORT=0 只关处置）必须红
+#   · 实测：负控 9/9 红（3.6s–20.6s）· 正控 ~196s 绿（提前挣脱=111848 · 放弃 sweep=13720/13746）
+#     · 对照：处置开着无注入 191/191 绿（M545 定性）· 实测 9/0 · ~3m48s
+# ══════════════════════════════════════════════════════════════════════
+gate_timeout m545_coro_early_resume_root 1200
+run m545_coro_early_resume_root bash examples/m545_coro_early_resume_root/verify.sh
+
