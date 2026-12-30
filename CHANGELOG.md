@@ -1,3 +1,46 @@
+## M546（2026-12-30）：缺陷 1257 收口 —— Windows W21 / W22-route 700 并发少成功 = W40 队列满快拒（不是超时 · 非 wine 台架属性）
+
+> **一句话**：W21 / W22-route 700 并发 `ok=694/700` 的 bad（closed / Reset）是 **W40 accept 侧队列满快拒**
+> （`accept-reject-queue-full`，pool 32 + queue 256 打满），**不是超时**，也**不是 wine 台架属性**
+> （Linux 同档同样复现 ok=683/700）。产品代码不动（快拒是 W40 已拍板的设计）；改的是**门判据**：
+> 「合法拒绝」三条件同时成立（拒绝形态 + 被拒 ≤256 + 服务端本轮日志确有 `accept-reject-queue-full`）
+> 才不判不可判；W21 另接 steal 同轮自基准档（M544 方案A 同构），判据门槛一条没降（仍 1.5×）。
+> **DEFECT_OPEN 1257 → FIXED · OPEN 计数 1 → 0**。
+
+### ① 定性（12-30 09:39–10:0x · 复现装置 `/data/autodrive/m546-repro-w21.sh`）
+
+| 档 | ok | bad | 形态 | 服务端 accept-reject-queue-full |
+|---|---|---|---|---|
+| wine 8.0 轮1 | 617 | 83 | closed 8 · ConnectionResetError 75 | 83 |
+| wine 8.0 轮2 | 610 | 90 | closed 12 · ConnectionResetError 78 | 90 |
+| wine 8.0 轮3 | 572 | 128 | closed 12 · ConnectionResetError 116 | 79（server 被杀前未 flush 完） |
+| **Linux 对照** | 683 | 17 | closed 17 | 17 |
+
+- 无 timeout / r_bad_status / ConnectionRefusedError 任一例；服务端 diag `pool=32 busy=32 queue=256 inflight=364`
+- 根因：700 并发一次突发 > pool 32 + queue 256 = 288 槽位 ⇒ accept 侧 `px_pool_push_accept`
+  （`PX_ACCEPT_PUSH_TMO_DEFAULT_MS=20`）拿不到槽 ⇒ 打 `accept-reject-queue-full` 并 close(fd)
+- 证据 `/data/autodrive/m546-1257/repro-20261230.md`
+
+### ② 门判据订正（只动测试脚本 · 无产品代码改动）
+
+- `tests/win32/run_w21_kinds.sh` ① / `tests/win32/run_w22_route.sh` ①：`ok!=700` 时不再一律 rc=2 UNJUDGED；
+  「合法拒绝」三条件同时成立才认：① bad tag 全部 ∈ {closed, err:ConnectionResetError} ② 被拒 ≤ 256
+  ③ 服务端本轮日志确有 accept-reject-queue-full。任一不成立 ⇒ 走旧口径（≥350 不可判 / <350 红）
+- 负控自测 `judge-selftest.sh`：1 正控 + 6 负控（timeout / r_bad_status / 超 256 / RJT=0 / 空 /
+  ConnectionRefusedError 均判不认）全过
+- `tests/win32/run_w21_kinds.sh`：steal ≥5% ⇒ 主档饱和只留印迹，判据走**同轮自基准档**（N=200 正/负控 ·
+  `lat_rel_verdict_steal` · M544 方案A 同构 · 门槛仍 1.5×）；函数级用例 16–22 见 `tests/win32/selftest_lat_lib.sh`
+- 实测：W22-route PASSED rc=0（正控 ok=681/700 全为合法拒绝）· W21 PASSED rc=0
+  （STEAL=12% · 自基准正控 1176ms / 负控 5614ms ≥1.5×）
+- 边界（如实）：`m518_win32_gates` 聚合门的排除台账 `EXCLUDED="run_w21_kinds run_w22_route"`
+  **本轮未动** ⇒ 两门仍是单跑门、尚未进链（进链要重压 m518 的 3600s 超时与 1056s 基线，另列后续项）
+
+### ③ 账本 / 收口
+
+- `docs/DEFECT_OPEN.md`：1257 → FIXED · **OPEN 计数 1 → 0**
+- bump 0.2.546（7 处版本串）· 重烘 14 件 · golden 双轨 · win32 9 件 + PROVENANCE
+- 六机 preflight（44 门）→ 六机联合全量门 → 判绿自动 publish_on_green → tag v0.2.546
+
 ## M545（2026-12-30）：缺陷 749 / 564 收口 —— 提前挣脱 GC 暂停 ⇒ 漏根（M409 已修 · 确定性注入新门）
 
 > **一句话**：749（`m208_vm_c_local_roots` ④ `probe_coro` 压力档 rc=139 SIGSEGV）与 564（同探头

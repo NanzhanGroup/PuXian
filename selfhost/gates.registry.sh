@@ -89,8 +89,8 @@ step "未修缺陷总表守卫（docs/DEFECT_OPEN.md · M541）"
 #   · 表 = 「已登记未修」的唯一来源（用户 12-25 17:51 令建）· 状态枚举 OPEN/BLOCKED/OUT-OF-REPO/WONTFIX/FIXED
 #   · P1 标记+表头 · P2 列数/编号/状态枚举 · P3 编号唯一 · P4 编号在 CHANGELOG 查得到 ·
 #     P5 出处可解析（CHANGELOG M<n> 有标题 / NG-k 在 NON_GOALS / NEXT-QUEUE）·
-#     P6「OPEN 计数：N」与表里 OPEN 行数一致 · P7 WONTFIX 必须在 docs/NON_GOALS.md 有理由书
-#   · --self-test 10 例（正控基线 + 8 条负控 + 前提自证）
+#     P6「OPEN 计数：N」与表里 OPEN 行数一致（OPEN=0 仅限「清账完成」终态 · M546）· P7 WONTFIX 必须在 docs/NON_GOALS.md 有理由书
+#   · --self-test 12 例（2 正控 + 9 条负控 + 前提自证 · M546 加 N9/清账完成终态）
 run defect_open_ledger python3 selfhost/check_defect_open.py
 # M254（缺陷 448）：负控残留守卫 —— 扫描面 .px/.c → .px/.c/.h/.py/.sh/.go。
 #   门内并行执行器 selfhost/gate_par.py（.py）是 m244 负控的打桩目标，旧扫描面看不见它。

@@ -57,3 +57,4 @@ host:20261227-wsb-state-watch2.sh	2026-12-27 ws-backup state 载入 watcher #2�
 host:m544-j6-m518-recheck4.sh	M544 轮6 m518_win32_gates 单门复跑 #4（2026-12-29 13:12，一次性 · 自驱 dy-ops-m544-j6-gate-red）：判绿 = times.tsv 状态 OK 字段 + loadsens-exempt + 被调 collect/publish_on_green 返回码，脚本无自有内容扫描面（同形状先例：m544-j6-m518-recheck5/6/7/8）。本条目与脚本同存亡：删脚本须同时删本条，否则判 STALE
 host:m544-j6-m518-recheck5.sh	M544 轮6 m518_win32_gates 单门复跑 #5（2026-12-29 14:30，一次性）：同 recheck4 —— 判绿 = times.tsv 状态 OK 字段 + 被调 collect/publish_on_green 返回码，无自有内容扫描面。本条目与脚本同存亡：删脚本须同时删本条，否则判 STALE
 
+host:m545_cx_writeback.sh	M545 收口补齐 cx 分片 times.tsv 写回（2026-12-30 06:31，一次性 · 已执行）：把 cx 的单门复跑结论写回 shard4.times.tsv（status=OK secs=50）并留 recheck-m545-1 证据；判据 = awk 改表后的 grep 回显 + 被调 recheck 日志的 rc 字段，无自有内容扫描面 ⇒ R1 属启发式误报（同形状先例：m544-j6-m518-recheck4/5.sh）。本条目与脚本同存亡：删脚本须同时删本条，否则判 STALE

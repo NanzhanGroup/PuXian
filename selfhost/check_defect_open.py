@@ -22,7 +22,7 @@ P5 出处列可解析：
      `CHANGELOG M<n>` ⇒ CHANGELOG 里必须有 `## M<n>` 标题
      `docs/NON_GOALS.md NG-k` ⇒ NON_GOALS.md 里必须有 `## NG-k`
      `NEXT-QUEUE` ⇒ 放过（树外台账，CI 里没有）
-P6 计数自洽：文里写的「OPEN 计数：N」必须 == 表里 OPEN 行数（OPEN ≥ 1，防空表）
+P6 计数自洽：文里写的「OPEN 计数：N」必须 == 表里 OPEN 行数；OPEN=0 仅限「清账完成」终态（须明写）
 P7 WONTFIX 行的编号必须在 docs/NON_GOALS.md 出现（不修必须有理由书）
 
 负控（--self-test 逐条断言必红）
@@ -143,7 +143,10 @@ def verify(text, changelog, nongoals):
     if len(seen) == 0:
         v.append('P1 表里 0 行数据（空表不算过）')
     if counts['OPEN'] < 1:
-        v.append('P6 OPEN 行数 = 0（清账表不能没有 OPEN；清完了就把清账轮从队列移走）')
+        # M546：清账完成终态（M543–M546 清账轮全部结案）—— OPEN=0 合法，但必须显式声明；
+        #   防空表由 P1「表里 0 行数据」继续守，计数自洽仍由下文 RE_COUNT 守。
+        if '清账完成' not in text:
+            v.append('P6 OPEN 行数 = 0 但没有「清账完成」声明（清账表清空须明写终态）')
     m = RE_COUNT.search(text)
     if m and int(m.group(1)) != counts['OPEN']:
         v.append('P6 文里写「OPEN 计数：%s」但表里 OPEN = %d' % (m.group(1), counts['OPEN']))
@@ -180,6 +183,10 @@ def selftest():
     add('N7 WONTFIX 无理由书', good.replace(END, '| 749 | WONTFIX | x | CHANGELOG M395 | — | x |\n' + END),
         'P7 编号 749 标 WONTFIX')
     add('N8 无标记', '# 什么都没\n', 'P1 缺 DEFECT_OPEN 标记')
+    # M546：清账完成终态（OPEN=0 须显式声明「清账完成」）—— 正控 + 负控
+    zero = good.replace('| 749 | OPEN |', '| 749 | FIXED |').replace('OPEN 计数：1', 'OPEN 计数：0')
+    add('N9 OPEN=0 未声明终态', zero, 'P6 OPEN 行数 = 0 但没有「清账完成」声明')
+    add('正控清账完成终态（OPEN=0 + 声明）', zero.replace('# t\n', '# t\n\n清账完成（M546）\n'), None)
 
     bad = 0
     for name, text, want in cases:
