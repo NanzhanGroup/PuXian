@@ -76,10 +76,21 @@ printf '%s\n' "$OUT1" | sed 's/^/   /'
 ok=$(printf '%s\n' "$OUT1" | sed -n 's/^N=.*ok=\([0-9]*\).*/\1/p')
 p99=$(printf '%s\n' "$OUT1" | awk '/^t_r1 /{for(i=1;i<=NF;i++) if($i ~ /^p99=/){sub("p99=","",$i); print $i}}')
 p50=$(printf '%s\n' "$OUT1" | awk '/^t_r1 /{for(i=1;i<=NF;i++) if($i ~ /^p50=/){sub("p50=","",$i); print $i}}')
-# W29：与 ⑨⑩⑪⑫ 同一条订正 —— 700 并发档的绝对 p99 由 wineserver 单线程 + 宿主争抢决定
-#   （同 exe 同脚本 298ms~17s），不能用来判代码。正确性仍硬判 ok=700；时延改相对判据（见 ②）。
+# M546 · 缺陷 1257 定性（12-30）：bad 是「连接被拒（队列满快拒）」**不是超时** ——
+#   700 并发一次性突发 > pool(32)+queue(256) ⇒ accept 侧队列满快拒（W40 设计），
+#   客户端见 closed / ConnectionResetError；服务端日志 accept-reject-queue-full。
+#   Linux 同档同样复现（ok=683/700 · 17 拒 · 非 wine 台架属性）。证据 /data/autodrive/m546-1257/。
+#   合法拒绝三条件同时成立才认：① 全部 bad 都是拒绝形态（closed / ConnectionResetError）
+#                              ② 被拒数 ≤ 队列容量 256
+#                              ③ 服务端本轮日志确有 accept-reject-queue-full（W40 路径）
+RJT1="$(podman logs "$CN" 2>&1 | grep -c 'accept-reject-queue-full' || true)"
+[ -n "$RJT1" ] || RJT1=0
+QUIBAD1="$(printf '%s\n' "$OUT1" | sed -n 's/^tags: //p' | grep -oE "'[^']+'" | tr -d "'" | grep -v '^ok$' | sort -u | tr '\n' ',')"
+qx_only_reject() { [ -n "$1" ] || return 1; local IFS=, k; for k in $1; do [ -n "$k" ] || continue; case "$k" in closed|err:ConnectionResetError) ;; *) return 1 ;; esac; done; return 0; }
 if [ "${ok:-0}" != "700" ]; then
-  if [ "${ok:-0}" -ge 350 ]; then
+  if qx_only_reject "$QUIBAD1" && [ "$RJT1" -ge 1 ] && [ $((700 - ${ok:-0})) -le 256 ]; then
+    echo "   · px_serve 少成功 $((700 - ${ok:-0}))/700：全部为 W40 队列满快拒（badkinds=${QUIBAD1%,} · reject=$RJT1 ≤ 256）⇒ 合法拒绝（M546/缺陷 1257）"
+  elif [ "${ok:-0}" -ge 350 ]; then
     echo "   ⚠ px_serve 少成功（ok=${ok:-0}/700）⇒ 无零失败样本，本档不可判"; unjudge=1
   else
     echo "   ✗ px_serve 少成功且样本不足（ok=${ok:-0} < 350/700）"; fail=1

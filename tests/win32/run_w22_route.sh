@@ -62,7 +62,20 @@ printf '%s\n' "$OUT1" | sed 's/^/   /'
 ok=$(printf '%s\n' "$OUT1" | sed -n 's/^N=.*ok=\([0-9]*\).*/\1/p')
 p99=$(printf '%s\n' "$OUT1" | field t_r1 p99)
 p50=$(printf '%s\n' "$OUT1" | field t_r1 p50)
-[ "${ok:-0}" = "700" ] || { echo "   ⚠ route 正控少成功（ok=$ok/700）⇒ 无零失败样本，本次不可判"; unjudged=1; }
+# M546 · 缺陷 1257 定性（12-30）：同 run_w21_kinds.sh ① —— ok<700 的 bad 全部是 W40
+#   队列满快拒（closed / ConnectionResetError + 服务端 accept-reject-queue-full 日志，
+#   被拒数 ≤ 256）⇒ 合法拒绝，不判不可判；其余形态（timeout / r_bad_status 等）照旧不可判。
+RJT1="$(podman logs "$CN" 2>&1 | grep -c 'accept-reject-queue-full' || true)"
+[ -n "$RJT1" ] || RJT1=0
+QUIBAD1="$(printf '%s\n' "$OUT1" | sed -n 's/^tags: //p' | grep -oE "'[^']+'" | tr -d "'" | grep -v '^ok$' | sort -u | tr '\n' ',')"
+qx_only_reject() { [ -n "$1" ] || return 1; local IFS=, k; for k in $1; do [ -n "$k" ] || continue; case "$k" in closed|err:ConnectionResetError) ;; *) return 1 ;; esac; done; return 0; }
+if [ "${ok:-0}" != "700" ]; then
+  if qx_only_reject "$QUIBAD1" && [ "$RJT1" -ge 1 ] && [ $((700 - ${ok:-0})) -le 256 ]; then
+    echo "   · route 正控少成功 $((700 - ${ok:-0}))/700：全部为 W40 队列满快拒（badkinds=${QUIBAD1%,} · reject=$RJT1 ≤ 256）⇒ 合法拒绝（M546/缺陷 1257）"
+  else
+    echo "   ⚠ route 正控少成功（ok=$ok/700）⇒ 无零失败样本，本次不可判"; unjudged=1
+  fi
+fi
 # W29：绝对时延降为印迹（理由见文件头）；判据移到 ② 之后的正控/负控比较。
 echo "   · route 正控印迹：t_r1 p50=${p50:-?}ms p99=${p99:-?}ms（绝对线已废，W28 实测 p99=3597）"
 cleanup
