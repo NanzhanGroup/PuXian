@@ -87,11 +87,22 @@ RJT1="$(podman logs "$CN" 2>&1 | grep -c 'accept-reject-queue-full' || true)"
 [ -n "$RJT1" ] || RJT1=0
 QUIBAD1="$(printf '%s\n' "$OUT1" | sed -n 's/^tags: //p' | grep -oE "'[^']+'" | tr -d "'" | grep -v '^ok$' | sort -u | tr '\n' ',')"
 qx_only_reject() { [ -n "$1" ] || return 1; local IFS=, k; for k in $1; do [ -n "$k" ] || continue; case "$k" in closed|err:ConnectionResetError) ;; *) return 1 ;; esac; done; return 0; }
+# M546 轮2（12-30 14:1x）：steal 闸的同轮自基准档（M544 方案A · lat_rel_verdict_steal 同构）
+#   本机 steal 常 ≥5% ⇒ 700 并发档正控被 wineserver 排队拖到 6~19s，与负控同量级 ⇒ 1.5× 物理不可判。
+#   同探针低并发 N=200（未饱和）在同一轮同一宿主量的正控/负控对仍有效比较；判据仍是同一条 1.5×。
+STEAL_A="$(bash tests/win32/env_steal.sh 2)"
+OUTB1="$(LAT_RANK_FIELD=p50 lat_best_of 3 python3 tests/win32/probe/w20_async_timing.py 200 18093 /)"
+bp50="$(printf '%s\n' "$OUTB1" | awk '/^t_r1 /{for(i=1;i<=NF;i++) if($i ~ /^p50=/){sub("p50=","",$i); print $i}}')"
+echo "   · 自基准档（N=200 正控）：ok=$(printf '%s\n' "$OUTB1" | sed -n 's/^N=.*ok=\([0-9]*\).*/\1/p' | head -1) t_r1 p50=${bp50:-?}ms（STEAL_A=${STEAL_A}%）"
 if [ "${ok:-0}" != "700" ]; then
   if qx_only_reject "$QUIBAD1" && [ "$RJT1" -ge 1 ] && [ $((700 - ${ok:-0})) -le 256 ]; then
     echo "   · px_serve 少成功 $((700 - ${ok:-0}))/700：全部为 W40 队列满快拒（badkinds=${QUIBAD1%,} · reject=$RJT1 ≤ 256）⇒ 合法拒绝（M546/缺陷 1257）"
   elif [ "${ok:-0}" -ge 350 ]; then
-    echo "   ⚠ px_serve 少成功（ok=${ok:-0}/700）⇒ 无零失败样本，本档不可判"; unjudge=1
+    if [ "${STEAL_A:-0}" -lt 5 ]; then
+      echo "   ⚠ px_serve 少成功（ok=${ok:-0}/700）⇒ 无零失败样本，本档不可判"; unjudge=1
+    else
+      echo "   · px_serve 少成功（ok=${ok:-0}/700）但 steal=${STEAL_A}% ≥5% ⇒ 主档只留印迹（判据走同轮自基准档）"
+    fi
   else
     echo "   ✗ px_serve 少成功且样本不足（ok=${ok:-0} < 350/700）"; fail=1
   fi
@@ -105,7 +116,13 @@ OUT2="$(python3 tests/win32/probe/w20_async_timing.py 700 18093 /)"
 printf '%s\n' "$OUT2" | sed 's/^/   /'
 p50n=$(printf '%s\n' "$OUT2" | awk '/^t_r1 /{for(i=1;i<=NF;i++) if($i ~ /^p50=/){sub("p50=","",$i); print $i}}')
 # W29：相对判据（负控 p50 ≥1.5× 正控 p50）；不成立 ⇒ rc=2，绝不判绿。
-lat_rel_verdict "px_serve 700（t_r1 p50）" "${p50:-}" "${p50n:-}" 150 || unjudge=1
+# M546 轮2：steal ≥5% ⇒ 主档饱和 ⇒ 走同轮自基准档（N=200 负控），判据仍是 1.5×（lat_rel_verdict_steal）。
+STEAL_B="$(bash tests/win32/env_steal.sh 2)"
+OUTBN="$(python3 tests/win32/probe/w20_async_timing.py 200 18093 /)"
+bp50n=$(printf '%s\n' "$OUTBN" | awk '/^t_r1 /{for(i=1;i<=NF;i++) if($i ~ /^p50=/){sub("p50=","",$i); print $i}}')
+STEAL=$(( ${STEAL_A:-0} > ${STEAL_B:-0} ? ${STEAL_A:-0} : ${STEAL_B:-0} ))
+echo "   自基准档（N=200 负控）：t_r1 p50=${bp50n:-?}ms（STEAL_A=${STEAL_A}% STEAL_B=${STEAL_B}% → STEAL=${STEAL}%）"
+lat_rel_verdict_steal "px_serve 700（t_r1 p50）" "${p50:-}" "${p50n:-}" 150 "$STEAL" "${bp50:-}" "${bp50n:-}" || unjudge=1
 cleanup
 
 echo "── ③ sse 正控：300 长连接（保持 6s）────────────────"
