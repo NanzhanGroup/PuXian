@@ -3287,13 +3287,17 @@ run m517_h2_alpn bash examples/m517_h2_alpn/verify.sh
 #   做法（方案 B · M518-PLAN §三）：run_all.sh 作**一条聚合门**进链（内部展开），
 #     每个子门打一行 SUBRESULT 台账（绿/红/ENV/跳过）—— 红的时候把子门名带回来。
 #   判据：P1 台账 24 条完整 · P2 rc=1 才算红（rc=2 记 ENV-UNJUDGED：不记红、也绝不冒充绿）·
-#     P3 跳过集 == 排除台账（4 门：run_w21_kinds/run_w22_route/run_w32_pkg/run_w43_storm，
-#     理由见 selfhost/check_m518_win32_gates.sh 顶部）· P4 正控 20 绿 + 4 跳过 ⇒ rc=0 ·
+#     P3 跳过集 == 排除台账（M547 起 **0 门**：run_w21_kinds/run_w22_route 已收编，
+#     run_w32_pkg/run_w43_storm M519 已收 · 理由见 selfhost/check_m518_win32_gates.sh 顶部）·
+#     P4 正控 26 绿 + 0 跳过 ⇒ rc=0 ·
 #     负控（改坏子门 ⇒ rc=1 且输出带子门名 · --self-test 夹具 + 端到端）。
 # M537（2026-12-24）：2400 → 3600 —— 轮1 实测该门被「env 压到 1680」拖成超时假红；
 #   12-24 11:28 dy 空闲单跑实测 2306s（rc=2 ENV 三子门另算）⇒ 按 gate_timeouts P3「≥1.5× 实测最坏」
 #   = ceil(1.5×2306/60)×60 = 3480 ⇒ 取 3600；2400 只剩 4% 裕度（会当场触发 P2 贴上限）。
-gate_timeout m518_win32_gates 3600
+# M547（2026-12-31）：收编 run_w21_kinds + run_w22_route（dy 空闲实测 155s + 40s = 195s）
+#   ⇒ M546 复核实测 1454s（steal 1%）+ 195s ≈ 1650s；带载轮 2854s（M546 recheck2 · steal 26%）
+#   ⇒ 带载最坏 ≈ 3050s ⇒ 1.5× = 4575 ⇒ ceil(4575/60)×60 = 4580 ⇒ 取 4800。
+gate_timeout m518_win32_gates 4800
 run m518_win32_gates bash selfhost/check_m518_win32_gates.sh
 
 # ══════════════════════════════════════════════════════════════════════

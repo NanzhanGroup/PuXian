@@ -1,3 +1,36 @@
+## M547（2026-12-31）：门可信度收口 —— m518 聚合门收编 W21/W22-route（排除台账清空）· m424_pxexec_direct P1 相对口径（方案 A · 用户拍板）
+
+> **一句话**：M546 留下的两桩「门可信度」账一起收 —— ① `m518_win32_gates` 的排除台账清空
+> （`run_w21_kinds` / `run_w22_route` 收编进链，26 子门全跑 0 跳过，门超时重压 3600 → 4800s）；
+> ② `m424_pxexec_direct` 的 P1 绝对墙钟（≤20ms）在 ws 机上边缘假红 ⇒ 按**用户 2026-12-31 05:09 拍板的方案 A**
+> 改为「超阈时按相对口径：直连 ≤0.5×CLI ⇒ OK-REL（留印迹）」—— 绝对阈仍是首选判据，负控（两路无差别 ⇒ 红）一条没松。
+
+### ① m518_win32_gates 收编 run_w21_kinds / run_w22_route
+
+- `selfhost/check_m518_win32_gates.sh`：`EXCLUDED="run_w21_kinds run_w22_route"` → `EXCLUDED=""`（**排除台账清空**）
+  · 自证夹具适配空排除集（原 skipswap 依赖被跳过的 run_w21_kinds 行）：空集下改为「往台账塞一条 SKIP ⇒ 仍须 rc=3」
+  · `--self-test` **9/9 OK**（正控 26 绿 + 0 跳过 ⇒ rc=0 · 各负控 ⇒ rc=1/2/3）
+- `selfhost/gates.registry.sh`：`gate_timeout m518_win32_gates 3600 → 4800`
+  （M546 复核实测 1454s + W21 155s + W22-route 40s ≈ 1650s · 带载最坏 ≈3050s ⇒ 1.5× = 4575 ⇒ 4800）+ 过期注释订正
+- 实测（12-31 03:50–04:07 · systemd `m547-m518-gate` · ws-debug.slice）：
+  **26 子门全跑 · 绿 26 · 红 0 · 环境错 0 · 跳过 0 · 1681s ⇒ M518-WIN32-GATES PASS**（日志 `/data/autodrive/m547/m518-gate-r1.log`）
+- 未动：`selfhost/gate_time_baseline.tsv` 里 m518 的 1056 基线（4800/1056 = 4.5× 裕度 · P2 不贴上限；
+  试过自动刷新会带出 169 行 churn + 38 条 P2/P3 违例 ⇒ 另立项，本轮不碰生成物）
+
+### ② m424_pxexec_direct 的 P1 判据（方案 A · 用户 05:09 拍板）
+
+- 取证（`/data/autodrive/m547/m424-ws-flaky-evidence.md`）：12-30 六机 preflight 只有 ws 红，
+  5 轮 FAIL 一律 `P1 直连中位 20.54–40.44ms`（load 仅 0.92–2.57/16，没到旧降级阈 0.7×16=11.2）·
+  CLI 99.6–144.2ms ⇒ **直连/CLI = 0.20–0.41**；同轮 P2（CLI ≥1.5×直连）/P3/P4/N1 **每次 PASS** ⇒ 非产品回归
+- 判据改（`p1_verdict`）：`直连 ≤20ms ⇒ OK`；否则 `CLI>0 且 直连 ≤0.5×CLI ⇒ OK-REL`（印迹带 CLI 与 load）；其余 FAIL
+  · 负控保留并加牙：两路无差别（22/26）⇒ FAIL · CLI 缺测（c=0）⇒ FAIL
+  · 自证夹具 F5–F12（含 ws r1/r4 实测值回放 28.84/144.23 与 40.44/99.62 ⇒ OK-REL）**12/12 OK**
+- 实测：dy 空闲 `pass=11 fail=0`（P1 8.33ms）· ws 空闲 `pass=11 fail=0`（P1 10.64ms · P2 CLI 55.47ms）
+
+### ③ 待办（未做）
+
+- W21 偶发 timeout 2 例（M546 轮 1）定性 —— 本轮未做，留 NEXT-QUEUE
+
 ## M546（2026-12-30）：缺陷 1257 收口 —— Windows W21 / W22-route 700 并发少成功 = W40 队列满快拒（不是超时 · 非 wine 台架属性）
 
 > **一句话**：W21 / W22-route 700 并发 `ok=694/700` 的 bad（closed / Reset）是 **W40 accept 侧队列满快拒**

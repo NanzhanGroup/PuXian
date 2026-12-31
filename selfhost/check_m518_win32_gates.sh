@@ -16,13 +16,13 @@
 # 负控（--self-test 夹具 + 端到端见 M518-PLAN §八）：
 #   任一子门 FAIL ⇒ rc=1 且输出里带子门名（`❌ 红子门：<name>(rc=N)`）。
 #
-# 排除台账（未进链 · 2 门 · 记账不是遗忘）：
-#   run_w21_kinds —— 700 并发正控 ok=694/700（bad=6 closed）⇒ 无零失败样本 ⇒ 本机 rc=2（ENV）
-#   run_w22_route —— 同上（ok=695/700）
-#   run_w43_storm 已在 M519 进链（负控改走 Toolhelp32 的 pxkill.exe —— wine 的 taskkill 枚举不到进程）；
-#                 门内自给临时包，不依赖 untracked dist。
-#   run_w32_pkg 已在 M519 进链（门内自给临时包 + 负控常跑 + 内容判据自证）。
-#   ⇒ 剩余 2 门单独查清后，从 EXCLUDED 删一行即进链。
+# 排除台账（未进链 · **0 门** · M547 清空）：
+#   M547（2026-12-31）：run_w21_kinds / run_w22_route 收编进链（EXCLUDED 清空 ⇒ 26 子门全跑）。
+#   它们此前被排是因为 700 并发正控 ok<700 ⇒ rc=2（ENV）；M546 已把两门判据订正为
+#   「合法拒绝三条件（拒绝形态 + 被拒≤256 + 服务端 accept-reject-queue-full 日志）」
+#   + W21 接 steal 同轮自基准（门槛仍 1.5×）⇒ 单跑 rc=0。
+#   （M519 已把 run_w43_storm / run_w32_pkg 收进链：负控走 Toolhelp32 的 pxkill.exe、
+#     门内自给临时包 + 负控常跑 + 内容判据自证。）
 #
 # 用法：bash selfhost/check_m518_win32_gates.sh [--self-test]
 # 退出码：0 = 全绿 · 1 = 有红子门（打印子门名）· 2 = ENV-UNJUDGED / 前提或台账不成立
@@ -32,7 +32,9 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 cd "$ROOT" || exit 2
 
-EXCLUDED="run_w21_kinds run_w22_route"
+# M547（2026-12-31）：排除台账清空 —— run_w21_kinds / run_w22_route 已收编进链
+#   （M546 判据订正后两门单跑 rc=0：dy 实测 W21 155s · W22-route 40s）。
+EXCLUDED=""
 EXPECT_SUBGATES=26
 
 # ── judge <ledger file> ─────────────────────────────────────
@@ -81,7 +83,12 @@ selftest() {
       env)      sed -i 's/^SUBRESULT g01=OK rc=0$/SUBRESULT g01=ENV rc=2/' "$out" ;;
       drop)     sed -i '$d' "$out" ;;
       skipone)  sed -i 's/^SUBRESULT g02=OK rc=0$/SUBRESULT g02=SKIP rc=-/' "$out" ;;
-      skipswap) sed -i 's/^SUBRESULT run_w21_kinds=SKIP rc=-$/SUBRESULT run_w21_kinds=OK rc=0/' "$out" ;;
+      skipswap) if [ -n "$EXCLUDED" ]; then
+                  sed -i 's/^SUBRESULT run_w21_kinds=SKIP rc=-$/SUBRESULT run_w21_kinds=OK rc=0/' "$out"
+                else
+                  # M547 空排除集：往台账里塞一条 SKIP（应跳 0 门却跳了 1 门）⇒ 仍须 rc=3
+                  sed -i 's/^SUBRESULT g02=OK rc=0$/SUBRESULT g02=SKIP rc=-/' "$out"
+                fi ;;
     esac
   }
   echo "=== M518 自证（judge 判据 + 前提） ==="
@@ -122,7 +129,7 @@ done
 LOG="$(mktemp /tmp/m518_win32_gates.XXXXXX)" || exit 2
 trap 'rm -f "$LOG"' EXIT
 echo "═══ M518 · Windows 轨聚合门（tests/win32/run_all.sh · $EXPECT_SUBGATES 子门 − $(echo $EXCLUDED | wc -w) 排除台账）═══"
-echo "排除台账（未进链 · 记账）：$EXCLUDED"
+echo "排除台账（未进链 · 记账）：${EXCLUDED:-（无 · M547 已清空）}"
 echo "   理由见 selfhost/check_m518_win32_gates.sh 顶部 · /data/autodrive/M518-PLAN.md"
 t0=$SECONDS
 RUN_ALL_SKIP="$EXCLUDED" bash tests/win32/run_all.sh 2>&1 | tee "$LOG"
