@@ -8,6 +8,7 @@
 # 退出码：0 = 全绿 / 1 = 有代码回归 / 2 = 无红但有环境错（本机不可判，不冒充绿）
 # M518：每个子门末尾打一行机器可读台账 `SUBRESULT <name>=OK|FAIL|ENV|SKIP rc=<n>`
 #   （聚合门 selfhost/check_m518_win32_gates.sh 据此判读）；`RUN_ALL_SKIP="a b"` 排除子门；
+#   M548：`RUN_ALL_ONLY="a b"` 只跑选中的子门（未选中的不跑、不打台账行）—— 聚合门拆两组后两组共用本清单；
 #   `RUN_ALL_FAIL_FAST=1` 首个子门判红即停（负控/排障档）；docroot（tests/win32/probe/build/site/index.html，
 #   gitignored）在本脚本开头自给。
 # ============================================================
@@ -20,12 +21,22 @@ FAILED=0
 OKCNT=0
 SKIPPED=0
 SKIP_LIST=" ${RUN_ALL_SKIP:-} "
+# M548：子集选择 —— `RUN_ALL_ONLY="名1 名2 ..."`（空 = 全跑）。M518 聚合门已拆两组
+#   （m518_win32_func 功能/静态 · m518_win32_gates 时延/并发），两组共用本文件这一份子门清单。
+#   未选中的子门**不跑、也不打 SUBRESULT 行**（台账条数 = 所选子门数，由各自聚合门对账）。
+ONLY_LIST=" ${RUN_ALL_ONLY:-} "
 emit() { printf 'SUBRESULT %s=%s rc=%s\n' "$1" "$2" "$3"; }
 # W24b：门返回值分三档 —— 0 绿 / 1 代码回归 / 2 环境错（本机不可判：宿主争抢使时延类判据失真）。
 #   2 不再被记成 1，但也不判绿：全绿且无 env 才 exit 0；有 env 未判 → exit 2。
 # M518：子门一律走 gate()（名字 + SUBRESULT 台账行）—— 聚合门靠它把红子门名带回来。
 gate() {   # $1=名称 $2..=命令
   local name="$1"; shift
+  if [ -n "${RUN_ALL_ONLY:-}" ]; then
+    case "$ONLY_LIST" in
+      *" $name "*) : ;;
+      *) echo "OUT-OF-SCOPE [548-OOS] 子门 $name（RUN_ALL_ONLY 未选 · 由另一组聚合门跑）"; return 0 ;;
+    esac
+  fi
   case "$SKIP_LIST" in
     *" $name "*)
       echo "SKIP [585-SKIP-LOUD] 子门 $name（RUN_ALL_SKIP 排除 —— 台账见 selfhost/check_m518_win32_gates.sh）"
@@ -201,6 +212,7 @@ echo "########## ㉓ W63（M525）：Windows 轨 pxpar.exe + px fmt 语法闸 ##
 gate run_w63_fmtparse tests/win32/run_w63_fmtparse.sh
 
 echo
+[ -n "${RUN_ALL_ONLY:-}" ] && echo "--- 子集（RUN_ALL_ONLY）：$RUN_ALL_ONLY（其余子门未跑、未打台账行）"
 echo "── 子门台账：绿 $OKCNT · 红 $FAILED · 环境错 $ENVFAIL · 跳过 $SKIPPED ──"
 # rc=2 是「环境错（本机不可判）」：既不冒充代码回归，也不冒充绿灯 —— 单独计数并以 2 退出。
 if [ "$rc" = 0 ] && [ "${ENVFAIL:-0}" -gt 0 ]; then

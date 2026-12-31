@@ -3297,8 +3297,15 @@ run m517_h2_alpn bash examples/m517_h2_alpn/verify.sh
 # M547（2026-12-31）：收编 run_w21_kinds + run_w22_route（dy 空闲实测 155s + 40s = 195s）
 #   ⇒ M546 复核实测 1454s（steal 1%）+ 195s ≈ 1650s；带载轮 2854s（M546 recheck2 · steal 26%）
 #   ⇒ 带载最坏 ≈ 3050s ⇒ 1.5× = 4575 ⇒ ceil(4575/60)×60 = 4580 ⇒ 取 4800。
-gate_timeout m518_win32_gates 4800
-run m518_win32_gates bash selfhost/check_m518_win32_gates.sh
+# M548（2026-12-31 用户令「拆 M518」）：26 子门**拆两组**（两组共用 tests/win32/run_all.sh 一份清单 ·
+#   run_all.sh 侧 RUN_ALL_ONLY 选子集；分组前提由 check 脚本 premise_group() 对账：不交 + 正好 26 门）：
+#     · m518_win32_gates = **时延/并发** 12 子门（独占串行 · 判据前提「宿主空闲 + 独占 podman」不变）
+#     · m518_win32_func  = **功能/静态** 14 子门（并行分片车道 · 只判对拍/产物/静态，无时延阈值）
+#   ⚠ 超时与基线等 M548 实测后填（先占位）：lat 3600 / func 2400
+gate_timeout m518_win32_gates 3600
+run m518_win32_gates bash selfhost/check_m518_win32_gates.sh --group lat
+gate_timeout m518_win32_func 2400
+run m518_win32_func bash selfhost/check_m518_win32_gates.sh --group func
 
 # ══════════════════════════════════════════════════════════════════════
 # M520（2026-12-17）：缺陷 1088 + 1074 + 1102 —— 读盘面「非普通文件」与「越界读」
