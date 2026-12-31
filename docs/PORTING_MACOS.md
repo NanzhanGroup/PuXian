@@ -1,5 +1,25 @@
 # macOS（Darwin）移植 —— 载体 · kqueue 后端 · 构建口径
 
+## 0 ⏸ 暂停（2026-12-31 11:14 用户令）—— **macOS 版发布与 CI 全部暂停**
+
+> 用户令：「暂停整个 macOS 版的 PuXian 的发布，需要的时候再说，不仅仅是这一轮。CI 当中现有的也取消。」
+> 为什么：GitHub 的 `macos-15`（arm64）runner **供给不足** —— 近期 13 次 PuXian CI 里 6 次排队 15 分钟
+> 仍没分到 runner，被 GitHub 判 `cancelled`（`macos-15-intel` 那档 1/12）⇒ 每次 cancelled 都把整条
+> CI 判红（12-31 08:48 run 52889036167 即是）；tag 发布里 `macos-arm64` 被 cancelled 还会把
+> `assets-verify` 连坐**跳过**（比缺个包更糟：发布校验静默消失）。
+>
+> | 开关 | 暂停时的行为 | 恢复 |
+> |---|---|---|
+> | `ci.yml` → job `macos` | `if: vars.PX_MACOS_ENABLED == 'true'` ⇒ 默认 **skipped** | 仓库变量 `PX_MACOS_ENABLED=true` |
+> | `release.yml` → `macos-x86_64` / `macos-arm64` | 同上，默认 skipped，不产 macOS 包 | 同上 |
+> | `release.yml` → `assets-verify` | `if: !cancelled() && needs.release/bootstrap-arm64 成功` —— skipped 的依赖不再连带跳过它 | 无需改 |
+> | `packaging/check_release_assets.sh` → A7/A8 | `MACOS_PAUSED=${PX_MACOS_PAUSED:-1}` ⇒ 缺 macOS 包打 `⏭` **不判红**（在位仍校哈希） | 默认值改 0 |
+> | `packaging/chain/publish_windows_asset.sh` → `req_for_tag` | tag 树带暂停开关 ⇒ 不要求 macOS 包（否则补挂 Windows 会永等 `assets-incomplete`） | 随上一行自动 |
+>
+> **没有停**：`tools/make_release_macos.sh` / `tools/build_darwin_libs.sh` / darwin 运行时垫片 /
+> m535·m536·m540·m542 等门（静态守卫照跑）；`backfill_macos_asset.yml`、`m542-macos-flake.yml`
+> 只有 `workflow_dispatch`（手动触发），保留不动。
+
 > 状态（2026-12-25 · **M540 = macOS 收尾**；v0.2.540）：M536（Mac 化 ②）已发 x86_64 包；
 > M540 补 **arm64 发行包**（`puxian-<ver>-macos-arm64.tar.gz` · 实跑待 v0.2.540 发布轮 CI）；
 > **签名/公证仍待证书**（见 §11），本轮未动。

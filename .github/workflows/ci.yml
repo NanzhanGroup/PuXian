@@ -4285,8 +4285,13 @@ jobs:
   #     ③ examples/m535_kqueue/run.sh（hello 输出与 Linux 参考逐字节对拍 + keep-alive 事件循环冒烟）
   #   负控（kqueue 后端写错必红）在门 selfhost/check_m535_kqueue.sh（Linux 宿主上用 mock kqueue 跑）。
   # ============================================================
+  # ⏸ M548（2026-12-31 11:14 用户令）：**macOS 版暂停** —— 本 job 默认 skipped。
+  #   为什么：GitHub 的 macos-15（arm64）runner 供给不足，近 13 轮 PuXian CI 里 6 次
+  #   排队 15 分钟拿不到 runner ⇒ 被 GitHub 判 cancelled ⇒ 整条 CI 判红（12-31 08:48 那轮就是）。
+  #   恢复：仓库变量 PX_MACOS_ENABLED=true 即可（不用改代码）；详见 docs/PORTING_MACOS.md §0。
   macos:
     name: macOS 原生（kqueue 后端 + hello 对拍，M535 · ${{ matrix.label }}）
+    if: ${{ vars.PX_MACOS_ENABLED == 'true' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:

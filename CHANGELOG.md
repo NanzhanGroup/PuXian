@@ -27,6 +27,25 @@
   · 自证夹具 F5–F12（含 ws r1/r4 实测值回放 28.84/144.23 与 40.44/99.62 ⇒ OK-REL）**12/12 OK**
 - 实测：dy 空闲 `pass=11 fail=0`（P1 8.33ms）· ws 空闲 `pass=11 fail=0`（P1 10.64ms · P2 CLI 55.47ms）
 
+### ④ macOS 版发行与 CI 暂停（用户 2026-12-31 11:14 令 · 不止一轮）
+
+- 用户令原话：「暂停整个 macOS 版的 PuXian 的发布，需要的时候再说，不仅仅是这一轮。CI 当中现有的也取消。」
+- 触发：GitHub `macos-15`（arm64）runner 供给不足 —— 近 13 次 CI 里 6 次排队 15min 无 runner ⇒ `cancelled`
+  （`macos-15-intel` 1/12）⇒ 整条 CI 判红（12-31 08:48 run 52889036167）；release 里还会把 `assets-verify` 连坐跳过
+- 改（只动打包面，产品代码零改动）：
+  · `ci.yml` job `macos` · `release.yml` `macos-x86_64` / `macos-arm64`：加 `if: vars.PX_MACOS_ENABLED == 'true'`
+    ⇒ **默认 skipped**（恢复：仓库变量设 true，不改代码）
+  · `release.yml` `assets-verify`：加 `if: !cancelled() && needs.release.result == 'success' &&
+    needs['bootstrap-arm64'].result == 'success'` —— needs 里的 macOS job 被 skipped 时不再连带跳过本 job
+  · `packaging/check_release_assets.sh`：新增暂停开关 `MACOS_PAUSED="${PX_MACOS_PAUSED:-1}"` ——
+    A7/A8 降级「在位就校哈希 · 不在位打 ⏭ 不判红」；S8/S9 夹具两段都证（恢复口径红且指名 / 暂停态 ⏭ 绿）
+    · 顺手修一处旧夹具：S9 复用 S5 的 `$W/noarm`（cp -r 嵌套 ⇒ 旧 S9 是「因夹具坏而红」的假负控）⇒ 改 `$W/noarm64`
+    · `--self-test` **9/9 OK**（条数不变，m540 门判据不受影响）
+  · `packaging/chain/publish_windows_asset.sh` `req_for_tag`：tag 树带暂停开关 ⇒ REQ_MACOS_*=0/0
+    （否则补挂 Windows 包会永等 macOS 包）· `--selftest` **10/10 OK**（新增 S10）
+  · `docs/PORTING_MACOS.md` 新增 §0「暂停（含恢复清单）」
+- 证：`check_m540_macos_arm64.sh` pass=5 fail=0；两个 workflow YAML 可解析；m535_kqueue / m536_http_serve 静态守卫照绿
+
 ### ③ 待办（未做）
 
 - W21 偶发 timeout 2 例（M546 轮 1）定性 —— 本轮未做，留 NEXT-QUEUE

@@ -84,6 +84,10 @@ req_for_tag() {  # req_for_tag <repo> <tag>
     if chk="$(git -C "$1" show "$2:packaging/check_release_assets.sh" 2>/dev/null)"; then
         grep -q 'macos-x86_64' <<< "$chk" || rx=0
         grep -q 'macos-arm64'   <<< "$chk" || ra=0
+        # M548（2026-12-31 11:14 用户令）：macOS 发行暂停 —— tag 树里带暂停开关
+        #   （check_release_assets.sh 的 PX_MACOS_PAUSED:-1）⇒ 两个 macOS 包都不要求；
+        #   否则补挂 Windows 时会永等 macOS 包（assets-incomplete 死循环）。
+        if grep -q 'PX_MACOS_PAUSED:-1' <<< "$chk"; then rx=0; ra=0; fi
     fi
     printf 'REQ_MACOS_X64=%s\nREQ_MACOS_ARM64=%s\n' "$rx" "$ra"
 }
@@ -135,6 +139,10 @@ selftest() {  # 离线自证：正控 1 条 + 负控 4 条 + 就绪判据自适�
     _ra="$(req_for_tag "$W/rg" v-arm)"; _rb="$(req_for_tag "$W/rg" v-noarm)"; _rc="$(req_for_tag "$W/rg" v-missing)"
     if [ "$_ra" = "$(printf 'REQ_MACOS_X64=1\nREQ_MACOS_ARM64=1')" ]; then p=$((p+1)); echo "  ✅ S8 req_for_tag(M540 型 tag) ⇒ 1/1"; else f=$((f+1)); echo "  ❌ S8 req_for_tag(M540 型) 不对：$_ra"; fi
     if [ "$_rb" = "$(printf 'REQ_MACOS_X64=1\nREQ_MACOS_ARM64=0')" ] && [ "$_rc" = "$(printf 'REQ_MACOS_X64=1\nREQ_MACOS_ARM64=1')" ]; then p=$((p+1)); echo "  ✅ S9 req_for_tag(M539 型 ⇒ 只要 x64；无此 tag ⇒ 保守 1/1）"; else f=$((f+1)); echo "  ❌ S9 req_for_tag(M539 型/缺 tag) 不对：$_rb / $_rc"; fi
+    # S10（M548）：tag 树带暂停开关 ⇒ 两个 macOS 包都不要求（否则补挂 Windows 永等）
+    ( cd "$W/rg" && printf 'MACOS_PAUSED="${PX_MACOS_PAUSED:-1}"\n' > packaging/check_release_assets.sh && git commit -qam c && git tag v-paused ) >/dev/null 2>&1
+    _rd="$(req_for_tag "$W/rg" v-paused)"
+    if [ "$_rd" = "$(printf 'REQ_MACOS_X64=0\nREQ_MACOS_ARM64=0')" ]; then p=$((p+1)); echo "  ✅ S10 req_for_tag(M548 暂停型 tag) ⇒ 0/0"; else f=$((f+1)); echo "  ❌ S10 req_for_tag(暂停型) 不对：$_rd"; fi
     echo "══ 自证：$p 通过 / $f 失败 ══"; rm -rf "$W"; [ "$f" = 0 ] || exit 1; exit 0
 }
 [ "$SELFTEST" = "1" ] && selftest

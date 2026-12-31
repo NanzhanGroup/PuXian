@@ -468,6 +468,11 @@ jobs:
   # ============================================================
   macos-x86_64:
     name: macOS x86_64 发行包（M536）
+    # ⏸ M548（2026-12-31 11:14 用户令）：macOS 版发行**暂停**（不止一轮，需要时再说）。
+    #   本 job 默认 skipped（仓库变量 PX_MACOS_ENABLED 未设 ⇒ 不发 macOS 包）。
+    #   恢复：① 仓库变量 PX_MACOS_ENABLED=true ② packaging/check_release_assets.sh
+    #   的 MACOS_PAUSED 默认改回 0（否则 A7/A8 仍按「暂停」放宽）。详见 docs/PORTING_MACOS.md §0。
+    if: ${{ vars.PX_MACOS_ENABLED == 'true' }}
     needs: [bootstrap-arm64]
     runs-on: macos-15-intel
     timeout-minutes: 60
@@ -543,6 +548,8 @@ jobs:
   # ============================================================
   macos-arm64:
     name: macOS arm64 发行包（M540）
+    # ⏸ M548：同 macos-x86_64 —— 默认 skipped（macos-15 arm64 runner 供给不足 · 46% cancelled）。
+    if: ${{ vars.PX_MACOS_ENABLED == 'true' }}
     needs: [macos-x86_64]
     runs-on: macos-15
     timeout-minutes: 60
@@ -611,6 +618,11 @@ jobs:
 
   assets-verify:
     needs: [release, bootstrap-arm64, macos-x86_64, macos-arm64]
+    # M548：macOS 两个 job 默认 skipped ⇒ 不能用默认的「needs 全 success」语义
+    #   （skipped 的依赖会把本 job 一起跳过 = 发布校验静默消失）。
+    #   改成「release / bootstrap-arm64 成功即跑」（!cancelled() 排除取消/中断）。
+    #   macOS 真红（非暂停）时本 job 照跑，由 check_release_assets 的 A7/A8 判红。
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs['bootstrap-arm64'].result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
