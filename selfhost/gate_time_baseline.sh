@@ -10,6 +10,8 @@
 # 口径（写进文件头，便于日后复核）：
 #   · 只收 `状态 != SKIP` 的行（SKIP 是「本轮没跑」，不是「耗时 0」）
 #   · **丢掉 rc=124 的行**（M400 缺陷 763）：124 = 被上限砍断时的秒数，不是「这门需要多少」。
+#   · M549：**只用 OK 行的耗时**（失败轮次的耗时是病态值，与 check_gate_timeouts 的 P2/P3 同口径）；
+#     某门本批只有非 OK 行时才退回取 FAIL 行最大。
 #     把它当实测喂进来 ⇒ 基线直接等于上限 ⇒ 下一轮 P2 判绿，缺陷被自己的基线掩盖。
 #     要旧行为（仅自证用）：`--keep-timeout-rows`
 #   · 同一门出现在多份输入里 ⇒ 取 **elapsed 最大** 的那一行（最大 = 最坏情况）
@@ -117,7 +119,7 @@ done
 {
     echo "# ── 门耗时基线（**生成物，不要手改**）· M311 · selfhost/gate_time_baseline.sh ──"
     echo "#"
-    echo "# 口径：只收非 SKIP 行；**丢 rc=124**（砍断值不是耗时）；同一门取 elapsed 最大者；来源列 = 该行的 --label。"
+    echo "# 口径：只收非 SKIP 行；**丢 rc=124**（砍断值不是耗时）；**优先 OK 行**（无 OK 才退 FAIL）；同一门取 elapsed 最大者；来源列 = 该行的 --label。"
     echo "# 兜底：--retain 的旧基线只补「本批输入里没有的门」，不参与取最大（否则修好的门永远停在旧最大值）。"
     echo "# 用途：check_gate_timeouts.sh 判「实测耗时是否已贴到生效上限」（≥80% 判红）· P6 判覆盖 · P7 判回灌新鲜度。"
     echo "# 刷新：不用手跑 —— packaging/chain/release_postupgrade.sh 判绿后自动调 selfhost/refresh_gate_baseline.sh。"
@@ -133,7 +135,9 @@ done
     echo "# 门名	秒	状态	来源"
 } > "$TMP"
 
-# 每门取 max(秒)；同秒时优先非 FAIL（单跑 OK 比被砍断的 FAIL 更可信）。
+# 每门取 max(秒) —— **只认 OK 行的耗时**（M549）：失败轮次的耗时是被拖长的病态值
+#   （与 check_gate_timeouts 的 P2/P3 同口径：拿病态证常态会把基线抬高、把判据架空）。
+#   某门本批输入**只有非 OK 行**时 → 退回取这些 FAIL 行里的最大（宁有数不空）。
 # 兜底行（--retain）只在「本批输入里没有这扇门」时补进来。
 awk -F'\t' -v rf="$RETAIN" '
     BEGIN {
@@ -152,11 +156,14 @@ awk -F'\t' -v rf="$RETAIN" '
     }
     {
         g=$1; s=$2+0; st=$3; src=$4
-        if (!(g in best) || s > best[g] || (s == best[g] && st == "OK" && bst[g] != "OK")) {
-            best[g]=s; bst[g]=st; bsrc[g]=src
+        if (st == "OK") {
+            if (!(g in best) || s > best[g]) { best[g]=s; bst[g]=st; bsrc[g]=src }
+        } else {
+            if (!(g in fbest) || s > fbest[g]) { fbest[g]=s; fst[g]=st; fsrc[g]=src }
         }
     }
     END {
+        for (g in fbest) if (!(g in best)) { best[g]=fbest[g]; bst[g]=fst[g]; bsrc[g]=fsrc[g] }
         for (g in best) printf "%s\t%d\t%s\t%s\n", g, best[g], bst[g], bsrc[g]
         for (g in rg) if (!(g in best)) printf "%s\t%d\t%s\t%s\n", g, rg[g]+0, rst[g], rsrc[g]
     }

@@ -1,6 +1,6 @@
 # ── 门耗时基线（**生成物，不要手改**）· M311 · selfhost/gate_time_baseline.sh ──
 #
-# 口径：只收非 SKIP 行；**丢 rc=124**（砍断值不是耗时）；同一门取 elapsed 最大者；来源列 = 该行的 --label。
+# 口径：只收非 SKIP 行；**丢 rc=124**（砍断值不是耗时）；**优先 OK 行**（无 OK 才退 FAIL）；同一门取 elapsed 最大者；来源列 = 该行的 --label。
 # 兜底：--retain 的旧基线只补「本批输入里没有的门」，不参与取最大（否则修好的门永远停在旧最大值）。
 # 用途：check_gate_timeouts.sh 判「实测耗时是否已贴到生效上限」（≥80% 判红）· P6 判覆盖 · P7 判回灌新鲜度。
 # 刷新：不用手跑 —— packaging/chain/release_postupgrade.sh 判绿后自动调 selfhost/refresh_gate_baseline.sh。
@@ -60,8 +60,9 @@
 #   - chain-20261231-190751 = /data/gatevm/shard-20261231-190751/shard7.times.tsv（434 行）
 #   - chain-20261231-190751 = /data/gatevm/shard-20261231-190751/shard8.times.tsv（434 行）
 #   - chain-20261231-190751 = /data/gatevm/shard-20261231-190751/shard9.times.tsv（434 行）
+#   - manual-20261231-m548 = /data/autodrive/m549/m518-func-measure.times.tsv（1 行）
 #   - retain（只补缺）= /data/code/puxian/selfhost/gate_time_baseline.tsv
-# 生成时间：2027-01-01 00:19:59 +0800
+# 生成时间：2027-01-01 00:30:25 +0800
 #
 # 门名	秒	状态	来源
 bootstrap_fnsha	16	OK	chain-20261222-233338
@@ -322,7 +323,7 @@ m422_examples_compile	291	OK	chain-20261220-005019
 m423_pxexec_portable	6	OK	chain-20261222-233338
 m424_pxexec_direct	6	OK	chain-20261220-081533
 m425_build_cache	81	OK	chain-20261231-114801
-m426_examples_run	2884	FAIL	chain-20261230-211858
+m426_examples_run	1041	OK	chain-20261231-190751
 m427_opts_whitelist	126	OK	chain-20261220-005019
 m428_opts_valuerange	133	OK	chain-20261220-005019
 m429_pxrun_signal	49	OK	chain-20261220-005019
@@ -346,7 +347,7 @@ m444_defchk	50	OK	chain-20261230-211858
 m444_stream	9	OK	chain-20261220-005019
 m446_cache_bounded	43	OK	chain-20261230-211858
 m446_http	6	OK	chain-20261220-170627
-m446_pairs_run	359	FAIL	chain-20261230-211858
+m446_pairs_run	155	OK	chain-20261231-190751
 m446_time	2	OK	chain-20261220-081533
 m446_tree_clean	1	OK	chain-20261220-081533
 m447_chan	102	OK	chain-20261220-170627
@@ -399,8 +400,8 @@ m511_str_slice_big	6	OK	chain-20261220-005019
 m513_module_size	302	OK	chain-20261230-211858
 m516_h2c	46	OK	chain-20261230-211858
 m517_h2_alpn	41	OK	chain-20261230-211858
-m518_win32_func	418	FAIL	chain-20261231-190751
-m518_win32_gates	3583	FAIL	chain-20261230-211858
+m518_win32_func	422	OK	manual-20261231-m548
+m518_win32_gates	1008	OK	chain-20261231-190751
 m520_import_nonreg	25	OK	chain-20261230-211858
 m520_io_nonreg	1	OK	chain-20261220-005019
 m520_read_at	4	OK	chain-20261222-233338
