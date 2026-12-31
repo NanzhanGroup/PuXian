@@ -3301,7 +3301,11 @@ run m517_h2_alpn bash examples/m517_h2_alpn/verify.sh
 #   run_all.sh 侧 RUN_ALL_ONLY 选子集；分组前提由 check 脚本 premise_group() 对账：不交 + 正好 26 门）：
 #     · m518_win32_gates = **时延/并发** 12 子门（独占串行 · 判据前提「宿主空闲 + 独占 podman」不变）
 #     · m518_win32_func  = **功能/静态** 14 子门（并行分片车道 · 只判对拍/产物/静态，无时延阈值）
-#   ⚠ 超时与基线等 M548 实测后填（先占位）：lat 3600 / func 2400
+#   实测（12-31 16:40-17:05 · dy 空闲 steal 1% · /data/autodrive/m548-measure.log）：
+#     func 422s（绿 14 · rc=0）· lat 1094s（绿 12 · rc=0）· 两组相加 1516s ≈ M547 复跑实测的 1524s（自洽）。
+#   lat 上限：1.5×1094 = 1641 ⇒ 下限 1680；带载最坏参照 M546 同门 3583s（steal 26%，当时含 26 门）
+#     ⇒ 时延组占大头 ~3000s ⇒ 取 3600（=3.3× 空闲实测）。
+#   func 上限：1.5×422 = 633 ⇒ 下限 660；它进的是**并行分片车道**（16 片并发争抢）⇒ 取 2400（=5.7× 空闲实测）。
 gate_timeout m518_win32_gates 3600
 run m518_win32_gates bash selfhost/check_m518_win32_gates.sh --group lat
 gate_timeout m518_win32_func 2400

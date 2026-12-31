@@ -1,3 +1,50 @@
+## M548（2026-12-31）：拆 M518 —— m518_win32_gates 拆成「时延/并发 12 子门（独占串行）」+ m518_win32_func「功能/静态 14 子门（并行车道）」
+
+> **一句话**：用户 2026-12-31 11:53 令「好，那就拆 M518 吧」—— 26 子门按**判据前提**分两组：
+> 判时延/并发的 12 子门留在独占串行（前提「宿主空闲 + 独占 podman」不变），只判对拍/产物/静态的 14 子门
+> 拆成新门 `m518_win32_func` 进**并行分片车道**。目标：dy 的 quiet 独占车道每轮省 ~30–40 min
+> （M546 实测 m518 一门 3583s = 该车道 97min 的 63%）。**覆盖面一分不减**（26 子门照跑）。
+
+### ① 分组（逐门核判据）
+
+| 门 | 组 | 子门数 | 车道 |
+|---|---|---|---|
+| `m518_win32_gates`（名不变） | **LAT** 时延/并发：w14_coop_linux/win · run_w18_epcap · run_w19_evloop · run_w20_pool · run_w21_kinds · run_w22_route · run_w22_tls · run_w23_vhost · run_w23_mw · run_w24_stall · run_w40_accept | **12** | 独占串行（前提不变） |
+| `m518_win32_func`（新门） | **FUNC** 功能/静态：lat_lib_selftest · retry_selftest · win32_diff · run_w12_lock · run_w19_fdidx · run_w25_quic · run_w32_pkg · run_w37_enc · run_w38_iocp · run_w41_binprov · run_w43_storm · run_w5x_h2 · run_w62_conscp · run_w63_fmtparse | **14** | **并行分片车道** |
+
+- 依据：9 门带 lat_lib/lat_best_of/env_steal 自基准 + w14_coop 的 gc_ms 阈值 + w18_epcap 的 700 并发 = LAT；
+  其余 14 门 grep 无时延阈值（w43_storm 注释明写「不判时延」）= FUNC
+- **前提对账**（`premise_group()`，不成立 rc=2）：FUNC∩LAT=∅ · 并起来 == `tests/win32/run_all.sh` 的 26 条 gate 命令 · 每个名字都是真子门
+
+### ② 改动（3 个代码文件 + 基线）
+
+- `tests/win32/run_all.sh`：新增 `RUN_ALL_ONLY="名 名 …"` —— 未选中的子门**不跑、也不打 SUBRESULT 台账行**（空 = 全跑，老行为不变）
+- `selfhost/check_m518_win32_gates.sh`：新增 `--group all|func|lat`（默认 all）· `judge_set()`（名单逐门恰好一条 OK 台账 + 无名单外行）· `premise_group()`；`--self-test` **19/19 OK**（原 11 + 新 8：judge_set 正控 + 4 负控 · premise 正控 + 3 负控 · 非法 group）
+- `selfhost/gates.registry.sh`：`m518_win32_gates` 改 `--group lat` + 新增 `m518_win32_func`（`--group func`）；`--list` 433 → **434 门**
+- `selfhost/gate_time_baseline.tsv`：由生成器产出两行（`--from` manual-20261231 + `--retain` 旧基线）：
+  `m518_win32_gates 1094s` · `m518_win32_func 422s`（不手编）
+
+### ③ 实测（12-31 16:40–17:05 · dy 空闲 steal 1% · `/data/autodrive/m548-measure.log`）
+
+- **func 422s**（绿 14 · 红 0 · 环境错 0 · rc=0）
+- **lat 1094s**（绿 12 · 红 0 · 环境错 0 · rc=0）
+- 两组相加 1516s ≈ M547 复跑实测 1524s（自洽）
+
+### ④ 超时
+
+- **lat 3600**：1.5×1094 = 1641 ⇒ 下限 1680；带载最坏参照 M546 同门 3583s（steal 26%，当时含 26 门）⇒ 时延组占大头 ~3000s ⇒ 取 3600（=3.3× 空闲实测）
+- **func 2400**：1.5×422 = 633 ⇒ 下限 660；进**并行分片车道**（16 片并发争抢）⇒ 取 2400（=5.7× 空闲实测）
+
+### ⑤ 并行安全性核过
+
+- podman：并行车道里除新门 `m518_win32_func` 外**没有**别的门用 podman（m530_win_*/m531/m532/m538 全在独占档）
+- 端口：win32 子门 18091–18131，全仓只有 tests/win32 在用
+- 6 机 `/data/gatevm/quiet_exclusive.txt`：m518 行理由改「M548 起只跑时延/并发 12 子门（--group lat）」；门名不变 ⇒ quiet_needed / quiet_lanes 不动
+
+### ⑥ 回滚
+
+单 commit revert：`m518_win32_gates` 去掉 `--group lat` + 删 `m518_win32_func` 两行 + 恢复基线行。
+
 ## M547（2026-12-31）：门可信度收口 —— m518 聚合门收编 W21/W22-route（排除台账清空）· m424_pxexec_direct P1 相对口径（方案 A · 用户拍板）
 
 > **一句话**：M546 留下的两桩「门可信度」账一起收 —— ① `m518_win32_gates` 的排除台账清空
