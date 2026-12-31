@@ -87,7 +87,12 @@ if [ -f "$HERE/CASES.tsv" ]; then
   else bad "[2b] 用例表漂移（入库 ≠ 现生成）—— 请 cp \$W/CASES.tsv 入库"; fi
 else bad "[2b] 缺入库 CASES.tsv"; fi
 
-GATE_JOBS="${GATE_JOBS:-16}" timeout 1800 python3 "$HERE/three.py" --root "$ROOT" --work "$W" \
+# 2027-01-01（M549 轮6 事故）：门内并行**不许超订** —— cx（8 核 · 内存 7.6G）quiet 独占串行档不设
+#   GATE_JOBS ⇒ 门默认 16 线程 × pxi(常驻 288MB) = 4.6G ⇒ 内存压力下单例偶发 >60s（rc=124
+#   ⇒ [C] 非确定假红，12-25/12-28 已两次判 LOAD-SENSITIVE）。并行度夹到 nproc（判据 60s 不动）。
+M302_GJ="${GATE_JOBS:-16}"; M302_NC="$(nproc 2>/dev/null || echo 16)"
+[ "$M302_GJ" -gt "$M302_NC" ] 2>/dev/null && M302_GJ="$M302_NC"
+GATE_JOBS="$M302_GJ" timeout 1800 python3 "$HERE/three.py" --root "$ROOT" --work "$W" \
     --cases "$W/CASES.tsv" --model "$HERE/MODEL.tsv" --json "$W/three.json" > "$W/logs/three.txt" 2>&1
 trc=$?
 tail -8 "$W/logs/three.txt" | sed 's/^/     /'
