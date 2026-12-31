@@ -35,7 +35,7 @@
 | 1258 | FIXED | `json_parse` 大单行 JSON O(n²)（`json_str_raw()` 按「到文档尾」strlen 预分配 · ws-backup state 14.8MB 加载 36min 只走到 14.5%） | CHANGELOG M544 | 性能（runtime std.json） | 已修 **M544**：先扫到本串结尾未转义的 `"` 再按原始跨度 +1 分配 · 逃生口 `PX_JSON_STR_WIDE_ALLOC=1`（负控用）· 新门 `m544_json_parse_linear`（11/0 · ~25s） |
 | 1135 | OUT-OF-REPO | ws-backup `conn_worker` 无读超时 | CHANGELOG M507 | 文殊系统 · 本仓无 Go 源 | 跨项目工单：源仓改 + 文殊侧部署 |
 | 1028 | WONTFIX | SSH / SFTP 不内建（走 `exec("ssh")` / `exec("scp")`） | docs/NON_GOALS.md NG-1 | — | 复查条件见 NG-1 |
-| 1025 | WONTFIX | aarch64 的 QUIC / H3 合法缺席 | docs/NON_GOALS.md NG-2 | — | 复查条件见 NG-2 |
+| 1025 | FIXED | aarch64 的 QUIC / H3 缺席 | docs/NON_GOALS.md NG-2 | — | 已修 **M549**（用户 2027-01-01 令）：预置 aarch64 QUIC 静态库（quictls 3.0.9+quic 与 ngtcp2 · lib-aarch64）· tools/px 的 aarch64 不再自动 --no-quic · qemu 回环 QUIC 握手+echo 实测通 |
 | 1023 | WONTFIX | `index_of` 不设 runtime 内建名 | docs/NON_GOALS.md NG-3 | — | 复查条件见 NG-3 |
 <!-- DEFECT_OPEN:END -->
 

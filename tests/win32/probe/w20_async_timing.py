@@ -96,7 +96,16 @@ async def main():
 #   asyncio.gather 永不返回 ⇒ 整个门禁挂死（看起来像「服务端死锁」，其实是量具挂死）。
 #   修法：单连接 30s（PX_PROBE_TMO）+ 整体 120s（PX_PROBE_TOTAL）双保险；
 #   超时的连接 tag 记为 timeout，**仍计入 bad** ⇒ 正确性判据（ok=N）照样能判红。
-CONN_TMO = float(os.environ.get("PX_PROBE_TMO", "30"))
+# ── M549（2027-01-01）定性：W21 里「偶发 timeout 2 例」不是服务端卡死 ──────────
+#   证据（M546 轮 /data/autodrive/m546-w21-gate-after.log · N=700 带载）：
+#     elapsed=30.0s（= CONN_TMO 的整点）· tags: ok=650 / err:ConnectionResetError=35 / timeout=2 / closed=13
+#     t_conn max=1296ms · t_r1 max=19082ms · t_r2 max=7647ms ⇒ 三段极值相加 28025ms，
+#     距 30s 守门只差 2.0s（带载下 t_r1 的 p99 已 18.7s，是空闲量级的一个数量级以上）。
+#   ⇒ 这两条只是「三段耗时叠加撞上 30s 单连接守门」，不是挂死；守门 30s 离观测到的
+#     最坏叠加 28.0s 太近（W25 立它时是防挂死，不是判据线）。
+#   M549：① 默认守门 30 → 60s（2× 最坏叠加）· 整体 120s 不变；
+#        ② 超时 tag 带阶段名 `timeout@conn|r1|r2`（下次一眼知卡在哪段；不是合法拒绝，判据照旧计入 bad）。
+CONN_TMO = float(os.environ.get("PX_PROBE_TMO", "60"))
 TOTAL_TMO = float(os.environ.get("PX_PROBE_TOTAL", "120"))
 
 
@@ -104,8 +113,12 @@ async def one_guarded(i):
     try:
         await asyncio.wait_for(one(i), timeout=CONN_TMO)
     except asyncio.TimeoutError:
-        if rows[i]["tag"] == "ok":
-            rows[i]["tag"] = "timeout"
+        r = rows[i]
+        if r["tag"] == "ok":
+            ph = ("conn" if r["t_conn"] is None else
+                  "r1" if r["t_r1"] is None else
+                  "r2")
+            r["tag"] = "timeout@" + ph
 
 
 async def main():

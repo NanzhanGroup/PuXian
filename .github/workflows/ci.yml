@@ -743,14 +743,14 @@ jobs:
           printf 'print("native-aarch64-ok")\n' > hello.px
           # 仓库根有 .px_modules / stdlib 依赖 → 用仓库内的 tools/px（PX_STDLIB 自发现）
           cd "$GITHUB_WORKSPACE"
-          echo "── 计划（应自动 lib-aarch64 + no_quic=1 + **engine 自动落 C 轨**）"
+          echo "── 计划（应自动 lib-aarch64 + no_quic=0（M549 起预置 lib-aarch64 QUIC 库）+ **engine 自动落 C 轨**）"
           if ! tools/px build --print-plan "$RUNNER_TEMP/smoke/hello.px" > /tmp/plan.txt 2>&1; then
             sed 's/^/::error::plan /' /tmp/plan.txt; exit 1
           fi
           cat /tmp/plan.txt
           grep -q "^plan: engine=c" /tmp/plan.txt || { echo "::error::计划未自动落 C 轨（aarch64 上 VM 轨不可用）"; sed 's/^/::error::plan /' /tmp/plan.txt; exit 1; }
-          grep -q "^plan: no_quic=1" /tmp/plan.txt || { echo "::error::计划未自动裁 QUIC"; sed 's/^/::error::plan /' /tmp/plan.txt; exit 1; }
-          echo "── 裸 build（零参数：自动 C 轨 + lib-aarch64 + no-quic）"
+          grep -q "^plan: no_quic=0" /tmp/plan.txt || { echo "::error::计划预期 no_quic=0（aarch64 自 M549 起有 QUIC 库）"; sed 's/^/::error::plan /' /tmp/plan.txt; exit 1; }
+          echo "── 裸 build（零参数：自动 C 轨 + lib-aarch64 + QUIC）"
           if ! tools/px build "$RUNNER_TEMP/smoke/hello.px" > /tmp/build.log 2>&1; then
             tail -25 /tmp/build.log | sed 's/^/::error::build /'; exit 1
           fi

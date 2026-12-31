@@ -1694,8 +1694,9 @@ set_timeout(fn (): print("once after 2s"), 2000)
      （`selfhost/native_bootstrap.sh` + `PX_PXC_BIN=…`）。逃生舱：`PX_PXC_BIN`（自备 C 轨件）/
      `PXC_VM_BIN`（自备 VM 件）/ `PX_BUILD_ENGINE=c`。**裸 `px build` 在 aarch64 上零参数可用**：
      宿主架构自适应会取 `runtime/mbedtls/lib-aarch64` + `sqlite3-aarch64.o` + `zlib/lib-aarch64`，
-     且未显式给 flag 时自动 `--no-quic`（ngtcp2/openssl-quictls 预编译库只有 x86_64；逃生舱
-     `PX_HOST_QUIC=1`）。`PX_HOST_ARCH` 可覆盖宿主探测（测试用）。
+     且 aarch64 自 M549 起也预置 QUIC 库（`lib-aarch64`）⇒ 默认 `no_quic=0`；
+     只有无库的架构（armv7/riscv64 等）才自动 `--no-quic`（逃生舱 `PX_HOST_QUIC=1`）。
+     `PX_HOST_ARCH` 可覆盖宿主探测（测试用）；`PX_QUIC_LIBDIR_BASE` 可指定 QUIC 库根（自备库/测试用）。
 179. **`px build --print-plan`（第 45 轮 · M159）**：只打印**解析后的构建计划**（`host_arch` /
      `cc` / `engine` / `target` / `mbedtls_lib` / `sqlite_obj` / `zlib_lib` / `no_quic` / `lto` /
      `pxc` / `pxc_sub` / `pxc_run`）后退出、不编译 —— 宿主架构自适应这类决策**无法在 x86_64 上

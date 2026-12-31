@@ -31,17 +31,22 @@ let r3 = exec("ssh", ["user@host", "cat /var/log/x.log"])
 **复查条件**：出现「不能起外部进程」（纯沙箱）的真实产品场景 ⇒ 重新立项，按 (a) 走，并把
 交叉编译矩阵（6 目标）与门（本机 loopback sshd 对拍）一起写进计划。
 
-## NG-2 aarch64 的 QUIC/H3（D1025 · 2026-12-25 · M539）
+## NG-2 aarch64 的 QUIC/H3（D1025 · 2026-12-25 · M539 → **已解 · M549**）
 
-**结论：aarch64 固定 `no-quic` 口径（合法缺席，不是缺陷）。**
+**结论（M549 起）：不再是「合法缺席」—— aarch64 与 x86_64 同为默认带 QUIC/H3 的档。**
 
-- 唯一缺件 = `quic_*` / `h3_*` 整族 66 名（实测见 `docs/AARCH64_GAPS.md`）；x86_64 全平台都带。
-- `tools/px` 在 aarch64 目标上**自动 `--no-quic` 并明确提示**（不静默）：
-  `提示: 宿主机 <arch> —— QUIC/H3 预编译静态库（ngtcp2/openssl-quictls）仅 x86_64 提供 ⇒ 本次自动 --no-quic`。
-- 逃生舱：自备 ngtcp2/nghttp3/openssl-quictls 库设 `PX_HOST_QUIC=1` 可保留（不随仓库分发）。
-- 口径文档：`docs/HTTP3_STANCE.md`（构建档行）、`docs/AARCH64_GAPS.md`（差集实测）。
-
-**复查条件**：aarch64 上出现真实生产需求 ⇒ 走「交叉编译预置库 + sha256 钉死」路线（`tools/cross_aarch64.sh` 现成）。
+- 用户 2027-01-01 00:05 令「aarch64 的 QUIC/H3 也做吧」⇒ 走 M533 记的**路线 A**：交叉编 aarch64 的
+  ngtcp2 + openssl(quictls) 静态库。
+- 入库件（musl aarch64-linux-musl-gcc 11.2.1，与仓库既有 aarch64 库同一工具链）：
+  - `runtime/third_party/openssl/lib-aarch64/{libcrypto.a,libssl.a}` —— quictls **3.0.9+quic**（tag `openssl-3.0.9-quic1`）
+  - `runtime/third_party/ngtcp2/lib-aarch64/{libngtcp2.a,libngtcp2_crypto_quictls.a}` —— 源 commit `a7786266`
+    （公共头 `include/ngtcp2/*.h` 与仓库 `runtime/third_party/ngtcp2/include/ngtcp2/` **逐字节一致**）
+- `tools/px`：`--target aarch64` 默认 `no_quic=0`；aarch64 宿主（宿主架构自适应）有库即不裁；
+  **无库的架构（armv7 / riscv64 等）仍自动 `--no-quic` 并明确提示**（逃生舱 `PX_HOST_QUIC=1` 保留）。
+- 判据（M549 实测）：qemu-aarch64-static 上 QUIC 回环握手 + stream echo 通过（`examples/m46_quic_*`）；
+  M201 能力面门在 aarch64 上不再剔除 `quic_*`/`h3_*`（差集归 0）。
+- 旧口径（M533 的路线 B：固定 `no-quic`）见 `docs/AARCH64_GAPS.md` 的沿革段；
+  真需要一个不带 QUIC 的 aarch64 产物时仍可用 `--no-quic` 显式裁。
 
 ## NG-3 `index_of` 不设 runtime 内建名（D1023 · 2026-12-25 · M539）
 

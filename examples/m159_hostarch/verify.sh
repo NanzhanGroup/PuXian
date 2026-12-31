@@ -8,11 +8,12 @@
 # 本门证明：工具**自己知道宿主是谁**，并把决策做成了可断言输出（--print-plan）。
 # 六层：
 #   ① x86_64 宿主计划 = 现状（lib / libz / no_quic=0）——零回归
-#   ② aarch64 宿主计划 = lib-aarch64 + sqlite3-aarch64.o + lib-aarch64/zlib + no_quic=1
-#   ③ armv7 / riscv64 宿主计划同理（库布局按 arch 推导）
+#   ② aarch64 宿主计划 = lib-aarch64 + sqlite3-aarch64.o + lib-aarch64/zlib + **no_quic=0**（M549 起预置 lib-aarch64 QUIC 库）
+#   ③ armv7 / riscv64 宿主计划同理（库布局按 arch 推导；无 QUIC 库 ⇒ 自动 no_quic=1）
 #   ④ 逃生舱：PX_HOST_QUIC=1 时 no_quic 保持 0（自备该架构 QUIC 库的用户不被强裁）
 #   ⑤ 显式 flag 优先：--no-quic 显式给定时不打印自动提示（决策归用户）
 #   ⑥ 负控：库缺失时必须**明确报错并给出获取方式**，不得静默退化到 x86_64 库
+#   ⑥b 负控（M549）：宿主 QUIC 库缺席（PX_QUIC_LIBDIR_BASE 指向空目录）⇒ 仍自动 --no-quic 并提示
 # ============================================================
 . "$(dirname "$0")/../../selfhost/gate_lock.sh" || { echo "❌ [M276] 门级互斥锁 source 失败（selfhost/gate_lock.sh）" >&2; exit 2; }
 set -uo pipefail
@@ -37,14 +38,20 @@ has "$W/p_x86.txt" "plan: mbedtls_lib=$ROOT/runtime/mbedtls/lib" "mbedtls=lib"
 has "$W/p_x86.txt" "plan: zlib_lib=$ROOT/runtime/third_party/zlib/lib" "zlib=lib"
 has "$W/p_x86.txt" "plan: no_quic=0" "QUIC 保持开启"
 
-echo "== ② aarch64 宿主：自动换库布局 + 自动裁 QUIC =="
+echo "== ② aarch64 宿主：自动换库布局 + QUIC 库同在（M549 起预置 lib-aarch64）=="
 PX_HOST_ARCH=aarch64 $PX build --print-plan "$W/h.px" > "$W/p_a64.txt" 2>"$W/e_a64.txt"
 has "$W/p_a64.txt" "plan: host_arch=aarch64" "host_arch=aarch64"
 has "$W/p_a64.txt" "plan: mbedtls_lib=$ROOT/runtime/mbedtls/lib-aarch64" "mbedtls=lib-aarch64"
 has "$W/p_a64.txt" "plan: sqlite_obj=$ROOT/runtime/third_party/sqlite3/sqlite3-aarch64.o" "sqlite=sqlite3-aarch64.o"
 has "$W/p_a64.txt" "plan: zlib_lib=$ROOT/runtime/third_party/zlib/lib-aarch64" "zlib=lib-aarch64"
-has "$W/p_a64.txt" "plan: no_quic=1" "自动 --no-quic"
-grep -q "宿主机 aarch64" "$W/e_a64.txt" && ok "提示可见（不静默）" || bad "缺少提示行"
+has "$W/p_a64.txt" "plan: no_quic=0" "aarch64 有预置 QUIC 库 ⇒ 不裁 QUIC"
+no "$W/e_a64.txt" "本次自动 --no-quic" "有库时不打印自动裁剪提示"
+
+echo "== ②b 负控：宿主 QUIC 库缺席 ⇒ 仍自动 --no-quic 并提示（不静默）=="
+mkdir -p "$W/noquic"
+PX_HOST_ARCH=aarch64 PX_QUIC_LIBDIR_BASE="$W/noquic" $PX build --print-plan "$W/h.px" > "$W/p_a64nq.txt" 2>"$W/e_a64nq.txt"
+has "$W/p_a64nq.txt" "plan: no_quic=1" "QUIC 库缺席 ⇒ 自动 --no-quic"
+grep -q "无本架构 QUIC/H3 预编译静态库" "$W/e_a64nq.txt" && ok "提示可见（不静默）" || bad "缺少提示行"
 
 echo "== ③ armv7 / riscv64 宿主（仓库未预置库 ⇒ 计划 或 明确报错，二者皆可；绝不用 x86_64 布局）=="
 for a in armv7 riscv64; do
@@ -111,7 +118,7 @@ PX_BUILD_ENGINE=c $PX build --print-plan "$W/h.px" > "$W/p8c.txt" 2>&1
 grep -qE "^plan: pxc=.*/bootstrap/pxc(-[a-z0-9_]+)?$" "$W/p8c.txt" && ok "C 轨编译器来自 bootstrap/（pxc 或 pxc-<arch>）" || bad "C 轨编译器路径异常"
 grep -q "^plan: pxc_sub=build" "$W/p8c.txt" && ok "C 轨 pxc_sub=build" || bad "C 轨 pxc_sub 错"
 
-echo "== ⑥+ 真机回归：按**本机宿主**默认档真编译真运行（x86_64 ⇒ lib+QUIC；aarch64 ⇒ lib-aarch64+no-quic）=="
+echo "== ⑥+ 真机回归：按**本机宿主**默认档真编译真运行（x86_64 ⇒ lib+QUIC；aarch64 ⇒ lib-aarch64+QUIC）=="
 mkdir -p "$W/b" && cp "$W/h.px" "$W/b/"
 $PX build "$W/b/h.px" > "$W/build.log" 2>&1 && ok "编译成功（宿主 $(uname -m)）" || { bad "编译失败"; tail -5 "$W/build.log"; }
 if [ -x "$W/b/build/h" ] && [ "$("$W/b/build/h")" = "hello" ]; then ok "产物运行输出正确"; else bad "产物运行异常"; fi

@@ -1,3 +1,45 @@
+## M549（2027-01-01）：aarch64 补上 QUIC/H3（D1025 结案）+ 门耗时基线回灌清账 + W21 探针守门定性
+
+> **一句话**：用户 2027-01-01 00:05 令「立项 M549 吧，按你的建议。aarch64 的 QUIC/H3 也做吧」——
+> ① aarch64 走 M533 的**路线 A**：交叉编 quictls 3.0.9+quic + ngtcp2 静态库（`lib-aarch64`），
+> `tools/px` 的 aarch64 不再自动 `--no-quic`（缺陷 1025 WONTFIX → FIXED）；② 门耗时基线回灌 +
+> 按 P2/P3 重压 9 门超时声明（`check_gate_timeouts` 167/0 绿）；③ W21「偶发 timeout 2 例」定性 =
+> 量具 30s 单连接守门贴线（三段极值相加 28.0s）⇒ 守门 30→60s + tag 带阶段名。
+
+### ① aarch64 QUIC/H3（D1025 结案）
+
+- 新入库（musl `aarch64-linux-musl-gcc` 11.2.1 —— 与仓库既有 aarch64 三件套同一工具链）：
+  - `runtime/third_party/openssl/lib-aarch64/{libcrypto.a,libssl.a}` —— quictls **3.0.9+quic**（tag `openssl-3.0.9-quic1`；
+    `./Configure linux-aarch64 --cross-compile-prefix=aarch64-linux-musl- no-shared no-tests`）
+  - `runtime/third_party/ngtcp2/lib-aarch64/{libngtcp2.a,libngtcp2_crypto_quictls.a}` —— ngtcp2 **commit a7786266**
+    （公共头 `include/ngtcp2/*.h` 与仓库 include **逐字节一致**；v1.26.0 会带 `NGTCP2_SETTINGS_V5` 的 ABI 差 ⇒ 不用）
+- `tools/px`：`target_defaults aarch64` 的 `no_quic 1→0`；宿主分支「本架构有预置 QUIC 库就不裁」
+  （x86_64=`lib/` · aarch64=`lib-aarch64/`；无库架构 armv7/riscv64 仍自动 `--no-quic` + 提示）；
+  链接段 QUIC 库目录按 arch 选（`lib` / `lib-aarch64`）；新增 `PX_QUIC_LIBDIR_BASE`（自备库 / 测试钩子）
+- 实测（qemu-aarch64-static）：`tools/px build --target aarch64 examples/m46_quic_{server,client}.px` → 6.79MB 静态 ELF aarch64 →
+  server `recv [hello-quic-42]` · client `recv [echo:hello-quic-42]`（QUIC 握手 + stream echo）
+- 门 / CI / 文档同步：`examples/m159_hostarch/verify.sh`（aarch64 期望 no_quic=0 + 新 ②b 负控：QUIC 库缺席仍自动裁并提示）；
+  `ci.yml` native-arm64 job `plan: no_quic=1 → 0`；`docs/NON_GOALS.md` NG-2 标已解；`docs/AARCH64_GAPS.md` 顶部加 M549 更新；
+  HTTP3_STANCE / HTTP2_DECISION / spec / CHEATSHEET；`docs/DEFECT_OPEN.md` 1025 → FIXED
+
+### ② 门耗时基线回灌 + 超时声明重压（M547 遗项 · 「另立项」那笔）
+
+- `selfhost/refresh_gate_baseline.sh`（窗口 = 3 个已完成链 20261230-211858 / 20261231-114801 / 20261231-190751）
+  → `selfhost/gate_time_baseline.tsv` 434 行（覆盖 0 缺）；回灌后 P2/P3 违例 13 条（9 门）⇒ 重压声明（≥1.5× 实测）：
+  - `m154_alloc2` 1800→2400 · `m181_uninit_read` 1500→2400 · `m400_baseline_feedback` 2400→3000
+  - `m441_prune` 900→1500 · `m465_ca_env` 420→600 · `m466_import_toplevel` 600→900 · `m532_win_pxvm` 1200→1800
+  - 新增声明：`m262_lock_alloc2` 1500 · `m298_quic_write_wait` 1200（此前走默认 900，实测 804 / 763）
+- 判据：`selfhost/check_gate_timeouts.sh` **167 通过 / 0 失败**
+
+### ③ W21「偶发 timeout 2 例」定性（M547 遗项）
+
+- 证据（M546 带载轮 `/data/autodrive/m546-w21-gate-after.log` · N=700）：elapsed=30.0s（= CONN_TMO 整点）·
+  tags: ok=650 / err:ConnectionResetError=35 / timeout=2 / closed=13 ·
+  t_conn max 1296ms + t_r1 max 19082ms + t_r2 max 7647ms = **28025ms**（距 30s 只差 2.0s）
+- 定性：**不是服务端挂死** —— 是「三段耗时叠加撞上 30s 单连接守门」（W25 立它是防挂死线，不是判据线）
+- 修：`tests/win32/probe/w20_async_timing.py` —— `PX_PROBE_TMO` 默认 30 → **60**（整体 120 不变）；
+  超时 tag 改 `timeout@conn|r1|r2`（仍计 bad，判据一条不放松）
+
 ## M548（2026-12-31）：拆 M518 —— m518_win32_gates 拆成「时延/并发 12 子门（独占串行）」+ m518_win32_func「功能/静态 14 子门（并行车道）」
 
 > **一句话**：用户 2026-12-31 11:53 令「好，那就拆 M518 吧」—— 26 子门按**判据前提**分两组：

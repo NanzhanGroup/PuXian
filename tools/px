@@ -146,7 +146,7 @@ if [ -z "${PX_TARGET_MAC:-}" ]; then
         *)      PX_TARGET_MAC=0 ;;
     esac
 fi
-SELFHOST_VER="0.2.548"
+SELFHOST_VER="0.2.549"
 SELFHOST_MILESTONE="M-B9a"   # 自举内核血统标识（M87 起用户可见版本=RELEASE_VER，此标识留内部诊断用）
 
 # 用户可见版本号（M87：对齐 go/python 单版本号心智，一行、无括号长文案）。
@@ -902,7 +902,8 @@ target_defaults() {
             echo "zlib_lib=$RT_DIR/third_party/zlib/lib-windows"
             return 0 ;;
         aarch64)
-            echo "cc=aarch64-linux-musl-gcc"; echo "no_quic=1"
+            # M549：aarch64 也预置 QUIC/H3 静态库（lib-aarch64）⇒ 不再自动裁
+            echo "cc=aarch64-linux-musl-gcc"; echo "no_quic=0"
             echo "mbedtls_lib=$RT_DIR/mbedtls/lib-aarch64"
             echo "sqlite_obj=$RT_DIR/third_party/sqlite3/sqlite3-aarch64.o"
             echo "zlib_lib=$RT_DIR/third_party/zlib/lib-aarch64"
@@ -1109,6 +1110,8 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
     #   > PX_BUILD_ENGINE env(c|vm) > 默认 vm。--c = C 轨逃生舱（fn_* 文本轨）。
     # M168：宿主编译器可用 PX_CC 覆盖（el7 的 devtoolset 场景：PX_CC=/opt/rh/devtoolset-9/root/usr/bin/gcc）
     local no_quic=0 cc="${PX_CC:-gcc}" mbedtls_lib="" sqlite_obj="" zlib_lib="" target="" full=0
+    local quic_libtag=""   # M549：QUIC 静态库目录标签（x86_64: 空=lib · aarch64: -aarch64）
+    local quic_root="${PX_QUIC_LIBDIR_BASE:-$RT_DIR/third_party}"   # M549：QUIC 库根（测试/自备库可覆盖）
     local engine="${PX_BUILD_ENGINE:-vm}"
     # M104-S5：LTO 构建档（--lto / PX_BUILD_LTO=1）—— 跨 TU 内联（D0 实测 C 轨 1.16x）。
     #   默认 0（保持既有构建口径）；开启时 runtime 预编译缓存键含 lto 位，不与默认档混用。
@@ -1238,6 +1241,7 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         [ "$mbedtls_lib" = "" ] && mbedtls_lib="$t_mb"
         [ "$sqlite_obj" = "" ] && sqlite_obj="$t_so"
         [ "$zlib_lib" = "" ] && zlib_lib="$t_zl"
+        case "$target" in aarch64) quic_libtag="-aarch64" ;; esac
         # 交叉 cc 不在 PATH → 友好指引（不联网下载；CI/用户自备工具链）
         if ! command -v "$cc" >/dev/null 2>&1; then
             echo "错误: --target $target 需要交叉编译器 ${cc}（不在 PATH）" >&2
@@ -1284,10 +1288,19 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
         fi
         [ "$sqlite_obj" = "" ] && [ -f "$host_so" ] && sqlite_obj="$host_so"
         [ "$zlib_lib" = "" ] && [ -f "$host_zl/libz.a" ] && zlib_lib="$host_zl"
+        # M549：QUIC 静态库目录标签（aarch64 宿主也有 lib-aarch64 的 QUIC 库）
+        [ "$host_a" = "aarch64" ] && quic_libtag="-aarch64"
         if [ "$no_quic_set" = 0 ] && [ "${PX_HOST_QUIC:-0}" != "1" ]; then
-            no_quic=1
-            echo "提示: 宿主机 $host_a —— QUIC/H3 预编译静态库（ngtcp2/openssl-quictls）仅 x86_64 提供" >&2
-            echo "      ⇒ 本次自动 --no-quic（该平台 QUIC/H3 能力不可用；自备库可设 PX_HOST_QUIC=1 保留）" >&2
+            # M549：有本架构预置 QUIC 库（x86_64: lib · aarch64: lib-aarch64）⇒ 不自动裁；
+            #        无库平台（armv7/riscv64 等）仍自动 --no-quic 并明确提示。
+            if [ -f "$quic_root/ngtcp2/lib-$host_a/libngtcp2.a" ] \
+               && [ -f "$quic_root/openssl/lib-$host_a/libcrypto.a" ]; then
+                :
+            else
+                no_quic=1
+                echo "提示: 宿主机 $host_a —— 无本架构 QUIC/H3 预编译静态库（ngtcp2/openssl-quictls；仅 x86_64 与 aarch64 提供）" >&2
+                echo "      ⇒ 本次自动 --no-quic（该平台 QUIC/H3 能力不可用；自备库可设 PX_HOST_QUIC=1 保留）" >&2
+            fi
         fi
     fi
     [ "$mbedtls_lib" = "" ] && mbedtls_lib="$RT_DIR/mbedtls/lib"
@@ -1617,9 +1630,12 @@ cmd_build() {    # M91：默认引擎 = vm（VM 字节码轨）。优先级：�
             #   ⇒ 不碰 QUIC 的产物不依赖 dll；dll 仍随产物复制到同目录）
             :
         else
+            # M549：QUIC 静态库按架构分目录（x86_64: lib · aarch64: lib-aarch64）
+            local qtag="${quic_libtag:-}"
+            if [ -z "$qtag" ]; then case "$cc" in *aarch64*) qtag="-aarch64" ;; esac; fi
             cc_cmd="$cc_cmd \
-        \"$RT_DIR/third_party/ngtcp2/lib/libngtcp2.a\" \"$RT_DIR/third_party/ngtcp2/lib/libngtcp2_crypto_quictls.a\" \
-        \"$RT_DIR/third_party/openssl/lib/libssl.a\" \"$RT_DIR/third_party/openssl/lib/libcrypto.a\""
+        \"$quic_root/ngtcp2/lib$qtag/libngtcp2.a\" \"$quic_root/ngtcp2/lib$qtag/libngtcp2_crypto_quictls.a\" \
+        \"$quic_root/openssl/lib$qtag/libssl.a\" \"$quic_root/openssl/lib$qtag/libcrypto.a\""
         fi
     fi
     # M61-S0：zlib 外部静态库（无条件链，.a ~150KB；--cc 交叉已自动切架构库）

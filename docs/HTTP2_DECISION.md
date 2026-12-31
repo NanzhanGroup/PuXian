@@ -95,9 +95,10 @@ M180–M515 期间口径是「h2 不做」：h2c 忽略升级按 h1.1 服务、p
 - 开启方式：`px_serve(port, docroot, timeout_ms, opts)` 里 `opts{"http3": true}`（自签证书）
   或 `opts{"http3": {"port":…, "cert":…, "key":…}}`；开启后会自动下发
   **`Alt-Svc: h3=":port"`** ⇒ 浏览器/客户端据此自动升级到 H3（**同理适用于 `http_serve`**）。
-- 依赖：QUIC 需要 **ngtcp2 + openssl(quictls)** 静态库。仓库内预置**仅 x86_64**：
-  `runtime/third_party/ngtcp2/lib/*.a`、`runtime/third_party/openssl/lib/*.a`。
-- ⇒ **非 x86_64 宿主（aarch64/armv7/riscv64）默认 `--no-quic`**（`tools/px` 自动加并打印提示；
+- 依赖：QUIC 需要 **ngtcp2 + openssl(quictls)** 静态库。仓库内预置：
+  x86_64 在 `runtime/third_party/ngtcp2/lib/*.a`、`runtime/third_party/openssl/lib/*.a`；
+  aarch64 自 M549 起同款在 `lib-aarch64/*.a`。
+- ⇒ **非 x86_64/aarch64 宿主（armv7/riscv64）默认 `--no-quic`**（`tools/px` 自动加并打印提示；
   自备库可设 `PX_HOST_QUIC=1` 保留）。
 
 ### 2.2 为什么晨曦那边看到"ngtcp2 0 命中"（**根因已定位并修掉**）

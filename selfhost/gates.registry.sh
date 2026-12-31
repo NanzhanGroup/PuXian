@@ -219,7 +219,7 @@ run m153_alloc bash examples/m153_alloc/verify.sh
 #   含：三轨语义（57 断言，含内嵌 NUL 的 join/`+` 逐字节一致）· 分配预算硬阈值 · 输出冻结
 #   · 3 道负控（关 rune 池 / 关整数文本池 ⇒ 预算红；join 退回 strlen ⇒ 语义红）。
 # 12-28（M544 轮4 后）：分片 900s 被砍；quiet 复跑 426s 绿（轮1 · LOAD-SENSITIVE）⇒ 声明 1800（≥1.5×426=639；分片 873s 实测贴近 900 上限）。
-gate_timeout m154_alloc2 1800
+gate_timeout m154_alloc2 2400
 run m154_alloc2 bash examples/m154_alloc2/verify.sh
 # M155（第 37 轮）：含内嵌 NUL 的字符串 —— 字面量 → 常量池 → 渲染 → 输出（缺陷 148/150/151/152）。
 #   含：三轨语义（41 断言 × 3 轨，VM/C/解释轨逐字节一致）· stdout/落盘**原始字节**逐字节
@@ -251,7 +251,9 @@ run m158_interp_fn bash examples/m158_interp_fn/verify.sh
 #   --cc/--mbedtls-lib/--sqlite-obj/--zlib-lib/--no-quic 一长串（第三方 px-openEuler-bootstrap
 #   正因此自己写了一套自举脚本）。
 #   判据：宿主架构决策可断言（--print-plan + PX_HOST_ARCH 覆盖）——
-#   x86_64 计划零变化 / aarch64·armv7·riscv64 自动换 lib-<arch> 布局并明确提示裁 QUIC /
+#   x86_64 计划零变化 / aarch64·armv7·riscv64 自动换 lib-<arch> 布局；
+#   M549 起 aarch64 预置 QUIC 库（lib-aarch64）⇒ 默认 no_quic=0；无库架构（armv7/riscv64）仍自动裁 QUIC；
+#   负控：QUIC 库缺席（PX_QUIC_LIBDIR_BASE 空目录）仍自动 --no-quic 并提示 /
 #   逃生舱 PX_HOST_QUIC=1 / 显式 flag 优先 / 负控：宿主库缺失必须明确报错且**不得静默退化** /
 #   真机回归：x86_64 仍能真编译真运行。
 run m159_hostarch bash examples/m159_hostarch/verify.sh
@@ -529,7 +531,7 @@ run m180_h2_h3_stance bash examples/m180_h2_h3_stance/verify.sh
 #   ③ 负控 3 道**各自独立判红**（VM 去 UNINIT / C 轨 hoist 退 px_null / 解释轨不登记）。
 # 12-27（M544 轮1 后）：重建机后实测 636s（dy 单跑 12-27 23:39 rc=0 · PASS=96 FAIL=0）；轮1 主跑 900s 被砍 rc=124（负载下）
 #   ⇒ 声明 1500s（≥1.5× 实测 636=954；覆盖轮1 负载下 >900s 的未定量最坏）。
-gate_timeout m181_uninit_read 1500
+gate_timeout m181_uninit_read 2400
 run m181_uninit_read bash examples/m181_uninit_read/verify.sh
 step "M182 门（第 60 轮 · native 桥「登记窗口」· 缺陷 192 + 同族）"
 # 主题：M170 立了「容器创建后必须登记」，**没管住「登记之前的那段窗口」** —— 尤以
@@ -1103,6 +1105,8 @@ run m261_lock_alloc bash examples/m261_lock_alloc/verify.sh
 step "M262 · 持锁可失败分配收口（二）· 缺陷 464 收尾 + 缺陷 465（6 → 2）"
 #   route_match（段快照到栈 + 锁外构造 params）· bi_sse_read_line
 #   （栈快路径 + 锁外备货 + 锁内复核）· M257 容器守卫**读入口降噪**。
+# M549（2026-12-31 基线回灌后按 P3 重压）：实测带载 804s ≥ 默认 900 → 1.5× ⇒ 1500
+gate_timeout m262_lock_alloc2 1500
 run m262_lock_alloc2 bash examples/m262_lock_alloc2/verify.sh
 step "M263 · 「响应串味」查到底 + pbuf/fd 生命周期审查 + 缺陷 466"
 #   缺陷 440 收口为「未复现」（60 轮/420 断言零异常 + 静态审查无 fd 复用路径）；
@@ -1772,6 +1776,8 @@ run m297_quic_path_switch bash examples/m297_quic_path_switch/verify.sh
 #   ⚠️ 如实登记的**否证**：补 `ngtcp2_conn_update_pkt_tx_time`（ngtcp2 文档要求）反而更糟
 #      （连迁移前的请求都超时）⇒ 已撤销；[1] 层静态守着（计数必须为 0），防止被后人当「修复」重引入。
 # ═══════════════════════════════════════════════════════════════════════════
+# M549（2026-12-31 基线回灌后按 P3 重压）：实测带载 763s ≥ 默认 900 → 1.5× ⇒ 1200
+gate_timeout m298_quic_write_wait 1200
 run m298_quic_write_wait bash examples/m298_quic_write_wait/verify.sh
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -2315,7 +2321,7 @@ run m398_freeze_deps bash examples/m398_freeze_deps/verify.sh
 #        · N2b 未完成的链不计入（否则判据读自己）· N2c 目录缺失只 ℹ️ · N3 两条判据互不顶替
 # 12-27（M544 增补）：重建机后门脚本的进程派生变慢（user 2m38s / sys 7m21s），本门实测 15m21s
 #   > 默认 900s ⇒ preflight 被 timeout 砍成 FAIL（判据本身 17/0 全过）。声明 2400s（≥1.5× 基线 544s）。
-gate_timeout m400_baseline_feedback 2400
+gate_timeout m400_baseline_feedback 3000
 run m400_baseline_feedback bash examples/m400_baseline_feedback/verify.sh
 
 # ── m401_default_args（M401 · 缺陷 764 收口 / 缺陷 765 登记）──────────────
@@ -2701,7 +2707,7 @@ run m440_fastmemo bash selfhost/check_m440_fastmemo.sh
 #     --no-onnx 生效 3（符号 0 / 严格更小 / 能跑）· 运行期契约 2（默认能解析是前提自证，
 #     --no-onnx 必须 R1001）· --gc-sections 2 · 组合 1。
 #   全部构建走 PX_BUILD_NOCACHE=1 —— 缓存命中会让判据失真（本项正因缓存踩的坑）。
-gate_timeout m441_prune 900
+gate_timeout m441_prune 1500
 run m441_prune bash selfhost/check_m441_prune.sh
 # ── m442_pxe · .pxe 序列化模块（M442 阶段2：loader + 宿主 pxvm）───────────────
 #   判据 25 条：形状 3（V1..V6 齐全 · 头 96/尾 40 两侧一致 · op 码镜像双向）·
@@ -2994,7 +3000,7 @@ run m465_path_sep bash examples/m465_path_sep/verify.sh
 #   判据：P1 旧通道 PX_TLS_CA_FILE 不回归 · P2 无 CA 必拒绝 · C1 mount ns 全遮蔽
 #     （+ 前提自证 R1010）· C2 SSL_CERT_FILE 成功 · C3 SSL_CERT_DIR 成功 ·
 #     C4 无关 CA 必拒绝 · N1 打桩 env 读取 ⇒ C2 必红 + 还原 sha256 对拍。
-gate_timeout m465_ca_env 420
+gate_timeout m465_ca_env 600
 run m465_ca_env bash examples/m465_ca_env/verify.sh
 
 # ── m466_import_toplevel：import 静默丢弃模块顶层语句（缺陷 1061 · M466）──────────
@@ -3007,7 +3013,7 @@ run m465_ca_env bash examples/m465_ca_env/verify.sh
 #     C3b 函数体内不告警（位置判据）· C4 两轨逐字节 · C6 TypeConst 两轨导出 ·
 #     C7 选择性导入 · C8 main 措辞分流+行号>0 · C5 负控（打桩告警 ⇒ C1 必红 + sha256 还原）。
 #   C5 要重建解释器（约 50s，CI 冷缓存更久）⇒ 门预算 600s；CI 传 --neg-skip。
-gate_timeout m466_import_toplevel 600
+gate_timeout m466_import_toplevel 900
 run m466_import_toplevel bash examples/m466_import_toplevel/verify.sh
 
 # ── m467_import_toplevel_pos：块内 import（缺陷 1065 · M467）─────────────────
@@ -3520,7 +3526,7 @@ run m531_win_argv_utf8 bash examples/m531_win_argv_utf8/verify.sh
 #     .pxe 跨平台（Linux pxvm 跑 Windows 发件）· 负控（坏校验和 6 · 缺文件 7 · .pxe 送 pxi 必红）
 #   判据：见 examples/m532_win_pxvm/verify.sh 头注。
 # ══════════════════════════════════════════════════════════════════════
-gate_timeout m532_win_pxvm 1200
+gate_timeout m532_win_pxvm 1800
 run m532_win_pxvm bash examples/m532_win_pxvm/verify.sh
 
 # ══════════════════════════════════════════════════════════════════════
@@ -3597,7 +3603,7 @@ run m538_win_coro_seh bash examples/m538_win_coro_seh/verify.sh
 #   · 1024 http_get_stream 无 headers/Range ⇒ 本轮修：opts.headers / opts.range /
 #     opts.on_headers(status, headers)（2 参旧调用零变化）；docs/HTTP_STREAM_OPTS.md
 #   · 1026 ws_serve opts{host} + http_serve 同端口 WS upgrade —— 已具备（M521 / M236）
-#   · 1025 aarch64 缺 ngtcp2/openssl-quictls —— 已定口径（docs/AARCH64_GAPS.md + HTTP3_STANCE.md；tools/px 自动 --no-quic 并明确提示）
+#   · 1025 aarch64 缺 ngtcp2/openssl-quictls —— M539 定口径（docs/AARCH64_GAPS.md + HTTP3_STANCE.md）；**M549 已解**（预置 lib-aarch64 QUIC 库 · no_quic=0）
 #   · 1028 SSH/SFTP 内建 · 1023 index_of 内建名 —— 路线决策入档 docs/NON_GOALS.md（NG-1 / NG-3）
 #   · 判据（m539_stream_meta）：C1 range ⇒ 206+Content-Range · C2 headers{Range} 等价 · C3 负控无 Range ⇒ 200 ·
 #     C4 普通响应头可见 · C5 on_headers false ⇒ 中止 · C6 两参回归 · C7 同名头 ", " 合并 ·
