@@ -40,6 +40,22 @@
 - 修：`tests/win32/probe/w20_async_timing.py` —— `PX_PROBE_TMO` 默认 30 → **60**（整体 120 不变）；
   超时 tag 改 `timeout@conn|r1|r2`（仍计 bad，判据一条不放松）
 
+### ④ 全量门轮 6 / 轮 7 的三处红门（各自独立根因，均在轮内修）
+
+- **ll 0 门 / missing 43（轮 6）= 盘满 ENOSPC**（运维侧，不改仓库）：ll 的 `/tmp` 在 `/`(vda3)、`/data` 在 vdb1
+  ⇒ `shard_run.sh` 的 `cp -a --reflink=auto /tmp/devbuild_slots $BASE/tmp$i/` 跨盘失效 → 16 片真拷贝 1.7G/片 = 27G
+  → 派发前盘预检（`SHN+4G`）算不到这笔 ⇒ wt16 `No space left on device`。修：ll 上 `mv /tmp/devbuild_slots /data/gatevm/`
+  + `mount --bind` 回去 + fstab（同盘 reflink 0.5s / 0 空间）
+- **cx `m302_stdlib_surface3` FAIL 551s（轮 6）= 门内超订**：quiet 独占串行档不设 `GATE_JOBS` ⇒ 门默认 16 线程 × 8 核
+  · pxi 288MB/例 ⇒ 撞 7.6G 内存 → 单例偶发 >60s rc=124。修：门内并行夹到 `nproc`（**判据 60s 不动**）
+- **dy `m530_win_quic` L1 FAIL（轮 7 · 非确定假红，复现 6/20）= 客户端把 ICMP 派生错误当终局**：
+  客户端 conn 的 socket 已 `connect()`；服务端回完响应立刻 `quic_close` ⇒ 端口关闭 ⇒ 本端 ACK/重传打到死端口
+  ⇒ 内核投递 ICMP 端口不可达 ⇒ 下一次 `recvfrom` **先**报 `ECONNREFUSED`（已到的数据仍在接收队列，错误只投递一次）
+  ⇒ 修前 `quic_pump` 直接 `return -2` ⇒ `h3_client_read_response` 判「超时/失败」。
+  修：`runtime/runtime_quic.c` `quic_pump` —— `ECONNREFUSED/EHOSTUNREACH/ENETUNREACH/ECONNRESET` 视为非终局
+  （ICMP 可伪造，QUIC 自带丢包检测与关闭语义），继续泵；连续 >32 次才放弃（真对端消失由 deadline 兜底）。
+  实测：修前 6/20 假红 → 修后 0/50；门 `m530_win_quic` 全绿
+
 ## M548（2026-12-31）：拆 M518 —— m518_win32_gates 拆成「时延/并发 12 子门（独占串行）」+ m518_win32_func「功能/静态 14 子门（并行车道）」
 
 > **一句话**：用户 2026-12-31 11:53 令「好，那就拆 M518 吧」—— 26 子门按**判据前提**分两组：

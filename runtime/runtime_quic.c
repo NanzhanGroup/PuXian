@@ -612,6 +612,8 @@ static int quic_pump(quic_conn* qc, int64_t timeout_ms, int data_mode, int64_t w
     // M53：托管 conn（owner_listener>0）由收包路由线程投包 → 走队列取包；
     // 普通 conn（demo accept/connect）保持原 poll+recvfrom 单 fd 语义。
     int qmode = (qc->owner_listener > 0);
+    // M549（门 m530_win_quic L1 非确定假红）：ICMP 派生错误连续计数（见 recvfrom 处注释）
+    int icmp_errs = 0;
     for (;;) {
         /* M50: data_mode 目标 = 活跃流有数据/FIN；M51: 读指定流需避免其他流数据导致空转 */
         if (data_mode) {
@@ -670,7 +672,26 @@ static int quic_pump(quic_conn* qc, int64_t timeout_ms, int data_mode, int64_t w
             socklen_t fromlen = sizeof(from);
             ssize_t rl = px_io_recvfrom(qc->fd, pkt, sizeof(pkt), 0,   // M527 S1：平台层（EINTR 重试）
                                         (struct sockaddr*)&from, &fromlen);
-            if (rl <= 0) { if (errno == EAGAIN) continue; fprintf(stderr, "[quic] pump recvfrom err=%s\n", strerror(errno)); return -2; }
+            if (rl <= 0) {
+                if (errno == EAGAIN) continue;
+                // M549（门 m530_win_quic L1 非确定假红 · 复现 6/20）：客户端 conn 的 socket 已 connect()；
+                //   服务端回完响应立刻 quic_close ⇒ 端口关闭 ⇒ 本端随后的 ACK/重传打到死端口 ⇒
+                //   内核投递 ICMP 端口不可达 ⇒ 下一次 recvfrom **先**报 ECONNREFUSED（已到的数据仍
+                //   在套接字接收队列里：错误只投递一次，下一次就读得到）。修前这里 return -2 ⇒
+                //   h3_client_read_response 直接判「超时/失败」。
+                //   口径：ICMP 派生错误不是传输层终局（可伪造；QUIC 自带丢包检测与关闭语义）⇒ 忽略继续泵，
+                //   连续过多次才放弃（真的对端没了由 deadline 兜底）。
+                if (errno == ECONNREFUSED || errno == EHOSTUNREACH
+                    || errno == ENETUNREACH || errno == ECONNRESET) {
+                    if (++icmp_errs <= 32) continue;
+                    fprintf(stderr, "[quic] pump recvfrom err=%s（连续 %d 次，放弃）\n",
+                            strerror(errno), icmp_errs);
+                    return -2;
+                }
+                fprintf(stderr, "[quic] pump recvfrom err=%s\n", strerror(errno));
+                return -2;
+            }
+            icmp_errs = 0;
             plen = (int)rl;
             got_pkt = 1;
         }
