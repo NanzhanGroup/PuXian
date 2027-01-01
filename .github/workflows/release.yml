@@ -1067,6 +1067,27 @@ jobs:
           name: pxrepo-all
           path: /tmp/pxrepo
 
+      - name: 预拉两个 openEuler 镜像（Docker Hub 偶发 unauthorized → 失败隔 10s 重试 ×3）
+        if: steps.gpgkey.outputs.ok == 'true'
+        # 2027-01-01 实况（v0.2.550）：24.03 那一半在 `docker run` 的隐式拉取处直接红 ——
+        #   `docker: Error response from daemon: unauthorized: authentication required`，
+        #   而同一 job 三分钟前 22.03-lts 刚拉成功、tag 没变、也不是 rate limit
+        #   （那会报 toomanyrequests）⇒ Docker Hub 令牌服务偶发失败。
+        #   重试只包住「拉镜像」这一步；dnf 双验签 / 安装 / 真编译运行的判据一字不动。
+        run: |
+          for img in openeuler/openeuler:22.03-lts openeuler/openeuler:24.03-lts; do
+            ok=0
+            for i in 1 2 3; do
+              if docker pull "$img"; then ok=1; break; fi
+              echo "⚠️ docker pull 第 $i 次失败：$img（10s 后重试）"
+              sleep 10
+            done
+            if [ "$ok" != 1 ]; then
+              echo "::error::docker pull 三次均失败：$img"
+              exit 1
+            fi
+          done
+
       - name: openEuler 22.03 LTS（dnf 双验签 → 装 puxian → 真编译运行）
         if: steps.gpgkey.outputs.ok == 'true'
         run: |
