@@ -1,3 +1,28 @@
+## M550（2027-01-01）：修 M549 的 CI 红 —— aarch64 quictls 库里 musl 独有的 sigsetjmp（glibc 只导 __sigsetjmp）
+
+> **一句话**：用户 2027-01-01 09:53 问「ci 那边是不是报错了？」→ 查实：M549 的 aarch64 QUIC 库是 musl 交叉编的，
+> `armcap.o` 引 `sigsetjmp`；glibc 只导 `__sigsetjmp`（`sigsetjmp` 是宏）⇒ CI native-arm64 job（ubuntu-24.04-arm ·
+> gcc · -static）链 `pxi --full` 报 `undefined reference to sigsetjmp` ⇒ 该 job 34 步红；Release 的「aarch64 自举件」job
+> 同样红 ⇒ **v0.2.549 的 Release 缺 aarch64 自举件**（只剩 linux-x86_64.tar.gz + sha256sums.txt）。
+
+### ① 修（符号面一处：改名，不改代码不改构建）
+- `runtime/third_party/openssl/lib-aarch64/libcrypto.a`：`libcrypto-lib-armcap.o` 的 U `sigsetjmp` → U `__sigsetjmp`
+  （`aarch64-linux-musl-objcopy --redefine-sym sigsetjmp=__sigsetjmp`，换回同名成员；`nm -A -u` 全库仅此 1 处）
+- 为什么改这一处两侧都能链（readelf / nm 实测）：glibc aarch64 的 `libc.so.6` 只导 `__sigsetjmp@@GLIBC_2.17`（没有 `sigsetjmp` 符号）；
+  musl 的 `libc.a` 三个都有（`sigsetjmp` / `__sigsetjmp` / `siglongjmp`）⇒ 改名后 musl 与 glibc 都能解析
+- 实测（musl 侧不回归）：`tools/px build --target aarch64 examples/m46_quic_{server,client}.px` → qemu-aarch64-static 端到端
+  `server: recv [hello-quic-42]` / `client: recv [echo:hello-quic-42]` ✅（与 M549 同一测法）
+- glibc 侧真验证 = 本轮 push 后 CI native-arm64 job（本机无 aarch64 glibc 工具链，链不了）
+
+### ② 守门（防同类再犯）
+- `examples/m159_hostarch/verify.sh` 新增 ②c：4 个 `lib-aarch64` QUIC 库的 `nm -u` 不得含 musl 独有符号 `sigsetjmp`；
+  正控 = 真实库，负控 = 宿主编出的引 `sigsetjmp` fixture（带前提自证：nm 里确实看得到该符号）
+
+### ③ 影响面
+- CI 自 M549 首个提交 ed3737fe 起红：native-arm64 job 34 步失败（step 5 现编 `pxi` 失败 ⇒ 后续门连锁红；其余 job 全绿）
+- v0.2.549 Release 只有 2 个资产（缺 aarch64 自举件）⇒ 停掉等它的 release_watch / win-asset-defer 单元，随 M550 的 tag 重发
+- 本机 `m549-j1-gate-red`（M549 轮 6 的陈旧 pending）已 resolve（轮 8 已 GREEN 并发了 tag）
+
 ## M549（2027-01-01）：aarch64 补上 QUIC/H3（D1025 结案）+ 门耗时基线回灌清账 + W21 探针守门定性
 
 > **一句话**：用户 2027-01-01 00:05 令「立项 M549 吧，按你的建议。aarch64 的 QUIC/H3 也做吧」——
