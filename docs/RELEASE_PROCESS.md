@@ -1,8 +1,7 @@
 # PuXian 发布流程（Release SOP）
 
 > 仓库治理 · 发布物分发（M62 起 tag 驱动全自动；M159 起含 **aarch64 并列资产**）。
-> 当前版本：**`px 0.2.272`** —— ⚠ tag 命名：**`v<次段>.<里程碑>`**（M272 用户令 2026-10-05，见下「版本语义」）；
-> 查最新：`git tag --sort=-v:refname | head -1`（**不写死**，写死必过期）。
+> 当前版本：**不写死** —— 查 `git tag --sort=-v:refname | head -1`（写死必过期；本文件最后一次校订时 = `px 0.2.550`）；⚠ tag 命名：**`v<次段>.<里程碑>`**（M272 用户令 2026-10-05，见下「版本语义」）。
 
 ## 版本语义
 
@@ -188,12 +187,15 @@ git tag -a v0.2.0-m167 <该里程碑最终提交> -m "M167：摘要"
 git push origin main v0.2.0-m167    # ⚠ main 与 tag **同一次** push（消 push 竞态）
 ```
 
-`release.yml` 两个 job：
+`release.yml` 的 job（共 10 个 · M550 校订）：
 
 | Job | 产物 | 说明 |
 |---|---|---|
-| 主包（x86_64） | `puxian-<ver>-linux-x86_64.tar.gz` · `sha256sums.txt` | `tools/make_release.sh` 构建（版本自 tag 派生）+ 内置冒烟自检 |
-| **aarch64 自举件（M159 建立 · M168 静态化）** | `puxian-<ver>-linux-aarch64-bootstrap.tar.gz` | 在 GitHub **原生 arm64 runner** 上 **gcc-only 从源码自举**（含**自证**：新编 pxc 编 `compiler.px` 与 `golden/compiler.c` 逐字节一致）+ 现编**全部 12 件**原生工具 + **可移植性门**（全静态 + aarch64）+ 零参数冒烟 + 打包 |
+| `release` | `puxian-<ver>-linux-x86_64.tar.gz` · `sha256sums.txt` | 主包（x86_64）· `tools/make_release.sh` 构建（版本自 tag 派生）+ 内置冒烟自检 |
+| **`bootstrap-arm64`**（M159 建立 · M168 静态化） | `puxian-<ver>-linux-aarch64-bootstrap.tar.gz` | 在 GitHub **原生 arm64 runner** 上 **gcc-only 从源码自举**（含**自证**：新编 pxc 编 `compiler.px` 与 `golden/compiler.c` 逐字节一致）+ 现编**全部 12 件**原生工具 + **可移植性门**（全静态 + aarch64）+ 零参数冒烟 + 打包 |
+| `macos-x86_64` / `macos-arm64` | `puxian-<ver>-macos-*.tar.gz` | ⏸ **暂停**（2026-12-31 11:14 用户令）：`if: vars.PX_MACOS_ENABLED == 'true'`。默认 **skipped**；恢复见 [PORTING_MACOS.md](PORTING_MACOS.md) §0 |
+| `assets-verify` | — | 发布资产齐全性校验（暂停期缺 macOS 包不判红） |
+| `rpm-build-9` / `rpm-build-7` / `rpm-verify-7` / `rpm-verify-openeuler` / `rpm-publish` | `pxrepo-*` · gh-pages | 见下「RPM 仓库分发」 |
 
 > **为什么要有 aarch64 并列资产**：主包里的 `bootstrap/*` 是 x86_64 件，在 aarch64 上直接跑会
 > `Exec format error`。并列包内 `bootstrap/*` 即 aarch64 原生件，解压即可用；也可在任意 aarch64

@@ -1,3 +1,15 @@
+## 文档整理（2027-01-01）：README 中英 + docs 索引 / ROADMAP / RELEASE_PROCESS / PORTING_WINDOWS 校订（纯文档 · 无代码改动）
+
+> 用户 2027-01-01 15:38 令「整理更新一下 PuXian 的 docs 和 README」。不动代码、不 bump 版本、不重烘。
+
+- **README.md / README.en.md**：数字表刷新到 **M550**（版本 0.2.550 · 全量门 434 · 结构守卫 98（82 .sh + 16 .py）· native 440 · registry 195 包 / 338 版本目录 · 示例 382 目录 / 120 单文件 · CHANGELOG 38,803 行 / 397 节 · bootstrap 15 件 + win32 9 件）；CI 行改为 3 主工作流（ci 7 job / release 10 job / tag-guard 1 job）+ 2 条仅手动；平台行补 macOS 暂停（2026-12-31 用户令）；交叉编译段按 M531/M549 改写 QUIC/H3 默认档（x86_64 与 aarch64 默认带；armv7 / riscv64 / macOS 自动 --no-quic）；Windows「QUIC 尚未支持」⇒ 自 M531 起默认带（msquic 后端）；网络行补 HTTP/2（M516/M517）；里程碑年表补 **M529–M550** 一波；文档表补 DEFECT_OPEN / NON_GOALS / PORTING_WINDOWS / PORTING_MACOS
+- **docs/README.md**：索引补全（docs 根部 103 份 .md 现在都有归属）—— 新增 A4b 平台移植 · A4c HTTP 细节口径 · A7 台账与流程；NON_GOALS 行改为「aarch64 QUIC 已解（M549）」；C 区 64→67 份，并把 W 系列 26 份 + HANDOFF_GUANYIN_20261201 + PX-BUG-20261023-01 标为「在 docs 根但按历史读」
+- **docs/ROADMAP.md**：能力基线表校订到 M550（门 434 · 守卫 98 · native 440 · stdlib 28 / 14 公开 · registry 195/338 · 示例 382 · 上游用例 316 · golden 24,836 / 52,948 行 · bootstrap 15 件）；多架构行补 aarch64 默认带 QUIC/H3（M549）+ macOS 暂停
+- **docs/RELEASE_PROCESS.md**：顶部不再写死版本号（上次写的是 0.2.272）；release.yml job 表从「两个 job」更新为 10 个（含 macOS 两个 job 暂停 skipped）
+- **docs/PORTING_WINDOWS.md**：顶部加 M531 更新（Windows QUIC/H3 已默认带），P3 行同步
+
+判据：dy-gate-scope.sh → SCOPE=packaging-exempt（只改 *.md）；SELFTESTS packaging/selftest_make_release.sh 11/0 · packaging/selftest_pxrepo_mirror.sh 68/0。
+
 ## M550（2027-01-01）：修 M549 的 CI 红 —— aarch64 quictls 库里 musl 独有的 sigsetjmp（glibc 只导 __sigsetjmp）
 
 > **一句话**：用户 2027-01-01 09:53 问「ci 那边是不是报错了？」→ 查实：M549 的 aarch64 QUIC 库是 musl 交叉编的，

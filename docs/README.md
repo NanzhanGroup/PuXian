@@ -57,7 +57,7 @@
 | [`HTTP_GZIP_NEGOTIATION.md`](HTTP_GZIP_NEGOTIATION.md) | gzip **内容协商**口径（q 值 / `*` 通配 / token 大小写 / `opts{"gzip": false}` 开关） |
 | [`HTTP_CLIENT_HEADERS.md`](HTTP_CLIENT_HEADERS.md) | **HTTP 客户端自管请求头口径**（M316 · 缺陷 550）：运行时补的头「调用方给了就不补、给了空值当没给」 |
 | [`HTTP_STREAM_OPTS.md`](HTTP_STREAM_OPTS.md) | **`http_get_stream` 的 opts 与响应元信息**（M539 · 缺陷 1024）：`headers` / `range` / `on_headers(status, headers)` · 断点续传样板 · 边界 |
-| [`NON_GOALS.md`](NON_GOALS.md) | **非目标清单**（能力缺口路线决策入档）：SSH/SFTP 内建（D1028 · 外部 scp/ssh 范式）· aarch64 QUIC（D1025）· `index_of` 内建名（D1023） |
+| [`NON_GOALS.md`](NON_GOALS.md) | **非目标清单**（能力缺口路线决策入档）：SSH/SFTP 内建（D1028 · 外部 scp/ssh 范式）· `index_of` 内建名（D1023）· ~~aarch64 QUIC（D1025）~~ **已解（M549）** |
 | [`WS_CONN_LIFECYCLE.md`](WS_CONN_LIFECYCLE.md) · [`WS_UPGRADE.md`](WS_UPGRADE.md) | WebSocket 连接生命周期（引用计数 + 延迟释放）· HTTP 请求 → WebSocket **升级接管** |
 | [`QUIC_CONN_LIFECYCLE.md`](QUIC_CONN_LIFECYCLE.md) | **QUIC listener / 连接 生命周期**（M296 · 缺陷 511/512）：listener 能否连收多连 · UDP socket 谁关（fd 归属判据）· 非法包丢弃不判死 |
 | [`MYSQL_DRIVER.md`](MYSQL_DRIVER.md) | **MySQL 驱动协议口径**（M313）：握手偏移 · `CONNECT_WITH_DB=0x8`（不是 `0x800`）· **读超时语义** · IO 出错即关连接 · `caching_sha2` 只支持 fast auth |
@@ -65,6 +65,24 @@
 | [`ONNX_QUANT.md`](ONNX_QUANT.md) | **ONNX 量化算子口径**（M306 / S2）：4 个算子的精确语义 · 三条统一口径 · 零点形态表 · 覆盖边界 |
 | [`ONNX_INFER_OPS.md`](ONNX_INFER_OPS.md) | **ONNX 推理算子口径**（M308 / S4）：算子清单 + 三条口径 + 判据在哪（三条腿 + 等价腿 + 6 道负控）· **覆盖边界** |
 | [`ONNX_ORT_KERNEL.md`](ONNX_ORT_KERNEL.md) | **onnxruntime 的 MatMulInteger(u8s8) kernel 偏差**（M314/M315）：我方与规范一致、上游 1.19.2–1.31.0 全档偏差；含「为什么暂时不发上游 issue」 |
+
+### A4b 平台移植（Windows / macOS / aarch64）
+
+| 文档 | 管什么 |
+|---|---|
+| [`PORTING_WINDOWS.md`](PORTING_WINDOWS.md) | **Windows 移植入口**：P0–P3 缺口清单与施工图（**QUIC/H3 自 M531 起默认带** · msquic 后端） |
+| [`PORTING_MACOS.md`](PORTING_MACOS.md) | **macOS（Darwin）移植入口**（kqueue 后端 · 构建口径）—— ⏸ **2026-12-31 起发布与 CI 全部暂停**（§0） |
+| [`AARCH64_GAPS.md`](AARCH64_GAPS.md) | aarch64 缺件清单（M533 S0 实测）；**M549 起 QUIC/H3 已补**（`lib-aarch64` 预置库） |
+| [`QUIC_WINDOWS_GAP.md`](QUIC_WINDOWS_GAP.md) · [`QUIC_WINDOWS_MSQUIC_PLAN.md`](QUIC_WINDOWS_MSQUIC_PLAN.md) | Windows QUIC/H3 缺件清点（M527–M531 已补齐）· M527 S0 预研（路线 B · msquic · 接口映射表） |
+| [`WIN32_SHIM.md`](WIN32_SHIM.md) · [`WIN_CROSS_ENV.md`](WIN_CROSS_ENV.md) · [`WIN32_LEDGER.md`](WIN32_LEDGER.md) | Windows 垫片能力/设计 · 服务器侧交叉验证环境（可复现）· 移植台账（WIN32 LEDGER，W 系列主索引） |
+| [`IOCP_DESIGN.md`](IOCP_DESIGN.md) | IOCP 改造设计稿（W09：**本轮不改**，现状 WSAPoll 模拟） |
+
+### A4c HTTP 细节口径 · 语义速查
+
+| 文档 | 管什么 |
+|---|---|
+| [`HTTP_HEADER_SYNTAX.md`](HTTP_HEADER_SYNTAX.md) · [`HTTP_REQUEST_FRAMING.md`](HTTP_REQUEST_FRAMING.md) · [`HTTP_RESP_HEADER_GUARD.md`](HTTP_RESP_HEADER_GUARD.md) | HTTP/1.1 头部字段语法契约（M434）· 请求体长度声明契约（M432）· 响应头行级防护（M435） |
+| [`STRING_SEMANTICS.md`](STRING_SEMANTICS.md) | 字符串 / 字节 / 参数语义速查（M390 建立） |
 
 ### A5 性能与度量口径
 
@@ -112,16 +130,32 @@
 - **排查「门为什么绿/红得莫名其妙」**：`GATE_ASSERTIONS.md`（判据自身失效的三种形状）→ `GATE_ISOLATION.md` → **`GATE_FLAKINESS.md`（这次红是不是已知的偶发）**。
 - **排查「服务内存一直涨」**：`GC_MEMORY_LAYERS.md`（先分层）→ `GC_TRIGGER.md`（何时跑/何时还）→ `GC_ROOTS.md`（根登记漏了？）。
 
+### A7 台账与流程（现况）
+
+| 文档 | 管什么 |
+|---|---|
+| [`DEFECT_OPEN.md`](DEFECT_OPEN.md) | **未修缺陷总表**（OPEN / OUT-OF-REPO / WONTFIX / FIXED；清账依据，门 `defect_open_ledger` 守） |
+| [`EXTERNAL_REQUESTS.md`](EXTERNAL_REQUESTS.md) | 外部（第三方节点）需求 / 问题收录台账 |
+| [`COMMIT_TEMPLATE.md`](COMMIT_TEMPLATE.md) | 提交消息模板（`SCOPE:` 机器可读段） |
+| [`CACHE_BOUNDED.md`](CACHE_BOUNDED.md) | 编译缓存有界回收（`.buildcache` / `.rtcache`） |
+| [`PUBLISH_SCOPE.md`](PUBLISH_SCOPE.md) | 发布自锁的口径：被测面 ⇄ 发布面（M433） |
+| [`M383_QUIET_LANES.md`](M383_QUIET_LANES.md) | quiet 档重归档（门基础设施） |
+| [`TAG_REBUILD_DECISION.md`](TAG_REBUILD_DECISION.md) · [`SHA_REWRITE_M374.md`](SHA_REWRITE_M374.md) | 旧 tag 不可重建的处置（bootstrap 入库策略）· M374 仓库瘦身记录 |
+
 ---
 
 ## C 区 · 历史档案
 
-**全部在 [`archive/`](archive/README.md)**（M366 从 `docs/` 根部迁入，共 64 份）：
+**全部在 [`archive/`](archive/README.md)**（M366 从 `docs/` 根部迁入，现 67 份）：
 各里程碑的**开工计划 / 预研 / 阶段评估**（`M53_PLAN.md` … `M123_PLAN.md`、`M308_PLAN.md`…`M311_PLAN.md`、
 `M89_vm_*`、`M90_S*`、`M95_S5_PLAN.md`、`M104_native_prestudy.md`、`M353_QUIET_PREMISE.md`、`M355_PIPE_SWEEP.md`、`ISSUE28_PLAN.md`）。
 
 > 它们的「结论」只在**当时**成立；后续里程碑可能已推翻（例：`M104_native` 时代的 native 名册与今天不同）。
 > 要现状 ⇒ 读 A 区 + `CHANGELOG.md` 对应里程碑节（**CHANGELOG 是唯一权威归档**）。
+
+**还在 `docs/` 根、但按历史读的**（Windows 化阶段的记录，仓库路径一律以 `WIN_CROSS_ENV.md` 为准）：
+`W14_COOP_STW.md` … `W43_STORM_REALBOX.md`（W 系列 26 份：真机 / 压测 / 审计记录）·
+`HANDOFF_GUANYIN_20261201.md`（PuXianForWin → 观音的交接单）· `PX-BUG-20261023-01.md`（当时的外报缺陷）。
 
 > 判断某文档是否「当前态」的快捷办法：看它头部有没有「更新：<里程碑>」行；A 区文档都会随里程碑刷新头部。
 > 本索引的 A 区覆盖 `docs/` 根部全部非历史档案；新增一次性计划文档请直接写进 `archive/`。
