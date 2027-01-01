@@ -133,7 +133,9 @@ else
     has "$W/p8.txt" "plan: engine=c" "非 VM 轨 ⇒ 自动落 C 轨（宿主 $(uname -m)）"
     has "$W/p8.txt" "plan: pxc_sub=build" "C 轨 pxc_sub=build"
     # 落 C 轨的唯一正当理由 = VM 版编译器在本机不可执行 ⇒ 必须**明确提示**（不静默）
-    grep -q "宿主机" "$W/e8.txt" && ok "落轨有明确提示（不静默）" || bad "落轨无提示"
+    #   文案实测（tools/px）：`提示: 入库 VM 版编译器（bootstrap/pxc_vm）**在本机不可执行** ⇒ …`
+    #   （M550 修：原先只认「宿主机」两字 —— 该分支只在真 aarch64/el7 宿主上走，M549 首跑真机才照出来）
+    grep -qE "宿主机|在本机不可执行" "$W/e8.txt" && ok "落轨有明确提示（不静默）" || bad "落轨无提示"
 fi
 PX_BUILD_ENGINE=c $PX build --print-plan "$W/h.px" > "$W/p8c.txt" 2>&1
 grep -qE "^plan: pxc=.*/bootstrap/pxc(-[a-z0-9_]+)?$" "$W/p8c.txt" && ok "C 轨编译器来自 bootstrap/（pxc 或 pxc-<arch>）" || bad "C 轨编译器路径异常"
