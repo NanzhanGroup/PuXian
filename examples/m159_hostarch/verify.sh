@@ -56,7 +56,8 @@ grep -q "无本架构 QUIC/H3 预编译静态库" "$W/e_a64nq.txt" && ok "提示
 echo "== ②c 守门（M550）：lib-aarch64 的 QUIC 库未定义符号不得含 musl 独有符号 sigsetjmp（glibc 只导 __sigsetjmp）=="
 #   病史：M549 的 aarch64 quictls 库由 musl 交叉编，armcap.o 引 sigsetjmp
 #         ⇒ CI native-arm64（glibc · -static）链 pxi 报 undefined reference to sigsetjmp
-_PX_SIGSETJMP() { nm -u "$1" 2>/dev/null | grep -qw sigsetjmp; }   # 命中 = 坏
+#   注：口径 19 棘轮（check_pipe_grep）—— 取数用 here-string，不走管道到 grep -q
+_PX_SIGSETJMP() { local _o; _o="$(nm -u "$1" 2>/dev/null)"; grep -qw sigsetjmp <<< "$_o"; }   # 命中 = 坏
 for a in runtime/third_party/openssl/lib-aarch64/libcrypto.a \
          runtime/third_party/openssl/lib-aarch64/libssl.a \
          runtime/third_party/ngtcp2/lib-aarch64/libngtcp2.a \
@@ -66,8 +67,9 @@ for a in runtime/third_party/openssl/lib-aarch64/libcrypto.a \
 done
 printf 'extern void sigsetjmp(void);\nvoid px_neg(void){ sigsetjmp(); }\n' > "$W/neg.c"
 if ${CC:-cc} -c "$W/neg.c" -o "$W/neg.o" 2>/dev/null && ar rcs "$W/neg.a" "$W/neg.o" 2>/dev/null; then
-  nm -u "$W/neg.a" 2>/dev/null | grep -qw sigsetjmp && ok "负控前提自证：fixture 的 nm 里看得到 sigsetjmp" || bad "负控前提不成立（fixture 里没有 sigsetjmp）"
-  _PX_SIGSETJMP "$W/neg.a" && ok "负控：引 sigsetjmp 的 fixture 被判红（判据有牙）" || bad "负控：引 sigsetjmp 的 fixture 竟判绿"
+  _NEG="$(nm -u "$W/neg.a" 2>/dev/null)"
+  if grep -qw sigsetjmp <<< "$_NEG"; then ok "负控前提自证：fixture 的 nm 里看得到 sigsetjmp"; else bad "负控前提不成立（fixture 里没有 sigsetjmp）"; fi
+  if _PX_SIGSETJMP "$W/neg.a"; then ok "负控：引 sigsetjmp 的 fixture 被判红（判据有牙）"; else bad "负控：引 sigsetjmp 的 fixture 竟判绿"; fi
 else
   bad "负控 fixture 编译失败（cc/ar 不可用）"
 fi
