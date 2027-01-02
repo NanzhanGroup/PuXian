@@ -26,6 +26,8 @@
 #   C5 前提自证：真跑 ≥ MIN 条、至少 1 条非豁免 ⇒ 否则 rc=3
 #   C6 端口区间：示例里 serve 类调用的字面量端口必须落在 ip_local_port_range 之外
 #      （落在里面 ⇒ 与同机出站连接的源端口抢号，bind 偶发 EADDRINUSE；缺陷 1229）
+#   C7 随机端口区间：examples/*/verify.sh 的 RANDOM 取号算式上界也必须 < ip_local_port_range 下界
+#      （同上同源 · M551；举例：$((20000 + RANDOM % 30000)) 上界 49999 踩雷概率 ~57%）
 #   N1 负控：注入「编译过但跑挂」的示例 ⇒ 必红并**指名**
 #   N2 正控：同一夹具去掉坏示例 ⇒ 必绿（证明 N1 的红来自「跑挂」而不是夹具本身）
 #   N3 负控：豁免项不存在 ⇒ STALE 红
@@ -156,6 +158,18 @@ EOF
     MIN_RUN=1 bash "${BASH_SOURCE[0]}" --root "$T/r11" > "$T/o11" 2>&1; r11=$?
     [ "$r11" = 0 ] && ok "T11 正控：同一夹具端口挪到区间外($_okp) ⇒ 绿" \
       || { bad "T11 期望 rc=0 实得 $r11"; cat "$T/o11"; }
+    # ── C7 随机端口区间（M551）：verify.sh 里 RANDOM 取号的算式上界，进区间必红 ──
+    mkfix "$T/r12"; rm -f "$T/r12/examples/runbad.px"
+    mkdir -p "$T/r12/examples/port_verify"
+    printf '#!/usr/bin/env bash\nPORT=$((20000 + RANDOM %% 30000))\n' > "$T/r12/examples/port_verify/verify.sh"
+    MIN_RUN=1 bash "${BASH_SOURCE[0]}" --root "$T/r12" > "$T/o12" 2>&1; r12=$?
+    if [ "$r12" = 1 ] && grep -q 'RANDOM-PORT.*port_verify/verify.sh' "$T/o12"; then
+      ok "T12 负控：verify.sh 随机端口上界进临时区间 ⇒ 红并点名"
+    else bad "T12 期望 rc=1 且点名 RANDOM-PORT port_verify/verify.sh，实得 rc=$r12"; cat "$T/o12"; fi
+    printf '#!/usr/bin/env bash\nPORT=$((20000 + RANDOM %% 9999))\n' > "$T/r12/examples/port_verify/verify.sh"
+    MIN_RUN=1 bash "${BASH_SOURCE[0]}" --root "$T/r12" > "$T/o13" 2>&1; r13=$?
+    [ "$r13" = 0 ] && ok "T13 正控：同一夹具上界 < 区间下界 ⇒ 绿" \
+      || { bad "T13 期望 rc=0 实得 $r13"; cat "$T/o13"; }
   else
     ok "T10/T11 跳过：读不到 ip_local_port_range（非 Linux）"
   fi
@@ -331,6 +345,37 @@ if [ -n "${PLO:-}" ] && [ -n "${PHI:-}" ] && [ "$PLO" -gt 1024 ] 2>/dev/null; th
   done <<EOF
 $(grep -HnoE '(http_serve|sse_serve|ws_serve|px_serve|tcp_listen|udp_serve|tls_serve|http_serve_unix)[[:space:]]*\([[:space:]]*[0-9]+[[:space:]]*[,)]' "$EX"/*.px 2>/dev/null | sed -E 's/[[:space:]]*[,)]$//')
 EOF
+fi
+
+# ── C7 随机端口区间（M551 · 2027-01-02 CI 红）───────────────────────────
+#   病史（CI run 53214448306）：aarch64 job 的 m521_stream_opts 抽到 47232、
+#   全量门·示例集 job 的 m539_stream_meta 抽到 43970 —— 都在 ip_local_port_range
+#   （默认 32768-60999）里 ⇒ 与同机出站连接抢号 ⇒ 运行时「绑定端口 … 失败」⇒ 假红。
+#   C6 只看 .px 里的**字面量**端口；verify.sh 里 `$((20000 + RANDOM % 30000))` 这种
+#   随机取号是另一个面（上界 = lo + span - 1 ≥ PLO ⇒ 一半概率踩雷）。
+#   判据：examples/*/verify.sh 若**自己读了 ip_local_port_range**（自行夹取的写法）⇒ 放过；
+#   否则算式上界必须 < PLO。变量 span（如 PORT_SPAN）不在扫描面内。
+if [ -n "${PLO:-}" ] && [ "$PLO" -gt 1024 ] 2>/dev/null; then
+  for _vf in "$EX"/*/verify.sh; do
+    [ -f "$_vf" ] || continue
+    grep -q 'ip_local_port_range' "$_vf" && continue
+    _o=$(awk -v f="$_vf" -v plo="$PLO" '
+      {
+        line=$0
+        if (match(line, /[0-9]+ *\+ *\(? *RANDOM *% *[0-9]+/)) {
+          s=substr(line,RSTART,RLENGTH); gsub(/[^0-9]+/," ",s); split(s,a," ")
+          hi=a[1]+a[2]-1
+          if (hi >= plo) printf "RANDOM-PORT  %s:%d 上界 %d ≥ 临时端口区间下界 %d（%s）\n", f, FNR, hi, plo, line
+        } else if (match(line, /\(? *RANDOM *% *[0-9]+ *\)? *\+ *[0-9]+/)) {
+          s=substr(line,RSTART,RLENGTH); gsub(/[^0-9]+/," ",s); split(s,a," ")
+          hi=a[1]+a[2]-1
+          if (hi >= plo) printf "RANDOM-PORT  %s:%d 上界 %d ≥ 临时端口区间下界 %d（%s）\n", f, FNR, hi, plo, line
+        }
+      }' "$_vf")
+    [ -n "$_o" ] || continue
+    fail=$((fail+1)); n_port=$((n_port+1))
+    printf '%s\n' "$_o" >> "$TMP/viol.txt"
+  done
 fi
 
 if [ "$n_skip" -gt "$EXEMPT_MAX" ]; then

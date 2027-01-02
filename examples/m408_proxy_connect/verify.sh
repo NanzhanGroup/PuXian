@@ -83,7 +83,15 @@ stop_proxy() {
 }
 
 # ── 本机 origin（明文 HTTP，供 C/N2 用）────────────────────
-ORIGIN_PORT=$(( (RANDOM % 20000) + 20000 ))
+# 端口区间避开宿主 ephemeral 出站端口池（M551 · 同族 m521/m539 CI 假红）：
+#   原 `(RANDOM % 20000) + 20000` 可抽到 32768-39999（ip_local_port_range 默认 32768-60999）
+#   ⇒ 与同机出站连接抢号 ⇒ python3 http.server 绑定失败假红。
+EPHEM_LO=$(awk '{print $1}' /proc/sys/net/ipv4/ip_local_port_range 2>/dev/null || echo 32768)
+case "$EPHEM_LO" in ''|*[!0-9]*) EPHEM_LO=32768 ;; esac
+ORIGIN_HI=$(( EPHEM_LO - 1 ))
+[ "$ORIGIN_HI" -gt 32767 ] && ORIGIN_HI=32767
+[ "$ORIGIN_HI" -lt 21000 ] && ORIGIN_HI=21000
+ORIGIN_PORT=$(( 20000 + RANDOM % (ORIGIN_HI - 20000 + 1) ))
 mkdir -p "$WORK/origin"
 printf 'ok\n' > "$WORK/origin/index.html"
 ( cd "$WORK/origin" && exec python3 -m http.server "$ORIGIN_PORT" --bind 127.0.0.1 > "$WORK/origin.log" 2>&1 ) &

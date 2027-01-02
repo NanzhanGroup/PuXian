@@ -1,3 +1,58 @@
+## M551（2027-01-02）：CI 红收口 —— 随机端口落进临时端口区间 / 夹具到期日过死期 / m537 峰值随机器速率（缺陷 1259 · 1260 · 1261）
+
+> **一句话**：用户 10:55 报「CI 又报错了：原生 aarch64 自举自证 + 裸 build 6m54s」→ 查实：CI run 53214448306（schedule）
+> 两个 job 红，四条根因 **全是判据自身**（端口选号 / 夹具日期 / 峰值量具随机器速率），不是产品回归：
+> aarch64 job 的 m521_stream_opts 抽到端口 47232（临时端口区间内）→ bind EADDRINUSE；
+> 全量门·示例集 job 的 m539_stream_meta 同型（43970）+ m415_cleanenv / gate_portscan 自检（夹具到期日
+> 2026-12-31 跨年过期）+ m537_gc_serve_poll（CI 峰值 17.8MB vs 阈值 8MB）。
+
+### ① 缺陷 1259 · 随机端口上界进了临时端口区间（3 门 + 1 门同型）
+
+- **现场**：CI run 53214448306（head 2280e2fa）· aarch64 job · step m521_stream_opts：
+  `运行时错误: http_serve: 绑定端口 47232 失败`（协程隔离终止）⇒ P7/F6 ⇒ rc=1 ⇒ job failure（6m54s）；
+  同日 全量门·示例集 job · m539_stream_meta：`C5 连接 127.0.0.1:43970 失败 (111)` ⇒ 探针 rc=1 ⇒ C1–C8 连带红。
+- **根因**：三处 verify.sh 写 `PORT=$((20000 + RANDOM % 30000))` = 20000..49999 ⇒ 57% 的抽签落在
+  Linux `ip_local_port_range`（默认 32768–60999）里；CI runner 出站连接（上传日志等）的源端口正来自该区间
+  ⇒ bind EADDRINUSE ⇒ 假红（本机空跑机撞不上 ⇒ 本地恒绿）。
+- **同族先例**：m521_ws_serve_host 2026-12-24（CI run 51420898412）已同型红并按「EPHEM_LO 夹取 + ss 空闲探测」修过；
+  这次是兄弟门没一起改（M512 的 C6 只看 .px **字面量**端口，看不见 verify.sh 的 RANDOM 取号）。
+- **修**：m521_stream_opts · m521_udp_recv_timeout · m539_stream_meta 照 m521_ws_serve_host 写法
+  （EPHEM_LO 夹到 ephemeral 下界 −1 + `ss` 判无 LISTEN/TIME_WAIT + 50 次重试）；
+  m408_proxy_connect 的 `ORIGIN_PORT=$(( (RANDOM % 20000) + 20000 ))`（上界 39999，36% 踩雷）一并夹取。
+- **门加牙**：`selfhost/check_examples_run.sh` 新判据 **C7**（verify.sh 若没自己读 ip_local_port_range，
+  其 RANDOM 取号算式上界必须 < PLO；变量 span 不在扫描面）+ 自测 **T12 负控 / T13 正控**
+  ⇒ `--self-test` **14/14**（EXAMPLES-RUN-SELFTEST=OK）。
+
+### ② 缺陷 1260 · 夹具到期日写死 2026-12-31 ⇒ 跨年过期（3 处）
+
+- **现场**：CI 全量门 job 的 `check_gate_portscan --self-test` rc=2：`FAIL S9 合法豁免被拒` + `0b 条数锚点`；
+  同 job 的 `m415_cleanenv --selftest`：`FAIL 负控：登记后仍红`。
+- **根因**：三处 selftest 夹具把「未过期登记」的到期日写成 `2026-12-31` ⇒ 2027-01-01 起 `TODAY > DUE`
+  ⇒ 本该绿的「登记后转绿」夹具被判「过期即红」；`packaging/chain/ci_parity_check.sh` 同型（4 条自测红，CI 不跑它，本机全量门跑）。
+- **修**：三处统一改 **2099-12-31**（+ 就地注释）：`examples/m415_cleanenv/verify.sh`（3 处）·
+  `selfhost/gate_portscan.sh`（3 处）· `packaging/chain/ci_parity_check.sh`（7 处）。
+  复跑：M415-CLEANENV-SELFTEST-OK · gate_portscan 自测 PASS 2 / FAIL 0 · CI-PARITY-SELFTEST-OK pass=18。
+
+### ③ 缺陷 1261 · m537 C3「峰值」随机器速率变 —— CI 从加门起恒红（9,172–17,896KB > 8,192KB）
+
+- **实测**（每日 schedule 的全量门 job 读数，增量 KB）：12-24 12184 · 12-25 9172 · 12-26 17196 · 12-27 17796 ·
+  12-29 17896 · 12-29 17584 · 12-30 12852 · 12-31 10992 · 01-01 17840 —— **无一 ≤ 8192**；
+  5s 静置后都回落到 +1.5–1.8MB（C5 绿）⇒ 不是泄漏。
+- **定性**：高水位 = 存活 + 速率 × 200ms 追赶档（`GC_IDLE_CATCHUP_MS`）。CI runner 请求更快
+  （整门 6.3s 含 5s 静置）⇒ 同一窗口积压是本地 4–5 倍。本机对照：16 核 3388 · taskset 4 核 5104 · 1 核 4092。
+- **修**：`examples/m537_gc_serve_poll/drive.px` 每请求后 `sleep_us(1000)`（限速 ≤1000 req/s）
+  ⇒ 窗口积压与机器快慢解耦。实测限速后：16 核 2480KB · 4 核 2304KB（≤8192）。
+  负控口径不变（修前形态 30s 档不回收，N1 ≥16384 / N2 ≥8192 照旧；CI 的 `--neg-skip` 步不受影响）。
+
+### ④ 收口
+
+- bump 0.2.551（`packaging/bump_version.sh`）· 重烘 14 件 · golden 双轨 · win32 9 件 + PROVENANCE
+- 发射冻结重定基：drive.px 加了 sleep_us(1000) ⇒ `--emit-c` 输出变（类别 A · 源码闭包已变，确认有意）
+  → `selfhost/emitc_freeze.sh --freeze` 重定基（601 件）→ `--check` 绿
+- 六机 preflight（44 门）→ 六机联合全量门（434 门）→ 判绿自动 `publish_on_green --ms 551` → tag **v0.2.551**
+- push 后的 CI（push 事件不跑「全量门·示例集」job）→ 手动 `workflow_dispatch` 复验该 job 四门转绿
+- 回滚：`git revert <本提交>`（只动 verify.sh / drive.px / selftest 夹具，不动 runtime ⇒ 回滚即复原）
+
 ## 文档整理（2027-01-01）：README 中英 + docs 索引 / ROADMAP / RELEASE_PROCESS / PORTING_WINDOWS 校订（纯文档 · 无代码改动）
 
 > 用户 2027-01-01 15:38 令「整理更新一下 PuXian 的 docs 和 README」。不动代码、不 bump 版本、不重烘。

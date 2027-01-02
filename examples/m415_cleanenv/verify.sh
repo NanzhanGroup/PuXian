@@ -115,10 +115,12 @@ if [ "$SELFTEST" = 1 ]; then
     KR2="$T/kr.tsv"; : > "$KR2"
     run_static_with_kr(){ M415_KR="$1" bash "$SELF_DIR/verify.sh" --static-only --root "$2" >/dev/null 2>&1; }
 
+    # ⚠ 夹具到期日写 **2099-12-31**（原写 2026-12-31 → 2027-01-01 当天过期，
+    #   「登记后转绿」那条负控变成「登记过期仍红」⇒ 自检假红。M551 修）。
     if run_static_with_kr "$KR2" "$R"; then bad "正控：未登记的 RISK 却判绿（判据无牙）"; else ok "正控：未登记 RISK ⇒ 红"; fi
-    printf 'examples/fx_host/verify.sh\t夹具：故意留宿主依赖\t2026-12-31\n' > "$KR2"
+    printf 'examples/fx_host/verify.sh\t夹具：故意留宿主依赖\t2099-12-31\n' > "$KR2"
     if run_static_with_kr "$KR2" "$R"; then ok "负控：登记后转绿（红来自登记本身）"; else bad "负控：登记后仍红 ⇒ 判据另有原因"; fi
-    printf 'examples/fx_host/verify.sh\t夹具：故意留宿主依赖\t2026-12-31\nexamples/fx_clean/verify.sh\t并不违规\t2026-12-31\n' > "$KR2"
+    printf 'examples/fx_host/verify.sh\t夹具：故意留宿主依赖\t2099-12-31\nexamples/fx_clean/verify.sh\t并不违规\t2099-12-31\n' > "$KR2"
     if run_static_with_kr "$KR2" "$R"; then bad "负控：STALE 登记未判红（白名单会烂账）"; else ok "负控：STALE 登记 ⇒ 红"; fi
     printf 'examples/fx_host/verify.sh\t夹具：故意留宿主依赖\t2026-01-01\n' > "$KR2"
     if run_static_with_kr "$KR2" "$R"; then bad "负控：过期登记未判红（等于永久免检）"; else ok "负控：过期登记 ⇒ 红"; fi

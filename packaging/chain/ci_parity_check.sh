@@ -236,9 +236,11 @@ J
 {"workflow_runs":[{"name":"PuXian CI","head_branch":"main","head_sha":"deadbeefcafe","conclusion":"success","status":"completed"}]}
 J
     : > "$T/empty.tsv"
-    printf '工具链自举质量门\t夹具：编排步\t2026-12-31\nm256_eintr\t夹具：负载敏感\t2026-12-31\n' > "$T/ok.tsv"
-    printf '工具链自举质量门\t夹具：编排步\t2026-12-31\nm256_eintr\t夹具：负载敏感\t2026-01-01\n' > "$T/expired.tsv"
-    printf '工具链自举质量门\t夹具：编排步\t2026-12-31\n' > "$T/partial.tsv"
+    # ⚠ 夹具「未过期」日期写 2099-12-31（原写 2026-12-31 → 2027-01-01 过期 ⇒ 4 条自测假红：
+    #   「全部登记且未过期」「F1 剥括号」「F2 别名」「F7 自动登记」。M551 修）
+    printf '工具链自举质量门\t夹具：编排步\t2099-12-31\nm256_eintr\t夹具：负载敏感\t2099-12-31\n' > "$T/ok.tsv"
+    printf '工具链自举质量门\t夹具：编排步\t2099-12-31\nm256_eintr\t夹具：负载敏感\t2026-01-01\n' > "$T/expired.tsv"
+    printf '工具链自举质量门\t夹具：编排步\t2099-12-31\n' > "$T/partial.tsv"
 
     ck "正控：未登记的红 ⇒ GAP(1)"        "$(run_case "$T/red" "$T/empty.tsv")"   1
     ck "正控：只登记一半 ⇒ GAP(1)"        "$(run_case "$T/red" "$T/partial.tsv")" 1
@@ -261,8 +263,8 @@ J
     cat > "$T/red_cn/jobs.json" <<'J'
 {"jobs":[{"name":"工具链自举质量门（fmt + lint）","conclusion":"failure","steps":[{"name":"门超时口径守卫（声明 ⇄ 实测基线 · M311 · 缺陷 532）","conclusion":"failure"}]}]}
 J
-    printf 'm400_baseline_feedback\t夹具：剥括号后对上\t2026-12-31\n' > "$T/k_slug.tsv"
-    printf 'gate_timeouts\t夹具：别名翻译后对上\t2026-12-31\n' > "$T/k_gate.tsv"
+    printf 'm400_baseline_feedback\t夹具：剥括号后对上\t2099-12-31\n' > "$T/k_slug.tsv"
+    printf 'gate_timeouts\t夹具：别名翻译后对上\t2099-12-31\n' > "$T/k_gate.tsv"
     printf '门超时口径守卫\tgate_timeouts\n' > "$T/alias.tsv"
 
     ck "F1 剥括号：slug（长说明）在册 ⇒ SYNC(0)"          "$(run_case "$T/red_slug" "$T/k_slug.tsv" "")" 0
@@ -275,7 +277,7 @@ J
     #   调用方（dy-ops-ci-parity.sh）拿 GAP 后不再 p1，而是把门名写进仓外自动登记表
     #   （--known-auto），下一轮对账即 SYNC。这里证「自动登记表被采信」+「门名可机器读回」
     #   + 负控「自动登记表过期照样判红」。
-    printf 'm400_baseline_feedback\t夹具：仓外自动登记表\t2026-12-31\n' > "$T/k_auto.tsv"
+    printf 'm400_baseline_feedback\t夹具：仓外自动登记表\t2099-12-31\n' > "$T/k_auto.tsv"
     printf 'm400_baseline_feedback\t夹具：仓外自动登记表（已过期）\t2026-01-01\n' > "$T/k_auto_exp.tsv"
     _auto_rc() { bash "$SELF_DIR/ci_parity_check.sh" --fixture "$T/red_slug" --known "$T/empty.tsv" --alias "" --known-auto "$1" --quiet >/dev/null 2>&1; echo $?; }
     ck "F7 --known-auto 新登记的门也命中 ⇒ SYNC(0)" "$(_auto_rc "$T/k_auto.tsv")" 0

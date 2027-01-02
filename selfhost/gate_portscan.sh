@@ -229,8 +229,10 @@ self_test() {
     _mark_hit_file "$t/e2" "m430-g-99" && bad "S7 前缀被误认归属（990 命中 99）" || ok "S7 前缀不命中（整行相等语义）"
     _mark_hit_file "$t/不存在" "m430-g-99"; [ "$?" = 2 ] && ok "S8 environ 读不到 ⇒ rc=2（unknown 而非 dirty）" || bad "S8 读不到时返回码错"
 
+    # ⚠ 夹具到期日写 2099-12-31（原写 2026-12-31 → 2027-01-01 过期 ⇒ S9「豁免表合法格式通过」
+    #   变成「过期被拒」⇒ 自测假红 S9 + 0b 条数锚点连带红。M551 修）
     cat > "$t/ex.tsv" <<'EOS'
-leaky_shim	M427 时期的最小复现脚本起了探测服务没 trap（已修）	2026-12-31
+leaky_shim	M427 时期的最小复现脚本起了探测服务没 trap（已修）	2099-12-31
 EOS
     # ⚠️ 夹具必须覆盖 **EXEMPT 本身**（脚本启动时的路径变量），
     #    而不是 env 名 GATE_PORTSCAN_EXEMPT —— 后者只在脚本顶层读一次，
@@ -238,7 +240,7 @@ EOS
     #    所以「坏表」全都通过 ⇒ 判据没牙。修法：EXEMPT=<文件> _check_exempt）。
     EXEMPT="$t/ex.tsv" EXEMPT_MAX=8 _check_exempt >/dev/null 2>&1 \
         && ok "S9 豁免表合法格式通过" || bad "S9 合法豁免被拒"
-    printf 'g1\t短\t2026-12-31\n' > "$t/ex2.tsv"
+    printf 'g1\t短\t2099-12-31\n' > "$t/ex2.tsv"
     EXEMPT="$t/ex2.tsv" _check_exempt >/dev/null 2>&1 && bad "S10 理由过短被放过" || ok "S10 理由 <8 字判错"
     printf 'g1\t理由够长的理由\t2020-01-01\n' > "$t/ex3.tsv"
     EXEMPT="$t/ex3.tsv" _check_exempt >/dev/null 2>&1 && bad "S11 过期豁免被放过" || ok "S11 过期豁免判错"
@@ -246,7 +248,7 @@ EOS
     EXEMPT="$t/ex4.tsv" _check_exempt >/dev/null 2>&1 && bad "S12 缺到期日被放过" || ok "S12 缺到期日判错"
 
     # S13 上限：超过 EXEMPT_MAX ⇒ 判错（只减不增）
-    { echo "# 头"; i=0; while [ $i -lt 3 ]; do printf 'g%d\t理由够长的理由够长\t2026-12-31\n' "$i"; i=$((i+1)); done; } > "$t/ex5.tsv"
+    { echo "# 头"; i=0; while [ $i -lt 3 ]; do printf 'g%d\t理由够长的理由够长\t2099-12-31\n' "$i"; i=$((i+1)); done; } > "$t/ex5.tsv"
     EXEMPT="$t/ex5.tsv" EXEMPT_MAX=2 _check_exempt >/dev/null 2>&1 \
         && bad "S13 超上限被放过" || ok "S13 豁免超上限判错"
 

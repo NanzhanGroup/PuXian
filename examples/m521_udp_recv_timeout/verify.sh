@@ -27,7 +27,32 @@ bad() { echo "  ❌ $1"; fail=$((fail+1)); }
 V="$("$PX" --version 2>&1 | head -1)"
 case "$V" in px\ *) ok "P1 二进制：$V" ;; *) bad "P1 不可用：$V"; exit 3 ;; esac
 
-PORT=$((20000 + RANDOM % 30000))
+# ── 端口选择：两道防线（修门自身竞态，判据不变）────────────────────────
+#   2027-01-02 · 同族 m521_stream_opts / m539_stream_meta 在 CI 实测：原 `$((20000 + RANDOM % 30000))`
+#   裸选会抽到 Linux 临时端口区间（ip_local_port_range 默认 32768-60999）⇒ 与同机出站连接抢号
+#   ⇒ 偶发「绑定端口 … 失败」假红。① 区间避开 ephemeral 下界 · ② 先确认空闲再用（同 m521_ws_serve_host）
+EPHEM_LO=$(awk '{print $1}' /proc/sys/net/ipv4/ip_local_port_range 2>/dev/null || echo 32768)
+case "$EPHEM_LO" in ''|*[!0-9]*) EPHEM_LO=32768 ;; esac
+PORT_HI=$(( EPHEM_LO - 1 ))
+[ "$PORT_HI" -gt 32767 ] && PORT_HI=32767
+[ "$PORT_HI" -lt 21000 ] && PORT_HI=21000
+PORT_SPAN=$(( PORT_HI - 20000 + 1 ))
+port_free() {   # $1=port ⇒ 0=空闲
+  command -v ss >/dev/null 2>&1 || return 0
+  grep -q . <<< "$(ss -H -ltn "sport = :$1" 2>/dev/null)" && return 1
+  grep -q . <<< "$(ss -H -tan "sport = :$1" 2>/dev/null)" && return 1
+  return 0
+}
+pick_port() {
+  local p n=0
+  while [ "$n" -lt 50 ]; do
+    p=$((20000 + RANDOM % PORT_SPAN))
+    port_free "$p" && { printf '%s\n' "$p"; return 0; }
+    n=$((n+1))
+  done
+  printf '%s\n' "$((20000 + RANDOM % PORT_SPAN))"
+}
+PORT=$(pick_port)
 rm -rf "$ROOT/$D/build"
 if ( cd "$TMP" && "$PX" build "$ROOT/$D/udp_tmo.px" > "$TMP/build.log" 2>&1 ); then
   ok "B1 构建 udp_tmo"
